@@ -46,7 +46,9 @@ const (
 	netlinkRoute = 0 // NETLINK_ROUTE: interfaces and addresses; sock_diag (4) lists other processes' sockets
 	msgFastopen  = 0x20000000
 	sockStream   = 1
-	sockTypeMsk  = 0xf // SOCK_TYPE_MASK: drops SOCK_NONBLOCK and SOCK_CLOEXEC
+	sockSeqpkt   = 5
+	modeSpecial  = 0o7000 // S_ISUID | S_ISGID | S_ISVTX
+	sockTypeMsk  = 0xf    // SOCK_TYPE_MASK: drops SOCK_NONBLOCK and SOCK_CLOEXEC
 	ipprotoTCP   = 6
 )
 
@@ -65,22 +67,25 @@ type archNums struct {
 	// table has the multiplexed ipc(2); i386 and arm compat callers carry another
 	// audit arch and are killed by the arch check.
 	ipc []uint32
-	// keys is add_key, request_key, keyctl. meta is every call that sets a file's
-	// mode, owner, extended attributes or times (arm64 has only the *at and f* forms).
-	keys, meta []uint32
+	// keys is add_key, request_key, keyctl. owner is every chown and every xattr set
+	// or remove. chmodArg1 and chmodArg2 are the chmod forms whose mode is argument 1
+	// (chmod, fchmod) or 2 (fchmodat, fchmodat2). arm64 has only the *at and f* forms.
+	keys, owner, chmodArg1, chmodArg2 []uint32
 }
 
 var archTable = map[string]archNums{
 	"amd64": {audit: 0xc000003e, socket: 41, socketpair: 53, ptrace: 101, uringSetup: 425, uringEnter: 426, uringRegister: 427,
 		sendto: 44, sendmsg: 46, sendmmsg: 307, listen: 50, accept: 43, accept4: 288,
-		ipc:  []uint32{29, 30, 31, 67, 68, 69, 70, 71, 64, 65, 66, 220, 240, 241, 242, 243, 244, 245},
-		keys: []uint32{248, 249, 250},
-		meta: []uint32{90, 91, 268, 452, 92, 93, 94, 260, 188, 189, 190, 463, 197, 198, 199, 466, 132, 235, 261, 280}},
+		ipc:       []uint32{29, 30, 31, 67, 68, 69, 70, 71, 64, 65, 66, 220, 240, 241, 242, 243, 244, 245},
+		keys:      []uint32{248, 249, 250},
+		owner:     []uint32{92, 93, 94, 260, 188, 189, 190, 463, 197, 198, 199, 466},
+		chmodArg1: []uint32{90, 91}, chmodArg2: []uint32{268, 452}},
 	"arm64": {audit: 0xc00000b7, socket: 198, socketpair: 199, ptrace: 117, uringSetup: 425, uringEnter: 426, uringRegister: 427,
 		sendto: 206, sendmsg: 211, sendmmsg: 269, listen: 201, accept: 202, accept4: 242,
-		ipc:  []uint32{194, 196, 195, 197, 186, 189, 188, 187, 190, 193, 191, 192, 180, 181, 182, 183, 184, 185},
-		keys: []uint32{217, 218, 219},
-		meta: []uint32{52, 53, 452, 55, 54, 5, 6, 7, 463, 14, 15, 16, 466, 88}},
+		ipc:       []uint32{194, 196, 195, 197, 186, 189, 188, 187, 190, 193, 191, 192, 180, 181, 182, 183, 184, 185},
+		keys:      []uint32{217, 218, 219},
+		owner:     []uint32{55, 54, 5, 6, 7, 463, 14, 15, 16, 466},
+		chmodArg1: []uint32{52}, chmodArg2: []uint32{53, 452}},
 }
 
 // netRule is what the filter does to network sockets.
@@ -95,7 +100,7 @@ const (
 // filterOpts is what the wall asks of the filter.
 type filterOpts struct {
 	net     netRule
-	minimal bool // --system-roots minimal: IPC, keyrings and file metadata changes are refused
+	minimal bool // --system-roots minimal: IPC, keyrings, chown, xattrs and special mode bits are refused
 }
 
 func filterOptsOf(w *wall) filterOpts {
@@ -176,14 +181,22 @@ func buildFilter(arch archNums, o filterOpts) ([]sockFilter, []string) {
 	names = append(names, "eperm: ptrace", "eperm: io_uring_setup, io_uring_enter, io_uring_register")
 	if o.minimal {
 		// Channels between walls of one uid that Landlock never sees: IPC and keys are
-		// named by number, and Landlock does not check a change to a file's metadata,
-		// so a --read file's mode, owner, xattrs or times could carry data.
-		for _, nr := range slices.Concat(arch.ipc, arch.keys, arch.meta) {
+		// named by number, and Landlock does not check a change to a file's owner or
+		// xattrs. Linkers, CMake and NuGet chmod their output and installers set times,
+		// so chmod without the special bits and every utime form stay allowed.
+		for _, nr := range slices.Concat(arch.ipc, arch.keys, arch.owner) {
 			p = append(p, insn{code: bpfJeqK, k: nr, jt: "eperm"})
+		}
+		for _, nr := range arch.chmodArg1 {
+			p = append(p, insn{code: bpfJeqK, k: nr, jt: "mode1"})
+		}
+		for _, nr := range arch.chmodArg2 {
+			p = append(p, insn{code: bpfJeqK, k: nr, jt: "mode2"})
 		}
 		names = append(names, "eperm: SysV shmget, shmat, shmctl, shmdt, msgget, msgsnd, msgrcv, msgctl, semget, semop, semctl, semtimedop and POSIX mq_open, mq_unlink, mq_timedsend, mq_timedreceive, mq_notify, mq_getsetattr",
 			"eperm: add_key, request_key, keyctl",
-			"eperm: chmod, chown, setxattr, removexattr and utime families (every form the architecture has)")
+			"eperm: chown and setxattr, removexattr (every form the architecture has)",
+			"eperm: chmod, fchmod, fchmodat, fchmodat2 with setuid, setgid or sticky in the mode")
 	}
 	if o.net == netTCPOnly {
 		// TCP Fast Open connects inside sendto/sendmsg/sendmmsg, where Landlock's connect
@@ -200,6 +213,14 @@ func buildFilter(arch archNums, o filterOpts) ([]sockFilter, []string) {
 			"eperm: listen, accept, accept4 on every socket, unix ones included (listen auto-binds a port Landlock does not see)")
 	}
 	p = append(p, insn{code: bpfJmpJA, jt: "allow"})
+	if o.minimal {
+		p = append(p,
+			insn{label: "mode1", code: bpfLdWAbs, k: offArg1},
+			insn{code: bpfJmpJA, jt: "mode"},
+			insn{label: "mode2", code: bpfLdWAbs, k: offArg2},
+			insn{label: "mode", code: bpfAndK, k: modeSpecial},
+			insn{code: bpfJeqK, k: 0, jt: "allow", jf: "eperm"})
+	}
 	if o.net == netTCPOnly {
 		p = append(p,
 			insn{label: "flags3", code: bpfLdWAbs, k: offArg3},
@@ -251,8 +272,9 @@ func buildFilter(arch archNums, o filterOpts) ([]sockFilter, []string) {
 		insn{code: bpfJeqK, k: afUnix, jf: pairNotUnix},
 		insn{code: bpfLdWAbs, k: offArg1},
 		insn{code: bpfAndK, k: sockTypeMsk},
-		insn{code: bpfJeqK, k: sockStream, jt: "allow", jf: "eperm"})
-	names = append(names, "eperm: socketpair(AF_UNIX) unless SOCK_STREAM", "allow: everything else")
+		insn{code: bpfJeqK, k: sockStream, jt: "allow"},
+		insn{code: bpfJeqK, k: sockSeqpkt, jt: "allow", jf: "eperm"})
+	names = append(names, "eperm: socketpair(AF_UNIX) unless SOCK_STREAM or SOCK_SEQPACKET", "allow: everything else")
 	return assemble(append(p,
 		insn{label: "allow", code: bpfRetK, k: secRetAllow},
 		insn{label: "eperm", code: bpfRetK, k: secRetErrnoEPERM},

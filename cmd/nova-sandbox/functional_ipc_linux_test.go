@@ -24,8 +24,9 @@ import (
 const ipcChildArg = "nova-sandbox-test-ipc"
 
 // metaChildArg makes the test binary the keyring and metadata probe: it adds a key
-// to the uid's user keyring (and unlinks it), then sets the mode, owner, an xattr and
-// the times of $NOVA_TEST_FILE, a file it may only read, and prints name=result pairs.
+// to the uid's user keyring (and unlinks it), sets the mode (plain and with a special
+// bit), owner, an xattr and the times of $NOVA_TEST_FILE, a file it may only read, and
+// the mode of $NOVA_TEST_WDIR, a directory in its --write, and prints name=result pairs.
 const metaChildArg = "nova-sandbox-test-meta"
 
 func init() {
@@ -54,6 +55,7 @@ func metaChild() int {
 	out = append(out, "keyctl="+res(err))
 	f := os.Getenv("NOVA_TEST_FILE")
 	out = append(out, "chmod="+res(unix.Fchmodat(unix.AT_FDCWD, f, 0o604, 0)))
+	out = append(out, "chmod_setuid="+res(unix.Fchmodat(unix.AT_FDCWD, f, 0o4700, 0)))
 	out = append(out, "chown="+res(unix.Fchownat(unix.AT_FDCWD, f, os.Getuid(), os.Getgid(), 0)))
 	out = append(out, "setxattr="+res(unix.Setxattr(f, "user.nova-sandbox-test", []byte("x"), 0)))
 	out = append(out, "removexattr="+res(unix.Removexattr(f, "user.nova-sandbox-test")))
@@ -62,9 +64,13 @@ func metaChild() int {
 	if fd, err := unix.Open(f, unix.O_RDONLY|unix.O_CLOEXEC, 0); err != nil {
 		out = append(out, "open="+res(err))
 	} else {
+		out = append(out, "fchmod_setgid="+res(unix.Fchmod(fd, 0o2700)))
 		out = append(out, "fchmod="+res(unix.Fchmod(fd, 0o600)))
 		unix.Close(fd)
 	}
+	w := os.Getenv("NOVA_TEST_WDIR")
+	out = append(out, "w_chmod="+res(unix.Fchmodat(unix.AT_FDCWD, w, 0o755, 0)))
+	out = append(out, "w_sticky="+res(unix.Fchmodat(unix.AT_FDCWD, w, 0o1777, 0)))
 	fmt.Println(strings.Join(out, " "))
 	return 0
 }
@@ -164,55 +170,57 @@ func TestFunctionalMinimalWallsRefuseSysVAndMqueue(t *testing.T) {
 	}
 }
 
-// Under --system-roots minimal the keyring calls and every change to a file's metadata
-// are EPERM: Landlock checks neither, so one wall could set a --read file's mode, owner,
-// xattrs or times, or put a key in the uid's keyring, and the next read them back. The
-// default wall can, which is the control; the test puts the file and keyring back.
-func TestFunctionalMinimalWallsRefuseKeysAndMetadata(t *testing.T) {
+// Under --system-roots minimal the keyring calls, chown and xattr changes, and a mode
+// with setuid, setgid or sticky are EPERM: Landlock checks none of them, so one wall
+// could leave them on a file the next reads. A plain chmod and every time change are
+// allowed (linkers, CMake and NuGet chmod their output, installers set times), so a
+// minimal wall can still change a --read file's mode bits and times: that channel is
+// open and the README says so. The default wall can do all of it, which is the
+// control; the test puts the file and keyring back after every run.
+func TestFunctionalMinimalWallsRefuseKeysOwnersXattrsAndSpecialModes(t *testing.T) {
 	t.Parallel()
 	job, shared := scratch(t)
 	file := filepath.Join(shared, "data")
 	require.NoError(t, os.WriteFile(file, []byte("d"), 0o644))
+	wdir := filepath.Join(job, "out")
+	require.NoError(t, os.Mkdir(wdir, 0o700))
 	key := fmt.Sprintf("nova-sandbox-test-%d", os.Getpid())
-	t.Cleanup(func() {
+	unkey := func() {
 		if id, err := unix.KeyctlSearch(unix.KEY_SPEC_USER_KEYRING, "user", key, 0); err == nil {
 			unix.KeyctlInt(unix.KEYCTL_UNLINK, id, unix.KEY_SPEC_USER_KEYRING, 0, 0)
 		}
-	})
+	}
+	t.Cleanup(unkey)
 	if err := unix.Setxattr(file, "user.probe", []byte("x"), 0); err != nil {
 		t.Skipf("no user xattrs on %s: %v", shared, err)
 	}
 	require.NoError(t, unix.Removexattr(file, "user.probe"))
+	restore := func() {
+		unkey()
+		require.NoError(t, os.Chmod(file, 0o644))
+		require.NoError(t, os.Chmod(wdir, 0o700))
+		require.NoError(t, os.Chtimes(file, time.Now(), time.Now()))
+	}
 	run := func(extra ...string) string {
-		args := append(extra, "--write", job, "--read", shared, "--read", filepath.Dir(child), "--env", "NOVA_TEST_FILE", "--env", "NOVA_TEST_KEY", "--", child, metaChildArg)
+		defer restore()
+		args := append(extra, "--write", job, "--read", shared, "--read", filepath.Dir(child),
+			"--env", "NOVA_TEST_FILE", "--env", "NOVA_TEST_WDIR", "--env", "NOVA_TEST_KEY", "--", child, metaChildArg)
 		cmd := exec.Command(bin(t), args...)
-		cmd.Env, cmd.Dir = []string{"PATH=/usr/bin:/bin", "HOME=" + job, "NOVA_TEST_FILE=" + file, "NOVA_TEST_KEY=" + key}, job
+		cmd.Env, cmd.Dir = []string{"PATH=/usr/bin:/bin", "HOME=" + job, "NOVA_TEST_FILE=" + file, "NOVA_TEST_WDIR=" + wdir, "NOVA_TEST_KEY=" + key}, job
 		out, err := cmd.Output()
 		require.NoError(t, err)
-		return strings.TrimSpace(string(out))
-	}
-	stat := func() (unix.Stat_t, int) {
-		var st unix.Stat_t
+		var st, wst unix.Stat_t
 		require.NoError(t, unix.Stat(file, &st))
+		require.NoError(t, unix.Stat(wdir, &wst))
 		n, _ := unix.Listxattr(file, nil) // ignored: an error lists nothing
-		return st, n
+		return fmt.Sprintf("%s | file=%o mtime=%d xattrs=%d wdir=%o", strings.TrimSpace(string(out)), st.Mode&0o7777, st.Mtim.Sec, n, wst.Mode&0o7777)
 	}
-	assert.Equal(t, "add_key=ok keyctl=ok chmod=ok chown=ok setxattr=ok removexattr=ok utimensat=ok fchmod=ok", run(), "control")
-	st, _ := stat()
-	assert.EqualValues(t, 0o600, st.Mode&0o777, "the default wall changed a file it may only read")
-	assert.EqualValues(t, 1, st.Mtim.Sec)
-	require.NoError(t, os.Chmod(file, 0o644))
-	require.NoError(t, os.Chtimes(file, time.Now(), time.Now()))
-
-	before, xattrs := stat()
-	want := "add_key=EPERM keyctl=EPERM chmod=EPERM chown=EPERM setxattr=EPERM removexattr=EPERM utimensat=EPERM fchmod=EPERM"
+	assert.Equal(t, "add_key=ok keyctl=ok chmod=ok chmod_setuid=ok chown=ok setxattr=ok removexattr=ok utimensat=ok fchmod_setgid=ok fchmod=ok w_chmod=ok w_sticky=ok"+
+		" | file=600 mtime=1 xattrs=0 wdir=1777", run(), "control")
+	want := "add_key=EPERM keyctl=EPERM chmod=ok chmod_setuid=EPERM chown=EPERM setxattr=EPERM removexattr=EPERM utimensat=ok fchmod_setgid=EPERM fchmod=ok w_chmod=ok w_sticky=EPERM" +
+		" | file=600 mtime=1 xattrs=0 wdir=755"
 	for _, extra := range [][]string{{}, {"--net-deny"}} {
 		assert.Equal(t, want, run(append([]string{"--system-roots", "minimal"}, extra...)...), extra)
-		after, n := stat()
-		assert.Equal(t, before.Mode, after.Mode)
-		assert.Equal(t, before.Mtim, after.Mtim)
-		assert.Equal(t, before.Ctim, after.Ctim, "nothing about the file changed")
-		assert.Equal(t, xattrs, n)
 	}
 	_, err := unix.KeyctlSearch(unix.KEY_SPEC_USER_KEYRING, "user", key, 0)
 	assert.Error(t, err, "no wall left a key behind")

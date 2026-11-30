@@ -300,9 +300,28 @@ try:
 except PermissionError: print("socket eperm")`)
 		require.Equal(t, 0, code, out)
 		assert.Contains(t, out, "SOCK_STREAM ok")
-		assert.Contains(t, out, "SOCK_SEQPACKET eperm", "a seqpacket pair can sendto a datagram path")
+		assert.Contains(t, out, "SOCK_SEQPACKET ok", "cargo's jobserver and rustc make seqpacket pairs")
 		assert.Contains(t, out, "SOCK_DGRAM eperm")
 		assert.Contains(t, out, "socket eperm")
+	})
+	// A seqpacket pair is connected, and the kernel drops the address of a sendto or
+	// sendmsg on it: the bytes go to the peer, never to a datagram socket by path.
+	t.Run("seqpacket pair cannot reach a path", func(t *testing.T) {
+		linuxOnly(t)
+		_, out := scratch(t)
+		path := filepath.Join(out, "dgram")
+		l, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"})
+		require.NoError(t, err)
+		defer l.Close()
+		code, got := run(t, "python3", "-c", `import socket, sys
+a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+a.sendto(b"to-path", sys.argv[1]); a.sendmsg([b"to-path-msg"], [], 0, sys.argv[1])
+print(b.recv(64), b.recv(64))`, path)
+		require.Equal(t, 0, code, got)
+		assert.Contains(t, got, "b'to-path' b'to-path-msg'", "the peer got both")
+		require.NoError(t, l.SetReadDeadline(time.Now().Add(500*time.Millisecond)))
+		_, _, err = l.ReadFrom(make([]byte, 64))
+		assert.Error(t, err, "nothing reached the datagram socket at the path")
 	})
 	t.Run("logger", func(t *testing.T) {
 		linuxOnly(t)

@@ -39,7 +39,7 @@ nova-sandbox [--read <dir>]... [--write <dir>]... [--net-deny [--net-allow <host
 | `--net-allow <host:port>` | Under `--net-deny`, allow a port named with a loopback host. Linux permits TCP to that port on every destination address; macOS permits TCP and UDP to localhost on it. |
 | `--gpu` | macOS only: allow Metal and video services. On Linux, use `--write /dev/dri`. |
 | `--env <name>` | Pass this variable by name. `PATH`, `HOME`, `LANG` and `TERM` pass without it. Repeatable. An unset name is refused. |
-| `--system-roots minimal` | Drop the broad system roots: `/opt` on Linux, `/opt/homebrew` and `/opt/local` on macOS. A toolchain there is reachable only by its own `--read`. On Linux, `/dev` is narrowed to named devices, `/dev/shm` is closed, and SysV IPC, POSIX message queues, the keyrings and every file metadata change (chmod, chown, xattrs, times) are refused. `default`, or no flag, keeps every root. See [System roots](#system-roots) and [What minimal refuses](#what---system-roots-minimal-refuses-on-linux). |
+| `--system-roots minimal` | Drop the broad system roots: `/opt` on Linux, `/opt/homebrew` and `/opt/local` on macOS. A toolchain there is reachable only by its own `--read`. On Linux, `/dev` is narrowed to named devices, `/dev/shm` is closed, and SysV IPC, POSIX message queues, the keyrings, chown, xattr changes and setuid, setgid or sticky by chmod are refused. `default`, or no flag, keeps every root. See [System roots](#system-roots) and [What minimal refuses](#what---system-roots-minimal-refuses-on-linux). |
 
 Flags go before `--`; everything after it is the command. Directories must be
 absolute and exist. A missing `--write` names `mkdir -p` of that path. A path
@@ -319,8 +319,10 @@ From ABI 6, signals and abstract Unix sockets are scoped to processes created
 inside the wall. Earlier ABIs do not provide that scope. The seccomp
 socket restriction still applies on those hosts.
 
-Seccomp refuses Unix-domain socket creation except connected stream socket
-pairs, and no flag lifts that: Landlock does not check a Unix connection
+Seccomp refuses Unix-domain socket creation except connected socket pairs
+(`socketpair` of `SOCK_STREAM` or `SOCK_SEQPACKET`; cargo's jobserver and rustc
+use the latter), and no flag lifts that. A pair is anonymous: nothing outside
+the process tree can connect to it. Landlock does not check a Unix connection
 against filesystem grants, so an open socket family would reach every local
 service by path. Local services that need Unix-domain sockets will fail.
 This includes syslog, socket-based NSS lookups, D-Bus and agents. Plain
@@ -347,28 +349,32 @@ The seccomp filter returns `EPERM` for:
   the uid's `RLIMIT_MSGQUEUE`.
 - The keyrings: `add_key`, `request_key`, `keyctl`. The uid's user keyring is
   shared by every process of the uid.
-- Every change to a file's metadata: `chmod`, `fchmod`, `fchmodat`,
-  `fchmodat2`, `chown`, `fchown`, `lchown`, `fchownat`, `setxattr`, `lsetxattr`,
-  `fsetxattr`, `setxattrat`, `removexattr`, `lremovexattr`, `fremovexattr`,
-  `removexattrat`, `utime`, `utimes`, `futimesat`, `utimensat` (arm64 has only
-  the `*at` and `f*` forms). Landlock does not check these, so in the default
-  wall a command can change the mode, owner, extended attributes and times of a
-  file it may only read, and a later wall can read them back.
+- A file's owner and extended attributes: `chown`, `fchown`, `lchown`,
+  `fchownat`, `setxattr`, `lsetxattr`, `fsetxattr`, `setxattrat`,
+  `removexattr`, `lremovexattr`, `fremovexattr`, `removexattrat` (arm64 has only
+  the `*at` and `f*` forms). Landlock does not check these.
+- A mode with setuid, setgid or sticky: `chmod`, `fchmod`, `fchmodat` and
+  `fchmodat2` are refused when the mode has any of `07000`, read from the call's
+  mode argument. Any other mode is allowed.
+
+`chmod` without those bits and every time change (`utime`, `utimes`,
+`futimesat`, `utimensat`) stay allowed: GNU ld, CMake, the .NET apphost and
+NuGet chmod their output, and installers such as zig's set times. Landlock
+does not check them either, so a minimal wall can still change the mode bits
+and the times of a file it may only read, and a later wall can read them back.
+That channel is open. A caller that needs it closed must not grant a directory
+the wall's uid owns, or must check the granted trees' metadata before and
+after each run. A file created with `open` or `mkdir` can still carry the
+special bits in its creation mode; only `chmod` is filtered.
 
 A private IPC namespace or keyring would need unprivileged user namespaces,
 which the fleet's Linux hosts refuse. A 32-bit caller (the multiplexed
 `ipc(2)` included) is another architecture and is killed like every such call.
 
-What this costs, measured on Linux under `minimal`: no `chmod`, `chown`,
-xattr or time change on any file, those in the wall's own `--write` included.
-`chmod +x` fails; `touch` of an existing file fails (creating a file works);
-`cp -p` and `tar x` fail to set times; `python3 -m venv` fails (it sets script
-modes), as does anything that installs executables by `chmod`. Prepare such
-files before the wall, with their final modes. Programs using SysV shared
-memory or message queues (some database servers, X11 MIT-SHM) and the kernel
-keyring fail. Go (`build`, `test`, `run`, `vet`), Java 21 (`javac`, `java`),
-Python (ssl, sqlite3, threads, `subprocess`) and zig (`run`, `build-exe`) were
-measured to run.
+What this costs under `minimal`: no `chown` and no xattr change on any file,
+those in the wall's own `--write` included; no setuid, setgid or sticky by
+`chmod`; no SysV shared memory or message queues (some database servers, X11
+MIT-SHM); no kernel keyring.
 
 `minimal` does not close channels between walls that run at the same time:
 `flock` and other locks on a file both can read, `/proc/<pid>` (`cmdline`,

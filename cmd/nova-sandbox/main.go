@@ -19,8 +19,8 @@ const runFlags = `  --read <dir>          readable and executable, recursively. 
                         socket but netlink-route (no TCP, UDP or raw); DNS works only
                         from /etc/hosts. macOS: no outbound IP and no DNS socket.
                         Without it nothing is promised about the network. Linux closes
-                        unix sockets with or without it: only a connected stream pair
-                        (socketpair) can be made, so /dev/log, NSS sockets, agents and
+                        unix sockets with or without it: only a connected stream or
+                        seqpacket pair (socketpair) can be made, so /dev/log, NSS sockets, agents and
                         local daemons fail.
   --net-allow <h:port>  under --net-deny, reopen connect to one loopback port. Linux: TCP
                         connect only, on every address with that port; UDP stays closed,
@@ -32,8 +32,8 @@ const runFlags = `  --read <dir>          readable and executable, recursively. 
   --system-roots <set>  default or minimal: minimal drops /opt (macOS: /opt/homebrew,
                         /opt/local), so a toolchain there needs its own --read, and on
                         Linux grants named devices for /dev, with no /dev/shm, and
-                        refuses SysV IPC, POSIX message queues, keyrings, and chmod,
-                        chown, xattr and time changes (even in a --write).
+                        refuses SysV IPC, POSIX message queues, keyrings, chown, xattr
+                        changes and setuid, setgid or sticky by chmod.
 `
 
 const usage = `nova-sandbox: run one command inside a kernel-enforced wall.

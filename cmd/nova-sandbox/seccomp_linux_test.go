@@ -40,7 +40,11 @@ func TestNativeArchMatchesTheKernelHeaders(t *testing.T) {
 		unix.SYS_SEMGET, unix.SYS_SEMOP, unix.SYS_SEMCTL, unix.SYS_SEMTIMEDOP,
 		unix.SYS_MQ_OPEN, unix.SYS_MQ_UNLINK, unix.SYS_MQ_TIMEDSEND, unix.SYS_MQ_TIMEDRECEIVE, unix.SYS_MQ_NOTIFY, unix.SYS_MQ_GETSETATTR}, a.ipc)
 	assert.Equal(t, []uint32{unix.SYS_ADD_KEY, unix.SYS_REQUEST_KEY, unix.SYS_KEYCTL}, a.keys)
-	assert.Equal(t, wantMeta, a.meta, "every chmod, chown, xattr and utime form in this architecture's table")
+	assert.Equal(t, wantOwner, a.owner, "every chown and xattr set or remove in this architecture's table")
+	assert.Equal(t, wantChmodArg1, a.chmodArg1, "chmod forms with the mode in argument 1")
+	assert.Equal(t, wantChmodArg2, a.chmodArg2, "chmod forms with the mode in argument 2")
+	assert.EqualValues(t, unix.S_ISUID|unix.S_ISGID|unix.S_ISVTX, modeSpecial)
+	assert.EqualValues(t, unix.SOCK_SEQPACKET, sockSeqpkt)
 	assert.EqualValues(t, unix.MSG_FASTOPEN, msgFastopen)
 	assert.EqualValues(t, unix.NETLINK_ROUTE, netlinkRoute)
 	assert.EqualValues(t, unix.AF_UNIX, afUnix)
