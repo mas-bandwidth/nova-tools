@@ -1,0 +1,48 @@
+# purpose: one unprivileged trial user per nova-reserve slot on each Linux bench named in trial_users_hosts, which the login runs nova-sandbox as (bench group; -l required)
+#
+# trial-users.yml (cmd/nova-fleet/README.md, "trial-users"). On each machine of the bench group that -l names and
+# trial_users_hosts lists (a -l that reaches any other machine is refused), whose row is linux and whose login is one
+# of trial_users_logins: for its nova_reserve_slots N, system users trial1..trialN (no shell, password locked, a home
+# of their own at 0700, in no group but their own, hard limits on processes, file size and open files), a scratch, an
+# input and an output directory each, root's nova-sandbox from the release and nova-trial-reset in
+# /opt/nova/trial/bin, and one sudoers drop-in that lets the login run that nova-sandbox as those users, only with
+# --system-roots minimal --net-deny, and nova-trial-reset as root. One line per machine:
+# TRIAL-USERS host=<machine> slots=<N> created=<users|none> sudoers=<ok|written|would-write> reach=<ok|unverified>.
+#
+#   nova-fleet trial-users --check --diff -- -e trial_users_hosts=<machine> -e nova_tools_version=v2.0.92 -l <machine>
+#   nova-fleet trial-users -- -e trial_users_hosts=<machine> -e nova_tools_version=v2.0.92 -l <machine>
+#
+# Remove the users, their groups, directories, limits, the two programs and the sudoers drop-in:
+#   nova-fleet trial-users -- -e trial_users_hosts=<machine> -e trial_users_remove=true -l <machine>
+- name: one trial user per nova-reserve slot (the Linux benches trial_users_hosts names)
+  hosts: bench
+  gather_facts: false
+  any_errors_fatal: true   # a refusal for one machine stops the run for all
+  tasks:
+    # a run over every bench would reach machines nobody chose: the machines are named, twice
+    - name: the machines are named with -l and in trial_users_hosts, and -l reaches no other
+      ansible.builtin.assert:
+        quiet: true
+        that:
+          - ansible_limit is defined and (ansible_limit | string | length) > 0
+          - trial_users_listed | length > 0
+          - trial_users_listed | reject('match', '^[A-Za-z0-9][A-Za-z0-9._-]*$') | list | length == 0
+          - ansible_play_hosts_all | difference(trial_users_listed) | length == 0
+        fail_msg: >-
+          TRIAL-USERS-HOSTS: -l reaches {{ ansible_play_hosts_all | join(',') }} and trial_users_hosts lists
+          {{ trial_users_listed | join(',') or 'none' }}; name the same machines in both,
+          run: nova-fleet trial-users --check --diff -- -e trial_users_hosts=<machine> -e nova_tools_version=<tag> -l <machine>
+      vars:
+        trial_users_listed: "{{ (trial_users_hosts | default('') | string).split(',') | map('trim') | select | list }}"
+      run_once: true
+
+    # a Mac's walls are sandbox-exec under the login, and a machine row says its os before anything connects
+    - name: a machine whose row is not linux is left as it is
+      ansible.builtin.meta: end_host
+      when: (nova_os | default('linux')) != 'linux'
+
+    - name: the machine's facts
+      ansible.builtin.setup: { gather_subset: [min] }
+
+    - name: the trial users
+      ansible.builtin.include_role: { name: trial-users }
