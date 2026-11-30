@@ -333,9 +333,10 @@ the wall refuses to start (`no_seccomp`) and `check` fails.
 
 ### What `--system-roots minimal` refuses on Linux
 
-Beyond the roots and `/dev` above, `minimal` closes the channels one wall could
-use to leave data for a later wall of the same uid that Landlock does not see.
-The seccomp filter returns `EPERM` for:
+Beyond the roots and `/dev` above, `minimal` refuses some of the calls
+Landlock does not check, by which one wall could leave data for a later wall of
+the same uid. It does not close every such channel; what stays open is listed
+below. The seccomp filter returns `EPERM` for:
 
 - SysV IPC: `shmget`, `shmat`, `shmctl`, `shmdt`, `msgget`, `msgsnd`,
   `msgrcv`, `msgctl`, `semget`, `semop`, `semctl`, `semtimedop`. These are named
@@ -359,13 +360,20 @@ The seccomp filter returns `EPERM` for:
 
 `chmod` without those bits and every time change (`utime`, `utimes`,
 `futimesat`, `utimensat`) stay allowed: GNU ld, CMake, the .NET apphost and
-NuGet chmod their output, and installers such as zig's set times. Landlock
-does not check them either, so a minimal wall can still change the mode bits
-and the times of a file it may only read, and a later wall can read them back.
-That channel is open. A caller that needs it closed must not grant a directory
-the wall's uid owns, or must check the granted trees' metadata before and
-after each run. A file created with `open` or `mkdir` can still carry the
-special bits in its creation mode; only `chmod` is filtered.
+NuGet chmod their output, and installers such as zig's set times. Landlock does
+not check either on a path, so under `minimal`, exactly as in the default wall,
+they reach any file the wall's uid owns, granted or not: a wall can set the
+mode bits and the times of a file outside every grant, and a later wall can
+read them back by `stat`. One time call carries about 128 bits (two
+timestamps). Also open under `minimal`:
+
+- `mknod` and `open` or `mkdir` with setuid, setgid or sticky in the creation
+  mode, inside a `--write`: only `chmod` is filtered.
+- `FS_IOC_SETFLAGS` (`chattr` flags such as `nodump` or `noatime`) on any file
+  the wall can open and the uid owns.
+
+A caller that needs these closed must run the wall under a uid that owns
+nothing the wall should not touch.
 
 A private IPC namespace or keyring would need unprivileged user namespaces,
 which the fleet's Linux hosts refuse. A 32-bit caller (the multiplexed
@@ -376,12 +384,11 @@ those in the wall's own `--write` included; no setuid, setgid or sticky by
 `chmod`; no SysV shared memory or message queues (some database servers, X11
 MIT-SHM); no kernel keyring.
 
-`minimal` does not close channels between walls that run at the same time:
+Nor does `minimal` close channels between walls that run at the same time:
 `flock` and other locks on a file both can read, `/proc/<pid>` (`cmdline`,
 `comm`, `stat` of the other's processes), `inotify` and `futex` on a shared
 file, CPU, memory and disk timing, and loopback TCP without `--net-deny`.
-Trials run under `--net-deny`, one at a time per shared file set; sequential
-walls share nothing on this list.
+Trials must run under `--net-deny`.
 
 ### Probe steps
 

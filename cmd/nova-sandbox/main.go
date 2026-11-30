@@ -20,8 +20,8 @@ const runFlags = `  --read <dir>          readable and executable, recursively. 
                         from /etc/hosts. macOS: no outbound IP and no DNS socket.
                         Without it nothing is promised about the network. Linux closes
                         unix sockets with or without it: only a connected stream or
-                        seqpacket pair (socketpair) can be made, so /dev/log, NSS sockets, agents and
-                        local daemons fail.
+                        seqpacket pair (socketpair) can be made, so /dev/log, NSS
+                        sockets, agents and local daemons fail.
   --net-allow <h:port>  under --net-deny, reopen connect to one loopback port. Linux: TCP
                         connect only, on every address with that port; UDP stays closed,
                         and listen, accept and TCP Fast Open are refused on every socket.

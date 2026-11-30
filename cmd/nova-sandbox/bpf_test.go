@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"slices"
 	"testing"
 
@@ -181,6 +182,16 @@ func TestFilterOptsOf(t *testing.T) {
 	assert.Equal(t, filterOpts{net: netClosed, minimal: true}, filterOptsOf(&wall{netDeny: true, minimalRoots: true}))
 }
 
+// chmodModeArg is, per architecture, each chmod form's syscall number and the argument
+// its mode is in, written out from the kernel's syscall tables and prototypes rather
+// than read from archTable, so a form listed under the wrong argument fails here on
+// any host: chmod(path, mode) and fchmod(fd, mode) carry it in 1, fchmodat(dirfd,
+// path, mode) and fchmodat2(dirfd, path, mode, flags) in 2.
+var chmodModeArg = map[string]map[uint32]int{
+	"amd64": {90: 1, 91: 1, 268: 2, 452: 2}, // chmod, fchmod, fchmodat, fchmodat2
+	"arm64": {52: 1, 53: 2, 452: 2},         // fchmod, fchmodat, fchmodat2 (no chmod)
+}
+
 // Under minimal SysV IPC, POSIX message queues, the keyring calls and every file
 // metadata change are EPERM on both architectures and with every network flag; the
 // default allows them. A 32-bit caller of the multiplexed ipc(2) is another audit arch
@@ -217,8 +228,10 @@ func TestSeccompFilterMinimal(t *testing.T) {
 				}
 				return d
 			}
-			for arg, nrs := range map[int][]uint32{1: arch.chmodArg1, 2: arch.chmodArg2} {
-				for _, nr := range nrs {
+			assert.ElementsMatch(t, slices.Concat(arch.chmodArg1, arch.chmodArg2), slices.Collect(maps.Keys(chmodModeArg[goarch])),
+				"%s: the filter checks exactly the chmod forms", goarch)
+			for nr, arg := range chmodModeArg[goarch] {
+				{
 					for mode, want := range map[uint32]uint32{0o755: A, 0o644: A, 0o777: A, 0: A, 0o4755: E, 0o2755: E, 0o1777: E, 0o6777: E, 0o7000: E} {
 						assert.EqualValues(t, want, verdict(t, closed, chmod(nr, arg, mode)), "%s nr %d mode %o under %s minimal", goarch, nr, mode, optsNames[i])
 						assert.EqualValues(t, A, verdict(t, open, chmod(nr, arg, mode)), "%s nr %d mode %o by default", goarch, nr, mode)
