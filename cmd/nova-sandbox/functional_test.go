@@ -99,6 +99,19 @@ func scratch(t *testing.T) (job, out string) {
 	return
 }
 
+// sockDir is a fresh short directory under /tmp for a unix socket, outside every
+// grant: sun_path holds 108 bytes, and t.TempDir under a long TMPDIR (a CI runner's)
+// with a long test name passes that, so bind fails with EINVAL.
+func sockDir(t *testing.T) string {
+	t.Helper()
+	d, err := os.MkdirTemp("/tmp", "nsq")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(d) }) // ignored: a leftover empty directory under /tmp is harmless
+	d, err = filepath.EvalSymlinks(d)
+	require.NoError(t, err)
+	return d
+}
+
 // linuxOnly skips a test or step that checks the Landlock and seccomp wall: the
 // macOS sandbox-exec profile fences other things (README.md, Reference).
 func linuxOnly(t *testing.T) {
@@ -300,9 +313,39 @@ try:
 except PermissionError: print("socket eperm")`)
 		require.Equal(t, 0, code, out)
 		assert.Contains(t, out, "SOCK_STREAM ok")
-		assert.Contains(t, out, "SOCK_SEQPACKET eperm", "a seqpacket pair can sendto a datagram path")
+		assert.Contains(t, out, "SOCK_SEQPACKET ok", "cargo's jobserver and rustc make seqpacket pairs")
 		assert.Contains(t, out, "SOCK_DGRAM eperm")
 		assert.Contains(t, out, "socket eperm")
+	})
+	// A seqpacket pair is connected, and the kernel drops the address of a sendto or
+	// sendmsg on it: the bytes go to the peer, never to a datagram socket by path.
+	t.Run("seqpacket pair cannot reach a path", func(t *testing.T) {
+		linuxOnly(t)
+		path := filepath.Join(sockDir(t), "dgram")
+		l, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"})
+		require.NoError(t, err)
+		defer l.Close()
+		buf := make([]byte, 64)
+		// Control, unwalled: a datagram pair's sendto with a path does reach the listener,
+		// so the listener and the path are live when the walled seqpacket pair misses it.
+		fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_DGRAM, 0)
+		require.NoError(t, err)
+		require.NoError(t, syscall.Sendto(fds[0], []byte("control"), 0, &syscall.SockaddrUnix{Name: path}))
+		syscall.Close(fds[0])
+		syscall.Close(fds[1])
+		require.NoError(t, l.SetReadDeadline(time.Now().Add(2*time.Second)))
+		n, _, err := l.ReadFrom(buf)
+		require.NoError(t, err, "control: an unwalled datagram pair reaches the path")
+		require.Equal(t, "control", string(buf[:n]))
+		code, got := run(t, "python3", "-c", `import socket, sys
+a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+a.sendto(b"to-path", sys.argv[1]); a.sendmsg([b"to-path-msg"], [], 0, sys.argv[1])
+print(b.recv(64), b.recv(64))`, path)
+		require.Equal(t, 0, code, got)
+		assert.Contains(t, got, "b'to-path' b'to-path-msg'", "the peer got both")
+		require.NoError(t, l.SetReadDeadline(time.Now().Add(500*time.Millisecond)))
+		n, _, err = l.ReadFrom(buf)
+		assert.Error(t, err, "nothing reached the datagram socket at the path, got %q", buf[:n])
 	})
 	t.Run("logger", func(t *testing.T) {
 		linuxOnly(t)
@@ -320,8 +363,8 @@ except PermissionError: print("socket eperm")`)
 func TestUnixSocketIsFenced(t *testing.T) {
 	t.Parallel()
 	linuxOnly(t)
-	job, out := scratch(t)
-	sock := filepath.Join(out, "s")
+	job, _ := scratch(t)
+	sock := filepath.Join(sockDir(t), "s")
 	l, err := net.Listen("unix", sock)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = l.Close() })
@@ -720,4 +763,97 @@ func TestFunctionalPlantedSandboxExecIsIgnored(t *testing.T) {
 	assert.NotContains(t, got, "run: nova-sandbox -h", "the invocation was not malformed")
 	assert.NoFileExists(t, filepath.Join(out, "bad"), "the real profile refused the write: "+got)
 	assert.NoFileExists(t, ran, "the planted sandbox-exec ran: "+got)
+}
+
+// optSiblings is two readable directories side by side under /opt, the first found
+// breadth-first within three levels (the fleet's are /opt/nova/sdk/<tool>), or a skip:
+// the wall's /opt rule can only be shown where /opt holds something.
+func optSiblings(t *testing.T) (granted, sibling string) {
+	t.Helper()
+	level := []string{"/opt"}
+	for depth := 0; depth < 3 && len(level) > 0; depth++ {
+		var next []string
+		for _, d := range level {
+			var subs []string
+			ents, _ := os.ReadDir(d) // ignored: an unreadable directory is one this search passes over
+			for _, e := range ents {
+				p := filepath.Join(d, e.Name())
+				if e.IsDir() && !strings.ContainsAny(e.Name(), "\n\"'\\$`") {
+					if _, err := os.ReadDir(p); err == nil {
+						subs = append(subs, p)
+					}
+				}
+			}
+			if len(subs) >= 2 {
+				return subs[0], subs[1]
+			}
+			next = append(next, subs...)
+		}
+		level = next
+	}
+	t.Skip("no two readable sibling directories under /opt on this host")
+	return "", ""
+}
+
+// --system-roots minimal drops /opt: a --read of one directory under it is readable,
+// through a symlink too, and its sibling is not. The default reads the sibling, which
+// is what makes the denial mean something.
+func TestFunctionalMinimalRootsGrantOnlyTheNamedOptDir(t *testing.T) {
+	t.Parallel()
+	linuxOnly(t)
+	granted, sibling := optSiblings(t)
+	job, _ := scratch(t)
+	link := filepath.Join(job, "link")
+	require.NoError(t, os.Symlink(granted, link))
+
+	code, _, stderr := sandbox(t, job, "--write", job, "--", "/bin/ls", sibling)
+	require.Equal(t, 0, code, "control: the default reads all of /opt: %s", stderr)
+
+	minimal := []string{"--system-roots", "minimal", "--write", job, "--read", granted, "--"}
+	code, _, stderr = sandbox(t, job, append(minimal, "/bin/ls", granted)...)
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, stderr, "roots=minimal")
+	code, _, stderr = sandbox(t, job, append(minimal, "/bin/ls", link+"/")...)
+	assert.Equal(t, 0, code, "a link in a grant to the granted directory resolves: %s", stderr)
+
+	code, stdout, stderr := sandbox(t, job, append(minimal, "/bin/ls", sibling)...)
+	assert.NotEqual(t, 0, code)
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, "Permission denied", "the kernel's EPERM/EACCES, not a missing path")
+	code, _, _ = sandbox(t, job, append(minimal, "/bin/ls", filepath.Dir(granted))...)
+	assert.NotEqual(t, 0, code, "granting a subtree does not grant its parent")
+	code, _, _ = sandbox(t, job, "--system-roots", "minimal", "--write", job, "--", "/bin/ls", "/opt")
+	assert.NotEqual(t, 0, code, "with no grant under it, /opt itself is closed")
+}
+
+// /dev/shm is one directory for every process on the host. Under --system-roots minimal
+// a wall can neither leave a file there nor read one: two walls in a row cannot pass
+// state through it. The default still writes it, which makes the denial mean something.
+func TestFunctionalMinimalWallsShareNoShm(t *testing.T) {
+	t.Parallel()
+	linuxOnly(t)
+	if fi, err := os.Stat("/dev/shm"); err != nil || !fi.IsDir() {
+		t.Skip("no /dev/shm on this host")
+	}
+	job, _ := scratch(t)
+	name := fmt.Sprintf("/dev/shm/nova-sandbox-test-%d-%d", os.Getpid(), time.Now().UnixNano())
+	t.Cleanup(func() { _ = os.Remove(name); _ = os.Remove(name + "-default") }) // ignored: a file the wall never made
+	minimal := []string{"--system-roots", "minimal", "--write", job, "--", "/bin/sh", "-c"}
+
+	code, _, stderr := sandbox(t, job, "--write", job, "--", "/bin/sh", "-c", "echo d > "+name+"-default")
+	require.Equal(t, 0, code, "control: the default wall writes /dev/shm: %s", stderr)
+
+	code, _, _ = sandbox(t, job, append(minimal, "echo first > "+name)...)
+	assert.NotEqual(t, 0, code, "the first wall cannot leave a file in /dev/shm")
+	assert.NoFileExists(t, name)
+
+	require.NoError(t, os.WriteFile(name, []byte("left"), 0o600)) // as a wall before this one could
+	code, stdout, _ := sandbox(t, job, append(minimal, "cat "+name+"; ls /dev/shm")...)
+	assert.NotEqual(t, 0, code)
+	assert.NotContains(t, stdout, "left", "the second wall cannot read what was left there")
+	assert.NotContains(t, stdout, "nova-sandbox-test", "nor list it")
+
+	code, stdout, stderr = sandbox(t, job, append(minimal, "head -c 4 /dev/urandom | wc -c; echo x > /dev/null; cat /dev/null")...)
+	assert.Equal(t, 0, code, stderr)
+	assert.Equal(t, "4\n", stdout, "the named devices still open")
 }

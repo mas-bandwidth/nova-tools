@@ -96,17 +96,20 @@ func TestDarwinDeveloperDirWithParenthesesIsGranted(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(app, "Developer"), 0o755))
 	link := filepath.Join(dir, "xcode_select_link")
 	require.NoError(t, os.Symlink(filepath.Join(app, "Developer"), link))
-	text, _, err := darwinProfile(&wall{optRoots: developerDir(link)})
+	text, _, err := darwinProfile(&wall{optRoots: developerDir(link, darwinRoots)})
 	require.NoError(t, err)
 	assert.Contains(t, lines(text), "(allow file-read* (subpath \""+app+"\"))")
 }
 
-func TestDarwinRootsMatchTheTemplate(t *testing.T) {
+func TestDarwinRootsMatchTheProfile(t *testing.T) {
 	t.Parallel()
+	text, _, err := darwinProfile(&wall{})
+	require.NoError(t, err)
 	for _, r := range darwinRoots {
-		assert.Contains(t, darwinTemplate, `(allow file-read* (subpath "`+r+`"))`, "a command under a root needs no --read only if the template grants it")
+		assert.Contains(t, lines(text), `(allow file-read* (subpath "`+r+`"))`, "a command under a root needs no --read only if the profile grants it")
 	}
-	for _, m := range []string{"@@OPTROOTS@@", "@@ANCESTORS@@", "@@READS@@", "@@WRITES@@", "@@NET@@"} {
+	assert.NotContains(t, darwinTemplate, `(subpath "/`, "the roots come from darwinRoots alone")
+	for _, m := range []string{"@@ROOTS@@", "@@OPTROOTS@@", "@@ANCESTORS@@", "@@READS@@", "@@WRITES@@", "@@NET@@"} {
 		assert.Contains(t, strings.Split(darwinTemplate, "\n"), m)
 	}
 	assert.Contains(t, darwinTemplate, "(deny default (with no-report))")
@@ -116,4 +119,26 @@ func TestAncestors(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, []string{"/a", "/a/b"}, ancestors("/a/b/c", "/a/b/"))
 	assert.Empty(t, ancestors("/a"), `"/" is granted elsewhere`)
+}
+
+func TestDarwinMinimalRoots(t *testing.T) {
+	t.Parallel()
+	w := darwinWall()
+	w.minimalRoots = true
+	w.reads = []string{"/opt/homebrew/opt/llvm"}
+	text, params, err := darwinProfile(w)
+	require.NoError(t, err)
+	got := lines(text)
+	for _, r := range darwinBroadRoots {
+		assert.NotContains(t, got, `(allow file-read* (subpath "`+r+`"))`, r)
+	}
+	for _, r := range []string{"/usr", "/bin", "/System", "/Library", "/private/etc", "/dev"} {
+		assert.Contains(t, got, `(allow file-read* (subpath "`+r+`"))`, r)
+	}
+	assert.Contains(t, got, `(allow file-read* (subpath (param "READ0")))`)
+	assert.Equal(t, "READ0=/opt/homebrew/opt/llvm", params[0], "an explicit --read under /opt is granted")
+	assert.Contains(t, got, `(allow file-read-metadata (literal "/opt/homebrew"))`, "its ancestors are stat-only")
+	for _, l := range got {
+		assert.False(t, strings.Contains(l, "file-read*") && strings.Contains(l, `"/opt`), "no read under /opt but the param: %s", l)
+	}
 }
