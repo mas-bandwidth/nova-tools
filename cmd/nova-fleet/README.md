@@ -269,7 +269,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `services` | one supervised unit per service record, on the machine the record names (bench, runner and services groups) | the inventory's `nova_services` |
 | `ssh-names` | `ssh <machine>` by its tailnet name: each login's ssh config and the fleet's host keys from the record, then every machine-to-machine login checked refused and the control node's checked open (all machines; one asleep or away is reported offline) | nothing |
 | `windows-runners` | a WSL machine held running from boot with its `SYSTEM` self-heal watchdog, unattended Windows settings, out-of-band Windows OpenSSH, and any Windows-side GitHub Actions runners | the record's `windows_runners` and `windows_admin_runners`; `gh` on the control node logged in with admin on each repository or organization; each admin runner's password in the machine's seat |
-| `trial-users` | one unprivileged trial user per nova-reserve slot on each Linux bench `trial_users_hosts` names (`trial1`..`trialN`, a scratch, input and output directory each, hard limits), root's `nova-sandbox` from the release and `nova-trial-reset`, and a sudoers rule that lets the login run that `nova-sandbox` as them, only with `--system-roots minimal --net-deny`, and `nova-trial-reset` as root (bench group; `-l` required) | `trial_users_hosts`, `nova_tools_version`, `nova_reserve_slots`, `trial_users_logins` |
+| `trial-users` | one unprivileged trial user per nova-reserve slot on each Linux bench `trial_users_hosts` names (`trial1`..`trialN`, a scratch, input and output directory each, hard limits), root's `nova-sandbox` from the release, `nova-trial-reset` and the pinned opencode (`/opt/nova/trial/bin/opencode`, the trial's harness), and a sudoers rule that lets the login run that `nova-sandbox` as them, only with `--system-roots minimal --net-deny`, and `nova-trial-reset` as root (bench group; `-l` required) | `trial_users_hosts`, `nova_tools_version`, `nova_reserve_slots`, `trial_users_logins` |
 | `tailscale` | each machine on the tailnet, its address the MagicDNS name, its firewall closed to all but the tailnet | `TAILSCALE_AUTHKEY` in the environment for a machine not on the tailnet (`up` mints it) |
 
 ```
@@ -2086,8 +2086,8 @@ without it). For each K of 1..N:
 | limits of `trialK` | hard `nproc` `trial_users_nproc` (512: every process of the user, so a fork bomb stops there), `fsize` `trial_users_fsize_kib` (8 GiB), `nofile` `trial_users_nofile` (8192), in `/etc/security/limits.d/90-nova-trial-users.conf`, applied by `pam_limits` when sudo starts the wall (`TRIAL-USERS-LIMITS-UNREAD` when `/etc/pam.d/sudo` has no `pam_limits` session line) |
 
 and once per machine `<root>` (`/var/lib/nova-trial`, or a directory under it), `<root>/home` and `<root>/out`
-(`root:root` `0755`), `<root>/in` (the login's, `0755`), `/opt/nova/trial/bin` with root's `nova-sandbox` and
-`nova-trial-reset` (`root:root` `0755`), and `/etc/sudoers.d/90-nova-trial-users` (`root:root` `0440`, read by
+(`root:root` `0755`), `<root>/in` (the login's, `0755`), `/opt/nova/trial/bin` with root's `nova-sandbox`,
+`nova-trial-reset` and the trial's opencode, `opencode` and `opencode.bin` (`root:root` `0755`), and `/etc/sudoers.d/90-nova-trial-users` (`root:root` `0440`, read by
 `visudo -c` before it is installed, and under `--check` too):
 
 ```
@@ -2109,8 +2109,21 @@ The `nova-sandbox` is the release's (`nova_tools_version`, required): downloaded
 (`TRIAL-USERS-NO-MINIMAL` without it; under `--check` too), installed from there, and the installed file hashed again.
 `SHA256SUMS` comes from the same release, so this catches a download damaged on the way, not a release that was
 itself replaced. It is never copied from the login's `~/.local/bin`, and it is not `<nova_shared_dir>/bin`, which
-install refreshes from there. The run fails (`TRIAL-USERS-PINNED`) unless both programs and every directory above them
-are root's, written by no one else and no symbolic link.
+install refreshes from there.
+
+The trial's harness is the opencode the `opencode` role pins (`roles/opencode/defaults/main.yml`, read by the run
+itself, so a host variable cannot move it off the pin): the same `nova_opencode_version` from the same release archive,
+downloaded into a directory of root's own (`0700`, under `--check` too), checked against the same
+`nova_opencode_sha256`, unpacked there and its binary hashed, installed as `/opt/nova/trial/bin/opencode.bin` with the
+wrapper `/opt/nova/trial/bin/opencode` beside it (it sets `nova_opencode_env` and execs `opencode.bin`, as the login's
+`~/.local/bin` pair does), and the installed binary hashed again (`TRIAL-USERS-PINNED` when it differs). The run then
+asks the wrapper `--version` as the login and fails (`TRIAL-USERS-OPENCODE-VERSION`) unless it answers the pinned
+version; root never runs it. A platform the pin has no archive for is refused before anything is written
+(`TRIAL-USERS-NO-OPENCODE`). The login's own `~/.local/bin` copy, which install keeps, is left as it is: a trial user
+cannot enter the login's home, so it could not run that one.
+
+The run fails (`TRIAL-USERS-PINNED`) unless every program in `/opt/nova/trial/bin` (`nova-sandbox`, `nova-trial-reset`,
+`opencode`, `opencode.bin`) and every directory above it are root's, written by no one else and no symbolic link.
 
 Under sudo-rs a rule's listed arguments must be the command's first arguments, exactly, and `*` at the end allows any
 after them; sudo-rs allows no other wildcard in arguments. So the login can run, as `trialK`, only
@@ -2159,7 +2172,10 @@ runs. For each trial of slot K the worker (the login):
    none of them writable by group `trialK` or others, and no set-group-id directory.
 4. Runs the wall: `sudo -n -u trialK /opt/nova/trial/bin/nova-sandbox --system-roots minimal --net-deny --net-allow
    127.0.0.1:<proxy port> --read <root>/in/slotK --write <root>/slotK --write <root>/out/slotK [--read <toolchain>]...
-   -- <command>`, with exactly one `--net-allow`. Every grant lies outside the login's home.
+   -- <command>`, with exactly one `--net-allow`. Every grant lies outside the login's home. When the trial runs the
+   harness, the command is the absolute path `/opt/nova/trial/bin/opencode` (the `trial_users_opencode` default),
+   never the login's `~/.local/bin/opencode` and never a name looked up on a PATH, with `--read /opt/nova/trial/bin`
+   among the grants: `--system-roots minimal` drops `/opt`, and the wrapper execs `opencode.bin` beside it.
 5. The moment the wall returns, before reading anything: `sudo -n /opt/nova/trial/bin/nova-trial-reset --kill
    trialK`, which stops and kills every process of `trialK` and touches no file. Its stdout, read while the wall ran,
    is the one result taken before this.
@@ -2204,6 +2220,7 @@ nova-fleet trial-users -- -e trial_users_hosts=<machine> -e trial_users_remove=t
 | `trial_users_logins` | `[]` (required) | the fleet logins the play may give trial users to |
 | `nova_reserve_slots` | `{}` (required) | N for each machine, as health takes it |
 | `nova_tools_version` | none (required) | the release whose `nova-sandbox` the rule runs |
+| `trial_users_opencode` | `/opt/nova/trial/bin/opencode` | the trial's harness, root's copy of the pinned opencode; fixed |
 | `trial_users_root` | `/var/lib/nova-trial` | their directories; `/var/lib/nova-trial` or under it |
 | `trial_users_nproc`, `trial_users_fsize_kib`, `trial_users_nofile` | `512`, `8388608`, `8192` | each trial user's hard limits |
 | `trial_users_env_keep` | `[]` | names sudo keeps for the wall's `--env` |
@@ -2214,7 +2231,7 @@ nova-fleet trial-users -- -e trial_users_hosts=<machine> -e trial_users_remove=t
 
 **Check.** `TRIAL-USERS host=<machine> slots=<N> created=<users|none> sudoers=<ok|written|would-write>
 reach=<ok|unverified> limits=<nproc=<n>,fsize=<n>k,nofile=<n>|unread> sandbox=<tag>[ (installed|would-install)]
-login=<login> [extra=<users>]`, one line per machine, `(check: nothing changed)` under `--check`. **Rollback.**
+opencode=<version>[ (installed|would-install)] path=/opt/nova/trial/bin/opencode login=<login> [extra=<users>]`, one line per machine, `(check: nothing changed)` under `--check`. **Rollback.**
 `-e trial_users_remove=true`: refused while any trial user runs a process (`TRIAL-USERS-BUSY`, with the
 `nova-trial-reset` line); otherwise the sudoers drop-in goes first, then `/opt/nova/trial/bin`, the limits file, the
 login's membership in each group, each user and group whose home is under `<root>`, and `<root>`; files the removed

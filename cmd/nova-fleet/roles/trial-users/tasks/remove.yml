@@ -31,7 +31,7 @@
   become: true
   register: trial_users_sudoers_gone
 
-- name: root's two programs are gone
+- name: root's programs are gone
   ansible.builtin.file: { path: "{{ trial_users_bin }}", state: absent }
   become: true
 

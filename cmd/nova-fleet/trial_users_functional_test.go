@@ -127,6 +127,7 @@ func TestFunctionalTrialUsersRefusesOtherRemovalTargets(t *testing.T) {
 		`{"trial_users_root": "/var/lib/nova-trial/../.."}`,
 		`{"trial_users_root": "/var/lib"}`,
 		`{"trial_users_sandbox": "/usr/bin/env"}`,
+		`{"trial_users_opencode": "/home/nova/.local/bin/opencode"}`,
 	} {
 		out := run(bad)
 		assert.Contains(t, out, "want the defaults: removal deletes", bad)

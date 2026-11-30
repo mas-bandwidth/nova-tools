@@ -4,15 +4,16 @@
 # trial_users_hosts lists (a -l that reaches any other machine is refused), whose row is linux and whose login is one
 # of trial_users_logins: for its nova_reserve_slots N, system users trial1..trialN (no shell, password locked, a home
 # of their own at 0700, in no group but their own, hard limits on processes, file size and open files), a scratch, an
-# input and an output directory each, root's nova-sandbox from the release and nova-trial-reset in
-# /opt/nova/trial/bin, and one sudoers drop-in that lets the login run that nova-sandbox as those users, only with
-# --system-roots minimal --net-deny, and nova-trial-reset as root. One line per machine:
+# input and an output directory each, root's nova-sandbox from the release, nova-trial-reset and the pinned opencode
+# (roles/opencode's version and digest, the trial's harness) in /opt/nova/trial/bin, and one sudoers drop-in that lets
+# the login run that nova-sandbox as those users, only with --system-roots minimal --net-deny, and nova-trial-reset as
+# root. One line per machine:
 # TRIAL-USERS host=<machine> slots=<N> created=<users|none> sudoers=<ok|written|would-write> reach=<ok|unverified>.
 #
 #   nova-fleet trial-users --check --diff -- -e trial_users_hosts=<machine> -e nova_tools_version=v2.0.92 -l <machine>
 #   nova-fleet trial-users -- -e trial_users_hosts=<machine> -e nova_tools_version=v2.0.92 -l <machine>
 #
-# Remove the users, their groups, directories, limits, the two programs and the sudoers drop-in:
+# Remove the users, their groups, directories, limits, the programs and the sudoers drop-in:
 #   nova-fleet trial-users -- -e trial_users_hosts=<machine> -e trial_users_remove=true -l <machine>
 - name: one trial user per nova-reserve slot (the Linux benches trial_users_hosts names)
   hosts: bench
