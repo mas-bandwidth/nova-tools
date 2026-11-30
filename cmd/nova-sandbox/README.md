@@ -39,7 +39,7 @@ nova-sandbox [--read <dir>]... [--write <dir>]... [--net-deny [--net-allow <host
 | `--net-allow <host:port>` | Under `--net-deny`, allow a port named with a loopback host. Linux permits TCP to that port on every destination address; macOS permits TCP and UDP to localhost on it. |
 | `--gpu` | macOS only: allow Metal and video services. On Linux, use `--write /dev/dri`. |
 | `--env <name>` | Pass this variable by name. `PATH`, `HOME`, `LANG` and `TERM` pass without it. Repeatable. An unset name is refused. |
-| `--system-roots minimal` | Drop the broad system roots: `/opt` on Linux, `/opt/homebrew` and `/opt/local` on macOS. A toolchain there is reachable only by its own `--read`. On Linux, `/dev` is narrowed to named devices and `/dev/shm` is closed. `default`, or no flag, keeps every root. See [System roots](#system-roots). |
+| `--system-roots minimal` | Drop the broad system roots: `/opt` on Linux, `/opt/homebrew` and `/opt/local` on macOS. A toolchain there is reachable only by its own `--read`. On Linux, `/dev` is narrowed to named devices, `/dev/shm` is closed, and SysV IPC and POSIX message queues are refused. `default`, or no flag, keeps every root. See [System roots](#system-roots). |
 
 Flags go before `--`; everything after it is the command. Directories must be
 absolute and exist. A missing `--write` names `mkdir -p` of that path. A path
@@ -287,7 +287,22 @@ service by path. Local services that need Unix-domain sockets will fail.
 This includes syslog, socket-based NSS lookups, D-Bus and agents. Plain
 `/etc/passwd` lookups remain available. DNS also depends on the network flags.
 
-Seccomp also refuses `ptrace` and `io_uring`. Without seccomp filter mode,
+Seccomp also refuses `ptrace` and `io_uring`. Under `--system-roots minimal` it
+also refuses, with `EPERM`, SysV IPC (`shmget`, `shmat`, `shmctl`, `shmdt`,
+`msgget`, `msgsnd`, `msgrcv`, `msgctl`, `semget`, `semop`, `semctl`,
+`semtimedop`) and POSIX message queues (`mq_open`, `mq_unlink`,
+`mq_timedsend`, `mq_timedreceive`, `mq_notify`, `mq_getsetattr`). SysV
+objects are named by key or number, not by a path Landlock fences, so two walls
+of one uid could otherwise share a segment, queue or semaphore set. POSIX
+queues live on the kernel's mqueue filesystem, which no grant covers, so every
+wall already gets `EACCES` from `mq_open`; `minimal` refuses them before the
+path is looked at. A private IPC
+namespace would need unprivileged user namespaces, which the fleet's Linux
+hosts refuse. A 32-bit caller of the multiplexed `ipc(2)` is another
+architecture and is killed like every such call. A program that uses SysV
+shared memory or message queues fails under `minimal` (some database servers
+and X11 MIT-SHM clients); Go, Java 21, Python and zig were measured to run.
+Without seccomp filter mode,
 the wall refuses to start (`no_seccomp`) and `check` fails.
 
 ### Probe steps

@@ -35,6 +35,10 @@ func TestNativeArchMatchesTheKernelHeaders(t *testing.T) {
 	assert.EqualValues(t, unix.SYS_LISTEN, a.listen)
 	assert.EqualValues(t, unix.SYS_ACCEPT, a.accept)
 	assert.EqualValues(t, unix.SYS_ACCEPT4, a.accept4)
+	assert.Equal(t, []uint32{unix.SYS_SHMGET, unix.SYS_SHMAT, unix.SYS_SHMCTL, unix.SYS_SHMDT,
+		unix.SYS_MSGGET, unix.SYS_MSGSND, unix.SYS_MSGRCV, unix.SYS_MSGCTL,
+		unix.SYS_SEMGET, unix.SYS_SEMOP, unix.SYS_SEMCTL, unix.SYS_SEMTIMEDOP,
+		unix.SYS_MQ_OPEN, unix.SYS_MQ_UNLINK, unix.SYS_MQ_TIMEDSEND, unix.SYS_MQ_TIMEDRECEIVE, unix.SYS_MQ_NOTIFY, unix.SYS_MQ_GETSETATTR}, a.ipc)
 	assert.EqualValues(t, unix.MSG_FASTOPEN, msgFastopen)
 	assert.EqualValues(t, unix.NETLINK_ROUTE, netlinkRoute)
 	assert.EqualValues(t, unix.AF_UNIX, afUnix)

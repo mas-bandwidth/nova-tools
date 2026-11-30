@@ -173,6 +173,37 @@ func TestFilterOptsOf(t *testing.T) {
 	assert.Equal(t, filterOpts{}, filterOptsOf(&wall{}))
 	assert.Equal(t, filterOpts{net: netClosed}, filterOptsOf(&wall{netDeny: true}))
 	assert.Equal(t, filterOpts{net: netTCPOnly}, filterOptsOf(&wall{netDeny: true, netPorts: []uint16{8080}}))
+	assert.Equal(t, filterOpts{noIPC: true}, filterOptsOf(&wall{minimalRoots: true}))
+	assert.Equal(t, filterOpts{net: netClosed, noIPC: true}, filterOptsOf(&wall{netDeny: true, minimalRoots: true}))
+}
+
+// Under minimal SysV IPC and POSIX message queues are EPERM on both architectures and
+// with every network flag; the default allows them. A 32-bit caller of the
+// multiplexed ipc(2) is another audit arch and is killed either way.
+func TestSeccompFilterIPC(t *testing.T) {
+	t.Parallel()
+	const auditI386, sysIPCi386 = 0x40000003, 117
+	for goarch, arch := range archTable {
+		require.Len(t, arch.ipc, 18, goarch)
+		for i, o := range allOpts {
+			open, _ := buildFilter(arch, o)
+			o.noIPC = true
+			closed, names := buildFilter(arch, o)
+			assert.Contains(t, names, "eperm: SysV shmget, shmat, shmctl, shmdt, msgget, msgsnd, msgrcv, msgctl, semget, semop, semctl, semtimedop and POSIX mq_open, mq_unlink, mq_timedsend, mq_timedreceive, mq_notify, mq_getsetattr")
+			for _, nr := range arch.ipc {
+				d := data{arch: arch.audit, nr: nr}
+				assert.EqualValues(t, A, verdict(t, open, d), "%s nr %d under %s", goarch, nr, optsNames[i])
+				assert.EqualValues(t, E, verdict(t, closed, d), "%s nr %d under %s minimal", goarch, nr, optsNames[i])
+				assert.EqualValues(t, K, verdict(t, closed, data{arch: arch.audit, nr: x32Bit | nr}), "%s x32 nr %d", goarch, nr)
+			}
+			assert.EqualValues(t, K, verdict(t, closed, data{arch: auditI386, nr: sysIPCi386}), "i386 ipc(2)")
+			assert.EqualValues(t, K, verdict(t, open, data{arch: auditI386, nr: sysIPCi386}), "i386 ipc(2)")
+			for _, nr := range []uint32{sysGetpid, arch.socketpair} {
+				assert.Equal(t, verdict(t, open, data{arch: arch.audit, nr: nr, arg0: afUnix, arg1: sockStream}),
+					verdict(t, closed, data{arch: arch.audit, nr: nr, arg0: afUnix, arg1: sockStream}), "minimal changes nothing else")
+			}
+		}
+	}
 }
 
 func TestAssembleRefusesABadJump(t *testing.T) {

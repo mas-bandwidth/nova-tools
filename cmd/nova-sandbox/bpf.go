@@ -59,13 +59,19 @@ type archNums struct {
 	sendmmsg               uint32
 	listen, accept         uint32
 	accept4                uint32
+	// ipc is SysV shm*, msg* and sem* and POSIX mq_*, in that order. Neither 64-bit
+	// table has the multiplexed ipc(2); i386 and arm compat callers carry another
+	// audit arch and are killed by the arch check.
+	ipc []uint32
 }
 
 var archTable = map[string]archNums{
 	"amd64": {audit: 0xc000003e, socket: 41, socketpair: 53, ptrace: 101, uringSetup: 425, uringEnter: 426, uringRegister: 427,
-		sendto: 44, sendmsg: 46, sendmmsg: 307, listen: 50, accept: 43, accept4: 288},
+		sendto: 44, sendmsg: 46, sendmmsg: 307, listen: 50, accept: 43, accept4: 288,
+		ipc: []uint32{29, 30, 31, 67, 68, 69, 70, 71, 64, 65, 66, 220, 240, 241, 242, 243, 244, 245}},
 	"arm64": {audit: 0xc00000b7, socket: 198, socketpair: 199, ptrace: 117, uringSetup: 425, uringEnter: 426, uringRegister: 427,
-		sendto: 206, sendmsg: 211, sendmmsg: 269, listen: 201, accept: 202, accept4: 242},
+		sendto: 206, sendmsg: 211, sendmmsg: 269, listen: 201, accept: 202, accept4: 242,
+		ipc: []uint32{194, 196, 195, 197, 186, 189, 188, 187, 190, 193, 191, 192, 180, 181, 182, 183, 184, 185}},
 }
 
 // netRule is what the filter does to network sockets.
@@ -79,11 +85,12 @@ const (
 
 // filterOpts is what the wall asks of the filter.
 type filterOpts struct {
-	net netRule
+	net   netRule
+	noIPC bool // --system-roots minimal: SysV IPC and POSIX message queues are refused
 }
 
 func filterOptsOf(w *wall) filterOpts {
-	var o filterOpts
+	o := filterOpts{noIPC: w.minimalRoots}
 	switch {
 	case w.netDeny && len(w.netPorts) > 0:
 		o.net = netTCPOnly
@@ -158,6 +165,14 @@ func buildFilter(arch archNums, o filterOpts) ([]sockFilter, []string) {
 		p = append(p, insn{code: bpfJeqK, k: nr, jt: "eperm"})
 	}
 	names = append(names, "eperm: ptrace", "eperm: io_uring_setup, io_uring_enter, io_uring_register")
+	if o.noIPC {
+		// Keyed by number, not path, so Landlock never sees them: two walls of one uid
+		// could share a segment, queue or semaphore set.
+		for _, nr := range arch.ipc {
+			p = append(p, insn{code: bpfJeqK, k: nr, jt: "eperm"})
+		}
+		names = append(names, "eperm: SysV shmget, shmat, shmctl, shmdt, msgget, msgsnd, msgrcv, msgctl, semget, semop, semctl, semtimedop and POSIX mq_open, mq_unlink, mq_timedsend, mq_timedreceive, mq_notify, mq_getsetattr")
+	}
 	if o.net == netTCPOnly {
 		// TCP Fast Open connects inside sendto/sendmsg/sendmmsg, where Landlock's connect
 		// hook never looks, and listen() without bind() auto-binds a port its bind hook

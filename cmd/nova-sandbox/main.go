@@ -31,7 +31,8 @@ const runFlags = `  --read <dir>          readable and executable, recursively. 
   --env <name>          pass NAME from the environment, never as an argument. Repeatable. PATH, HOME, LANG, TERM pass without it; unset is refused.
   --system-roots <set>  default or minimal: minimal drops /opt (macOS: /opt/homebrew,
                         /opt/local), so a toolchain there needs its own --read, and on
-                        Linux grants named devices for /dev, with no /dev/shm.
+                        Linux grants named devices for /dev, with no /dev/shm, and
+                        refuses SysV IPC and POSIX message queues.
 `
 
 const usage = `nova-sandbox: run one command inside a kernel-enforced wall.
