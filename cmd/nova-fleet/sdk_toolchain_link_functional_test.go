@@ -3,6 +3,7 @@
 package main
 
 import (
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -119,4 +120,33 @@ func TestFunctionalSDKInUseFindsAProcessRunningFromIt(t *testing.T) {
 	// a link in place of the directory is not the SDK: nothing to find
 	assert.Empty(t, runScript(t, sdkToolchainScript(t, "in-use.yml", "no process runs from {{ sdk_in_use_dir }}",
 		map[string]string{"{{ sdk_in_use_dir | quote }}": filepath.Join(tmp, "home")})))
+}
+
+// The readability check names what another login cannot read, and not NuGet's user config under dotnet-home/.nuget
+// (mode 0600 by design): main.yml removes it before the check, a runner whose DOTNET_CLI_HOME names the shared SDK's
+// dotnet-home writes it again, and under --check it is still there.
+func TestFunctionalSDKReadabilitySkipsNuGetUserConfig(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	sdk := filepath.Join(tmp, "sdk")
+	makeTree(t, sdk, []string{"dotnet-home/.nuget/NuGet", "go1.26.10/bin"}, []string{"dotnet-home/.nuget/NuGet/NuGet.Config", "go1.26.10/bin/go"}, nil)
+	// readable by others whatever the umask, as the role leaves the shared SDK
+	require.NoError(t, filepath.WalkDir(sdk, func(p string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if e.IsDir() {
+			return os.Chmod(p, 0o755)
+		}
+		return os.Chmod(p, 0o644)
+	}))
+	require.NoError(t, os.Chmod(filepath.Join(sdk, "dotnet-home/.nuget/NuGet/NuGet.Config"), 0o600))
+	check := func() []string {
+		return runScript(t, sdkToolchainScript(t, "link.yml", "everything in the shared SDK is readable by other logins",
+			map[string]string{"{{ (nova_shared_dir ~ '/sdk') | quote }}": sdk}))
+	}
+	assert.Empty(t, check(), "NuGet's user config is not read")
+
+	require.NoError(t, os.Chmod(filepath.Join(sdk, "go1.26.10/bin/go"), 0o600))
+	assert.Equal(t, []string{filepath.Join(sdk, "go1.26.10/bin/go")}, check(), "a tool's file another login cannot read is named")
 }

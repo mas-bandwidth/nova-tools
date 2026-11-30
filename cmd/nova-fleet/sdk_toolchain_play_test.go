@@ -217,7 +217,8 @@ func TestSDKToolchainEveryToolIsPinned(t *testing.T) {
 			t.Errorf("%s and %s share the directory %s: installing one would replace the other", prev, tool.Name, tool.Dir)
 		}
 		dirs[tool.Dir] = tool.Name
-		if tool.Kind != "script" {
+		// a directory of a fixed name that consumers read (tla) instead holds its content to the pin in its run probe
+		if tool.Kind != "script" && !runProbeHoldsDigest(tool) {
 			assert.Contains(t, tool.Dir, tool.Version, "%s: a version's directory names its version, so a bump installs beside it", tool.Name)
 		}
 		require.NotEmpty(t, tool.platforms(), "%s: a tool is on Linux, macOS or both", tool.Name)
@@ -787,6 +788,46 @@ func TestSDKToolchainSchemaLegToolchains(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(env), `{% for k, v in (nova_sdk_env_paths | default({})).items() %}
 if [ -e "{{ sdk_dir }}/{{ v }}" ]; then export {{ k }}="{{ sdk_dir }}/{{ v }}"; fi`)
+}
+
+// TLC's jar is <sdk>/tla/tla2tools.jar on Linux and a Mac (nexus's nightly looks there first, a Mac's only there): the
+// same release and digest as the jar runner-packages keeps in /opt/tla, so a job finds one TLC whichever it reads.
+func TestSDKToolchainTLCJarIsRunnerPackagesJar(t *testing.T) {
+	t.Parallel()
+	tool := sdkToolNamed(t, readSDKDefaults(t), "tla")
+	assert.Equal(t, "tla", tool.Dir)
+	assert.Equal(t, "file", tool.Kind)
+	assert.Equal(t, "tla2tools.jar", tool.Probe)
+	assert.True(t, runProbeHoldsDigest(tool), "the run probe holds the jar to the pin: a bump replaces it")
+	b, err := os.ReadFile("group_vars/all.yml")
+	require.NoError(t, err)
+	var vars struct {
+		URL    string `yaml:"nova_runner_tla_jar_url"`
+		SHA256 string `yaml:"nova_runner_tla_jar_sha256"`
+	}
+	require.NoError(t, yaml.Unmarshal(b, &vars))
+	require.NotEmpty(t, vars.SHA256)
+	for name, p := range map[string]*sdkPlatform{"linux": tool.Linux, "darwin": tool.Darwin} {
+		require.NotNil(t, p, "tla has a %s pin", name)
+		assert.Equal(t, vars.URL, p.URL, "%s: runner-packages' release", name)
+		assert.Equal(t, vars.SHA256, p.SHA256, "%s: runner-packages' digest", name)
+		assert.Contains(t, p.URL, "/v"+tool.Version+"/", "%s: the version is the release's", name)
+	}
+}
+
+// runProbeHoldsDigest says the tool's run probe compares its content with every platform's pinned sha256, so a bump
+// fails the probe and the run installs the new version in place of the old (moved aside to <dir>.broken-<time>).
+func runProbeHoldsDigest(tool sdkTool) bool {
+	ps := tool.platforms()
+	if tool.Run == "" || len(ps) == 0 {
+		return false
+	}
+	for _, p := range ps {
+		if p.SHA256 == "" || !strings.Contains(tool.Run, p.SHA256) {
+			return false
+		}
+	}
+	return true
 }
 
 // sdkToolNamed is the defaults' tool by name.

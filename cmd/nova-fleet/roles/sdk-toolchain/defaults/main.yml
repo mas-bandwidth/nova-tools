@@ -969,6 +969,24 @@ nova_sdk_tools:
       DOTNET_ROLL_FORWARD=Major exec "{{ sdk_dir }}/bin/dotnet" "{{ sdk_dir }}/sharpfuzz-2.2.0/.store/sharpfuzz.commandline/2.2.0/sharpfuzz.commandline/2.2.0/tools/net8.0/any/SharpFuzz.CommandLine.dll" "$@"
     linux: {}
 
+  # TLC's jar, TLA+ tools v1.7.4, as <sdk>/tla/tla2tools.jar: nexus's nightly model checks look for it there first
+  # ($HOME/sdk/tla/tla2tools.jar; on a Mac only there), and benches run TLC from it. The same file and digest as
+  # runner-packages' /opt/tla/tla2tools.jar (nova_runner_tla_jar_sha256). The directory is that fixed name, not the
+  # version's, so the run probe holds the jar to the pinned digest: a bump fails it, and the run moves the old jar aside
+  # (tla.broken-<time>) and installs the new one.
+  - name: tla
+    version: "1.7.4"
+    dir: tla
+    probe: tla2tools.jar
+    kind: file
+    run: |
+      [ "$( (sha256sum tla2tools.jar 2>/dev/null || shasum -a 256 tla2tools.jar) | cut -d' ' -f1)" = 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 ]
+    linux: &tla
+      url: https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+      sha256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+      file: tla2tools.jar
+    darwin: *tla
+
   # The compilers and test runners of schema's Kotlin, Zig, TypeScript, Godot, Odin, Haxe and Scala legs, each named
   # by its make variable (nova_sdk_env_files, nova_sdk_env_paths). Kotlin runs on the SDK's JDK; F# comes with the .NET
   # SDK (dotnet fsi, sdk/<version>/FSharp).
