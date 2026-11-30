@@ -121,13 +121,13 @@ func TestTrialUsersRefusesBeforeItWrites(t *testing.T) {
 	for _, name := range []string{"the login is a fleet login the run was told of", "the paths and names the run writes are its own",
 		"the machine's slots are named, 1 to 1024", "the release nova-sandbox comes from is named",
 		"an account that holds a name is a trial user already", "the shell is there", "no private path is open to other logins",
-		"the release lists the asset", "its help lists --system-roots, which the rule pins"} {
+		"the release lists the asset", "its help lists --system-roots, which the rule pins", "the pin has an archive for the platform"} {
 		i := trialUsersIndex(tasks, name)
 		require.GreaterOrEqual(t, i, 0, name)
 		assert.Less(t, i, firstWrite, "%q comes after a write", name)
 	}
 	// the pinned programs are checked once they are in place, before any account is made
-	assert.Less(t, trialUsersIndex(tasks, "the two programs are root's and only root's to write"), trialUsersIndex(tasks, "each trial user's group"))
+	assert.Less(t, trialUsersIndex(tasks, "the programs are root's and only root's to write"), trialUsersIndex(tasks, "each trial user's group"))
 }
 
 // nova-sandbox comes from the release, checked against its SHA256SUMS, never from the login's ~/.local/bin.
@@ -208,6 +208,7 @@ func TestTrialUsersRemovalTargetsArePinned(t *testing.T) {
 		"trial_users_sudoers == '/etc/sudoers.d/90-nova-trial-users'",
 		"trial_users_limits == '/etc/security/limits.d/90-nova-trial-users.conf'",
 		"trial_users_sandbox == trial_users_bin ~ '/nova-sandbox' and trial_users_reset == trial_users_bin ~ '/nova-trial-reset'",
+		"trial_users_opencode == trial_users_bin ~ '/opencode'",
 	} {
 		assert.Contains(t, that, want)
 	}
@@ -228,7 +229,7 @@ func TestTrialUsersRemovalIsBehindItsFlag(t *testing.T) {
 
 	tasks := trialUsersTasks(t, "remove.yml")
 	order := []string{"the trial users on the machine, and their processes (a read)", "no trial user runs anything", "the sudoers drop-in is gone",
-		"root's two programs are gone", "their limits are gone", "the login leaves each trial user's group", "each trial user is gone",
+		"root's programs are gone", "their limits are gone", "the login leaves each trial user's group", "each trial user is gone",
 		"their homes, scratch, input and output directories are gone", "files the removed uids still own (a read)"}
 	for i := 1; i < len(order); i++ {
 		a, b := trialUsersIndex(tasks, order[i-1]), trialUsersIndex(tasks, order[i])
@@ -317,4 +318,86 @@ func TestTrialUsersScriptsAreFiles(t *testing.T) {
 		}
 		assert.Contains(t, string(tests), `"`+e.Name()+`"`, "%s has no functional test", e.Name())
 	}
+}
+
+// A trial user cannot enter the login's home, so the trial's harness is root's copy of the opencode the opencode role
+// pins: read from that role's defaults (one pin, never a second copy of the digests), fetched at its digest into root's
+// own 0700 directory, installed as opencode.bin with the role's wrapper beside it, hashed again, and held to the same
+// root-owned rule as nova-sandbox. The login's ~/.local/bin copy is never the source.
+func TestTrialUsersOpencodeIsThePin(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile(trialUsersRole + "/defaults/main.yml")
+	require.NoError(t, err)
+	var d map[string]any
+	require.NoError(t, yaml.Unmarshal(b, &d))
+	assert.Equal(t, "{{ trial_users_bin }}/opencode", d["trial_users_opencode"])
+	for _, never := range []string{"nova_opencode_version", "nova_opencode_sha256", "nova_opencode_assets"} {
+		assert.NotContains(t, d, never, "the pin is roles/opencode's alone")
+	}
+
+	tasks := trialUsersTasks(t, "main.yml")
+	pin := trialUsersTask(t, tasks, "the pinned opencode (roles/opencode/defaults/main.yml)")["ansible.builtin.include_vars"].(map[string]any)
+	assert.Equal(t, "{{ role_path }}/../opencode/defaults/main.yml", pin["file"])
+	assert.NotContains(t, pin, "name", "the pin's names as the opencode role has them")
+	assert.Less(t, trialUsersIndex(tasks, "the pinned opencode (roles/opencode/defaults/main.yml)"), trialUsersIndex(tasks, "the pin has an archive for the platform"))
+
+	block := trialUsersTask(t, tasks, "the verified opencode")
+	assert.Equal(t, true, block["become"], "the staging directory is root's")
+	assert.NotNil(t, trialUsersTask(t, tasks, "root's directory for the opencode download (0700; a read's scratch)")["ansible.builtin.tempfile"])
+	get := trialUsersTask(t, tasks, "the opencode archive, checked against the pin's digest")["ansible.builtin.get_url"].(map[string]any)
+	assert.Equal(t, "sha256:{{ nova_opencode_sha256[trial_users_opencode_platform] }}", get["checksum"])
+	assert.Equal(t, "{{ nova_opencode_release_url }}/{{ trial_users_opencode_archive }}", get["url"])
+	assert.True(t, strings.HasPrefix(asText(get["dest"]), "{{ trial_users_oc_dl.path }}/"))
+
+	bin := trialUsersTask(t, tasks, "root's opencode.bin, the verified binary")["ansible.builtin.copy"].(map[string]any)
+	assert.Equal(t, "{{ trial_users_oc_dl.path }}/opencode", bin["src"])
+	assert.Equal(t, "{{ trial_users_opencode }}.bin", bin["dest"])
+	wrap := trialUsersTask(t, tasks, "root's opencode, the wrapper")["ansible.builtin.copy"].(map[string]any)
+	assert.Equal(t, "{{ trial_users_opencode }}", wrap["dest"])
+	for _, cp := range []map[string]any{bin, wrap} {
+		assert.Equal(t, "root", cp["owner"])
+		assert.Equal(t, "root", cp["group"])
+		assert.Equal(t, "0755", cp["mode"])
+	}
+
+	// the wrapper sets the environment and execs the binary exactly as the login's does
+	var role []map[string]any
+	rb, err := os.ReadFile("roles/opencode/tasks/main.yml")
+	require.NoError(t, err)
+	require.NoError(t, yaml.Unmarshal(rb, &role))
+	theirs := asText(flattenTasks(t, role)[taskIndex(flattenTasks(t, role), "the wrapper")]["ansible.builtin.copy"].(map[string]any)["content"])
+	ours := asText(wrap["content"])
+	keep := func(text string) []string {
+		var out []string
+		for _, l := range strings.Split(text, "\n") {
+			if l != "" && !strings.HasPrefix(l, "# ") {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+	assert.Equal(t, keep(theirs), keep(ours))
+
+	rehash := trialUsersTask(t, tasks, "the installed opencode.bin is the pin's")["ansible.builtin.assert"].(map[string]any)
+	assert.Contains(t, rehash["that"], "(trial_users_oc_installed.stat.checksum | default('')) == trial_users_oc_unpacked.stat.checksum")
+	assert.Less(t, trialUsersIndex(tasks, "root's opencode.bin, the verified binary"), trialUsersIndex(tasks, "the installed opencode.bin, hashed again"))
+	assert.Less(t, trialUsersIndex(tasks, "the unpacked binary, hashed"), trialUsersIndex(tasks, "root's opencode.bin, the verified binary"))
+	ver := trialUsersTask(t, tasks, "what root's opencode answers (a read, as the login)")
+	assert.Nil(t, ver["become"], "root never runs opencode")
+	assert.Equal(t, []any{"{{ trial_users_opencode }}", "--version"}, ver["ansible.builtin.command"].(map[string]any)["argv"])
+
+	pinned := trialUsersTask(t, tasks, "the programs and the directories above them (a read)")
+	assert.Equal(t, []any{"{{ trial_users_sandbox }}", "{{ trial_users_reset }}", "{{ trial_users_opencode }}", "{{ trial_users_opencode }}.bin"}, pinned["loop"])
+	assert.Less(t, trialUsersIndex(tasks, "root's opencode, the wrapper"), trialUsersIndex(tasks, "the programs and the directories above them (a read)"))
+
+	from, to := trialUsersIndex(tasks, "the pinned opencode (roles/opencode/defaults/main.yml)"), trialUsersIndex(tasks, "the programs and the directories above them (a read)")
+	for _, task := range tasks[from:to] {
+		text, err := yaml.Marshal(task)
+		require.NoError(t, err)
+		for _, never := range []string{"nova_opencode_bin_dir", "nova_bin_dir", "nova_home", "nova_opencode_cache_dir"} {
+			assert.NotContains(t, string(text), never, "%v: the trial's opencode never comes from the login's copy", task["name"])
+		}
+	}
+	receipt := trialUsersTask(t, tasks, "the receipt")["ansible.builtin.debug"].(map[string]any)
+	assert.Contains(t, receipt["msg"], "path={{ trial_users_opencode }}")
 }

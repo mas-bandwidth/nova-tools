@@ -14,12 +14,14 @@
       - trial_users_sudoers == '/etc/sudoers.d/90-nova-trial-users'
       - trial_users_limits == '/etc/security/limits.d/90-nova-trial-users.conf'
       - trial_users_sandbox == trial_users_bin ~ '/nova-sandbox' and trial_users_reset == trial_users_bin ~ '/nova-trial-reset'
+      - trial_users_opencode == trial_users_bin ~ '/opencode'
       - (trial_users_nproc | string) is match('^[1-9][0-9]{0,6}$') and (trial_users_nofile | string) is match('^[1-9][0-9]{0,6}$')
       - (trial_users_fsize_kib | string) is match('^[1-9][0-9]{0,12}$')
       - trial_users_env_keep | select('match', '^[A-Z][A-Z0-9_]*$') | list | length == trial_users_env_keep | length
       - trial_users_env_keep | select('match', '^(LD_|BASH_ENV$|ENV$|SHELLOPTS$|PS4$|IFS$|PATH$|HOME$)') | list | length == 0
     fail_msg: >-
       trial-users: trial_users_root={{ trial_users_root }} (want /var/lib/nova-trial or under it), trial_users_bin={{ trial_users_bin }},
+      trial_users_sandbox={{ trial_users_sandbox }}, trial_users_reset={{ trial_users_reset }}, trial_users_opencode={{ trial_users_opencode }},
       trial_users_sudoers={{ trial_users_sudoers }}, trial_users_limits={{ trial_users_limits }} (want the defaults: removal deletes
       them), trial_users_env_keep={{ trial_users_env_keep | join(',') }} (want upper-case names, none of
       LD_*, BASH_ENV, ENV, SHELLOPTS, PS4, IFS, PATH or HOME); run: nova-fleet trial-users -- -l {{ inventory_hostname }}
@@ -180,6 +182,27 @@
     that: trial_users_sha256 is match('^[0-9a-f]{64}$')
     fail_msg: "TRIAL-USERS-NO-ASSET host={{ inventory_hostname }}: {{ nova_tools_version }}'s SHA256SUMS lists no {{ trial_users_asset }}; run: nova-fleet trial-users -- -e nova_tools_version=<another tag> -l {{ inventory_hostname }}"
 
+# The trial's harness is the opencode role's pin, read from its defaults file here (above the inventory, so a host
+# variable cannot move the trial's copy off it): the same version, archive and digest the login's ~/.local/bin has.
+- name: the pinned opencode (roles/opencode/defaults/main.yml)
+  ansible.builtin.include_vars: { file: "{{ role_path }}/../opencode/defaults/main.yml" }
+
+- name: the platform's opencode archive
+  ansible.builtin.set_fact:
+    trial_users_opencode_platform: >-
+      linux-{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_facts['architecture']] | default(ansible_facts['architecture']) }}
+
+- name: the pin has an archive for the platform
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - trial_users_opencode_platform in nova_opencode_sha256 and trial_users_opencode_platform in nova_opencode_assets
+      - nova_opencode_sha256[trial_users_opencode_platform] is match('^[0-9a-f]{64}$')
+      - nova_opencode_version is match('^[0-9]+[.][0-9]+[.][0-9]+$')
+    fail_msg: >-
+      TRIAL-USERS-NO-OPENCODE host={{ inventory_hostname }}: roles/opencode/defaults/main.yml pins no opencode archive for
+      {{ trial_users_opencode_platform }}; add its asset and sha256 there, then run nova-fleet trial-users again
+
 - name: the verified nova-sandbox
   become: true
   block:
@@ -212,7 +235,7 @@
           TRIAL-USERS-NO-MINIMAL host={{ inventory_hostname }}: nova-sandbox {{ nova_tools_version }} has no --system-roots, so the
           rule would run nothing; run: nova-fleet trial-users -- -e nova_tools_version=<a release with it> -l {{ inventory_hostname }}
 
-    - name: root's directory for the two programs
+    - name: root's directory for the programs
       ansible.builtin.file: { path: "{{ item }}", state: directory, owner: root, group: root, mode: "0755" }
       loop: ["{{ trial_users_bin | dirname }}", "{{ trial_users_bin }}"]
       register: trial_users_bin_dir
@@ -261,15 +284,126 @@
   register: trial_users_reset_file
   when: not (ansible_check_mode and trial_users_bin_dir is changed)
 
+# The trial's opencode, as nova-sandbox: the archive fetched into root's own 0700 directory at the pin's digest (under
+# --check too), unpacked there, its binary hashed, installed from there as opencode.bin with the wrapper beside it, and
+# the installed binary hashed again. Never copied from the login's ~/.local/bin, which the login can change.
+- name: the verified opencode
+  become: true
+  vars:
+    trial_users_opencode_archive: "{{ nova_opencode_assets[trial_users_opencode_platform] }}"
+  block:
+    - name: root's directory for the opencode download (0700; a read's scratch)
+      ansible.builtin.tempfile: { state: directory, prefix: nova-trial-opencode. }
+      register: trial_users_oc_dl
+      changed_when: false
+      check_mode: false
+
+    - name: the opencode archive, checked against the pin's digest
+      ansible.builtin.get_url:
+        url: "{{ nova_opencode_release_url }}/{{ trial_users_opencode_archive }}"
+        dest: "{{ trial_users_oc_dl.path }}/{{ trial_users_opencode_archive }}"
+        checksum: "sha256:{{ nova_opencode_sha256[trial_users_opencode_platform] }}"
+        mode: "0600"
+      changed_when: false
+      check_mode: false
+
+    - name: the opencode archive, unpacked in root's directory
+      ansible.builtin.unarchive:
+        src: "{{ trial_users_oc_dl.path }}/{{ trial_users_opencode_archive }}"
+        dest: "{{ trial_users_oc_dl.path }}"
+        remote_src: true
+      changed_when: false
+      check_mode: false
+
+    - name: the unpacked binary, hashed
+      ansible.builtin.stat: { path: "{{ trial_users_oc_dl.path }}/opencode", checksum_algorithm: sha256 }
+      register: trial_users_oc_unpacked
+      check_mode: false
+
+    - name: the archive holds the binary
+      ansible.builtin.assert:
+        quiet: true
+        that: trial_users_oc_unpacked.stat.isreg | default(false) and (trial_users_oc_unpacked.stat.checksum | default('')) is match('^[0-9a-f]{64}$')
+        fail_msg: "TRIAL-USERS-NO-OPENCODE host={{ inventory_hostname }}: {{ trial_users_opencode_archive }} {{ nova_opencode_version }} holds no regular file opencode"
+
+    - name: root's opencode.bin, the verified binary
+      ansible.builtin.copy:
+        src: "{{ trial_users_oc_dl.path }}/opencode"
+        remote_src: true
+        dest: "{{ trial_users_opencode }}.bin"
+        owner: root
+        group: root
+        mode: "0755"
+      register: trial_users_oc_bin_file
+      when: not (ansible_check_mode and trial_users_bin_dir is changed)
+
+    - name: root's opencode, the wrapper
+      ansible.builtin.copy:
+        dest: "{{ trial_users_opencode }}"
+        owner: root
+        group: root
+        mode: "0755"
+        content: |
+          #!/bin/sh
+          # opencode {{ nova_opencode_version }} for the trial users, from nova-tools fleet/roles/trial-users: the binary is opencode.bin beside it
+          {% for k, v in nova_opencode_env | dictsort %}
+          export {{ k }}={{ v | quote }}
+          {% endfor %}
+          exec "$(dirname "$0")/opencode.bin" "$@"
+      register: trial_users_oc_wrapper_file
+      when: not (ansible_check_mode and trial_users_bin_dir is changed)
+
+    - name: the installed opencode.bin, hashed again
+      ansible.builtin.stat: { path: "{{ trial_users_opencode }}.bin", checksum_algorithm: sha256 }
+      register: trial_users_oc_installed
+
+    - name: the installed opencode.bin is the pin's
+      ansible.builtin.assert:
+        quiet: true
+        that: >-
+          (trial_users_oc_installed.stat.checksum | default('')) == trial_users_oc_unpacked.stat.checksum
+          or (ansible_check_mode and (trial_users_oc_bin_file is changed or trial_users_oc_bin_file is skipped))
+        fail_msg: >-
+          TRIAL-USERS-PINNED host={{ inventory_hostname }}: {{ trial_users_opencode }}.bin hashes to
+          {{ trial_users_oc_installed.stat.checksum | default('nothing') }}, not {{ trial_users_oc_unpacked.stat.checksum }}, the
+          binary of opencode {{ nova_opencode_version }}'s {{ trial_users_opencode_archive }}; run: nova-fleet trial-users -- -l {{ inventory_hostname }}
+  always:
+    - name: the opencode download's directory is gone
+      ansible.builtin.file: { path: "{{ trial_users_oc_dl.path }}", state: absent }
+      become: true
+      changed_when: false
+      check_mode: false
+      when: trial_users_oc_dl.path is defined
+
+# as the login, which is what runs it through the wall's sudo: root never runs the binary
+- name: what root's opencode answers (a read, as the login)
+  ansible.builtin.command: { argv: ["{{ trial_users_opencode }}", --version] }
+  register: trial_users_oc_answer
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: root's opencode answers the pinned version
+  ansible.builtin.assert:
+    quiet: true
+    that: >-
+      (trial_users_oc_answer.stdout | default('') | trim) == nova_opencode_version
+      or (ansible_check_mode and (trial_users_oc_bin_file is changed or trial_users_oc_bin_file is skipped
+                                  or trial_users_oc_wrapper_file is changed or trial_users_oc_wrapper_file is skipped))
+    fail_msg: >-
+      TRIAL-USERS-OPENCODE-VERSION host={{ inventory_hostname }}: {{ trial_users_opencode }} --version answers
+      {{ (trial_users_oc_answer.stdout | default('') | trim) or (trial_users_oc_answer.stderr | default('') | trim) or 'nothing' }},
+      not {{ nova_opencode_version }}; run: nova-fleet trial-users -- -l {{ inventory_hostname }}
+
 # The rule names one file: it and every directory above it are root's and written by no one else.
-- name: the two programs and the directories above them (a read)
+- name: the programs and the directories above them (a read)
   ansible.builtin.script: { cmd: "pinned.sh {{ item | quote }}", executable: /bin/sh }
   register: trial_users_pinned
   changed_when: false
   check_mode: false
-  loop: ["{{ trial_users_sandbox }}", "{{ trial_users_reset }}"]
+  loop: ["{{ trial_users_sandbox }}", "{{ trial_users_reset }}", "{{ trial_users_opencode }}", "{{ trial_users_opencode }}.bin"]
 
-- name: the two programs are root's and only root's to write
+- name: the programs are root's and only root's to write
   ansible.builtin.assert:
     quiet: true
     that: >-
@@ -412,6 +546,7 @@
       reach={{ 'unverified' if trial_users_reach is skipped else 'ok' }}
       limits={{ 'unread' if trial_users_pam_limits.rc != 0 else ('nproc=' ~ trial_users_nproc ~ ',fsize=' ~ trial_users_fsize_kib ~ 'k,nofile=' ~ trial_users_nofile) }}
       sandbox={{ nova_tools_version }}{{ (' (would-install)' if ansible_check_mode else ' (installed)') if (trial_users_sandbox_file is changed or trial_users_sandbox_file is skipped) else '' }}
+      opencode={{ nova_opencode_version }}{{ (' (would-install)' if ansible_check_mode else ' (installed)') if (trial_users_oc_bin_file is changed or trial_users_oc_bin_file is skipped or trial_users_oc_wrapper_file is changed or trial_users_oc_wrapper_file is skipped) else '' }} path={{ trial_users_opencode }}
       login={{ trial_users_login }}
       {{ ('extra=' ~ trial_users_extra | join(',')) if trial_users_extra | length > 0 else '' }}
       {{ '(check: nothing changed)' if ansible_check_mode else '' }}

@@ -14,12 +14,17 @@ trial_users_root: /var/lib/nova-trial
 # The machines the run may change, by inventory name, comma-separated: required (-e trial_users_hosts=bench-1,bench-2),
 # and a run whose -l reaches a machine not in it is refused.
 trial_users_hosts: ""
-# Root's own directory for the two programs the worker runs: nova-sandbox (from the release, checked against its
-# SHA256SUMS) and nova-trial-reset. Not <nova_shared_dir>/bin, which shared.yml refreshes from the login's copies.
-# Fixed: removal deletes it, so no other value is taken.
+# Root's own directory for the programs the worker runs: nova-sandbox (from the release, checked against its
+# SHA256SUMS), nova-trial-reset and the trial's opencode. Not <nova_shared_dir>/bin, which shared.yml refreshes from
+# the login's copies. Fixed: removal deletes it, so no other value is taken.
 trial_users_bin: /opt/nova/trial/bin
 trial_users_sandbox: "{{ trial_users_bin }}/nova-sandbox"
 trial_users_reset: "{{ trial_users_bin }}/nova-trial-reset"
+# The harness a trial runs, root's copy of the pinned opencode (roles/opencode/defaults/main.yml: the same version, from
+# the same archive at the same digest): the binary opencode.bin and the wrapper opencode beside it, which sets
+# nova_opencode_env and execs it, as the login's ~/.local/bin pair does. A trial user cannot enter the login's home, so
+# the worker passes this absolute path into the wall, never the login's copy. Fixed, as trial_users_bin.
+trial_users_opencode: "{{ trial_users_bin }}/opencode"
 # The release nova-sandbox comes from: nova_tools_version (a tag vX.Y.Z, required, as install takes it).
 trial_users_release_url: https://github.com/mas-bandwidth/nova-tools/releases/download
 trial_users_shell: /usr/sbin/nologin
