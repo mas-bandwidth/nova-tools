@@ -220,7 +220,11 @@ nova-sandbox --system-roots minimal --read /opt/nova/sdk/zig-0.17.1 --write "$wo
 ```
 
 A symlink to a granted directory resolves. Under `minimal` the directory of
-`resolv.conf` is not granted when it lies under a dropped root.
+`resolv.conf` is not granted when it lies under a dropped root. On Linux,
+Landlock does not fence `stat`: a path outside the wall can still be stat'd
+(`ls -ld`, `test -e`), so its name, size, mode and times are visible, while its
+contents and listing are denied. This holds for every path outside the wall,
+not only under a dropped root.
 
 On Linux each Landlock ABI adds a rule: 2 rename across directories, 3
 truncate, 4 TCP, 5 ioctl on devices, 6 signal and abstract-socket scope.
