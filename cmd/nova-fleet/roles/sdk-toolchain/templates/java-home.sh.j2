@@ -1,0 +1,3 @@
+# {{ sdk_dir }}/java-home.sh -- JAVA_HOME alone, the pinned JDK's home, written by the sdk-toolchain role (nova-fleet
+# sdk-toolchain). env.sh exports the same; this is for a gate that sources java-home.sh rather than env.sh.
+if [ -x "{{ nova_sdk_java_home }}/bin/java" ]; then export JAVA_HOME="{{ nova_sdk_java_home }}"; fi

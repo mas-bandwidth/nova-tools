@@ -988,3 +988,46 @@ func mapsOrText(v any) []string {
 	}
 	return []string{asText(v)}
 }
+
+// JAVA_HOME is the pinned JDK's home on every platform (the jdk entry's directory, and its Contents/Home on a Mac):
+// env.sh exports it where its java is, and java-home.sh, written on every platform, exports the same line alone, so a
+// gate that sources either has JDK 21. The name is the role's in the SDK, as env.sh is: never a tool's, never aside.
+func TestSDKToolchainEnvExportsTheJDKsJavaHome(t *testing.T) {
+	t.Parallel()
+	jdk := sdkToolNamed(t, readSDKDefaults(t), "jdk")
+	require.NotNil(t, jdk.Linux)
+	require.NotNil(t, jdk.Darwin)
+	assert.Empty(t, jdk.Linux.Home, "the Linux JDK's home is its directory")
+	assert.Equal(t, "Contents/Home", jdk.Darwin.Home)
+
+	b, err := os.ReadFile(sdkToolchainRole + "/defaults/main.yml")
+	require.NoError(t, err)
+	var d struct {
+		JavaHome string `yaml:"nova_sdk_java_home"`
+	}
+	require.NoError(t, yaml.Unmarshal(b, &d))
+	assert.Contains(t, d.JavaHome, "selectattr('name', 'equalto', 'jdk')", "derived from the jdk pin, not a second copy of its directory")
+	assert.Contains(t, d.JavaHome, "j[0][sdk_platform].home")
+
+	line := `if [ -x "{{ nova_sdk_java_home }}/bin/java" ]; then export JAVA_HOME="{{ nova_sdk_java_home }}"; fi`
+	for _, f := range []string{"env.sh.j2", "java-home.sh.j2"} {
+		b, err := os.ReadFile(sdkToolchainRole + "/templates/" + f)
+		require.NoError(t, err)
+		assert.Contains(t, string(b), line, f)
+		assert.Equal(t, 1, strings.Count(string(b), "export JAVA_HOME="), f)
+	}
+
+	tasks := sdkTasks(t)["main.yml"]
+	i := taskIndex(tasks, "java-home.sh")
+	require.GreaterOrEqual(t, i, 0, "the role writes java-home.sh")
+	tpl, ok := tasks[i]["ansible.builtin.template"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "java-home.sh.j2", tpl["src"])
+	assert.Equal(t, "{{ sdk_dir }}/java-home.sh", tpl["dest"])
+	assert.Equal(t, "nova_sdk_java_home | length > 0", tasks[i]["when"], "on every platform with a JDK pin, Linux as well as a Mac")
+
+	aside := taskText(t, runnerTask(t, sdkTasks(t)["aside.yml"], "the names the play keeps in the shared SDK"))
+	assert.Contains(t, aside, "'env.sh', 'java-home.sh'", "the shared SDK's java-home.sh is the play's, not a hand entry")
+	names := taskText(t, runnerTask(t, tasks, "every tool's directory and short name is one plain name inside the SDK"))
+	assert.Equal(t, 2, strings.Count(names, "'java-home.sh'"), "no tool's directory or alias is java-home.sh")
+}

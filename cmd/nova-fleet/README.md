@@ -1769,7 +1769,10 @@ The language toolchains a bench's gates and a runner's CI jobs build and test wi
 (`nova_sdk_dir`, `~/sdk`), on each machine of the `bench` and `runner` groups. Every version is pinned in
 `roles/sdk-toolchain/defaults/main.yml`; an archive is checked against the publisher's own digest before it is unpacked. Each tool goes into
 `~/sdk/<tool>-<version>`, its commands are linked into `~/sdk/bin`, and `~/sdk/env.sh` puts `~/sdk/bin` first on PATH
-(on Linux, `~/.bashrc` sources it on its first line, before an early return for a non-interactive shell). It is the one
+(on Linux, `~/.bashrc` sources it on its first line, before an early return for a non-interactive shell) and sets
+`JAVA_HOME` to the pinned JDK's home (`~/sdk/jdk-<version>`, on a Mac its `Contents/Home`, the path a machine record's
+`runner_env` gives a runner), replacing one set before it; `~/sdk/java-home.sh`, written on Linux and macOS alike,
+exports that `JAVA_HOME` alone. It is the one
 PATH: on Linux the play removes the hand Go that came before it (the "fleet Go" block in `~/.bashrc`, and `~/go/bin/go`
 and `gofmt` linked to an SDK Go, unless `~/.local/bin/go` points at the link) and the hand `~/sdk/bin/gh` link to
 gh 2.102.0. The play runs
@@ -1859,6 +1862,7 @@ version bump installs the new directory beside the old and moves the links.
 | `nova_sdk_env` | `DART`, `NODE`, `JAVA`, `JAVAC`, `ELIXIR`, `MIX` set to their commands | make variables `env.sh` exports |
 | `nova_sdk_env_files` | `SQ`: `squirrel-3.2-double/bin/sq`; `LUA`, `LUAU`, `LUAU_ANALYZE`, `MOO`, `MOO_ANALYZE`, `MOO_CHECKED`, `GOOSE`, `LOBSTER`, `RUBY_FLOOR`, `RUBY`, `PYTHON_FLOOR`, `PYTHON`, `MYPY`, `KOTLINC`, `ZIG`, `TSC`, `GODOT`, `ODIN`, `HAXE`, `SCALA_CLI`: each the interpreter, compiler or analyzer under its tool's directory (`GODOT` per platform: a value may be `{linux: <path>, darwin: <path>}`); `NOVA_SDK`: `.` (the SDK directory, for a Makefile that stages a pinned toolchain from `~/sdk/<tool>-<version>` instead of downloading it) | make variables naming a file under the SDK; `env.sh` exports each only where that file is executable |
 | `nova_sdk_env_paths` | `KOTLIN_HOME`, `JUNIT_CONSOLE` (the console launcher's jar), `TS_TYPE_ROOTS` (`@types` of TypeScript 7's prefix), `HAXE_STD_PATH` (Haxe's `std`, which a `haxe` outside its install prefix finds only through it), `UTEST_CP` (utest's `src`) | make variables naming a path under the SDK that is not a command; `env.sh` exports each only where that path exists |
+| `nova_sdk_java_home` | the `jdk` pin's home on the platform | `JAVA_HOME` in `env.sh` and `java-home.sh`, each exported only where its `bin/java` is; empty (no `java-home.sh`) where no JDK is pinned |
 | `nova_sdk_shell_rc` | `true` | Linux: `~/.bashrc` sources `env.sh` on its first line, unless a line of it already names `sdk/env.sh` |
 
 **Check.** `SDK-TOOLCHAIN host=<machine> platform=<linux|darwin> tools=<n> present=<n> installed=<n> dotnet=<runtimes>`,

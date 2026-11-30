@@ -74,6 +74,13 @@ nova_sdk_env_files:
   HAXE: haxe-4.3.7/haxe
   SCALA_CLI: scala-cli-1.19.0/scala-cli
 
+# JAVA_HOME, the pinned JDK's home on this platform (the jdk entry of nova_sdk_tools: <sdk>/<dir> on Linux,
+# <sdk>/<dir>/Contents/Home on a Mac), exported from env.sh and from <sdk>/java-home.sh where its bin/java is. The same
+# path a machine record's runner_env gives a CI runner. Derived from the pin: empty where no JDK is pinned.
+nova_sdk_java_home: >-
+  {%- set j = nova_sdk_tools | selectattr('name', 'equalto', 'jdk') | selectattr(sdk_platform, 'defined') | list -%}
+  {{ (sdk_dir ~ '/' ~ j[0].dir ~ (('/' ~ j[0][sdk_platform].home) if j[0][sdk_platform].home is defined else '')) if j else '' }}
+
 # Make variables naming a file or directory under the SDK that is not a command (a jar, a library or type root),
 # exported from env.sh only where that path exists.
 nova_sdk_env_paths:
