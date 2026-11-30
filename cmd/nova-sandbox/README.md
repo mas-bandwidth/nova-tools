@@ -28,7 +28,7 @@ process counts and disk use are not limited by this tool.
 ## Run a command
 
 ```text
-nova-sandbox [--read <dir>]... [--write <dir>]... [--net-deny [--net-allow <host:port>]...] [--gpu] [--env <name>]... -- <cmd> <args...>
+nova-sandbox [--read <dir>]... [--write <dir>]... [--net-deny [--net-allow <host:port>]...] [--gpu] [--env <name>]... [--system-roots default|minimal] -- <cmd> <args...>
 ```
 
 | Flag | Effect |
@@ -39,6 +39,7 @@ nova-sandbox [--read <dir>]... [--write <dir>]... [--net-deny [--net-allow <host
 | `--net-allow <host:port>` | Under `--net-deny`, allow a port named with a loopback host. Linux permits TCP to that port on every destination address; macOS permits TCP and UDP to localhost on it. |
 | `--gpu` | macOS only: allow Metal and video services. On Linux, use `--write /dev/dri`. |
 | `--env <name>` | Pass this variable by name. `PATH`, `HOME`, `LANG` and `TERM` pass without it. Repeatable. An unset name is refused. |
+| `--system-roots minimal` | Drop the broad system roots: `/opt` on Linux, `/opt/homebrew` and `/opt/local` on macOS. A toolchain there is reachable only by its own `--read`. On Linux, `/dev` is narrowed to named devices, `/dev/shm` is closed, and SysV IPC, POSIX message queues, the keyrings, chown, xattr changes and setuid, setgid or sticky by chmod are refused. `default`, or no flag, keeps every root. See [System roots](#system-roots) and [What minimal refuses](#what---system-roots-minimal-refuses-on-linux). |
 
 Flags go before `--`; everything after it is the command. Directories must be
 absolute and exist. A missing `--write` names `mkdir -p` of that path. A path
@@ -104,6 +105,45 @@ PROBE OK backend=landlock abi=4
 Linux). `got` can also be `wall_refused` or `untested` (with a `note=`, and it
 proves nothing). The last line is `PROBE OK` (exit 0) or `PROBE FAILED` (exit 1).
 
+## List the system roots: `roots`
+
+```sh
+nova-sandbox roots --system-roots minimal
+```
+
+On a Linux host this prints:
+
+```text
+/usr ro
+/bin ro
+/sbin ro
+/lib ro
+/lib64 ro
+/etc ro
+/run/systemd/resolve ro
+/proc ro
+/dev/zero ro
+/dev/full ro
+/dev/random ro
+/dev/urandom ro
+/dev/null rw
+/dev/tty rw
+shm=none
+```
+
+Each line is `<absolute path> ro` or `<absolute path> rw`, separated by one space,
+in the order the wall grants them; the last line is `shm=host` or `shm=none`.
+`ro` is read, list and run; `rw` also writes (a device file, or `/dev/shm`).
+`shm=host` means the wall reads and writes the host's `/dev/shm`, which every
+wall on the host shares (Linux, `--system-roots default`); `shm=none` means it
+has none (Linux under `minimal`, and macOS in either mode, whose profile grants
+no POSIX shared memory). A root this host lacks is not printed; the
+`resolv.conf` directory (Linux) and the `xcode-select` directory (macOS) are,
+when the wall would grant them. macOS's literal links (`/`, `/etc`, `/tmp`,
+`/var`), granted by name and not as subtrees, are not listed. Without
+`--system-roots`, the default is printed. `roots` runs nothing and applies no
+wall; exit 0, or 2 for a malformed invocation.
+
 ## Refusals
 
 `nova-sandbox`, `help`, `-h` and `help -h` print usage and exit 0. `help <verb>` and
@@ -144,7 +184,7 @@ If the command is killed by signal N, stderr gains
 
 ## Guarantees
 
-- Outside the system roots and your grants, the command cannot open, list, run, create, rename or delete files. It can write only beneath `--write` grants, plus `/dev/null`, `/dev/tty` and, on Linux, `/dev/shm`.
+- Outside the system roots and your grants, the command cannot open, list, run, create, rename or delete files. It can write only beneath `--write` grants, plus `/dev/null`, `/dev/tty` and, on Linux, `/dev/shm` (not under `--system-roots minimal`).
 - Restrictions pass to every child process.
 - Without `--net-deny` the network is unrestricted. With it, Linux allows no TCP, UDP or raw sockets, and macOS no outbound IP or DNS socket. Names in `/etc/hosts` resolve on Linux. If the host cannot enforce this, the tool refuses to start.
 - With `--net-allow`, Linux allows TCP connect to that port on every address; listen and accept are refused. macOS allows TCP and UDP to localhost on it.
@@ -174,7 +214,8 @@ Once the wall has been built, stderr gets one `WALL` line before the command,
 and the same line when the working directory is refused. `grants=none` means no
 `--read` and no `--write`. Otherwise the line lists `read=` and `write=`.
 `net=open` unless `--net-deny` was set, in which case it is `net=denied`.
-System roots are not listed.
+Under `--system-roots minimal` the line ends `roots=minimal`. System roots are
+not listed.
 
 A working directory outside the system roots and every grant is `cwd` (exit 125,
 not 2). The text is `<cwd> is outside the wall; cd <granted dir> or add --read <cwd>`.
@@ -206,6 +247,54 @@ The command can always read and run these paths.
 | Linux | `/usr /bin /sbin /lib /lib64 /etc /opt /dev /proc /run/systemd/resolve` and the directory of `resolv.conf` |
 | macOS | `/System /usr /bin /sbin /opt/homebrew /opt/local /Library /private/etc /private/var/select /private/var/db/timezone /dev` and the `xcode-select` directory |
 
+`--system-roots minimal` drops the broad roots, those a host fills with
+whatever it installs: `/opt` on Linux, and `/opt/homebrew` and `/opt/local` on
+macOS. What the command needs to start (the loader, libraries, `/etc`,
+`/proc`) stays. A `--read` beneath a dropped root grants that directory and
+nothing beside or above it, so a wall can see one toolchain in a shared SDK
+without the rest of it:
+
+```sh
+nova-sandbox --system-roots minimal --read /opt/nova/sdk/zig-0.17.1 --write "$work_dir" --net-deny -- ~/sdk/bin/zig version
+```
+
+A symlink to a granted directory resolves. Under `minimal` the directory of
+`resolv.conf` is not granted when it lies under a dropped root. On Linux,
+Landlock does not fence `stat`: a path outside the wall can still be stat'd
+(`ls -ld`, `test -e`), so its name, size, mode and times are visible, while its
+contents and listing are denied. `readlink` and extended attributes are not
+fenced either, so a symlink outside the wall shows its target. This holds for
+every path outside the wall, not only under a dropped root. Under `minimal`, the
+xcode-select developer directory is still granted when it lies under a dropped
+root (it is judged against the wall's own roots), so a host whose xcode-select
+points under /opt/homebrew or /opt/local opens that one directory. Name each
+tool directory in `--read`, never a parent like `~/sdk` (a grant through a
+symlink widens to its target), and run tools by absolute path: with a
+toolchain's directory closed, a bare command name can fall through PATH to a
+system copy of the tool.
+
+On Linux, `minimal` also replaces the `/dev` root with the devices a command
+opens by name: `/dev/null` and `/dev/tty` (read and write), `/dev/zero`,
+`/dev/full`, `/dev/random` and `/dev/urandom` (read). `/dev/stdin`, `/dev/stdout`,
+`/dev/stderr` and `/dev/fd/N` still work: they lead into `/proc`. `/dev/shm`
+is neither readable nor writable. It is one directory for every process on the
+host, so in the default wall a command can leave a file there for the next wall
+to read, and read what any same-uid process keeps there. `/dev/pts` is closed
+too: other sessions' terminals are there.
+
+Without `/dev/shm`, POSIX shared memory and named semaphores fail with
+`EACCES`: `shm_open(3)` and `sem_open(3)` and everything built on them. In
+Python, `multiprocessing.Lock`, `Queue`, `Event` and `shared_memory` fail,
+while a `spawn` `Process` with no shared state runs (`multiprocessing.Pool`
+already fails in the default wall). Chromium, PostgreSQL's POSIX dynamic shared
+memory and anything else that uses `shm_open` fail the same way. Go, the JVM
+(Java 21: `java -version`, single-file and compiled programs, threads), zig and
+ordinary Python programs were measured to run. No wall gets a private
+`/dev/shm`: glibc finds it at a fixed path with no variable to point it
+elsewhere, and replacing the path would need a mount namespace, which the
+fleet's Linux hosts do not allow unprivileged. A run that needs shared memory
+can name `--write /dev/shm`, which reopens the shared directory for that wall.
+
 On Linux each Landlock ABI adds a rule: 2 rename across directories, 3
 truncate, 4 TCP, 5 ioctl on devices, 6 signal and abstract-socket scope.
 
@@ -230,8 +319,10 @@ From ABI 6, signals and abstract Unix sockets are scoped to processes created
 inside the wall. Earlier ABIs do not provide that scope. The seccomp
 socket restriction still applies on those hosts.
 
-Seccomp refuses Unix-domain socket creation except connected stream socket
-pairs, and no flag lifts that: Landlock does not check a Unix connection
+Seccomp refuses Unix-domain socket creation except connected socket pairs
+(`socketpair` of `SOCK_STREAM` or `SOCK_SEQPACKET`; cargo's jobserver and rustc
+use the latter), and no flag lifts that. A pair is anonymous: nothing outside
+the process tree can connect to it. Landlock does not check a Unix connection
 against filesystem grants, so an open socket family would reach every local
 service by path. Local services that need Unix-domain sockets will fail.
 This includes syslog, socket-based NSS lookups, D-Bus and agents. Plain
@@ -239,6 +330,65 @@ This includes syslog, socket-based NSS lookups, D-Bus and agents. Plain
 
 Seccomp also refuses `ptrace` and `io_uring`. Without seccomp filter mode,
 the wall refuses to start (`no_seccomp`) and `check` fails.
+
+### What `--system-roots minimal` refuses on Linux
+
+Beyond the roots and `/dev` above, `minimal` refuses some of the calls
+Landlock does not check, by which one wall could leave data for a later wall of
+the same uid. It does not close every such channel; what stays open is listed
+below. The seccomp filter returns `EPERM` for:
+
+- SysV IPC: `shmget`, `shmat`, `shmctl`, `shmdt`, `msgget`, `msgsnd`,
+  `msgrcv`, `msgctl`, `semget`, `semop`, `semctl`, `semtimedop`. These are named
+  by key or number, not by a path.
+- POSIX message queues: `mq_open`, `mq_unlink`, `mq_timedsend`,
+  `mq_timedreceive`, `mq_notify`, `mq_getsetattr`. In the default wall,
+  `mq_open` with `O_CREAT` returns `EACCES` (the mqueue filesystem is under no
+  grant), but the kernel has made the named queue by then, and it outlives the
+  wall; `mq_unlink` of a queue succeeds. So a default wall can create and delete
+  queue names another wall can test for, and each leaked queue counts against
+  the uid's `RLIMIT_MSGQUEUE`.
+- The keyrings: `add_key`, `request_key`, `keyctl`. The uid's user keyring is
+  shared by every process of the uid.
+- A file's owner and extended attributes: `chown`, `fchown`, `lchown`,
+  `fchownat`, `setxattr`, `lsetxattr`, `fsetxattr`, `setxattrat`,
+  `removexattr`, `lremovexattr`, `fremovexattr`, `removexattrat` (arm64 has only
+  the `*at` and `f*` forms). Landlock does not check these.
+- A mode with setuid, setgid or sticky: `chmod`, `fchmod`, `fchmodat` and
+  `fchmodat2` are refused when the mode has any of `07000`, read from the call's
+  mode argument. Any other mode is allowed.
+
+`chmod` without those bits and every time change (`utime`, `utimes`,
+`futimesat`, `utimensat`) stay allowed: GNU ld, CMake, the .NET apphost and
+NuGet chmod their output, and installers such as zig's set times. Landlock does
+not check either on a path, so under `minimal`, exactly as in the default wall,
+they reach any file the wall's uid owns, granted or not: a wall can set the
+mode bits and the times of a file outside every grant, and a later wall can
+read them back by `stat`. One time call carries about 128 bits (two
+timestamps). Also open under `minimal`:
+
+- `mknod` and `open` or `mkdir` with setuid, setgid or sticky in the creation
+  mode, inside a `--write`: only `chmod` is filtered.
+- `FS_IOC_SETFLAGS` (`chattr` flags such as `nodump` or `noatime`) on any file
+  the wall can open and the uid owns.
+
+A caller that needs these closed must run the wall under a uid that owns
+nothing the wall should not touch.
+
+A private IPC namespace or keyring would need unprivileged user namespaces,
+which the fleet's Linux hosts refuse. A 32-bit caller (the multiplexed
+`ipc(2)` included) is another architecture and is killed like every such call.
+
+What this costs under `minimal`: no `chown` and no xattr change on any file,
+those in the wall's own `--write` included; no setuid, setgid or sticky by
+`chmod`; no SysV shared memory or message queues (some database servers, X11
+MIT-SHM); no kernel keyring.
+
+Nor does `minimal` close channels between walls that run at the same time:
+`flock` and other locks on a file both can read, `/proc/<pid>` (`cmdline`,
+`comm`, `stat` of the other's processes), `inotify` and `futex` on a shared
+file, CPU, memory and disk timing, and loopback TCP without `--net-deny`.
+Trials must run under `--net-deny`.
 
 ### Probe steps
 

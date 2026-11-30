@@ -24,9 +24,9 @@ func refuse(reason, format string, a ...any) refusal {
 
 // spec is the command line as given.
 type spec struct {
-	reads, writes, netAllow, passEnv []string
-	netDeny, gpu                     bool
-	argv                             []string
+	reads, writes, netAllow, passEnv, systemRoots []string
+	netDeny, gpu                                  bool
+	argv                                          []string
 }
 
 // wall is a checked spec: every path absolute, existing and symlink-free.
@@ -34,6 +34,7 @@ type wall struct {
 	reads, writes []string
 	linkSpellings []string // the caller's spelling where it differs from the resolved path
 	optRoots      []string // darwin: the active developer directory the /usr/bin shims read
+	minimalRoots  bool     // --system-roots minimal: the broad roots are not granted
 	netDeny, gpu  bool
 	netPorts      []uint16 // --net-allow, loopback only
 	passEnv       []string // --env names, beyond PATH, HOME, LANG and TERM
@@ -45,7 +46,11 @@ type wall struct {
 // nothing.
 func build(s spec, goos string) (*wall, []refusal) {
 	var bad []refusal
-	w := &wall{netDeny: s.netDeny, gpu: s.gpu}
+	roots := slices.Compact(slices.Sorted(slices.Values(s.systemRoots)))
+	w := &wall{netDeny: s.netDeny, gpu: s.gpu, minimalRoots: slices.Equal(roots, []string{"minimal"})}
+	if len(roots) > 1 || len(roots) == 1 && roots[0] != "default" && !w.minimalRoots {
+		bad = append(bad, refuse("bad_flag", "--system-roots wants one of default or minimal, got %s", strings.Join(s.systemRoots, " ")))
+	}
 	if s.gpu && goos != "darwin" {
 		bad = append(bad, refuse("bad_gpu", "--gpu is macOS only; on Linux grant the device directory itself, e.g. --write /dev/dri"))
 	}
@@ -86,7 +91,7 @@ func build(s spec, goos string) (*wall, []refusal) {
 	resolveAll("--read", s.reads, &w.reads)
 	resolveAll("--write", s.writes, &w.writes)
 	if goos == "darwin" {
-		w.optRoots = developerDir("/var/db/xcode_select_link")
+		w.optRoots = developerDir("/var/db/xcode_select_link", systemRoots(goos, w.minimalRoots))
 	}
 	for _, n := range s.passEnv {
 		if !envNameOK(n) {
@@ -121,16 +126,21 @@ func build(s spec, goos string) (*wall, []refusal) {
 	return w, nil
 }
 
-func systemRoots(goos string) []string {
+// systemRoots is what goos grants without a --read; minimal drops the broad roots.
+func systemRoots(goos string, minimal bool) []string {
+	roots, broad := linuxReadRoots, linuxBroadRoots
 	if goos == "darwin" {
-		return darwinRoots
+		roots, broad = darwinRoots, darwinBroadRoots
 	}
-	return linuxReadRoots
+	if !minimal {
+		return roots
+	}
+	return slices.DeleteFunc(slices.Clone(roots), func(r string) bool { return slices.Contains(broad, r) })
 }
 
 // reach is every directory the wall lets the command see: the system roots and every grant.
 func (w *wall) reach(goos string) []string {
-	return slices.Concat(systemRoots(goos), w.optRoots, w.reads, w.writes)
+	return slices.Concat(systemRoots(goos, w.minimalRoots), w.optRoots, w.reads, w.writes)
 }
 
 // resolveDir checks one caller directory: absolute, existing, a directory, and
@@ -185,6 +195,9 @@ func wallLine(w *wall) string {
 	net := "open"
 	if w.netDeny {
 		net = "denied"
+	}
+	if w.minimalRoots {
+		net += " roots=minimal"
 	}
 	if len(w.reads)+len(w.writes) == 0 {
 		return "WALL grants=none net=" + net
@@ -248,7 +261,8 @@ func resolveCommand(name string) (spelled, target string, _ *refusal) {
 // a fixed root: the /usr/bin compiler and git shims read it to find the tools. The
 // shims also read Info.plist and SharedFrameworks beside Developer, so the grant is
 // its parent. A quoted literal carries parentheses; a quote or backslash it cannot.
-func developerDir(link string) []string {
+// roots are the wall's system roots: a directory under one is granted already.
+func developerDir(link string, roots []string) []string {
 	t, err := os.Readlink(link)
 	if err != nil || t == "" {
 		return nil
@@ -260,7 +274,7 @@ func developerDir(link string) []string {
 		t = got
 	}
 	t = strings.TrimSuffix(t, "/Developer")
-	if fi, err := os.Stat(t); err != nil || !fi.IsDir() || t == "/" || underAny(t, darwinRoots) || strings.ContainsAny(t, `"\`) || badPath("", t) != "" {
+	if fi, err := os.Stat(t); err != nil || !fi.IsDir() || t == "/" || underAny(t, roots) || strings.ContainsAny(t, `"\`) || badPath("", t) != "" {
 		return nil
 	}
 	return []string{t}

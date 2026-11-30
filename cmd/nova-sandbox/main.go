@@ -19,9 +19,9 @@ const runFlags = `  --read <dir>          readable and executable, recursively. 
                         socket but netlink-route (no TCP, UDP or raw); DNS works only
                         from /etc/hosts. macOS: no outbound IP and no DNS socket.
                         Without it nothing is promised about the network. Linux closes
-                        unix sockets with or without it: only a connected stream pair
-                        (socketpair) can be made, so /dev/log, NSS sockets, agents and
-                        local daemons fail.
+                        unix sockets with or without it: only a connected stream or
+                        seqpacket pair (socketpair) can be made, so /dev/log, NSS
+                        sockets, agents and local daemons fail.
   --net-allow <h:port>  under --net-deny, reopen connect to one loopback port. Linux: TCP
                         connect only, on every address with that port; UDP stays closed,
                         and listen, accept and TCP Fast Open are refused on every socket.
@@ -29,13 +29,19 @@ const runFlags = `  --read <dir>          readable and executable, recursively. 
   --gpu                 macOS: open the Metal and IOSurface IOKit clients and the
                         MTLCompiler, CoreMedia videoencoder and videodecoder services.
   --env <name>          pass NAME from the environment, never as an argument. Repeatable. PATH, HOME, LANG, TERM pass without it; unset is refused.
+  --system-roots <set>  default or minimal: minimal drops /opt (macOS: /opt/homebrew,
+                        /opt/local), so a toolchain there needs its own --read, and on
+                        Linux grants named devices for /dev, with no /dev/shm, and
+                        refuses SysV IPC, POSIX message queues, keyrings, chown, xattr
+                        changes and setuid, setgid or sticky by chmod.
 `
 
 const usage = `nova-sandbox: run one command inside a kernel-enforced wall.
 
-  nova-sandbox [--read <dir>]... [--write <dir>]... [--net-deny [--net-allow <host:port>]...] [--gpu] [--env <name>]... -- <cmd> <args...>
+  nova-sandbox [--read <dir>]... [--write <dir>]... [--net-deny [--net-allow <host:port>]...] [--gpu] [--env <name>]... [--system-roots default|minimal] -- <cmd> <args...>
   nova-sandbox check
   nova-sandbox probe
+  nova-sandbox roots [--system-roots default|minimal]
   nova-sandbox help [<verb>]
 
 ` + runFlags + `
@@ -52,6 +58,7 @@ are kept, and an unset --env name is refused.
 
 check   says which backend this machine has and whether it works.
 probe   proves the wall on this machine by running it.
+roots   prints the system roots a wall grants here, and whether it sees the host's /dev/shm.
 Run nova-sandbox <verb> -h for a verb's own usage.
 
 Exit: the command's own status; 2 the invocation is malformed (one line on stderr);
@@ -81,7 +88,7 @@ PROBE FAILED. The steps are listed in the Reference section of cmd/nova-sandbox/
 Exit: 0 PROBE OK; 1 PROBE FAILED; 2 the invocation is malformed.
 `
 
-var verbUsage = map[string]string{"check": checkUsage, "probe": probeUsage}
+var verbUsage = map[string]string{"check": checkUsage, "probe": probeUsage, "roots": rootsUsage}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Environ()))
@@ -113,7 +120,7 @@ func run(args []string, stdout, stderr io.Writer, env []string) int {
 		case len(args) == 2 && verbUsage[args[1]] != "":
 			fmt.Fprint(stdout, verbUsage[args[1]])
 		default:
-			return malformed(stderr, "help", fmt.Sprintf("no help for %q; the verbs are check probe", strings.Join(args[1:], " ")))
+			return malformed(stderr, "help", fmt.Sprintf("no help for %q; the verbs are check probe roots", strings.Join(args[1:], " ")))
 		}
 		return 0
 	case "-h", "--help":
@@ -131,13 +138,15 @@ func run(args []string, stdout, stderr io.Writer, env []string) int {
 			return check(stdout)
 		}
 		return probe(stdout, passedEnv(env, nil))
+	case "roots":
+		return roots(args[1:], stdout, stderr)
 	case clientVerb: // hidden: the probe's act inside the wall
 		return probeClient(args[1:])
 	case applyVerb: // hidden child: exec in place. The parent waits so a signal can be reported.
 		return launch(args[1:], stderr, env, false)
 	}
 	if !strings.HasPrefix(args[0], "-") {
-		return malformed(stderr, "", fmt.Sprintf("unknown verb %s; the verbs are check probe help (see nova-sandbox help), or flags then -- <cmd>", args[0]))
+		return malformed(stderr, "", fmt.Sprintf("unknown verb %s; the verbs are check probe roots help (see nova-sandbox help), or flags then -- <cmd>", args[0]))
 	}
 	if slices.ContainsFunc(beforeDashes(args), isHelp) {
 		fmt.Fprint(stdout, usage)
@@ -278,18 +287,18 @@ func parseArgs(args []string) (s spec, bad []refusal) {
 			s.gpu = true
 			continue
 		}
-		dst := map[string]*[]string{"--read": &s.reads, "--write": &s.writes, "--net-allow": &s.netAllow, "--env": &s.passEnv}[a]
+		dst := map[string]*[]string{"--read": &s.reads, "--write": &s.writes, "--net-allow": &s.netAllow, "--env": &s.passEnv, "--system-roots": &s.systemRoots}[a]
 		switch {
 		case dst == nil:
-			bad = append(bad, refuse("bad_flag", "unknown flag %s; the flags are --read --write --net-deny --net-allow --gpu --env", a))
+			bad = append(bad, refuse("bad_flag", "unknown flag %s; the flags are --read --write --net-deny --net-allow --gpu --env --system-roots", a))
 		case i+1 >= len(args):
 			bad = append(bad, refuse("bad_flag", "%s wants a value", a))
 		case strings.HasPrefix(args[i+1], "--"):
 			// The flag swallowed the next flag, or the --: every later complaint would be
 			// a consequence, so this is the only one.
-			want := "an absolute path"
-			if a == "--net-allow" || a == "--env" {
-				want = map[string]string{"--net-allow": "host:port", "--env": "a name"}[a]
+			want := map[string]string{"--net-allow": "host:port", "--env": "a name", "--system-roots": "default or minimal"}[a]
+			if want == "" {
+				want = "an absolute path"
 			}
 			return s, []refusal{refuse("bad_value", "%s wants %s, got %q", a, want, args[i+1])}
 		default:

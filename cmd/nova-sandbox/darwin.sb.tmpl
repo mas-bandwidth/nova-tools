@@ -8,6 +8,10 @@
 ;; refused.
 ;;
 ;; A line holding only a marker is replaced:
+;;   @@ROOTS@@      read on each system root (darwinRoots in profile.go; under
+;;                  --system-roots minimal without /opt/homebrew and /opt/local).
+;;                  /private/var/db/timezone is the zoneinfo database: without it
+;;                  every program runs in UTC.
 ;;   @@OPTROOTS@@   read on the active developer directory, when it is outside the roots
 ;;   @@ANCESTORS@@  stat only (file-read-metadata) on every proper ancestor of every
 ;;                  granted path: without it mkdir and stat by absolute path die at
@@ -54,18 +58,7 @@
 (allow file-read* (literal "/") (literal "/etc") (literal "/tmp") (literal "/var"))
 (allow file-read* (literal "/var/db/xcode_select_link") (literal "/private/var/db/xcode_select_link"))
 
-(allow file-read* (subpath "/System"))
-(allow file-read* (subpath "/usr"))
-(allow file-read* (subpath "/bin"))
-(allow file-read* (subpath "/sbin"))
-(allow file-read* (subpath "/opt/homebrew"))
-(allow file-read* (subpath "/opt/local"))
-(allow file-read* (subpath "/Library"))
-(allow file-read* (subpath "/private/etc"))
-(allow file-read* (subpath "/private/var/select"))
-;; the zoneinfo database: without it every program runs in UTC.
-(allow file-read* (subpath "/private/var/db/timezone"))
-(allow file-read* (subpath "/dev"))
+@@ROOTS@@
 @@OPTROOTS@@
 
 @@ANCESTORS@@
