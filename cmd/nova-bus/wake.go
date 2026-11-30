@@ -56,6 +56,7 @@ type sys struct {
 	goos    string                                                // runtime.GOOS: the service manager
 	home    string                                                // the user's home: the service unit and its log
 	exe     string                                                // this binary, as a service runs it
+	mark    func() string                                         // the Nexus server's mark's path (serverGate); nil: none
 	devOf   func(name string) (rdev uint64, char bool, err error) // name is "stdout" or a path
 	exec    func(ctx context.Context, env []string, name string, args ...string) ([]byte, error)
 	outGone func() bool                                           // stdout's reader is gone

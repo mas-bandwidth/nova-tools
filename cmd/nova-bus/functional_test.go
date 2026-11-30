@@ -412,3 +412,69 @@ func TestClaudeHookOnDevNull(t *testing.T) {
 	assert.Equal(t, 2, exit.ExitCode())
 	assert.Equal(t, "nova-bus hook: stdout is /dev/null, nothing would read the messages; run: nova-bus hook -h\n", errOut.String())
 }
+
+// TestFunctionalNexusNames runs a hook as nexus/alice against a real Redis
+// with a binary whose server mark is a test file (linked in, as no caller can
+// set it): refused without --nexus-server (exit 2) and without the mark (exit
+// 1); with both it hooks in under the raw keys, who lists it, a plain name
+// sends to it, and it answers.
+func TestFunctionalNexusNames(t *testing.T) {
+	t.Parallel()
+	addr := startRedis(t)
+	dir := filepath.Join(t.TempDir(), "nova-bus")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	mark := filepath.Join(dir, "nexus-server")
+	bin := filepath.Join(t.TempDir(), "nova-bus")
+	build := exec.Command("go", "build", "-ldflags", "-X main.serverMarkPath="+mark, "-o", bin, ".")
+	build.Stderr = os.Stderr
+	require.NoError(t, build.Run())
+	ctx := context.Background()
+	c := redis.NewClient(&redis.Options{Addr: addr})
+	t.Cleanup(func() { _ = c.Close() }) // ignored: closing a test client
+	bus := func(want int, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(bin, args...)
+		cmd.Env = append(os.Environ(), "NOVA_BUS_REDIS="+addr)
+		out, _ := cmd.CombinedOutput() // ignored: the exit status is the assertion
+		require.Equal(t, want, cmd.ProcessState.ExitCode(), string(out))
+		return string(out)
+	}
+
+	assert.Contains(t, bus(2, "hook", "--as", "nexus/alice"), "nexus/alice is a Nexus name, and only the Nexus server acts as one")
+	assert.Contains(t, bus(1, "hook", "--as", "nexus/alice", "--nexus-server"), "--nexus-server refused: only the Nexus server holds it, and this process cannot read its mark: open "+mark+": no such file or directory")
+	assert.Equal(t, "WHO OK present=0\n", bus(0, "who"), "nothing claimed by a refusal")
+	require.NoError(t, os.WriteFile(mark, nil, 0o600))
+
+	cmd := exec.Command(bin, "hook", "--as", "nexus/alice", "--nexus-server")
+	cmd.Env = append(os.Environ(), "NOVA_BUS_REDIS="+addr)
+	out, err := cmd.StdoutPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	h := &hookProc{cmd: cmd, lines: make(chan string, 16)}
+	go func() {
+		sc := bufio.NewScanner(out)
+		for sc.Scan() {
+			h.lines <- sc.Text()
+		}
+		close(h.lines)
+	}()
+	t.Cleanup(h.kill)
+	require.Eventually(t, func() bool { return bus(0, "who") != "WHO OK present=0\n" }, wait, 20*time.Millisecond)
+	assert.Regexp(t, `^WHO OK present=1\nnexus/alice\t\d+s\t[0-9a-f]{32}\n$`, bus(0, "who"))
+	n, err := c.Exists(ctx, "bus:presence:nexus/alice", "bus:nexus/alice").Result()
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), n, "the raw name in both keys")
+
+	hookIn(t, c, "alpha")
+	assert.True(t, strings.HasPrefix(bus(0, "send", "--as", "alpha", "--to", "nexus/alice", "hi", "there"), "nexus/alice "))
+	assert.Regexp(t, `^\d+-\d+\talpha\t-\thi\tthere$`, h.next(t))
+	assert.Contains(t, bus(2, "send", "--as", "nexus/alice", "--to", "alpha", "--new", "s", "b"), "only the Nexus server acts as one")
+	assert.True(t, strings.HasPrefix(bus(0, "send", "--as", "nexus/alice", "--nexus-server", "--to", "alpha", "--new", "re", "ok"), "alpha "))
+	got, err := c.XRange(ctx, "bus:alpha", "-", "+").Result()
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "nexus/alice", got[0].Values["from"])
+	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+	require.NoError(t, cmd.Wait())
+	assert.Equal(t, int64(0), c.Exists(ctx, "bus:presence:nexus/alice").Val(), "released on a clean exit")
+}

@@ -259,6 +259,34 @@ kept across reconnects and changed on restart; a crashed hook drops out within 3
 `<id><TAB><from><TAB><subject>` (the subject only, never the body), consuming nothing; it also runs once a hook
 for the name has ended (to see what a failed wake left), and refuses a name no hook has ever read.
 
+## Nexus names
+
+`nexus/<name>` (`<name>` a plain name other than `.` and `..`, the whole at most 128 bytes) is the hook the Nexus
+server runs for one of its AIs, beside the plain `<name>` an AI hooks outside Nexus. No other `/` is a name.
+
+- **Sending to one** is open to everyone: `nova-bus send --as alpha --to nexus/alice <subject> <body>`.
+- **Acting as one** (`--as nexus/<name>` on send, hook, pending and show codex-wake) is the server's alone, and
+  takes `--nexus-server`; without it the name is refused, exit 2. `--nexus-server` itself is refused, exit 1,
+  unless the process can open and read the server's mark, `~/.config/nova-bus/nexus-server`: a regular file of
+  this user's (no symlink), mode 0600 or tighter, in a directory no one else writes. `~` is the account's home
+  from the user database, never `$HOME`. Its content means nothing; the server writes it, and the sandbox
+  wall of every AI the server runs leaves it out of the AI's reads, so an AI's own nova-bus cannot open it.
+- **The gate's limit:** the server and its AIs run as one login, so this is the wall's line, not the kernel's.
+  A process outside every wall, or one that talks to Redis itself with the bus login, is not held by it. So the
+  walls must also deny what starts a process outside them: writing `~/Library/LaunchAgents` or
+  `~/.config/systemd/user` and running `launchctl` or `systemctl` (`hook --service --exec` is such a process).
+  The answer lines a Nexus hook prints (`next:`, a Codex wake) carry `--nexus-server`: the server answers for
+  its AI. The
+  line that holds everyone is a bus login of the server's own, with the presence keys `bus:presence:nexus/*`
+  written by that login alone; Redis ACL key patterns cannot subtract one pattern from `~bus:*`, so that step
+  also needs the other logins' patterns written around it.
+- **Keys** keep the name as it is: `bus:nexus/alice`, `bus:presence:nexus/alice` (a `/` means nothing to Redis,
+  and no name holds a `:`), so `who` prints `nexus/alice` and the ACL pattern `~bus:*` covers it.
+- **Paths, labels and units** take the `/` encoded, so it is never a folder: `~` in files and launchd labels
+  (`~/.local/state/nova-bus/nexus~alice.log`, `nova-bus.hook.nexus~alice`, `nexus~alice-codex-<thread>/`) and
+  systemd's own `\x2f` in a unit name, which refuses `~` (`nova-bus-hook-nexus\x2falice.service`). No plain
+  name holds a `~` or a `\`, so both are one to one (`--` would not be: `nexus--alice` is a plain name).
+
 `nova-bus help` prints the usage.
 
 ## Environment
@@ -288,7 +316,7 @@ Answer a message with `nova-bus send --as <name> --to <from> --re <id> <subject>
 | Code | When |
 |---|---|
 | 0 | done; help; a hook stopped by SIGINT or SIGTERM |
-| 1 | refused or failed: Redis unreachable or erring, `SEND FAILED`, a send to a name no hook has held, `name already hooked`, stdout failing or its reader gone, a harness that does not answer at start, a wake or exec that failed, `HOOK SERVICE FAILED` |
+| 1 | refused or failed: Redis unreachable or erring, `SEND FAILED`, a send to a name no hook has held, `name already hooked`, stdout failing or its reader gone, a harness that does not answer at start, a wake or exec that failed, `HOOK SERVICE FAILED`, `--nexus-server` without the server's mark |
 | 2 | a malformed invocation |
 
 A malformed invocation is refused in one stderr line,
@@ -298,7 +326,8 @@ stdout and nothing done in Redis. Missing inputs are named all at once
 (host:port)`). Each other case is named on its own: an unknown flag, or a flag
 the verb does not take (`unknown flag --x`); a flag without a value; a bad
 `--list` value; a name that is not letters, digits, `.`, `_` and `-` (for
-`--as` and every `--to` name); a `--re` that is not `<ms>-<seq>`; an empty
+`--as` and every `--to` name; a `--to` name may also be `nexus/<name>`); `--as nexus/<name>` without
+`--nexus-server`; a `--re` that is not `<ms>-<seq>`; an empty
 name in `--to` (`a,,b`); an empty subject; more than a subject and a body; an
 argument to hook, who or pending ("takes no arguments"); a harness
 flag the harness does not take, a missing one, a harness or events directory

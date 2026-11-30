@@ -87,11 +87,11 @@ func hookInRecipe(harness, name, addr string) string {
 	cmd := "NOVA_BUS_REDIS=" + addr + " nova-bus"
 	switch harness {
 	case "codex":
-		return "`" + cmd + " hook --as " + name + " --codex-thread $CODEX_THREAD_ID --service`; run: nova-bus show codex-agents"
+		return "`" + cmd + " hook --as " + asArg(name) + " --codex-thread $CODEX_THREAD_ID --service`; run: nova-bus show codex-agents"
 	case "grok":
-		return "Monitor: tail -n 0 -F $GROK_HOME/nova-hook.wake, then `" + cmd + " hook --as " + name + " --harness grok --grok-home $GROK_HOME --service`; run: nova-bus hook -h"
+		return "Monitor: tail -n 0 -F $GROK_HOME/nova-hook.wake, then `" + cmd + " hook --as " + asArg(name) + " --harness grok --grok-home $GROK_HOME --service`; run: nova-bus hook -h"
 	case "antigravity":
-		return "`" + cmd + " hook --as " + name + " --harness antigravity --antigravity-dir <workspace> --antigravity-session <conversation id> --antigravity-events-dir ~/.gemini/antigravity/nova-bus-" + name + " --service`; run: nova-bus hook -h"
+		return "`" + cmd + " hook --as " + asArg(name) + " --harness antigravity --antigravity-dir <workspace> --antigravity-session <conversation id> --antigravity-events-dir ~/.gemini/antigravity/nova-bus-" + fileName(name) + " --service`; run: nova-bus hook -h"
 	}
-	return "run `" + cmd + " hook --as " + name + "` as the Monitor tool's command; run: nova-bus show agents"
+	return "run `" + cmd + " hook --as " + asArg(name) + "` as the Monitor tool's command; run: nova-bus show agents"
 }
