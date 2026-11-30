@@ -14,7 +14,9 @@ import (
 // supervise runs the hidden child and returns its status. The child stays in this
 // process group, so a terminal read is not stopped. SIGINT, SIGTERM, SIGHUP and
 // SIGQUIT are forwarded to the child's pid. On Linux, procAttr sets Pdeathsig so
-// the command dies with the waiter. There is no Pdeathsig on other systems.
+// the command dies with the waiter, and the waiter is a child subreaper: when the
+// command exits, every process it left behind is killed and reaped before the waiter
+// returns, and one that cannot be killed is a refusal. Neither exists on other systems.
 func supervise(args []string, env []string, stderr io.Writer) int {
 	self, err := os.Executable()
 	if err != nil {
@@ -23,6 +25,9 @@ func supervise(args []string, env []string, stderr io.Writer) int {
 	cmd := exec.Command(self, append([]string{applyVerb}, args...)...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.Env = os.Stdin, os.Stdout, os.Stderr, env
 	cmd.SysProcAttr = procAttr()
+	if err := becomeSubreaper(); err != nil {
+		return report(stderr, "", []refusal{refuse("sandbox_failed", "this process could not become the reaper of the command's processes: %v", err)})
+	}
 	if err = cmd.Start(); err != nil {
 		return report(stderr, "", []refusal{refuse("sandbox_failed", "the command could not be started: %v", err)})
 	}
@@ -47,6 +52,9 @@ func supervise(args []string, env []string, stderr io.Writer) int {
 	signal.Stop(sigs)
 	close(done)
 	<-stopped
+	if left := reapDescendants(); len(left) > 0 {
+		return report(stderr, "", []refusal{refuse("survivors", "%d processes the command started outlived it and could not be killed: %v", len(left), left)})
+	}
 	if ee, ok := err.(*exec.ExitError); ok {
 		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
 			n := int(ws.Signal())
