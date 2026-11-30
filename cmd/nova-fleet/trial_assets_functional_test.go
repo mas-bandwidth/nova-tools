@@ -626,10 +626,7 @@ func TestFunctionalTrialAssetsInterruptLeavesNoRefereeBytes(t *testing.T) {
 	}))
 	assert.Empty(t, holders, "no referee bytes outside the tree after an interrupt:\n%s", out.String())
 	assert.Contains(t, f.readme(), refereeMarker, "the tree was in place before the interrupt")
-	m, _ := filepath.Glob(f.ctlTmp + "/*")
-	// ansible's own module payload (ansible_*_payload_*) may be left by the module it was running; it holds no referee
-	// bytes (above)
-	m = slices.DeleteFunc(m, func(p string) bool { return strings.HasPrefix(filepath.Base(p), "ansible_") })
+	m, _ := filepath.Glob(f.ctlTmp + "/nova-fleet-*")
 	assert.Empty(t, m, "nova-fleet's directory, and the control node's scratch in it, are gone")
 	m, _ = filepath.Glob(f.home + "/.schema-referee.work-*")
 	assert.Len(t, m, 1, "the bench's scratch is left beside the referee, for the next run to sweep")
@@ -645,6 +642,11 @@ func TestFunctionalTrialAssetsInterruptLeavesNoRefereeBytes(t *testing.T) {
 		m, _ := filepath.Glob(glob)
 		assert.Empty(t, m, "swept: %s", glob)
 	}
+	// and the command the interrupt left running has finished and cleaned its own scratch; only ansible's module
+	// payloads (ansible_*), which an interrupted ansible leaves and which hold no referee bytes (above), may remain
+	m, _ = filepath.Glob(f.ctlTmp + "/*")
+	m = slices.DeleteFunc(m, func(p string) bool { return strings.HasPrefix(filepath.Base(p), "ansible_") })
+	assert.Empty(t, m, "nothing else is left in temp")
 }
 
 // env.sh names each kept cache where its directory is, and leaves GOMODCACHE and COURSIER_CACHE as they were.
