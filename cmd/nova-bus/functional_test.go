@@ -95,7 +95,8 @@ func (h *hookProc) nextWithin(t *testing.T, d time.Duration) string {
 // TestAHookKilledAndRestarted sends to two inboxes, hooks one in as a process,
 // SIGKILLs it while it is blocked in a read, leaves one message handed and
 // unacked (a hook that died between print and ack), and hooks back in: the
-// unacked message is printed again, the acked ones are not.
+// restarted hook takes the dead one's name at once, the unacked message is
+// printed again, the acked ones are not.
 func TestAHookKilledAndRestarted(t *testing.T) {
 	t.Parallel()
 	addr := startRedis(t)
@@ -135,10 +136,12 @@ func TestAHookKilledAndRestarted(t *testing.T) {
 	require.Len(t, handed[0].Messages, 1)
 	require.Equal(t, int64(1), pending(), "three handed, not acked")
 
-	// The killed hook's key holds for up to 30 s: the restarted hook waits it
-	// out, as a supervised restart does, then claims the name.
+	// The killed hook's key would hold for up to 30 s: the restarted hook, on
+	// the same machine, sees its process has ended and takes the name at once.
+	restarted := time.Now()
 	second := startHook(t, bin, addr)
-	assert.Equal(t, handed[0].Messages[0].ID+"\talpha\t-\tthree\tthird", second.nextWithin(t, presenceTTL+wait), "the unacked message is printed again first")
+	assert.Equal(t, handed[0].Messages[0].ID+"\talpha\t-\tthree\tthird", second.nextWithin(t, wait), "the unacked message is printed again first")
+	assert.Less(t, time.Since(restarted), 10*time.Second, "the dead hook's key is taken over, not waited out")
 	send("four", "fourth")
 	assert.True(t, strings.HasSuffix(second.next(t), "\tfour\tfourth"), "then the new one; one and two are never printed again")
 	require.Eventually(t, func() bool { return pending() == 0 }, wait, 20*time.Millisecond, "all acked")

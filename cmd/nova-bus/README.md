@@ -69,8 +69,9 @@ nothing wrapped around it:
 Monitor: NOVA_BUS_REDIS=<host:port> nova-bus hook --as <name>
 ```
 
-Its first lines are the start, on stderr: `HOOK HARNESS OK ...` (another harness only), `HOOK WAIT name=<name>
-held_since=... ttl=30s budget=40s` while a dead hook's key lapses, then `HOOK OK name=<name> waiting=<n>` once it holds the name, then
+Its first lines are the start, on stderr: `HOOK HARNESS OK ...` (another harness only), `HOOK TAKEOVER name=<name>
+held_since=... owner=<machine>:<pid>` when it takes the name from a hook of its own machine whose process has
+ended, `HOOK WAIT name=<name> held_since=... ttl=30s budget=40s` while another machine's dead hook's key lapses, then `HOOK OK name=<name> waiting=<n>` once it holds the name, then
 `next: NOVA_BUS_REDIS=<host:port> nova-bus send --as <name> --to <name> <subject> <body>`: the line that names how to
 answer. From then each message is one line on stdout, `<id><TAB><from><TAB><re or ->
 <TAB><subject><TAB><body>`, for example `1762400000000-0	alpha	-	hi	are you there?`, and each line becomes a
@@ -249,10 +250,11 @@ restarted hook resumes exactly where it stopped. Delivery is at least once: a me
 was killed, and not yet marked, is delivered again by the next hook; a marked message is never delivered again. The hook runs until killed and
 reconnects by itself when the connection drops; a plain kill at any moment is safe.
 
-While a hook runs it holds the key `bus:presence:<name>` (TTL 30 s, set again every 10 s, value its start time and a
-token of its own) and deletes it, only if it still holds its token, on SIGINT, SIGTERM or a failed stdout. One hook
-per name: a hook that finds another hook's token present waits up to 40 s for it to lapse (a restart after a
-crash), then claims the name, or exits 1 if the other hook is still refreshing it. **who** prints `WHO OK present=<n>`, then
+While a hook runs it holds the key `bus:presence:<name>` (TTL 30 s, set again every 10 s, value its start time, a
+token of its own, its machine and its pid) and deletes it, only if it still holds its token, on SIGINT, SIGTERM or a failed stdout. One hook
+per name: a hook that finds another hook's token present takes the name at once if that hook ran on this machine
+and its process has ended (killed, or its release found Redis gone); otherwise it waits up to 40 s for the token to
+lapse (a crash on another machine), then claims the name, or exits 1 if the other hook is still refreshing it. **who** prints `WHO OK present=<n>`, then
 `<name><TAB><uptime><TAB><session>` for each running hook, sorted by name. The session is a 16-byte hex id,
 kept across reconnects and changed on restart; a crashed hook drops out within 30 s. **pending** prints
 `PENDING OK waiting=<n>` for `<name>`'s unacked messages, and with `--list` their
@@ -380,8 +382,10 @@ NOVA_BUS_REDIS=<addr> is the fleet's Redis and that it is up`.
   `\\`, `\n`, `\r` and `\t`, so a line never splits. pending escapes the
   subject the same way.
 - Presence of `<name>` is the string key `bus:presence:<name>`, whose value is
-  the hook's start time (RFC 3339 UTC, to the second), a tab, and a random
-  token that process made at start.
+  the hook's start time (RFC 3339 UTC, to the second), a tab, a random
+  token that process made at start, a tab, its machine (the host name, and on
+  Linux its pid namespace), a tab, and its pid. A value from an older hook has
+  only the first two.
 
 ## Delivery
 
@@ -434,11 +438,20 @@ reader, however long that takes.
 Presence means one thing: a hook process is alive for this name.
 
 - **One hook per name.** On start the hook claims the key: one Lua script sets
-  it with a 30 s TTL unless it holds another process's value. If it does, the
-  hook prints `HOOK WAIT name=<name> held_since=<holder's start> ttl=30s
+  it with a 30 s TTL unless it holds another process's value. If that value
+  names a hook of this machine whose process has ended (kill(2) with signal 0
+  finds no such pid), the hook takes the key at once: a second script sets it
+  only if it still holds that value, so a hook that claimed meanwhile keeps
+  it, and the hook prints `HOOK TAKEOVER name=<name> held_since=<holder's start>
+  owner=<machine>:<pid>` to stderr. A hook of the same machine so never waits
+  out a killed hook, or one whose release found Redis gone (a server that
+  stopped its own Redis first). A value of another machine, of an older hook
+  that names no owner, or of a process still running is not taken: the hook
+  prints `HOOK WAIT name=<name> held_since=<holder's start> ttl=30s
   budget=40s` to stderr and tries again every second for at most 40 s (the TTL
-  plus one refresh). A hook restarted by a
-  supervisor after a crash so waits out the dead hook's key and claims the
+  plus one refresh), taking the key at the first poll after its holder's
+  process ends if that holder is of this machine. A hook restarted after a
+  crash on another machine so waits out the dead hook's key and claims the
   name within about 30 s. If the key is still held after 40 s, another hook is
   alive and refreshing it: the hook prints `nova-bus hook: name already
   hooked: <name> after 40s; run: nova-bus who` and exits 1, touching nothing.
@@ -467,7 +480,8 @@ Presence means one thing: a hook process is alive for this name.
 - **A hook dies before acking.** The message stays pending and is printed again
   by the next hook on that name.
 - **A hook crashes or its machine is lost.** Its presence lapses within 30 s;
-  until then who lists it, and a new hook on that name waits for it.
+  until then who lists it, and a new hook on that name waits for it, unless
+  it runs on the same machine: then it takes the name at once.
 - **stdout blocks** (the reader stopped reading). The hook cannot refresh, so
   its presence lapses within 30 s while the process lives.
 - **A Grok/Antigravity wake or exec fails.** `HOOK WAKE FAILED` or `HOOK EXEC FAILED` on

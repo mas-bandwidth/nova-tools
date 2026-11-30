@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -37,6 +38,7 @@ type fake struct {
 	presence  map[string]string
 	deadline  map[string]time.Time
 	claims    []time.Time // the clock at each successful Claim
+	takeovers []time.Time // the clock at each successful TakeOver
 	down      int         // fail this many Add, Count and Presence calls: refused
 	log       []string    // the order of writes to stdout and acks
 	groups    map[string]bool
@@ -190,6 +192,20 @@ func (f *fake) claim(t *testing.T, name, value string, ttl time.Duration) {
 	require.Empty(t, held)
 }
 
+// TakeOver is the take-over script: set the key only if it is absent or
+// still holds dead (or already value).
+func (f *fake) TakeOver(ctx context.Context, name, dead, value string, ttl time.Duration) (string, error) {
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if f.live(name) && f.presence[name] != dead && f.presence[name] != value {
+		return f.presence[name], nil
+	}
+	f.presence[name], f.deadline[name] = value, f.clock.Add(ttl)
+	f.takeovers = append(f.takeovers, f.clock)
+	return "", nil
+}
+
 func (f *fake) Release(ctx context.Context, name, value string) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -251,7 +267,7 @@ func runHookOnce(t *testing.T, f *fake, name string) (string, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	f.idle = cancel
 	var out bytes.Buffer
-	err := hook(ctx, f, name, testValue, f, &logWriter{&out, f}, io.Discard, func(int64) {}, nil, f.outGone)
+	err := hook(ctx, f, name, testValue, f, &logWriter{&out, f}, io.Discard, func(int64) {}, nil, f.outGone, owner{})
 	cancel()
 	return out.String(), err
 }
@@ -461,7 +477,8 @@ func TestHelp(t *testing.T) {
 		}
 	}
 	_, out, _ := call(t, newFake(), nil, "", "help")
-	assert.Contains(t, out, "One hook per name: a hook that finds the name held waits up to 40 s")
+	assert.Contains(t, out, "One hook per name: a hook that finds the name held by a hook of this\n      machine whose process has ended takes it at once")
+	assert.Contains(t, out, "otherwise waits up to 40 s for it to lapse")
 	assert.Contains(t, out, "nova-bus pending --as <name> [--list]")
 }
 
@@ -486,7 +503,7 @@ func TestSignalAfterWriteStillAcks(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	f.onWrite = cancel
 	var out bytes.Buffer
-	err := hook(ctx, f, "beta", testValue, f, &logWriter{&out, f}, io.Discard, func(int64) {}, nil, nil)
+	err := hook(ctx, f, "beta", testValue, f, &logWriter{&out, f}, io.Discard, func(int64) {}, nil, nil, owner{})
 	assert.ErrorIs(t, err, context.Canceled)
 	assert.Equal(t, []string{"print 1-0", "ack 1-0"}, f.log)
 	assert.Empty(t, f.pending["bus:beta"])
@@ -533,12 +550,138 @@ func TestRestartWaitsForACrashedHooksKey(t *testing.T) {
 		cancel()
 	}
 	var out, errOut bytes.Buffer
-	code := runHook(ctx, f, "beta", testAddr, f, &out, &errOut, nil, "again", nil)
+	code := runHook(ctx, f, "beta", testAddr, f, &out, &errOut, nil, "again", nil, owner{})
 	assert.Equal(t, 0, code, errOut.String())
 	assert.Equal(t, "HOOK WAIT name=beta held_since=2026-11-05T12:00:00Z ttl=30s budget=40s\nHOOK OK name=beta waiting=1\nnext: NOVA_BUS_REDIS=127.0.0.1:1 nova-bus send --as beta --to <name> <subject> <body>\n", errOut.String())
 	assert.Len(t, f.afters, 25, "polled each second from 5 s to 30 s")
 	assert.Equal(t, t0.Add(30*time.Second), f.claims[len(f.claims)-1], "claimed as the key lapsed")
 	assert.Equal(t, "1-0\talpha\t-\tone\t1\n", out.String())
+}
+
+// ownerHere is a hook of machine "m" with pid 200; the processes of m that
+// run are the pids in live.
+func ownerHere(live ...int) owner {
+	return owner{machine: "m", pid: 200, alive: func(pid int) bool {
+		for _, l := range live {
+			if l == pid {
+				return true
+			}
+		}
+		return false
+	}}
+}
+
+// The hook of this machine that held the name was killed (or exited with
+// Redis gone, so its release never ran): the restarted hook sees that its
+// process has ended and takes the name at once, with no wait.
+func TestRestartTakesOverADeadHookOfThisMachine(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	f.claim(t, "beta", "2026-11-05T11:59:55Z\tdead\tm\t100", presenceTTL)
+	f.clock = t0.Add(5 * time.Second)
+	send(t, f, "one", "1")
+	ctx, cancel := context.WithCancel(context.Background())
+	f.idle = cancel
+	var out, errOut bytes.Buffer
+	code := runHook(ctx, f, "beta", testAddr, f, &out, &errOut, nil, "again", nil, ownerHere())
+	assert.Equal(t, 0, code, errOut.String())
+	assert.True(t, strings.HasPrefix(errOut.String(), "HOOK TAKEOVER name=beta held_since=2026-11-05T11:59:55Z owner=m:100\nHOOK OK name=beta waiting=1\n"), errOut.String())
+	assert.Empty(t, f.afters, "no wait")
+	assert.Equal(t, []time.Time{t0.Add(5 * time.Second)}, f.takeovers)
+	assert.Equal(t, "1-0\talpha\t-\tone\t1\n", out.String())
+}
+
+// The dead hook's process ends while the new hook waits: its next poll takes
+// the name (tla/Presence.tla DeadTakenInAPoll).
+func TestWaitingHookTakesOverWhenTheHolderDies(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	f.claim(t, "beta", "2026-11-05T12:00:00Z\tfirst\tm\t100", time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	f.idle = cancel
+	polls := 0
+	own := ownerHere()
+	own.alive = func(int) bool { polls++; return polls <= 3 } // alive at the start and two polls
+	var out, errOut bytes.Buffer
+	code := runHook(ctx, f, "beta", testAddr, f, &out, &errOut, nil, "again", nil, own)
+	assert.Equal(t, 0, code, errOut.String())
+	assert.True(t, strings.HasPrefix(errOut.String(), "HOOK WAIT name=beta held_since=2026-11-05T12:00:00Z ttl=30s budget=40s\nHOOK TAKEOVER name=beta held_since=2026-11-05T12:00:00Z owner=m:100\nHOOK OK"), errOut.String())
+	assert.Len(t, f.afters, 3, "taken at the first poll after it died")
+	assert.Equal(t, []time.Time{t0.Add(3 * time.Second)}, f.takeovers)
+}
+
+// What is not a dead hook of this machine is waited out as before: a live
+// one of this machine, one of another machine (its pid is never looked up
+// here), and a value from a hook that names no owner.
+func TestOnlyADeadHookOfThisMachineIsTakenOver(t *testing.T) {
+	t.Parallel()
+	for _, held := range []string{
+		"2026-11-05T12:00:00Z\tlive\tm\t100",  // running
+		"2026-11-05T12:00:00Z\tother\tn\t100", // another machine
+		"2026-11-05T12:00:00Z\told",           // no owner named
+		"2026-11-05T12:00:00Z\tself\tm\t200",  // this process
+		"2026-11-05T12:00:00Z\tbad\tm\tx",     // not a pid
+	} {
+		f := newFake()
+		f.claim(t, "beta", held, time.Hour)
+		looked := []int{}
+		own := ownerHere(100)
+		own.alive = func(pid int) bool {
+			looked = append(looked, pid)
+			return pid == 100
+		}
+		var out, errOut bytes.Buffer
+		code := runHook(context.Background(), f, "beta", testAddr, f, &out, &errOut, nil, "again", nil, own)
+		assert.Equal(t, 1, code, held)
+		assert.Contains(t, errOut.String(), "name already hooked: beta after 40s", held)
+		assert.NotContains(t, errOut.String(), "TAKEOVER", held)
+		assert.Equal(t, held, f.presence["beta"], held)
+		assert.Empty(t, f.takeovers, held)
+		if !strings.HasPrefix(held, "2026-11-05T12:00:00Z\tlive") {
+			assert.Empty(t, looked, "%s: no process looked up", held)
+		}
+	}
+}
+
+// The take-over script sets the key only while it still holds the dead hook's
+// value: a hook that claimed meanwhile keeps the name.
+func TestTakeOverNeverOverwritesAnotherClaim(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	f.claim(t, "beta", "late\tclaim\tm\t300", presenceTTL)
+	held, err := f.TakeOver(context.Background(), "beta", "early\tdead\tm\t100", testValue, presenceTTL)
+	require.NoError(t, err)
+	assert.Equal(t, "late\tclaim\tm\t300", held)
+	assert.Equal(t, "late\tclaim\tm\t300", f.presence["beta"])
+}
+
+func TestOwnerSuffixAndDead(t *testing.T) {
+	t.Parallel()
+	own := ownerHere()
+	assert.Equal(t, "\tm\t200", own.suffix())
+	assert.Empty(t, owner{pid: 200}.suffix(), "a machine with no name names no owner")
+	assert.True(t, own.dead("s\tt\tm\t100"))
+	assert.False(t, owner{pid: 200, alive: own.alive}.dead("s\tt\t\t100"), "no machine: never dead")
+	assert.False(t, owner{machine: "m", pid: 200}.dead("s\tt\tm\t100"), "no way to look: never dead")
+	assert.False(t, own.dead("s\tt\tm\t0"))
+	assert.False(t, own.dead("s\tt\tm\t-4"))
+	assert.False(t, own.dead("s\tt\tm\t100\textra"))
+	machine, pid, ok := heldBy("s\tt\tm\t100")
+	assert.True(t, ok)
+	assert.Equal(t, "m:100", fmt.Sprintf("%s:%d", machine, pid))
+	_, _, ok = heldBy("s\tt")
+	assert.False(t, ok, "a value from before the owner check names none")
+}
+
+func TestThisProcessNamesItsMachineAndPid(t *testing.T) {
+	t.Parallel()
+	own := thisProcess()
+	host, err := os.Hostname()
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(own.machine, host), own.machine)
+	assert.Equal(t, os.Getpid(), own.pid)
+	assert.True(t, own.alive(os.Getpid()), "this process runs")
+	assert.False(t, own.dead("s\tt"+own.suffix()), "this process is never dead to itself")
 }
 
 // A live duplicate keeps its key: the second hook gives up after 40 s and
@@ -548,7 +691,7 @@ func TestSecondHookOnALiveNameIsRefusedAfterWaiting(t *testing.T) {
 	f := newFake()
 	f.claim(t, "beta", "first\ttoken", time.Hour) // refreshed throughout
 	var out, errOut bytes.Buffer
-	code := runHook(context.Background(), f, "beta", testAddr, f, &out, &errOut, nil, "again", nil)
+	code := runHook(context.Background(), f, "beta", testAddr, f, &out, &errOut, nil, "again", nil, owner{})
 	assert.Equal(t, 1, code)
 	assert.Equal(t, "HOOK WAIT name=beta held_since=first ttl=30s budget=40s\nnova-bus hook: name already hooked: beta after 40s; run: nova-bus who\n", errOut.String())
 	assert.Len(t, f.afters, 40)
@@ -564,7 +707,7 @@ func TestWaitingHookStopsOnSignal(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var out, errOut bytes.Buffer
-	assert.Equal(t, 0, runHook(ctx, f, "beta", testAddr, f, &out, &errOut, nil, "again", nil))
+	assert.Equal(t, 0, runHook(ctx, f, "beta", testAddr, f, &out, &errOut, nil, "again", nil, owner{}))
 	assert.Equal(t, "first\ttoken", f.presence["beta"], "the release leaves another hook's key")
 }
 
@@ -585,7 +728,7 @@ func TestHookReleasesPresenceOnCleanExit(t *testing.T) {
 		cancel()
 	}
 	var out, errOut bytes.Buffer
-	code := runHook(ctx, f, "beta", testAddr, f, &out, &errOut, nil, "again", nil)
+	code := runHook(ctx, f, "beta", testAddr, f, &out, &errOut, nil, "again", nil, owner{})
 	assert.Equal(t, 0, code, errOut.String())
 	assert.NotContains(t, f.presence, "beta")
 }
@@ -599,7 +742,7 @@ func TestHookReleasesPresenceWhenStdoutFails(t *testing.T) {
 	f := newFake()
 	send(t, f, "one", "1")
 	var errOut bytes.Buffer
-	code := runHook(context.Background(), f, "beta", testAddr, f, brokenPipe{}, &errOut, nil, "again", nil)
+	code := runHook(context.Background(), f, "beta", testAddr, f, brokenPipe{}, &errOut, nil, "again", nil, owner{})
 	assert.Equal(t, 1, code)
 	assert.Contains(t, errOut.String(), "writing stdout: write |1: broken pipe")
 	assert.NotContains(t, f.presence, "beta")
@@ -616,7 +759,7 @@ func TestLostReadReplyIsPrintedAfterReconnect(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	f.idle = cancel
 	var out, errOut bytes.Buffer
-	code := runHook(ctx, f, "beta", testAddr, f, &out, &errOut, nil, "again", nil)
+	code := runHook(ctx, f, "beta", testAddr, f, &out, &errOut, nil, "again", nil, owner{})
 	assert.Equal(t, 0, code)
 	assert.Equal(t, "HOOK OK name=beta waiting=1\nnext: NOVA_BUS_REDIS=127.0.0.1:1 nova-bus send --as beta --to <name> <subject> <body>\nnova-bus hook: cannot reach redis at 127.0.0.1:1 (NOVA_BUS_REDIS): connection lost; check that NOVA_BUS_REDIS=127.0.0.1:1 is the fleet's Redis and that it is up; reconnecting\n", errOut.String())
 	assert.Equal(t, []time.Duration{time.Second}, f.afters, "the wait is on the injected clock")
@@ -667,7 +810,7 @@ func TestWhoPrintsSessionID(t *testing.T) {
 		cancel1()
 	}
 	var out1, err1 bytes.Buffer
-	require.Equal(t, 0, runHook(ctx1, f, "beta", testAddr, f, &out1, &err1, nil, "again", nil))
+	require.Equal(t, 0, runHook(ctx1, f, "beta", testAddr, f, &out1, &err1, nil, "again", nil, owner{}))
 	assert.Len(t, f.claims, 2, "claimed at start and again after reconnect")
 	lines1 := strings.Split(strings.TrimSuffix(firstWho, "\n"), "\n")
 	require.Equal(t, []string{"WHO OK present=2", "alpha\t1h0m5s"}, lines1[:2])
@@ -687,7 +830,7 @@ func TestWhoPrintsSessionID(t *testing.T) {
 		secondWho = out
 		cancel2()
 	}
-	require.Equal(t, 0, runHook(ctx2, f, "beta", testAddr, f, &out1, &err1, nil, "again", nil))
+	require.Equal(t, 0, runHook(ctx2, f, "beta", testAddr, f, &out1, &err1, nil, "again", nil, owner{}))
 	lines2 := strings.Split(strings.TrimSuffix(secondWho, "\n"), "\n")
 	fields2 := strings.Split(lines2[2], "\t")
 	require.Len(t, fields2, 3)
@@ -805,7 +948,7 @@ func TestReconnectIsLoggedOnceAMinute(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	f.idle = cancel
 	var out, errOut bytes.Buffer
-	code := runHook(ctx, f, "beta", testAddr, f, &out, &errOut, nil, "again", nil)
+	code := runHook(ctx, f, "beta", testAddr, f, &out, &errOut, nil, "again", nil, owner{})
 	assert.Equal(t, 0, code)
 	line := "nova-bus hook: cannot reach redis at 127.0.0.1:1 (NOVA_BUS_REDIS): connection refused; check that NOVA_BUS_REDIS=127.0.0.1:1 is the fleet's Redis and that it is up; reconnecting\n"
 	assert.Equal(t, line+line+"HOOK OK name=beta waiting=0\nnext: NOVA_BUS_REDIS=127.0.0.1:1 nova-bus send --as beta --to <name> <subject> <body>\n", errOut.String())
@@ -819,7 +962,7 @@ func TestReconnectIsLoggedOnceAMinute(t *testing.T) {
 	f.idle = cancel
 	out.Reset()
 	errOut.Reset()
-	code = runHook(ctx, f, "beta", testAddr, f, &out, &errOut, nil, "again", nil)
+	code = runHook(ctx, f, "beta", testAddr, f, &out, &errOut, nil, "again", nil, owner{})
 	assert.Equal(t, 0, code)
 	assert.Equal(t, "1-0\talpha\t-\ts\tb\nHOOK RECONNECTED name=beta waiting=1\n1-0\talpha\t-\ts\tb\n", out.String(), "the Monitor sees the hook is back, and the unacked line again")
 	assert.Equal(t, 1, strings.Count(errOut.String(), "HOOK OK"), "HOOK OK once")
@@ -875,7 +1018,7 @@ func TestHookRefusesAPermanentRedisError(t *testing.T) {
 		f := newFake()
 		r := &refusing{fake: f, err: errors.New(tc.err), stop: cancel}
 		var out, errOut bytes.Buffer
-		code := runHook(ctx, r, "beta", testAddr, f, &out, &errOut, nil, "nova-bus hook --as beta", nil)
+		code := runHook(ctx, r, "beta", testAddr, f, &out, &errOut, nil, "nova-bus hook --as beta", nil, owner{})
 		cancel()
 		assert.Equal(t, 1, code, tc.err)
 		assert.Empty(t, out.String(), tc.err)
