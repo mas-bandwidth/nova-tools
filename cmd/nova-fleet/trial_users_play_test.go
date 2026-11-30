@@ -292,7 +292,7 @@ func TestTrialUsersStagingAndLimits(t *testing.T) {
 	assert.Contains(t, string(d), "trial_users_nproc: 512\n")
 	r, err := os.ReadFile(trialUsersRole + "/files/nova-trial-reset")
 	require.NoError(t, err)
-	assert.Contains(t, string(r), "  pkill -STOP -u \"$uid\" || true\n  pkill -KILL -u \"$uid\" || true\n", "each pass stops, then kills")
+	assert.Contains(t, string(r), "  pkill -STOP -u \"$uid\" || true\n  cont_parents \"$s\"\n  pkill -KILL -u \"$uid\" || true\n", "each pass stops, continues a stopped parent, then kills")
 }
 
 // Every script the role runs is one of files/, run under /bin/sh, and every one of files/ has a functional test.

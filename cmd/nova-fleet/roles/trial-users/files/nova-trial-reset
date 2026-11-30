@@ -22,16 +22,61 @@ home=$(echo "$e" | cut -d: -f6)
 if [ "$uid" -le 0 ] || [ "$uid" -ge 1000 ] || [ "$home" != "$root/home/$u" ]; then
   refuse "$u (uid $uid, home $home) is not a trial user of $root" 1
 fi
-# Each pass stops every process of the uid first, so none forks while the kill runs, then kills them all; a process
-# forked between a pass's scan and its signal is caught by the next one.
+# snap is every process once: pid, ppid, uid, state and command line. A zombie (state Z) of the user has ended and
+# runs nothing: only its parent's wait removes it, so it is never counted as a process of the user's still running.
+snap() { ps -e -ww -o pid= -o ppid= -o uid= -o stat= -o args=; }
+runs() { echo "$1" | awk -v u="$uid" '$3 == u && $4 !~ /^Z/ { f = 1 } END { exit !f }'; }
+# stopped_parents: the parents, not the user's, of the user's processes that are stopped (state T), which could not
+# reap what the kill leaves; kill (not the shell's) is run from PATH.
+stopped_parents() {
+  echo "$1" | awk -v u="$uid" '$3 == u { p[$2] = 1 } $3 != u { st[$1] = $4 } END { for (q in p) if (st[q] ~ /^T/) print q }'
+}
+cont_parents() { for p in $(stopped_parents "$1"); do env kill -CONT "$p" 2>/dev/null || true; done; }
+# Each pass stops every process of the uid first, so none forks while the kill runs, continues a stopped parent so it
+# can reap, then kills them all; a process forked between a pass's scan and its signal is caught by the next one.
 passes=0
-while pgrep -u "$uid" >/dev/null; do
+while s=$(snap) && runs "$s"; do
   [ "$passes" -lt 50 ] || refuse "$u still runs processes after 50 passes" 1
   pkill -STOP -u "$uid" || true
+  cont_parents "$s"
   pkill -KILL -u "$uid" || true
   passes=$((passes + 1))
   sleep 0.1
 done
+# Zombies of the user left: their parents get a second to reap them, continued if stopped.
+zombies() { echo "$1" | awk -v u="$uid" '$3 == u && $4 ~ /^Z/ { print $1 }'; }
+tries=0
+while s=$(snap) && [ -n "$(zombies "$s")" ] && [ "$tries" -lt 10 ]; do
+  cont_parents "$s"
+  tries=$((tries + 1))
+  sleep 0.1
+done
+# Still there: a parent that is the login's sudo -u trial<K>, or root's nova-sandbox writing slot<K>, run for this
+# trial and wedged, is killed (its zombies pass to init, which reaps them); any other is reported and left alone.
+# Zombies hold no file and run nothing, so the reset goes on either way.
+if [ -n "$(zombies "$s")" ]; then
+  for p in $(echo "$s" | awk -v u="$uid" '$3 == u && $4 ~ /^Z/ { print $2 }' | sort -u); do
+    line=$(echo "$s" | awk -v p="$p" '$1 == p { $1 = $1; print }')
+    ours=$(echo "$line" | awk -v u="$u" -v w="$root/slot$k" '{
+      n = split($5, c, "/"); b = c[n]
+      for (i = 6; i <= NF; i++) {
+        a = $i
+        if (b == "sudo" && (a == "-u" || a == "--user")) { if ($(i + 1) == u) f = 1; i++; continue }
+        if (b == "sudo" && (a == "-u" u || a == "--user=" u)) f = 1
+        if (b == "sudo" && a !~ /^-/) break
+        if (b == "nova-sandbox" && a == "--write" && $(i + 1) == w) f = 1
+      }
+      print f + 0
+    }')
+    n=$(echo "$s" | awk -v u="$uid" -v p="$p" '$3 == u && $4 ~ /^Z/ && $2 == p { n++ } END { print n + 0 }')
+    if [ "$ours" = 1 ]; then
+      env kill -KILL "$p" 2>/dev/null || true
+      echo "nova-trial-reset: killed $p, the wedged parent of $n zombie(s) of $u (pid ppid uid state command: $line)" >&2
+    else
+      echo "nova-trial-reset: $u leaves $n zombie(s) of parent $p, not run for $u and not killed (pid ppid uid state command: $line)" >&2
+    fi
+  done
+fi
 if [ "$kill_only" -eq 1 ]; then
   echo "TRIAL-KILL user=$u uid=$uid passes=$passes"
   exit 0

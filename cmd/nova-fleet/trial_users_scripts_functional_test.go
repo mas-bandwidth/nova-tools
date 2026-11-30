@@ -17,7 +17,7 @@ import (
 )
 
 // trial_users_scripts_functional_test.go runs every script in roles/trial-users/files under dash (/bin/sh where there
-// is no dash), with fixture files for the accounts and stand-ins for getent, id, runuser, sudo, pgrep, pkill, gpasswd,
+// is no dash), with fixture files for the accounts and stand-ins for getent, id, runuser, sudo, pgrep, ps, pkill, kill, gpasswd,
 // chown and sleep, so each script's output is checked on inputs the fleet's hosts give it, the users already made included.
 
 const trialUsersFiles = "roles/trial-users/files"
@@ -39,6 +39,20 @@ exit "${rc:-1}"`,
 	"sudo": `u=$4
 if grep -qx "$u" "$FAKE/sudo" 2>/dev/null; then echo "User $u may run the following commands on bench-1:"; exit 0; fi
 echo "User $u is not allowed to run sudo on bench-1."`,
+	// ps -e -ww -o pid=,ppid=,uid=,stat=,args=: its nth call prints $FAKE/ps.<n> (the last there is, past the end) when
+	// there is a ps.1; otherwise one sleeping process of uid U for each count in $FAKE/running.<U>, which pkill takes one off
+	"ps": `[ "$*" = "-e -ww -o pid= -o ppid= -o uid= -o stat= -o args=" ] || exit 2
+n=$(( $(cat "$FAKE/ps.calls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE/ps.calls"
+if [ -f "$FAKE/ps.1" ]; then
+  while [ ! -f "$FAKE/ps.$n" ]; do n=$((n - 1)); done
+  cat "$FAKE/ps.$n"; exit 0
+fi
+echo "    1     0     0 Ss   /sbin/init"
+for f in "$FAKE"/running.*; do
+  [ -f "$f" ] || continue
+  i=0; while [ "$i" -lt "$(cat "$f")" ]; do echo " $((5000 + i))     1 ${f##*.} S    sh -c x"; i=$((i + 1)); done
+done`,
+	"kill": `echo "kill $*" >> "$FAKE/log"`,
 	// pgrep -u <uid>: running while $FAKE/running.<uid> holds a count above 0; pkill takes one off
 	"pgrep": `f="$FAKE/running.$2"; [ -f "$f" ] && [ "$(cat "$f")" -gt 0 ]`,
 	"pkill": `f="$FAKE/running.$3"; echo "pkill $*" >> "$FAKE/log"; [ -f "$f" ] || exit 1
@@ -379,4 +393,60 @@ func TestFunctionalTrialUsersResetKillOnly(t *testing.T) {
 	out, errOut, code = f.run(t, trialUsersReset(t, f, root), "--kill", "trial3")
 	assert.Equal(t, 0, code, errOut)
 	assert.Equal(t, "TRIAL-KILL user=trial3 uid=996 passes=0\n", out)
+}
+
+// A zombie of the trial user runs nothing, so it never holds a reset (it once kept a slot "still running" after 50
+// passes, its parent the login's sudo, stopped): a stopped parent is continued so it reaps, before the kill of each pass
+// and while zombies are left; one that never reaps is killed only when it is the login's sudo -u for this trial or
+// root's nova-sandbox writing its slot, and any other is reported and left alone.
+func TestFunctionalTrialUsersResetZombies(t *testing.T) {
+	t.Parallel()
+	const (
+		pid1     = "    1     0     0 Ss   /sbin/pid1\n"
+		sudo     = "  700   600  1000 T    sudo -n -u trial2 /opt/nova/trial/bin/nova-sandbox --system-roots minimal -- sh\n"
+		zombie   = "  701   700   997 Z    [sh] <defunct>\n"
+		zombie2  = "  702   700   997 Z    [opencode] <defunct>\n"
+		live     = "  701   700   997 T    sh -c x\n"
+		otherCmd = "  700   600     0 T    python3 /srv/runner.py -u trial2\n"
+		sudo3    = "  700   600  1000 T    sudo -n -u trial3 sh -c x -u trial2\n"
+		sandbox  = "  700   600     0 S    /opt/nova/trial/bin/nova-sandbox --read /x --write ROOT/slot2 -- sh\n"
+	)
+	root := t.TempDir()
+	cont10 := strings.Repeat("kill -CONT 700\n", 10)
+	for _, tc := range []struct {
+		name   string
+		ps     []string
+		passes int
+		log    string
+		errOut string
+	}{
+		{"reaped once its stopped parent runs", []string{pid1 + sudo + zombie + zombie2, pid1 + sudo + zombie + zombie2, pid1}, 0,
+			"kill -CONT 700\n", ""},
+		{"a live process, then its zombie", []string{pid1 + sudo + live, pid1 + sudo + zombie, pid1 + sudo + zombie, pid1}, 1,
+			"pkill -STOP -u 997\nkill -CONT 700\npkill -KILL -u 997\nkill -CONT 700\n", ""},
+		{"the trial's wedged sudo is killed", []string{pid1 + sudo + zombie + zombie2}, 0,
+			cont10 + "kill -KILL 700\n", "nova-trial-reset: killed 700, the wedged parent of 2 zombie(s) of trial2"},
+		{"the trial's wedged nova-sandbox is killed", []string{pid1 + strings.ReplaceAll(sandbox, "ROOT", root) + zombie}, 0,
+			"kill -KILL 700\n", "nova-trial-reset: killed 700, the wedged parent of 1 zombie(s) of trial2"},
+		{"another parent is reported", []string{pid1 + otherCmd + zombie}, 0,
+			cont10, "nova-trial-reset: trial2 leaves 1 zombie(s) of parent 700, not run for trial2 and not killed (pid ppid uid state command: 700 600 0 T python3 /srv/runner.py -u trial2)"},
+		{"another trial's sudo is reported", []string{pid1 + sudo3 + zombie}, 0,
+			cont10, "nova-trial-reset: trial2 leaves 1 zombie(s) of parent 700, not run for trial2 and not killed"},
+	} {
+		files := map[string]string{"passwd": "trial2:x:997:997::" + root + "/home/trial2:/usr/sbin/nologin\n"}
+		for i, p := range tc.ps {
+			files["ps."+strconv.Itoa(i+1)] = p
+		}
+		f := newTrialUsersFake(t, files)
+		out, errOut, code := f.run(t, trialUsersReset(t, f, root), "--kill", "trial2")
+		assert.Equal(t, 0, code, "%s: %s", tc.name, errOut)
+		assert.Equal(t, "TRIAL-KILL user=trial2 uid=997 passes="+strconv.Itoa(tc.passes)+"\n", out, tc.name)
+		log, _ := os.ReadFile(filepath.Join(f.dir, "log")) // ignored: absent means no signal
+		assert.Equal(t, tc.log, string(log), tc.name)
+		if tc.errOut == "" {
+			assert.Empty(t, errOut, tc.name)
+		} else {
+			assert.Contains(t, errOut, tc.errOut, tc.name)
+		}
+	}
 }
