@@ -15,6 +15,9 @@ PresenceBrokenSlowBatch.cfg	Presence.tla	invariant	LiveIsPresent	check
 PresenceBrokenNoClaimCheck.cfg	Presence.tla	invariant	StartOnlyWhenFree	check
 PresenceBrokenNoDelCheck.cfg	Presence.tla	invariant	OnlyOwnerDeletes	check
 PresenceBrokenNoWait.cfg	Presence.tla	temporal	WaitClaims	check
+PresenceRemote.cfg	Presence.tla	pass	-	check
+PresenceBrokenNoTakeOver.cfg	Presence.tla	invariant	DeadTakenInAPoll	check
+PresenceBrokenNoHostCheck.cfg	Presence.tla	invariant	StartOnlyWhenFree	check
 CodexWake.cfg	CodexWake.tla	pass	-	check
 CodexWakeBrokenNoCheck.cfg	CodexWake.tla	invariant	SeenIdle	check
 CodexWakeBrokenNoAwait.cfg	CodexWake.tla	invariant	OneRow	check

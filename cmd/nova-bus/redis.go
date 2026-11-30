@@ -136,6 +136,10 @@ var (
 if v and v ~= ARGV[1] then return v end
 redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
 return ''`)
+	takeOver = redis.NewScript(`local v = redis.call('GET', KEYS[1])
+if v and v ~= ARGV[1] and v ~= ARGV[2] then return v end
+redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
+return ''`)
 	release = redis.NewScript(`if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
 return 0`)
 	ackScript = redis.NewScript(`local n = redis.call('XACK', KEYS[1], ARGV[1], ARGV[2])
@@ -145,6 +149,13 @@ return n`)
 
 func (r redisStore) Claim(ctx context.Context, name, value string, ttl time.Duration) (string, error) {
 	return claim.Run(ctx, r.c, []string{presenceKey(name)}, value, ttl.Milliseconds()).Text()
+}
+
+// TakeOver is the take-over script: set the key only if it still holds the
+// dead hook's value (or nothing), so a hook that claimed meanwhile is never
+// overwritten (tla/Presence.tla TakeOver).
+func (r redisStore) TakeOver(ctx context.Context, name, dead, value string, ttl time.Duration) (string, error) {
+	return takeOver.Run(ctx, r.c, []string{presenceKey(name)}, dead, value, ttl.Milliseconds()).Text()
 }
 
 func (r redisStore) Release(ctx context.Context, name, value string) error {

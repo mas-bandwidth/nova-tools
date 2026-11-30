@@ -33,6 +33,17 @@
 \* connection is down), leaving the key to its TTL. Crash is a kill or a lost
 \* machine: the key is left to its TTL.
 \*
+\* The key's value names its hook's machine and pid as well (owner.go). A hook
+\* that finds the key held by a hook of its own machine whose process has
+\* ended (exited, crashed) takes it over at once, at its start or at its next
+\* poll, instead of waiting out the TTL (TakeOver, the take-over script: set
+\* the key only if it still holds that dead hook's token). Procs in Remote run
+\* on one other machine, the rest on this one: a hook can tell whether a
+\* process of its own machine runs (kill(pid, 0)), never one of another, whose
+\* key it waits out. A waiting hook polls every second, many times a tick, so
+\* Tick waits for each waiting hook's poll; deadWait[p] counts the ticks p has
+\* waited while a dead hook of its own machine held the key.
+\*
 \* Broken = "none" is the design. Reversed witnesses:
 \*   "noexpire"     the key is set without a TTL (refresh left on): a crashed
 \*                  hook stays present (PresentOnlyIfFresh fails)
@@ -43,22 +54,28 @@
 \*   "nodelcheck"   the release deletes whatever the key holds: a hook that
 \*                  exits deletes its successor's key (OnlyOwnerDeletes fails)
 \*   "nowait"       a hook that finds another token refuses at once: a
-\*                  restart after a crash never claims (WaitClaims fails)
+\*                  restart after a crash on another machine never claims
+\*                  (WaitClaims fails)
 \*   "slowbatch"    a delivery is not bounded: the refresh comes when the
 \*                  batch is done, however long that takes, so time passes
 \*                  the refresh and the key lapses under a running hook
 \*                  (LiveIsPresent fails)
+\*   "notakeover"   a hook never takes the key from a dead hook of its own
+\*                  machine: it waits out the TTL (DeadTakenInAPoll fails)
+\*   "nohostcheck"  a hook judges the owner's pid whatever machine it is on:
+\*                  a live hook of another machine is taken for dead and its
+\*                  key taken (StartOnlyWhenFree fails)
 \* LiveIsPresentStrict, which counts a stuck hook too, is the property that
 \* is allowed to fail: PresenceStuckStrict.cfg shows it does.
 EXTENDS Naturals
 
-CONSTANTS TTL, R, Procs, Broken
+CONSTANTS TTL, R, Procs, Remote, Broken
 
-ASSUME R < TTL /\ 0 \notin Procs
+ASSUME R < TTL /\ 0 \notin Procs /\ Remote \subseteq Procs
 
-VARIABLES hs, stuck, since, waited, keyOn, owner, keyTTL, keyLeft, sinceSet, badStart, badDel
+VARIABLES hs, stuck, since, waited, keyOn, owner, keyTTL, keyLeft, sinceSet, badStart, badDel, polled, deadWait
 
-vars == <<hs, stuck, since, waited, keyOn, owner, keyTTL, keyLeft, sinceSet, badStart, badDel>>
+vars == <<hs, stuck, since, waited, keyOn, owner, keyTTL, keyLeft, sinceSet, badStart, badDel, polled, deadWait>>
 W == TTL + R
 keyVars == <<keyOn, owner, keyTTL, keyLeft, sinceSet>>
 
@@ -70,60 +87,90 @@ TypeOK ==
   /\ keyOn \in BOOLEAN /\ owner \in Procs \cup {0} /\ keyTTL \in BOOLEAN
   /\ keyLeft \in 0..TTL /\ sinceSet \in 0..TTL
   /\ badStart \in BOOLEAN /\ badDel \in BOOLEAN
+  /\ polled \in [Procs -> BOOLEAN] /\ deadWait \in [Procs -> 0..2]
 
 Present == keyOn /\ (~keyTTL \/ keyLeft > 0)
 Free(p) == ~Present \/ owner = p
+
+SameMachine(p, q) == (p \in Remote) = (q \in Remote)
+Dead(q) == hs[q] \in {"exited", "crashed", "refused"}
+\* Another hook's token is present and its process runs.
+HeldLive(p) == Present /\ owner \in Procs /\ owner /= p /\ ~Dead(owner)
+\* Another hook's token is present, and that hook is of p's machine and ended.
+HeldDead(p) == Present /\ owner \in Procs /\ owner /= p /\ SameMachine(p, owner) /\ Dead(owner)
+\* What the hook's owner check concludes: dead only for a process of its own
+\* machine that has ended (under "nohostcheck", any hook of another machine).
+Takeable(p) ==
+  /\ Broken /= "notakeover" /\ Present /\ owner \in Procs /\ owner /= p
+  /\ IF SameMachine(p, owner) THEN Dead(owner) ELSE Broken = "nohostcheck"
 
 Init ==
   /\ hs = [p \in Procs |-> "none"] /\ stuck = [p \in Procs |-> FALSE]
   /\ since = [p \in Procs |-> 0] /\ waited = [p \in Procs |-> 0]
   /\ keyOn = FALSE /\ owner = 0 /\ keyTTL = TRUE /\ keyLeft = 0 /\ sinceSet = TTL
   /\ badStart = FALSE /\ badDel = FALSE
+  /\ polled = [p \in Procs |-> FALSE] /\ deadWait = [p \in Procs |-> 0]
+
+\* The key set to p's token: a claim or a take-over. A hook that starts while
+\* a live hook's token is present is the fault StartOnlyWhenFree rules out.
+SetKey(p) ==
+  /\ keyOn' = TRUE /\ owner' = p /\ keyTTL' = (Broken /= "noexpire")
+  /\ keyLeft' = TTL /\ sinceSet' = 0 /\ since' = [since EXCEPT ![p] = 0]
+  /\ hs' = [hs EXCEPT ![p] = "up"]
+  /\ badStart' = (badStart \/ (hs[p] \in {"none", "waiting"} /\ HeldLive(p)))
 
 \* The claim script: SET ... PX unless another token is present.
 Claim(p) ==
   IF Free(p) \/ Broken = "noclaimcheck"
-    THEN /\ keyOn' = TRUE /\ owner' = p /\ keyTTL' = (Broken /= "noexpire")
-         /\ keyLeft' = TTL /\ sinceSet' = 0 /\ since' = [since EXCEPT ![p] = 0]
-         /\ hs' = [hs EXCEPT ![p] = "up"]
-         /\ badStart' = (badStart \/ (hs[p] \in {"none", "waiting"} /\ ~Free(p)))
+    THEN SetKey(p)
     ELSE /\ hs' = [hs EXCEPT ![p] = "refused"]
          /\ UNCHANGED <<keyVars, since, badStart>>
 
+\* A hook's claim at its start or its poll: the claim script, then, if the
+\* key is held by a hook it judges dead, the take-over script.
+Acquire(p) == (Free(p) \/ Takeable(p) \/ Broken = "noclaimcheck") /\ SetKey(p)
+
 Start(p) ==
   /\ hs[p] = "none"
-  /\ IF Free(p) \/ Broken = "noclaimcheck" THEN Claim(p)
-     ELSE hs' = [hs EXCEPT ![p] = "waiting"] /\ UNCHANGED <<keyVars, since, badStart>>
-  /\ UNCHANGED <<stuck, waited, badDel>>
+  /\ \/ Acquire(p)
+     \/ /\ ~(Free(p) \/ Takeable(p) \/ Broken = "noclaimcheck")
+        /\ hs' = [hs EXCEPT ![p] = "waiting"] /\ UNCHANGED <<keyVars, since, badStart>>
+  /\ polled' = [polled EXCEPT ![p] = TRUE]
+  /\ UNCHANGED <<stuck, waited, badDel, deadWait>>
 
-\* A waiting hook's poll (every second) finds the key absent and claims.
+\* A waiting hook's poll (every second): it claims the key if it is absent or
+\* held by a dead hook it may take it from, and otherwise waits on (until its
+\* wait is over: then GiveUp).
 Poll(p) ==
-  /\ hs[p] = "waiting" /\ Free(p)
-  /\ Claim(p)
-  /\ UNCHANGED <<stuck, waited, badDel>>
+  /\ hs[p] = "waiting" /\ ~polled[p]
+  /\ \/ Acquire(p)
+     \/ /\ ~(Free(p) \/ Takeable(p) \/ Broken = "noclaimcheck") /\ waited[p] < W
+        /\ UNCHANGED <<hs, keyVars, since, badStart>>
+  /\ polled' = [polled EXCEPT ![p] = TRUE]
+  /\ UNCHANGED <<stuck, waited, badDel, deadWait>>
 
 \* W ticks of waiting and the key is still held: a live duplicate. Under
 \* "nowait" the hook gives up as soon as it finds the key held.
 GiveUp(p) ==
-  /\ hs[p] = "waiting" /\ (waited[p] = W \/ Broken = "nowait") /\ ~Free(p)
+  /\ hs[p] = "waiting" /\ (waited[p] = W \/ Broken = "nowait") /\ ~Free(p) /\ ~Takeable(p)
   /\ hs' = [hs EXCEPT ![p] = "refused"]
-  /\ UNCHANGED <<stuck, since, waited, keyVars, badStart, badDel>>
+  /\ UNCHANGED <<stuck, since, waited, keyVars, badStart, badDel, polled, deadWait>>
 
 Refresh(p) ==
   /\ hs[p] = "up" /\ ~stuck[p] /\ Broken /= "norefresh"
   /\ Claim(p)
-  /\ UNCHANGED <<stuck, waited, badDel>>
+  /\ UNCHANGED <<stuck, waited, badDel, polled, deadWait>>
 
 Stick(p) ==
   /\ hs[p] = "up" /\ ~stuck[p]
   /\ stuck' = [stuck EXCEPT ![p] = TRUE]
-  /\ UNCHANGED <<hs, since, waited, keyVars, badStart, badDel>>
+  /\ UNCHANGED <<hs, since, waited, keyVars, badStart, badDel, polled, deadWait>>
 
 Unstick(p) ==
   /\ hs[p] = "up" /\ stuck[p]
   /\ stuck' = [stuck EXCEPT ![p] = FALSE]
   /\ IF Broken = "norefresh" THEN UNCHANGED <<hs, since, keyVars, badStart>> ELSE Claim(p)
-  /\ UNCHANGED <<waited, badDel>>
+  /\ UNCHANGED <<waited, badDel, polled, deadWait>>
 
 \* The release script, or a DEL that fails.
 Exit(p) ==
@@ -134,26 +181,30 @@ Exit(p) ==
              THEN keyOn' = FALSE /\ owner' = 0 /\ badDel' = (badDel \/ owner /= p)
              ELSE UNCHANGED <<keyOn, owner, badDel>>
         /\ UNCHANGED <<keyTTL, keyLeft, sinceSet>>
-  /\ UNCHANGED <<stuck, since, waited, badStart>>
+  /\ UNCHANGED <<stuck, since, waited, badStart, polled, deadWait>>
 
 Crash(p) ==
   /\ hs[p] = "up"
   /\ hs' = [hs EXCEPT ![p] = "crashed"]
-  /\ UNCHANGED <<stuck, since, waited, keyVars, badStart, badDel>>
+  /\ UNCHANGED <<stuck, since, waited, keyVars, badStart, badDel, polled, deadWait>>
 
 Expire ==
   /\ keyOn /\ keyTTL /\ keyLeft = 0
   /\ keyOn' = FALSE /\ owner' = 0
-  /\ UNCHANGED <<hs, stuck, since, waited, keyTTL, keyLeft, sinceSet, badStart, badDel>>
+  /\ UNCHANGED <<hs, stuck, since, waited, keyTTL, keyLeft, sinceSet, badStart, badDel, polled, deadWait>>
 
 \* Time passes, but not past a running hook's refresh (unless it never
-\* refreshes).
+\* refreshes), and not before each waiting hook has polled (it polls every
+\* second; a tick is many seconds).
 Tick ==
   /\ ~\E p \in Procs : hs[p] = "up" /\ ~stuck[p] /\ since[p] = R /\ Broken \notin {"norefresh", "slowbatch"}
+  /\ \A p \in Procs : hs[p] = "waiting" => polled[p]
   /\ keyLeft' = IF keyOn /\ keyTTL /\ keyLeft > 0 THEN keyLeft - 1 ELSE keyLeft
   /\ sinceSet' = Min(sinceSet + 1, TTL)
   /\ since' = [p \in Procs |-> IF hs[p] = "up" THEN Min(since[p] + 1, R) ELSE since[p]]
   /\ waited' = [p \in Procs |-> IF hs[p] = "waiting" THEN Min(waited[p] + 1, W) ELSE waited[p]]
+  /\ deadWait' = [p \in Procs |-> IF hs[p] = "waiting" /\ HeldDead(p) THEN Min(deadWait[p] + 1, 2) ELSE 0]
+  /\ polled' = [p \in Procs |-> FALSE]
   /\ UNCHANGED <<hs, stuck, keyOn, owner, keyTTL, badStart, badDel>>
 
 Next ==
@@ -174,8 +225,12 @@ LiveIsPresent == \A p \in Procs : hs[p] = "up" /\ ~stuck[p] => Present /\ owner 
 \* The same for every running hook: fails once a stuck hook lapses.
 LiveIsPresentStrict == \A p \in Procs : hs[p] = "up" => Present /\ owner = p
 
-\* A hook never starts while another hook's token is present.
+\* A hook never starts while another live hook's token is present.
 StartOnlyWhenFree == ~badStart
+
+\* A key left by a dead hook of the waiting hook's own machine holds it for at
+\* most one tick: its next poll takes the key (owner.go, the HOOK TAKEOVER).
+DeadTakenInAPoll == \A p \in Procs : deadWait[p] <= 1
 
 \* The key is only ever deleted by the hook whose token it holds.
 OnlyOwnerDeletes == ~badDel

@@ -64,6 +64,7 @@ type sys struct {
 	look    func(name string) (string, error)                     // exec.LookPath
 	program func(ctx context.Context, pid string) (string, error) // a process's executable
 	shell   func(ctx context.Context, env []string, stdin, command string, out io.Writer) (int, error)
+	own     owner // this hook's process, for the presence owner check
 }
 
 // execWake runs one command per message (the exec wake): the
