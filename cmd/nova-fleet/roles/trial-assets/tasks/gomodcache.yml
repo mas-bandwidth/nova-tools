@@ -1,33 +1,42 @@
 ---
 # <sdk>/gomodcache-schema (nova_trial_gomodcache_dir): Go's module cache holding exactly schema's module dependencies at
-# nova_schema_ref, for a wall that builds schema with GOMODCACHE pointed here and GOPROXY=off. Made by the SDK's go from
-# schema's go.mod and go.sum alone (`go mod download` into an empty cache: go checks each module against go.sum), then
-# `go mod verify` with GOPROXY=off. .nova-schema/ in it keeps the commit and the go.mod and go.sum it was made from.
-# Everything in it is read-only and readable by every login (a shared SDK's runner login reads it too). Present means
-# made from the same commit's go.mod and go.sum, and they still verify offline; anything else is made again beside it
-# and renamed into place.
-- name: the Go module cache's state (a read; an offline go mod verify)
-  ansible.builtin.shell:
-    cmd: |
-      set -uo pipefail
-      c={{ (trial_sdk ~ '/' ~ nova_trial_gomodcache_dir) | quote }}
-      sha() { {{ trial_python | quote }} -I -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1" 2>/dev/null; }
-      [ -d "$c" ] && [ ! -L "$c" ] || { echo missing; exit 0; }
-      [ "$(cat "$c/.nova-schema/COMMIT" 2>/dev/null)" = {{ trial.schema_commit | quote }} ] \
-        && [ "$(sha "$c/.nova-schema/go.mod")" = {{ trial.gomod_sha256 | quote }} ] \
-        && [ "$(sha "$c/.nova-schema/go.sum")" = {{ trial.gosum_sha256 | quote }} ] || { echo replace; exit 0; }
-      work=$(mktemp -d); trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
-      cp "$c/.nova-schema/go.mod" "$c/.nova-schema/go.sum" "$work/"
-      cd "$work"
-      if GOENV=off GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=mod GOPROXY=off GOCACHE="$work/gocache" GOMODCACHE="$c" \
-           {{ (trial_sdk ~ '/bin/go') | quote }} mod download >"$work/log" 2>&1 \
-         && GOENV=off GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=mod GOPROXY=off GOCACHE="$work/gocache" GOMODCACHE="$c" \
-           {{ (trial_sdk ~ '/bin/go') | quote }} mod verify >>"$work/log" 2>&1; then
-        echo present
-      else
-        echo broken; tail -5 "$work/log"
-      fi
-    executable: /bin/bash
+# nova_schema_ref, for a wall that builds schema with GOMODCACHE pointed here and GOPROXY=off (files/gomodcache.sh).
+# .nova-schema/ in it keeps the commit and the control node's go.mod and go.sum as they came. Read-only and readable by
+# every login. Present means made from the same commit's go.mod and go.sum, and an offline go mod download and go mod
+# verify against it pass; anything else is made again in a stage beside it, under its lock, and exchanged into place.
+# A wall already reading the old cache keeps the old inodes until it ends; trials grant the cache per run.
+- name: the Go module cache's lock
+  ansible.builtin.set_fact:
+    trial_gomodcache: "{{ trial_sdk }}/{{ nova_trial_gomodcache_dir }}"
+    trial_gomodcache_lock: "{{ trial_sdk }}/.{{ nova_trial_gomodcache_dir }}.lock"
+
+- name: what an interrupted run left beside the Go module cache, swept
+  ansible.builtin.command:
+    argv: >-
+      {{ (trial_tree + ['sweep', '--dry', trial_gomodcache]) if ansible_check_mode else
+         (trial_tree + ['lock', trial_gomodcache_lock] + trial_tree + ['sweep', trial_gomodcache]) }}
+  register: trial_gomodcache_swept
+  changed_when: trial_gomodcache_swept.stdout | length > 0 and not ansible_check_mode
+  check_mode: false
+
+- name: what was swept
+  ansible.builtin.debug:
+    msg: "TRIAL-ASSETS {{ 'WOULD-SWEEP' if ansible_check_mode else 'SWEPT' }} host={{ inventory_hostname }}: {{ trial_gomodcache_swept.stdout_lines | join(', ') }}"
+  when: trial_gomodcache_swept.stdout | length > 0
+
+- name: the Go module cache's state (a read; an offline go mod download and verify)
+  ansible.builtin.command:
+    argv:
+      - /bin/bash
+      - "{{ trial_tools.path }}/gomodcache.sh"
+      - probe
+      - "{{ trial_python }}"
+      - "{{ trial_tools.path }}"
+      - "{{ trial_sdk }}"
+      - "{{ nova_trial_gomodcache_dir }}"
+      - "{{ trial.schema_commit }}"
+      - "{{ trial.gomod_sha256 }}"
+      - "{{ trial.gosum_sha256 }}"
   register: trial_gomodcache_probe
   changed_when: false
   check_mode: false
@@ -45,46 +54,20 @@
   ansible.builtin.debug:
     msg: >-
       TRIAL-ASSETS WOULD-{{ {'missing': 'INSTALL', 'replace': 'REPLACE', 'broken': 'REPAIR'}[trial_gomodcache_state] }}
-      host={{ inventory_hostname }} gomodcache schema={{ trial.schema_commit }} into={{ trial_sdk }}/{{ nova_trial_gomodcache_dir }}
+      host={{ inventory_hostname }} gomodcache schema={{ trial.schema_commit }} into={{ trial_gomodcache }}
   when: ansible_check_mode and trial_gomodcache_state != 'present'
 
 - name: schema's go.mod and go.sum, copied out
-  ansible.builtin.copy: { src: "{{ item.src }}", dest: "{{ trial_tmp.path }}/{{ item.dest }}", mode: "0600" }
-  loop:
-    - { src: "{{ trial.gomod }}", dest: go.mod }
-    - { src: "{{ trial.gosum }}", dest: go.sum }
-  loop_control: { label: "{{ item.dest }}" }
+  ansible.builtin.copy: { src: "{{ trial.dir }}/{{ item }}", dest: "{{ trial_tools.path }}/{{ item }}", mode: "0600" }
+  loop: [go.mod, go.sum]
   when: not ansible_check_mode and trial_gomodcache_state != 'present'
 
-- name: the Go module cache, made in a stage, verified and renamed into place
-  ansible.builtin.shell:
-    cmd: |
-      set -euo pipefail
-      sdk={{ trial_sdk | quote }}; c="$sdk/"{{ nova_trial_gomodcache_dir | quote }}
-      sha() { {{ trial_python | quote }} -I -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"; }
-      work=$(mktemp -d); stage=$(mktemp -d "$sdk/.stage-"{{ nova_trial_gomodcache_dir | quote }}"-XXXXXX"); old=
-      trap 'chmod -R u+w "$work" "$stage" ${old:+"$old"} 2>/dev/null || true; rm -rf "$work" "$stage" ${old:+"$old"}' EXIT
-      cp {{ (trial_tmp.path ~ '/go.mod') | quote }} {{ (trial_tmp.path ~ '/go.sum') | quote }} "$work/"
-      [ "$(sha "$work/go.mod")" = {{ trial.gomod_sha256 | quote }} ] && [ "$(sha "$work/go.sum")" = {{ trial.gosum_sha256 | quote }} ] \
-        || { echo "TRIAL-ASSETS gomodcache: go.mod or go.sum arrived changed"; exit 1; }
-      cd "$work"
-      export GOENV=off GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=mod GOCACHE="$work/gocache" GOMODCACHE="$stage"
-      {{ (trial_sdk ~ '/bin/go') | quote }} mod download
-      GOPROXY=off {{ (trial_sdk ~ '/bin/go') | quote }} mod verify
-      mkdir "$stage/.nova-schema"
-      cp go.mod go.sum "$stage/.nova-schema/"
-      printf '%s\n' {{ trial.schema_commit | quote }} >"$stage/.nova-schema/COMMIT"
-      # read-only for every wall, and readable by every login
-      chmod -R a+rX,a-w "$stage"
-      if [ -e "$c" ] || [ -L "$c" ]; then
-        # renamed in its own directory: moving a read-only directory to another one is refused (its .. is not writable)
-        old="$sdk/."{{ nova_trial_gomodcache_dir | quote }}".old-$(date -u +%Y%m%dT%H%M%SZ)-$$"
-        mv "$c" "$old"
-      fi
-      mv "$stage" "$c"
-      echo "TRIAL-ASSETS-INSTALLED gomodcache {{ trial.schema_commit }}"
-    executable: /bin/bash
-  environment: { GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" }
+- name: the Go module cache, made in a stage, verified and put in place (under its lock)
+  ansible.builtin.command:
+    argv: >-
+      {{ trial_tree + ['lock', trial_gomodcache_lock, '/bin/bash', trial_tools.path ~ '/gomodcache.sh', 'build', trial_python,
+         trial_tools.path, trial_sdk, nova_trial_gomodcache_dir, trial.schema_commit, trial.gomod_sha256, trial.gosum_sha256,
+         trial_tools.path, nova_trial_goproxy] }}
   register: trial_gomodcache_installed
   changed_when: "'TRIAL-ASSETS-INSTALLED' in trial_gomodcache_installed.stdout"
   when: not ansible_check_mode and trial_gomodcache_state != 'present'

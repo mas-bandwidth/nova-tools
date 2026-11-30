@@ -93,10 +93,10 @@ nova_sdk_env_paths:
 
 # Entries another play keeps in the SDK, each a variable name and the directory under the SDK: trial-assets.yml's
 # offline caches for schema's benchmark trial walls (Go's module cache of schema's dependencies, a coursier cache for its
-# Scala leg). sdk-toolchain installs none of them. The shared SDK's UNPINNED check keeps them as it keeps a pinned tool,
-# the old ~/sdk's SHARE-HELD check passes over them (trial-assets makes them again in the shared SDK), and env.sh exports
-# each variable where its directory is, for reference: GOMODCACHE and COURSIER_CACHE are left as they are, and a wall
-# points them at these itself.
+# Scala leg), each with its lock file .<name>.lock. sdk-toolchain installs none of them. The shared SDK's UNPINNED check
+# keeps them as it keeps a pinned tool, the old ~/sdk's SHARE-HELD check passes over them (trial-assets makes them again
+# in the shared SDK), and env.sh exports each variable where its directory is, for reference: GOMODCACHE and
+# COURSIER_CACHE are left as they are, and a wall points them at these itself.
 nova_sdk_kept:
   GOMODCACHE_SCHEMA: gomodcache-schema
   COURSIER_CACHE_SCHEMA: coursier-schema

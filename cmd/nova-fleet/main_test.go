@@ -181,6 +181,9 @@ func TestPassThrough(t *testing.T) {
 	if !slices.Contains(f.env, "ANSIBLE_INVENTORY_UNPARSED_FAILED=true") {
 		t.Error("env lacks ANSIBLE_INVENTORY_UNPARSED_FAILED=true")
 	}
+	if !slices.Contains(f.env, "NOVA_FLEET_DIR="+filepath.Dir(play)) {
+		t.Errorf("env lacks NOVA_FLEET_DIR=%s, the extracted directory", filepath.Dir(play))
+	}
 	if _, err := os.Stat(filepath.Dir(play)); !os.IsNotExist(err) {
 		t.Errorf("extracted dir %s left behind after the run", filepath.Dir(play))
 	}

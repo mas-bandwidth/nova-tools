@@ -15,6 +15,7 @@
           + (sdk_specs | map(attribute='dest') | map('basename') | list)
           + (sdk_specs | map(attribute='alias') | reject('equalto', '') | list)
           + (nova_sdk_kept.values() | list)
+          + (nova_sdk_kept.values() | map('regex_replace', '^(.*)$', '.\\1.lock') | list)
           + ((['rustup-' ~ nova_sdk_rustup.version]) if nova_sdk_rustup[sdk_platform] is defined else [])
           + ((nova_sdk_cargo_tools | map(attribute='name') | zip(nova_sdk_cargo_tools | map(attribute='version')) | map('join', '-') | list)
              if nova_sdk_rustup[sdk_platform] is defined else []))

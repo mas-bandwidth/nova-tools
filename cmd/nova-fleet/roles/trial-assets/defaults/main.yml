@@ -13,10 +13,15 @@ nova_trial_git_credential: "!gh auth git-credential"
 nova_trial_referee_repo: schema-referee
 nova_trial_schema_repo: schema
 
-# The referee's tree: the login's own, outside every root a nova-sandbox wall is granted whole (nova_trial_system_roots).
-nova_trial_referee_dir: "{{ ansible_facts['user_dir'] }}/schema-referee"
-nova_trial_system_roots: [/opt, /usr, /bin, /sbin, /lib, /lib32, /lib64, /etc, /System, /Library, /Applications,
-  /private/etc, /nix]
+# The referee's tree: in the login's home (its directory, by realpath, must be the home's; case-folded on macOS), not a
+# link, not in the SDK, and owned by the login. A trial wall reads it and works on a scratch copy of its own
+# (run-referee.sh copies the tree before it runs anything), so no run writes here.
+nova_trial_home: "{{ ansible_facts['user_dir'] }}"
+nova_trial_referee_dir: "{{ nova_trial_home }}/schema-referee"
+nova_trial_login: "{{ ansible_facts['user_id'] }}"
+
+# Where a bench's go downloads schema's modules from (each is checked against go.sum; GOSUMDB is sum.golang.org).
+nova_trial_goproxy: https://proxy.golang.org
 
 # The SDK the caches go in, by its real path, as sdk-toolchain resolves it (the same variable: an override names both).
 nova_sdk_dir: "{{ ansible_facts['user_dir'] }}/sdk"

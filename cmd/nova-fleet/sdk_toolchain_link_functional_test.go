@@ -74,7 +74,7 @@ func TestFunctionalSDKShareHeldNamesWhatOnlyTheOldSDKHolds(t *testing.T) {
 			"opam/default/lib/zarith", "opam/default/lib/extra", "opam/default/bin", "opam/sw2/lib/pkg", "dl/old", "handmade/sub", "lost/deeper",
 			"gomodcache-schema/cache", "coursier-schema/https"},
 		[]string{"go-1.22/bin/go", "go-1.22/bin/gofmt", "go-1.23/bin/go", "go-1.23/vet", "rustup-1/cargo/bin/cargo",
-			"rustup-1/cargo/bin/cargo-nextest", "opam/default/bin/why3", ".hidden", "-old"},
+			"rustup-1/cargo/bin/cargo-nextest", "opam/default/bin/why3", ".hidden", "-old", ".gomodcache-schema.lock", ".other.lock"},
 		map[string]string{"go": "go-1.22"})
 	sh := sdkToolchainScript(t, "link.yml", "what the login's own SDK holds that the shared one lacks", map[string]string{
 		"{{ (nova_shared_dir ~ '/sdk') | quote }}": shared,
@@ -89,6 +89,7 @@ func TestFunctionalSDKShareHeldNamesWhatOnlyTheOldSDKHolds(t *testing.T) {
 	assert.ElementsMatch(t, []string{
 		"go-1.22", "go-1.23/vet", "handmade", ".hidden", "rustup-1/toolchains/stable",
 		"rustup-1/cargo/bin/cargo-nextest", "opam/default/lib/extra", "opam/default/bin/why3", "lost/deeper", "opam/sw2/lib", "-old",
+		".other.lock",
 	}, got)
 
 	// an old SDK the shared one covers whole names nothing, and the script ends well with every glob unmatched

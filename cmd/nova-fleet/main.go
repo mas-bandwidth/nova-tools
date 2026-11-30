@@ -507,7 +507,9 @@ func runPlay(play string, args []string, stdout, stderr io.Writer, refuse func(s
 	defer os.RemoveAll(dir)
 	ansible, _ := lookPath("ansible-playbook")
 	argv := append([]string{"-i", inventory, filepath.Join(dir, play+".yml")}, pass...)
-	env := append(os.Environ(), "ANSIBLE_INVENTORY_UNPARSED_FAILED=true")
+	// NOVA_FLEET_DIR: the private directory the plays are in, removed on every exit (an interrupt too), where a play
+	// keeps the control node's scratch (trial-assets.yml)
+	env := append(os.Environ(), "ANSIBLE_INVENTORY_UNPARSED_FAILED=true", "NOVA_FLEET_DIR="+dir)
 	// ansible-playbook exits 0 on a play that matched no host; ask it first. A listing that fails
 	// is left to the run itself, which reports the same failure (a -l that matches nothing).
 	if !slices.ContainsFunc(pass, func(a string) bool { return a == "--syntax-check" || strings.HasPrefix(a, "--list-") }) {

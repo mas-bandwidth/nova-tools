@@ -2,7 +2,8 @@
 # The trial-assets role on a bench (cmd/nova-fleet/trial-assets.yml): the referee's tree (referee.yml), then the two
 # offline caches in the SDK (gomodcache.yml, coursier.yml), each judged against what the control node fetched
 # (control.yml, once per run, delegated to the control node: a play of its own on localhost would be left out by -l).
-# Runs as the login: nothing here becomes root.
+# Runs as the login: nothing here becomes root. Each destination is replaced only under its lock (tree.py lock on
+# <parent>/.<name>.lock), and what an interrupted run left beside it (.<name>.stage-*, .old-*, .work-*) is swept first.
 - name: a platform the SDK installs on
   ansible.builtin.assert:
     quiet: true
@@ -30,18 +31,25 @@
     trial: "{{ trial_ctl }}"
     trial_python: "{{ ansible_facts['python']['executable'] }}"
 
-# Scratch for what the control node copies out (the archive, go.mod and go.sum), only on a run that installs; a check
-# copies nothing. Removed at the end, whatever happened.
 - name: the referee, the Go module cache and the coursier cache
   block:
-    - name: the bench's scratch for the copies
-      ansible.builtin.tempfile: { state: directory, prefix: nova-fleet-trial-assets. }
-      register: trial_tmp
-      when: not ansible_check_mode
-      changed_when: false   # scratch: a run that changes nothing else reports nothing
+    # the bench's scratch: the role's scripts, schema's go.mod and go.sum, and, until it is unpacked, the referee's
+    # archive. A 0700 directory beside the referee (<home>/.<name>.work-*), never system temp, so what an interrupted
+    # run leaves there is swept by the next; made under --check too, as the probes run the scripts
+    - name: the bench's scratch, beside the referee
+      ansible.builtin.tempfile:
+        state: directory
+        path: "{{ nova_trial_home }}"
+        prefix: ".{{ nova_trial_referee_dir | basename }}.work-"
+      register: trial_tools
+      check_mode: false
+      changed_when: false
 
-    - name: the referee's tree
-      ansible.builtin.include_tasks: referee.yml
+    - name: the role's scripts
+      ansible.builtin.copy: { src: "{{ item }}", dest: "{{ trial_tools.path }}/{{ item }}", mode: "0700" }
+      loop: [tree.py, referee.sh, gomodcache.sh, coursier.sh]
+      check_mode: false
+      changed_when: false
 
     - name: the SDK directory's real path
       ansible.builtin.command:
@@ -64,9 +72,21 @@
           {{ trial_sdk_tools.results | rejectattr('stat.exists') | map(attribute='item') | join(', ') }}; run:
           nova-fleet sdk-toolchain -- -l {{ inventory_hostname }}, then trial-assets again
 
-    - name: the SDK, by its real path
+    - name: the SDK, by its real path, and the role's tree.py
       ansible.builtin.set_fact:
         trial_sdk: "{{ trial_sdk_real.stdout }}"
+        trial_tree: ["{{ trial_python }}", -I, "{{ trial_tools.path }}/tree.py"]
+
+    - name: the referee's tree
+      ansible.builtin.include_tasks: referee.yml
+
+    # every bench has its copy of the archive now: the control node's goes before the caches' long runs
+    - name: the control node's copy of the referee's archive, removed
+      ansible.builtin.file: { path: "{{ trial.referee_tar }}", state: absent }
+      delegate_to: localhost
+      run_once: true
+      changed_when: false
+      check_mode: false
 
     - name: Go's module cache of schema's dependencies
       ansible.builtin.include_tasks: gomodcache.yml
@@ -90,8 +110,8 @@
       check_mode: false   # the control node's scratch goes under --check too
       when: trial_ctl is defined
 
-    - name: the bench's copies, removed
-      ansible.builtin.file: { path: "{{ trial_tmp.path }}", state: absent }
-      when: trial_tmp.path is defined
+    - name: the bench's scratch, removed
+      ansible.builtin.file: { path: "{{ item }}", state: absent }
+      loop: "{{ [trial_tools.path | default('')] | select | list }}"
       changed_when: false
       check_mode: false
