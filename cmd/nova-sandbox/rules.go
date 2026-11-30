@@ -25,6 +25,10 @@ const (
 // and not /proc/self: that resolves at open time to the tool's own pid.
 var linuxReadRoots = []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/run/systemd/resolve", "/opt", "/dev", "/proc"}
 
+// linuxBroadRoots are what --system-roots minimal drops: /opt holds whatever a host
+// installs there (the fleet's whole shared SDK), not what a command needs to start.
+var linuxBroadRoots = []string{"/opt"}
+
 // linuxWriteFiles are the writable exceptions inside /dev.
 var linuxWriteFiles = []string{"/dev/null", "/dev/tty"}
 
@@ -88,8 +92,9 @@ func buildRuleset(w *wall, abi int, resolverDir string) *ruleset {
 	if abi >= 6 {
 		rs.scope = scopeAbstractUnix | scopeSignal
 	}
-	roots := slices.Clone(linuxReadRoots)
-	if resolverDir != "" && !slices.Contains(roots, resolverDir) {
+	roots := slices.Clone(systemRoots("linux", w.minimalRoots))
+	// A resolver directory inside a dropped root would reopen it.
+	if resolverDir != "" && !slices.Contains(roots, resolverDir) && !(w.minimalRoots && underAny(resolverDir, linuxBroadRoots)) {
 		roots = append(roots, resolverDir)
 	}
 	for _, r := range roots {

@@ -29,11 +29,13 @@ const runFlags = `  --read <dir>          readable and executable, recursively. 
   --gpu                 macOS: open the Metal and IOSurface IOKit clients and the
                         MTLCompiler, CoreMedia videoencoder and videodecoder services.
   --env <name>          pass NAME from the environment, never as an argument. Repeatable. PATH, HOME, LANG, TERM pass without it; unset is refused.
+  --system-roots <set>  default or minimal: minimal drops /opt (macOS: /opt/homebrew,
+                        /opt/local), so a toolchain there needs its own --read.
 `
 
 const usage = `nova-sandbox: run one command inside a kernel-enforced wall.
 
-  nova-sandbox [--read <dir>]... [--write <dir>]... [--net-deny [--net-allow <host:port>]...] [--gpu] [--env <name>]... -- <cmd> <args...>
+  nova-sandbox [--read <dir>]... [--write <dir>]... [--net-deny [--net-allow <host:port>]...] [--gpu] [--env <name>]... [--system-roots default|minimal] -- <cmd> <args...>
   nova-sandbox check
   nova-sandbox probe
   nova-sandbox help [<verb>]
@@ -278,18 +280,18 @@ func parseArgs(args []string) (s spec, bad []refusal) {
 			s.gpu = true
 			continue
 		}
-		dst := map[string]*[]string{"--read": &s.reads, "--write": &s.writes, "--net-allow": &s.netAllow, "--env": &s.passEnv}[a]
+		dst := map[string]*[]string{"--read": &s.reads, "--write": &s.writes, "--net-allow": &s.netAllow, "--env": &s.passEnv, "--system-roots": &s.systemRoots}[a]
 		switch {
 		case dst == nil:
-			bad = append(bad, refuse("bad_flag", "unknown flag %s; the flags are --read --write --net-deny --net-allow --gpu --env", a))
+			bad = append(bad, refuse("bad_flag", "unknown flag %s; the flags are --read --write --net-deny --net-allow --gpu --env --system-roots", a))
 		case i+1 >= len(args):
 			bad = append(bad, refuse("bad_flag", "%s wants a value", a))
 		case strings.HasPrefix(args[i+1], "--"):
 			// The flag swallowed the next flag, or the --: every later complaint would be
 			// a consequence, so this is the only one.
-			want := "an absolute path"
-			if a == "--net-allow" || a == "--env" {
-				want = map[string]string{"--net-allow": "host:port", "--env": "a name"}[a]
+			want := map[string]string{"--net-allow": "host:port", "--env": "a name", "--system-roots": "default or minimal"}[a]
+			if want == "" {
+				want = "an absolute path"
 			}
 			return s, []refusal{refuse("bad_value", "%s wants %s, got %q", a, want, args[i+1])}
 		default:

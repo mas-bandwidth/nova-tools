@@ -721,3 +721,64 @@ func TestFunctionalPlantedSandboxExecIsIgnored(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(out, "bad"), "the real profile refused the write: "+got)
 	assert.NoFileExists(t, ran, "the planted sandbox-exec ran: "+got)
 }
+
+// optSiblings is two readable directories side by side under /opt, the first found
+// breadth-first within three levels (the fleet's are /opt/nova/sdk/<tool>), or a skip:
+// the wall's /opt rule can only be shown where /opt holds something.
+func optSiblings(t *testing.T) (granted, sibling string) {
+	t.Helper()
+	level := []string{"/opt"}
+	for depth := 0; depth < 3 && len(level) > 0; depth++ {
+		var next []string
+		for _, d := range level {
+			var subs []string
+			ents, _ := os.ReadDir(d) // ignored: an unreadable directory is one this search passes over
+			for _, e := range ents {
+				p := filepath.Join(d, e.Name())
+				if e.IsDir() && !strings.ContainsAny(e.Name(), "\n\"'\\$`") {
+					if _, err := os.ReadDir(p); err == nil {
+						subs = append(subs, p)
+					}
+				}
+			}
+			if len(subs) >= 2 {
+				return subs[0], subs[1]
+			}
+			next = append(next, subs...)
+		}
+		level = next
+	}
+	t.Skip("no two readable sibling directories under /opt on this host")
+	return "", ""
+}
+
+// --system-roots minimal drops /opt: a --read of one directory under it is readable,
+// through a symlink too, and its sibling is not. The default reads the sibling, which
+// is what makes the denial mean something.
+func TestFunctionalMinimalRootsGrantOnlyTheNamedOptDir(t *testing.T) {
+	t.Parallel()
+	linuxOnly(t)
+	granted, sibling := optSiblings(t)
+	job, _ := scratch(t)
+	link := filepath.Join(job, "link")
+	require.NoError(t, os.Symlink(granted, link))
+
+	code, _, stderr := sandbox(t, job, "--write", job, "--", "/bin/ls", sibling)
+	require.Equal(t, 0, code, "control: the default reads all of /opt: %s", stderr)
+
+	minimal := []string{"--system-roots", "minimal", "--write", job, "--read", granted, "--"}
+	code, _, stderr = sandbox(t, job, append(minimal, "/bin/ls", granted)...)
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, stderr, "roots=minimal")
+	code, _, stderr = sandbox(t, job, append(minimal, "/bin/ls", link+"/")...)
+	assert.Equal(t, 0, code, "a link in a grant to the granted directory resolves: %s", stderr)
+
+	code, stdout, stderr := sandbox(t, job, append(minimal, "/bin/ls", sibling)...)
+	assert.NotEqual(t, 0, code)
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, "Permission denied", "the kernel's EPERM/EACCES, not a missing path")
+	code, _, _ = sandbox(t, job, append(minimal, "/bin/ls", filepath.Dir(granted))...)
+	assert.NotEqual(t, 0, code, "granting a subtree does not grant its parent")
+	code, _, _ = sandbox(t, job, "--system-roots", "minimal", "--write", job, "--", "/bin/ls", "/opt")
+	assert.NotEqual(t, 0, code, "with no grant under it, /opt itself is closed")
+}

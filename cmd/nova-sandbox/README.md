@@ -28,7 +28,7 @@ process counts and disk use are not limited by this tool.
 ## Run a command
 
 ```text
-nova-sandbox [--read <dir>]... [--write <dir>]... [--net-deny [--net-allow <host:port>]...] [--gpu] [--env <name>]... -- <cmd> <args...>
+nova-sandbox [--read <dir>]... [--write <dir>]... [--net-deny [--net-allow <host:port>]...] [--gpu] [--env <name>]... [--system-roots default|minimal] -- <cmd> <args...>
 ```
 
 | Flag | Effect |
@@ -39,6 +39,7 @@ nova-sandbox [--read <dir>]... [--write <dir>]... [--net-deny [--net-allow <host
 | `--net-allow <host:port>` | Under `--net-deny`, allow a port named with a loopback host. Linux permits TCP to that port on every destination address; macOS permits TCP and UDP to localhost on it. |
 | `--gpu` | macOS only: allow Metal and video services. On Linux, use `--write /dev/dri`. |
 | `--env <name>` | Pass this variable by name. `PATH`, `HOME`, `LANG` and `TERM` pass without it. Repeatable. An unset name is refused. |
+| `--system-roots minimal` | Drop the broad system roots: `/opt` on Linux, `/opt/homebrew` and `/opt/local` on macOS. A toolchain there is reachable only by its own `--read`. `default`, or no flag, keeps every root. See [System roots](#system-roots). |
 
 Flags go before `--`; everything after it is the command. Directories must be
 absolute and exist. A missing `--write` names `mkdir -p` of that path. A path
@@ -174,7 +175,8 @@ Once the wall has been built, stderr gets one `WALL` line before the command,
 and the same line when the working directory is refused. `grants=none` means no
 `--read` and no `--write`. Otherwise the line lists `read=` and `write=`.
 `net=open` unless `--net-deny` was set, in which case it is `net=denied`.
-System roots are not listed.
+Under `--system-roots minimal` the line ends `roots=minimal`. System roots are
+not listed.
 
 A working directory outside the system roots and every grant is `cwd` (exit 125,
 not 2). The text is `<cwd> is outside the wall; cd <granted dir> or add --read <cwd>`.
@@ -205,6 +207,20 @@ The command can always read and run these paths.
 |---|---|
 | Linux | `/usr /bin /sbin /lib /lib64 /etc /opt /dev /proc /run/systemd/resolve` and the directory of `resolv.conf` |
 | macOS | `/System /usr /bin /sbin /opt/homebrew /opt/local /Library /private/etc /private/var/select /private/var/db/timezone /dev` and the `xcode-select` directory |
+
+`--system-roots minimal` drops the broad roots, those a host fills with
+whatever it installs: `/opt` on Linux, and `/opt/homebrew` and `/opt/local` on
+macOS. What the command needs to start (the loader, libraries, `/etc`, `/dev`,
+`/proc`) stays. A `--read` beneath a dropped root grants that directory and
+nothing beside or above it, so a wall can see one toolchain in a shared SDK
+without the rest of it:
+
+```sh
+nova-sandbox --system-roots minimal --read /opt/nova/sdk/zig-0.17.1 --write "$work_dir" --net-deny -- ~/sdk/bin/zig version
+```
+
+A symlink to a granted directory resolves. Under `minimal` the directory of
+`resolv.conf` is not granted when it lies under a dropped root.
 
 On Linux each Landlock ABI adds a rule: 2 rename across directories, 3
 truncate, 4 TCP, 5 ioctl on devices, 6 signal and abstract-socket scope.

@@ -92,3 +92,30 @@ func TestRulesetNetAllowPorts(t *testing.T) {
 	assert.Equal(t, []uint16{11434}, buildRuleset(w, 6, "").connectPorts)
 	assert.Empty(t, buildRuleset(w, 3, "").connectPorts)
 }
+
+func TestRulesetMinimalRoots(t *testing.T) {
+	t.Parallel()
+	w := testWall()
+	_, ok := find(buildRuleset(w, 6, ""), "/opt")
+	assert.True(t, ok, "the default grants /opt")
+
+	w.minimalRoots = true
+	w.reads = []string{"/opt/nova/sdk/zig-0.17.1"}
+	rs := buildRuleset(w, 6, "")
+	_, ok = find(rs, "/opt")
+	assert.False(t, ok, "minimal does not grant /opt")
+	r, ok := find(rs, "/opt/nova/sdk/zig-0.17.1")
+	require.True(t, ok, "an explicit --read under /opt is granted")
+	assert.EqualValues(t, readMask, r.mask)
+	assert.True(t, r.must)
+	for _, d := range []string{"/usr", "/bin", "/lib", "/etc", "/dev", "/proc"} {
+		_, ok := find(rs, d)
+		assert.True(t, ok, d)
+	}
+	assert.Len(t, rs.rules, len(linuxReadRoots)-len(linuxBroadRoots)+len(linuxWriteFiles)+len(linuxWriteDirs)+3)
+
+	_, ok = find(buildRuleset(w, 6, "/opt/resolver"), "/opt/resolver")
+	assert.False(t, ok, "a resolver directory inside a dropped root would reopen it")
+	_, ok = find(buildRuleset(w, 6, "/mnt/wsl"), "/mnt/wsl")
+	assert.True(t, ok, "a resolver directory elsewhere is granted as by default")
+}

@@ -18,6 +18,9 @@ var darwinTemplate string
 // a blanket grant would read a directory the caller never named.
 var darwinRoots = []string{"/usr", "/bin", "/sbin", "/opt/homebrew", "/opt/local", "/System", "/Library", "/private/etc", "/private/var/select", "/private/var/db/timezone", "/dev"}
 
+// darwinBroadRoots are what --system-roots minimal drops: Homebrew's and MacPorts' prefixes.
+var darwinBroadRoots = []string{"/opt/homebrew", "/opt/local"}
+
 // metalGrants is --gpu: the Metal IOKit clients and XPC services by name, never a
 // blanket iokit-open or mach-lookup.
 const metalGrants = `
@@ -29,7 +32,10 @@ const metalGrants = `
 // parameters it names. Caller paths enter as parameters, except the ancestor and
 // link literals, written as is, which is why badPath refuses profile metacharacters.
 func darwinProfile(w *wall) (text string, params []string, err error) {
-	var optRoots, anc, reads, writes, netLines []string
+	var roots, optRoots, anc, reads, writes, netLines []string
+	for _, r := range systemRoots("darwin", w.minimalRoots) {
+		roots = append(roots, fmt.Sprintf("(allow file-read* (subpath \"%s\"))", r))
+	}
 	for _, r := range w.optRoots {
 		optRoots = append(optRoots, fmt.Sprintf("(allow file-read* (subpath \"%s\"))", r))
 	}
@@ -61,7 +67,7 @@ func darwinProfile(w *wall) (text string, params []string, err error) {
 		netLines = append(netLines, fmt.Sprintf(`(allow network-outbound (remote ip "localhost:%d"))`, port))
 	}
 	fill := map[string]string{
-		"@@OPTROOTS@@": strings.Join(optRoots, "\n"), "@@ANCESTORS@@": strings.Join(anc, "\n"),
+		"@@ROOTS@@": strings.Join(roots, "\n"), "@@OPTROOTS@@": strings.Join(optRoots, "\n"), "@@ANCESTORS@@": strings.Join(anc, "\n"),
 		"@@READS@@": strings.Join(reads, "\n"), "@@WRITES@@": strings.Join(writes, "\n"),
 		"@@NET@@": strings.Join(netLines, "\n"),
 	}
