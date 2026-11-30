@@ -21,11 +21,14 @@
   changed_when: sdk_shared_others_write.stdout | length > 0
   when: not ansible_check_mode
 
+# dotnet-home/.nuget is not read: it is NuGet's user config (mode 0600 by design), which main.yml removes before this
+# runs, and which a runner whose DOTNET_CLI_HOME still names the shared SDK's dotnet-home writes again until its unit
+# names its own CLI home. No other login reads it, and under --check it was never removed.
 - name: everything in the shared SDK is readable by other logins
   ansible.builtin.shell: |
     set -eu
     d={{ (nova_shared_dir ~ '/sdk') | quote }}
-    find "$d" -xdev ! -type l \( ! -perm -o+r -o \( -type d ! -perm -o+x \) \) -print | head -20
+    find "$d" -xdev -path "$d/dotnet-home/.nuget" -prune -o ! -type l \( ! -perm -o+r -o \( -type d ! -perm -o+x \) \) -print | head -20
   args: { executable: /bin/sh }
   register: sdk_shared_unreadable
   changed_when: false
