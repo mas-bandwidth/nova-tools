@@ -1,21 +1,27 @@
 ---
-# trial-users.yml's defaults (cmd/nova-fleet/README.md, "trial-users").
+# trial-users.yml's defaults (cmd/nova-fleet/README.md, "trial-users"). The users are trial1..trialN, each with a group
+# of the same name; nova-trial-reset refuses any other name.
 
-# The users are <prefix>1..<prefix>N, each with a group of the same name.
-trial_users_prefix: trial
-# The machine's slots: nova_reserve_slots for it (as health takes it, -e '{"nova_reserve_slots": {"bench-1": 8}}'),
-# else empty, and the capacity nova-reserve holds in trial_users_reserve_dir is read.
-trial_users_slots: "{{ (nova_reserve_slots | default({}))[inventory_hostname] | default('') }}"
-trial_users_reserve_dir: "{{ nova_reserve_dir | default('/var/tmp/nova-reserve') }}"
-# Everything of theirs lives here: home/<user> (each home), slot<K> (each scratch), handoff/slot<K> (each handoff).
+# The fleet logins the play may give trial users to, by name. Required: a machine whose login is not listed (a
+# person's own account) is refused.
+trial_users_logins: []
+# N for each machine, the slots nova-reserve gives it: nova_reserve_slots, as health takes it
+# (-e '{"nova_reserve_slots": {"bench-1": 8}}'). Required for every machine the run reaches.
+nova_reserve_slots: {}
+# Everything of theirs lives here: home/<user>, slot<K> (scratch), in/slot<K> (the login's input), out/slot<K> (the
+# trial's output). /var/lib/nova-trial or a directory under it.
 trial_users_root: /var/lib/nova-trial
-# The one command the login may run as them: root's copy of nova-sandbox (roles/nova-tools-install/tasks/shared.yml).
-trial_users_sandbox: "{{ nova_shared_dir }}/bin/nova-sandbox"
+# Root's own directory for the two programs the worker runs: nova-sandbox (from the release, checked against its
+# SHA256SUMS) and nova-trial-reset. Not <nova_shared_dir>/bin, which shared.yml refreshes from the login's copies.
+trial_users_bin: /opt/nova/trial/bin
+trial_users_sandbox: "{{ trial_users_bin }}/nova-sandbox"
+trial_users_reset: "{{ trial_users_bin }}/nova-trial-reset"
+# The release nova-sandbox comes from: nova_tools_version (a tag vX.Y.Z, required, as install takes it).
+trial_users_release_url: https://github.com/mas-bandwidth/nova-tools/releases/download
 trial_users_shell: /usr/sbin/nologin
 trial_users_sudoers: /etc/sudoers.d/90-nova-trial-users
-# Environment names sudo keeps when the login runs nova-sandbox as a trial user (env_keep for those users only, under
-# env_reset); a wall's --env NAME is refused when sudo dropped NAME. Plain upper-case names, none of LD_* or the
-# shell's start-up variables.
+# Environment names sudo keeps when the login runs nova-sandbox as a trial user (env_keep for those users only); a
+# wall's --env NAME is refused when sudo dropped NAME. Upper-case names, none of LD_* or the shell's start-up variables.
 trial_users_env_keep: []
 # Paths of the login's no trial user may read or enter: checked from their modes (every run) and as each user (once
 # the users exist).
@@ -26,5 +32,7 @@ trial_users_private:
   - "{{ nova_secrets_store }}"
 # The SDK the walls read, checked readable and not writable by other logins (reported, never changed).
 trial_users_sdk: "{{ nova_shared_dir }}/sdk"
-# true removes every trial user of the prefix, its group, trial_users_root and the sudoers drop-in.
+# Where a removed trial user's files are looked for after removal (reported, never removed).
+trial_users_leftover_dirs: [/tmp, /var/tmp, /dev/shm]
+# true removes every trial user, its group, trial_users_root, trial_users_bin and the sudoers drop-in.
 trial_users_remove: false

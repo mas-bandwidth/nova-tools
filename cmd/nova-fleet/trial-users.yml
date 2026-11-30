@@ -1,27 +1,44 @@
-# purpose: one unprivileged trial user per nova-reserve slot on each Linux bench, which the login runs nova-sandbox as and nothing else (bench group)
+# purpose: one unprivileged trial user per nova-reserve slot on each Linux bench that opts in, which the login runs nova-sandbox as (bench group; -l required)
 #
-# trial-users.yml (cmd/nova-fleet/README.md, "trial-users"). On each Linux machine of the bench group, for a capacity of
-# N slots: system users trial1..trialN (no shell, password locked, a home of their own at 0700, in no group but their
-# own), a scratch directory each (<root>/slotK, trialK's, 0700), a handoff directory each (<root>/handoff/slotK, the
-# login's, group trialK, 2770) with the login in each trialK group, and one sudoers drop-in that lets the login run the
-# root-owned nova-sandbox, and nothing else, as those users. The login's home and private paths are checked closed to
-# them, and the shared SDK checked readable. N is nova_reserve_slots for the machine when it names one, else the
-# capacity nova-reserve holds there. One line per machine:
-# TRIAL-USERS host=<machine> slots=<N> created=<users|none> sudoers=<ok|written|would-write>.
+# trial-users.yml (cmd/nova-fleet/README.md, "trial-users"). On each machine of the bench group named with -l whose
+# row is linux, which sets nova_trial_bench: true, and whose login is one of trial_users_logins: for its
+# nova_reserve_slots N, system users trial1..trialN (no shell, password locked, a home of their own at 0700, in no
+# group but their own), a scratch, an input and an output directory each, root's nova-sandbox from the release and
+# nova-trial-reset in /opt/nova/trial/bin, and one sudoers drop-in that lets the login run that nova-sandbox as those
+# users, only with --system-roots minimal --net-deny. One line per machine:
+# TRIAL-USERS host=<machine> slots=<N> created=<users|none> sudoers=<ok|written|would-write> reach=<ok|unverified>.
 #
-#   nova-fleet trial-users --check --diff -- -l <machine>
-#   nova-fleet trial-users -- -l <machine>
+#   nova-fleet trial-users --check --diff -- -e nova_tools_version=v2.0.92 -l <machine>
+#   nova-fleet trial-users -- -e nova_tools_version=v2.0.92 -l <machine>
 #
-# Remove the users, their groups, directories and the sudoers drop-in:
+# Remove the users, their groups, directories, the two programs and the sudoers drop-in:
 #   nova-fleet trial-users -- -e trial_users_remove=true -l <machine>
-- name: one trial user per nova-reserve slot (Linux benches)
+- name: one trial user per nova-reserve slot (Linux benches that opt in)
   hosts: bench
   gather_facts: false
   tasks:
+    # a run over every bench would reach machines nobody chose: the machines are named
+    - name: the machines are named with -l
+      ansible.builtin.assert:
+        quiet: true
+        that: ansible_limit is defined and (ansible_limit | string | length) > 0
+        fail_msg: >-
+          TRIAL-USERS-NO-LIMIT: name the machines, run: nova-fleet trial-users --check --diff -- -e nova_tools_version=<tag> -l <machine>
+
     # a Mac's walls are sandbox-exec under the login, and a machine row says its os before anything connects
     - name: a machine whose row is not linux is left as it is
       ansible.builtin.meta: end_host
       when: (nova_os | default('linux')) != 'linux'
+
+    # removal needs no opt-in: a machine taken out of the scheme is cleaned up after it
+    - name: a machine that has not opted in is named and left as it is
+      when: not (nova_trial_bench | default(false) | bool) and not (trial_users_remove | default(false) | bool)
+      block:
+        - name: the skip, named
+          ansible.builtin.debug:
+            msg: "TRIAL-USERS SKIP host={{ inventory_hostname }}: nova_trial_bench is not true for it (a host_vars/{{ inventory_hostname }}.yml beside the inventory, or -e)"
+        - name: nothing more on this machine
+          ansible.builtin.meta: end_host
 
     - name: the machine's facts
       ansible.builtin.setup: { gather_subset: [min] }

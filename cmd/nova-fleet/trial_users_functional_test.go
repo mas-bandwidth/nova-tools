@@ -36,7 +36,7 @@ func renderTrialUsersSudoers(t *testing.T, extra string) string {
 	play, out := filepath.Join(dir, "sudoers.yml"), filepath.Join(dir, "90-nova-trial-users")
 	require.NoError(t, os.WriteFile(play, []byte(trialUsersSudoersPlay), 0o644))
 	vars := `{"fleet": "` + fleet + `", "out": "` + out + `", "trial_users_login": "alice", "trial_users_names": ["trial1", "trial2", "trial3"],
-		"trial_users_sandbox": "/opt/nova/bin/nova-sandbox"` + extra + `}`
+		"trial_users_sandbox": "/opt/nova/trial/bin/nova-sandbox"` + extra + `}`
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "ansible-playbook", "-i", "localhost,", "-e", vars, play)
@@ -58,10 +58,10 @@ func renderTrialUsersSudoers(t *testing.T, extra string) string {
 	return string(b)
 }
 
-const trialUsersHeader = `# managed by nova-fleet trial-users (nova-tools cmd/nova-fleet trial-users.yml): alice runs the
-# root-owned nova-sandbox, and nothing else, as one of the trial users; their environment is reset and cannot be set.
+const trialUsersHeader = `# managed by nova-fleet trial-users (nova-tools cmd/nova-fleet trial-users.yml): alice runs root's
+# nova-sandbox as one of the trial users, only with --system-roots minimal --net-deny first; their environment is reset.
 Runas_Alias NOVA_TRIAL_USERS = trial1, trial2, trial3
-Cmnd_Alias NOVA_TRIAL_SANDBOX = /opt/nova/bin/nova-sandbox
+Cmnd_Alias NOVA_TRIAL_SANDBOX = /opt/nova/trial/bin/nova-sandbox --system-roots minimal --net-deny *
 Defaults>NOVA_TRIAL_USERS env_reset, !setenv
 `
 
@@ -69,7 +69,7 @@ func TestFunctionalTrialUsersSudoers(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, trialUsersHeader+
 		"Defaults>NOVA_TRIAL_USERS !env_keep\n"+
-		"alice ALL = (NOVA_TRIAL_USERS) NOPASSWD: NOVA_TRIAL_SANDBOX\n",
+		"alice ALL = (NOVA_TRIAL_USERS) NOPASSWD:NOSETENV: NOVA_TRIAL_SANDBOX\n",
 		renderTrialUsersSudoers(t, `, "trial_users_env_keep": []`))
 }
 
@@ -77,6 +77,6 @@ func TestFunctionalTrialUsersSudoersKeepsNamedEnvironment(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, trialUsersHeader+
 		"Defaults>NOVA_TRIAL_USERS env_keep = \"JAVA_HOME TMPDIR\"\n"+
-		"alice ALL = (NOVA_TRIAL_USERS) NOPASSWD: NOVA_TRIAL_SANDBOX\n",
+		"alice ALL = (NOVA_TRIAL_USERS) NOPASSWD:NOSETENV: NOVA_TRIAL_SANDBOX\n",
 		renderTrialUsersSudoers(t, `, "trial_users_env_keep": ["JAVA_HOME", "TMPDIR"]`))
 }

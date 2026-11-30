@@ -269,7 +269,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `services` | one supervised unit per service record, on the machine the record names (bench, runner and services groups) | the inventory's `nova_services` |
 | `ssh-names` | `ssh <machine>` by its tailnet name: each login's ssh config and the fleet's host keys from the record, then every machine-to-machine login checked refused and the control node's checked open (all machines; one asleep or away is reported offline) | nothing |
 | `windows-runners` | a WSL machine held running from boot with its `SYSTEM` self-heal watchdog, unattended Windows settings, out-of-band Windows OpenSSH, and any Windows-side GitHub Actions runners | the record's `windows_runners` and `windows_admin_runners`; `gh` on the control node logged in with admin on each repository or organization; each admin runner's password in the machine's seat |
-| `trial-users` | one unprivileged trial user per nova-reserve slot on each Linux bench (`trial1`..`trialN`, a scratch and a handoff directory each), and a sudoers rule that lets the login run root's `nova-sandbox`, and nothing else, as them (bench group) | nothing; the machine's nova-reserve capacity or `nova_reserve_slots` |
+| `trial-users` | one unprivileged trial user per nova-reserve slot on each Linux bench that opts in (`trial1`..`trialN`, a scratch, input and output directory each), root's `nova-sandbox` from the release and `nova-trial-reset`, and a sudoers rule that lets the login run that `nova-sandbox` as them, only with `--system-roots minimal --net-deny` (bench group; `-l` required) | `nova_tools_version`, `nova_reserve_slots`, `trial_users_logins`, and `nova_trial_bench: true` on each machine |
 | `tailscale` | each machine on the tailnet, its address the MagicDNS name, its firewall closed to all but the tailnet | `TAILSCALE_AUTHKEY` in the environment for a machine not on the tailnet (`up` mints it) |
 
 ```
@@ -2062,79 +2062,118 @@ AI-marked commits are refused until it commits as itself); `PUSH-GUARD host=<mac
 
 ## trial-users
 
-A wall (nova-sandbox) run as the login can still change the mode and times of any file the login owns (Landlock does
-not mediate `chmod` or `utime`) and see the login's other processes in `/proc`. On each Linux machine of the bench
-group (a row whose `os` is not `linux`, and WSL, whose interop gives any login root, are skipped), this play makes one
-user per nova-reserve slot that owns nothing but its own directories, and lets the login run nova-sandbox, and only
-nova-sandbox, as it. N is `nova_reserve_slots` for the machine when it names one, else the capacity `nova-reserve
-status` reads in `trial_users_reserve_dir`; a machine with neither fails (`TRIAL-USERS-NO-CAPACITY`, with the health
-line that sets it). For each slot K of 1..N:
+A wall (nova-sandbox) run as the login can change the mode and times of any file the login owns (Landlock does not
+mediate `chmod` or `utime`), signal the login's processes and read their `/proc/<pid>` files. This play gives each
+nova-reserve slot of a Linux bench a user of its own, `trialK`, that owns nothing but its own directories, and lets
+the login run root's nova-sandbox as it, with `--system-roots minimal --net-deny` first.
+
+It runs only on what it is pointed at: the machines named with `-l` (a run without `-l` fails,
+`TRIAL-USERS-NO-LIMIT`), of the bench group, whose row's `os` is `linux`, not WSL (its interop gives any login root),
+that set `nova_trial_bench: true` (a `host_vars/<machine>.yml` beside the inventory, or `-e`; any other is named
+`TRIAL-USERS SKIP` and left alone), and whose login is one of `trial_users_logins` (`TRIAL-USERS-LOGIN` otherwise: a
+person's own account never gets trial users). N is `nova_reserve_slots[<machine>]` from the inventory, never read from
+the machine (`TRIAL-USERS-NO-SLOTS` without it). For each K of 1..N:
 
 | Made | What |
 |---|---|
-| group `trialK` | a system group; its members are `trialK`'s own processes and the login |
+| group `trialK` | a system group; its members are `trialK` and the login |
 | user `trialK` | a system user: password locked, shell `/usr/sbin/nologin`, primary group `trialK` and no other, home `<root>/home/trialK`, no skeleton copied in |
-| `<root>/home/trialK` | `trialK:trialK` `0700`, empty |
-| `<root>/slotK` | the slot's scratch, `trialK:trialK` `0700` |
-| `<root>/handoff/slotK` | `<login>:trialK` `2770`: the login prepares a trial's input here, the trial writes its results, the login reads them; set-group-id, so what either makes is group `trialK` |
+| `<root>/home/trialK` | `trialK:trialK` `0700` |
+| `<root>/slotK` | the trial's scratch, `trialK:trialK` `0700` |
+| `<root>/out/slotK` | the trial's output, `trialK:trialK` `0750`: the login reads it through group `trialK` |
+| `<root>/in/slotK` | the trial's input, `<login>:trialK` `0750`: the trial reads it through group `trialK` and cannot write it |
 | the login in group `trialK` | `usermod -a -G`; a process of the login started before the run does not have it |
 
-and once per machine `<root>`, `<root>/home` and `<root>/handoff` (`root:root` `0755`, `<root>` is
-`/var/lib/nova-trial`), root's copies of the tools in `<nova_shared_dir>/bin` (`roles/nova-tools-install/tasks/shared.yml`,
-as github-runners makes them), and `/etc/sudoers.d/90-nova-trial-users` (`root:root` `0440`, read by `visudo -c` before
-it is installed, and under `--check` too):
+and once per machine `<root>` (`/var/lib/nova-trial`, or a directory under it), `<root>/home` and `<root>/out`
+(`root:root` `0755`), `<root>/in` (the login's, `0755`), `/opt/nova/trial/bin` with root's `nova-sandbox` and
+`nova-trial-reset` (`root:root` `0755`), and `/etc/sudoers.d/90-nova-trial-users` (`root:root` `0440`, read by
+`visudo -c` before it is installed, and under `--check` too):
 
 ```
 Runas_Alias NOVA_TRIAL_USERS = trial1, trial2, trial3
-Cmnd_Alias NOVA_TRIAL_SANDBOX = /opt/nova/bin/nova-sandbox
+Cmnd_Alias NOVA_TRIAL_SANDBOX = /opt/nova/trial/bin/nova-sandbox --system-roots minimal --net-deny *
 Defaults>NOVA_TRIAL_USERS env_reset, !setenv
 Defaults>NOVA_TRIAL_USERS !env_keep
-alice ALL = (NOVA_TRIAL_USERS) NOPASSWD: NOVA_TRIAL_SANDBOX
+alice ALL = (NOVA_TRIAL_USERS) NOPASSWD:NOSETENV: NOVA_TRIAL_SANDBOX
 ```
 
-The login runs a wall as slot K's user with `sudo -n -u trialK /opt/nova/bin/nova-sandbox <flags> -- <command>`. The
-rule names one file, and the run fails (`TRIAL-USERS-SANDBOX`) unless it and every directory above it are root's and
-written by no one else. Its arguments give nothing beyond the user: every flag narrows or opens the wall around a
-process that runs as `trialK`, and file permissions bound what it reaches whatever the wall allows. The environment is
-reset: a wall's `--env NAME` is refused unless `trial_users_env_keep` names it (`env_keep` for these users only, no
-`LD_*` and none of the shell's start-up variables). PATH is sudo's `secure_path` and HOME the trial user's home: point
-HOME and TMPDIR inside a `--write`.
+The `nova-sandbox` is the release's (`nova_tools_version`, required), checked against its `SHA256SUMS`, and its help
+must list `--system-roots` (`TRIAL-USERS-NO-MINIMAL` otherwise; checked under `--check` too). It is never copied from
+the login's `~/.local/bin`, and it is not `<nova_shared_dir>/bin`, which install refreshes from there. The run fails
+(`TRIAL-USERS-PINNED`) unless both programs and every directory above them are root's, written by no one else and no
+symbolic link. Under sudo-rs a rule's listed arguments must be the command's first arguments, exactly, and `*` at the
+end allows any after them; sudo-rs allows no other wildcard in arguments. So the login can run, as `trialK`, only
+`nova-sandbox --system-roots minimal --net-deny <more flags> -- <command>`: a second `--system-roots` that differs is
+refused by nova-sandbox, `--net-deny` cannot be taken back (`--net-allow` reopens one loopback port), and the verbs
+(`check`, `probe`, `roots`, `help`) cannot be reached. The environment is reset: a wall's `--env NAME` is refused
+unless `trial_users_env_keep` names it. PATH is sudo's and HOME the trial user's home: point HOME and TMPDIR inside a
+`--write`. While the login also holds a broader rule (`NOPASSWD: ALL`), that rule lets it run anything as `trialK`, so
+this rule's pins hold only once the broader one is gone; they are what the worker is held to.
 
-A trial user is in no group but its own, so what it can reach of the login's is what any login can. Before anything
-is written the run reads each of `trial_users_private` (the login's home, `~/.ssh` and its secrets) and every
-directory above it, and fails (`TRIAL-USERS-PRIVATE-OPEN`) where another login could enter or read it; once the users
-exist it asks as each of them (`runuser -u trialK -- test -r`), and checks that sudo grants them nothing and they are
-in no other group (`TRIAL-USERS-REACH`). A wall's `--read` and `--write` must lie outside the login's home: the SDK in
-`<nova_shared_dir>/sdk`, the slot's scratch and its handoff. The run names each toolchain of the SDK that other logins
-cannot read or may write (`TRIAL-USERS-SDK host=<machine> UNREADABLE <toolchain> <count> <first path>`,
-`TRIAL-USERS-SDK host=<machine> READABLE <sdk>` when all is) and changes none of it. An account that already holds a
-name and is not a trial user (a uid of 1000 or above, another home, shell or group) fails the run
-(`TRIAL-USERS-TAKEN`) before anything is written. Accounts of the prefix past N are named (`extra=`) and left in
-place, and the rule no longer names them.
+What a separate uid gives a trial, on top of its wall: it cannot change the mode, times or flags of any file of the
+login's (it owns none), signal or trace the login's processes, read their `environ`, `fd`, `maps` or `mem` under
+`/proc`, or reach another slot's directories. What it does not: `/proc` is mounted without `hidepid`, so every
+process's `cmdline`, `comm`, `stat` and `status` on the machine is readable (the worker's command lines among them;
+put nothing secret in an argument); every file other logins may read is readable wherever the wall grants a path (the
+login's umask decides what that is); and the channels the wall leaves between walls that run at once (locks, timing,
+CPU, memory) stay open. The login's home and its private paths are closed only because other logins cannot enter them:
+before anything is written the run reads each of `trial_users_private` and every directory above it and fails
+(`TRIAL-USERS-PRIVATE-OPEN`) where another login could enter or read it; once the users exist it asks as each
+(`runuser -u trialK -- test -r` and `-x`), checks sudo grants them nothing and they are in no other group, and fails
+(`TRIAL-USERS-REACH`) on anything reachable and on any check that could not be made. Under `--check`, before the users
+exist, that part is not asked: `TRIAL-USERS-REACH-UNVERIFIED` says so and the receipt says `reach=unverified`. The run
+names each toolchain of the SDK other logins cannot read or may write (`TRIAL-USERS-SDK host=<machine> UNREADABLE
+<toolchain> <count> <first path>`, or `READABLE <sdk>`) and changes none of it. An account that holds a name and is not
+a trial user fails the run (`TRIAL-USERS-TAKEN`) before anything is written. Accounts past N are named (`extra=`) and
+left in place, and the rule no longer names them.
+
+### The worker's contract
+
+No directory is written by both a trial and the login. For each trial of slot K the worker (the login):
+
+1. Runs `sudo -n /opt/nova/trial/bin/nova-trial-reset trialK` (through the login's own sudo, as root): it kills every
+   process of `trialK` (`pkill -KILL -u`, until none is left) and empties `<root>/home/trialK`, `<root>/slotK` and
+   `<root>/out/slotK`. It refuses any argument but `trial<K>`, and a user that is not one of this play's.
+2. Makes `<root>/in/slotK` afresh: removes it, then creates it `<login>:trialK` `0750` and writes the inputs there,
+   none of them writable by group `trialK` or others, and no set-group-id directory.
+3. Runs the wall: `sudo -n -u trialK /opt/nova/trial/bin/nova-sandbox --system-roots minimal --net-deny --read
+   <root>/in/slotK --write <root>/slotK --write <root>/out/slotK [--read <toolchain>]... -- <command>`. Every grant lies
+   outside the login's home.
+4. Reads results only from the trial's stdout, or from `<root>/out/slotK`, opening each file with `O_NOFOLLOW` and
+   taking it only when `lstat` shows a regular file owned by `trialK` (the trial owns that directory: anything in it,
+   links, FIFOs and its modes included, is the trial's choice), and copying it out before using it.
+5. Runs `nova-trial-reset trialK` again once the results are read.
 
 ```
-nova-fleet trial-users --check --diff -- -l <machine>
-nova-fleet trial-users -- -l <machine>
+nova-fleet trial-users --check --diff -- -e nova_tools_version=v2.0.92 -l <machine>
+nova-fleet trial-users -- -e nova_tools_version=v2.0.92 -l <machine>
 nova-fleet trial-users -- -e trial_users_remove=true -l <machine>
 ```
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `trial_users_prefix` | `trial` | the users are `<prefix>1`..`<prefix>N` |
-| `trial_users_slots` | `nova_reserve_slots` for the machine, else the capacity nova-reserve holds | N |
-| `trial_users_root` | `/var/lib/nova-trial` | their homes, scratch and handoff directories |
-| `trial_users_sandbox` | `<nova_shared_dir>/bin/nova-sandbox` | the one program the rule names |
+| `nova_trial_bench` | unset | `true` for a machine that takes trial users (a host variable) |
+| `trial_users_logins` | `[]` (required) | the fleet logins the play may give trial users to |
+| `nova_reserve_slots` | `{}` (required) | N for each machine, as health takes it |
+| `nova_tools_version` | none (required) | the release whose `nova-sandbox` the rule runs |
+| `trial_users_root` | `/var/lib/nova-trial` | their directories; `/var/lib/nova-trial` or under it |
+| `trial_users_bin` | `/opt/nova/trial/bin` | root's `nova-sandbox` and `nova-trial-reset` |
 | `trial_users_env_keep` | `[]` | names sudo keeps for the wall's `--env` |
 | `trial_users_private` | the login's home, `~/.ssh`, `nova_secrets_key_dir`, `nova_secrets_store` | paths no trial user may read or enter |
 | `trial_users_sdk` | `<nova_shared_dir>/sdk` | the SDK checked readable |
+| `trial_users_leftover_dirs` | `/tmp`, `/var/tmp`, `/dev/shm` | where a removed uid's files are looked for |
 | `trial_users_remove` | `false` | remove it all (below) |
 
-**Check.** `TRIAL-USERS host=<machine> slots=<N> created=<users|none> sudoers=<ok|written|would-write> login=<login>
-[extra=<users>]`, one line per machine, `(check: nothing changed)` under `--check`; `TRIAL-USERS SKIP host=<machine>: <why>`
-for WSL. **Rollback.** `-e trial_users_remove=true`: refused while any trial user runs a process (`TRIAL-USERS-BUSY`);
-otherwise the sudoers drop-in goes first, then the login leaves each group, each user and group of the prefix whose home
-is under `<root>` goes, and `<root>` with everything in it: `TRIAL-USERS host=<machine> removed=<users|none>
-sudoers=<removed|absent> root=<removed|absent>`.
+**Check.** `TRIAL-USERS host=<machine> slots=<N> created=<users|none> sudoers=<ok|written|would-write>
+reach=<ok|unverified> sandbox=<tag>[ (installed|would-install)] login=<login> [extra=<users>]`, one line per machine,
+`(check: nothing changed)` under `--check`. **Rollback.** `-e trial_users_remove=true` (no `nova_trial_bench`
+needed): refused while any trial user runs a process (`TRIAL-USERS-BUSY`, with the `nova-trial-reset` line); otherwise
+the sudoers drop-in goes first, then `/opt/nova/trial/bin`, the login's membership in each group, each user and group
+whose home is under `<root>`, and `<root>`; files the removed uids still own in `trial_users_leftover_dirs` are named
+(`TRIAL-USERS-LEFTOVER host=<machine> <uid> <count> <first path>`), never removed: a later account given the same uid
+would own them. `TRIAL-USERS host=<machine> removed=<users|none> sudoers=<removed|absent> root=<removed|absent>`. A
+process of the login started before the removal still holds the removed groups' gids, which a later group may be
+given: restart the worker after a removal.
 
 ## Refusals
 

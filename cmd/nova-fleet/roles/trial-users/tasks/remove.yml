@@ -1,33 +1,29 @@
 ---
-# trial_users_remove=true (cmd/nova-fleet/README.md, "trial-users"): every trial user of the prefix (a system account
-# whose home is under trial_users_root), its group and the login's membership in it, trial_users_root and the sudoers
-# drop-in. Refused while any process runs as one of them.
+# trial_users_remove=true (cmd/nova-fleet/README.md, "trial-users"): every trial<K> system account whose home is under
+# trial_users_root, its group and the login's membership in it, trial_users_root, trial_users_bin and the sudoers
+# drop-in. Refused while any process runs as one of them. Files the removed uids still own in trial_users_leftover_dirs
+# are named afterwards, never removed.
 - name: the trial users on the machine, and their processes (a read)
-  ansible.builtin.shell: |
-    set -u
-    getent passwd | awk -F: -v r={{ (trial_users_root ~ '/home/') | quote }} \
-      '$1 ~ /^{{ trial_users_prefix }}[0-9]+$/ && $3 < 1000 && index($6, r) == 1 { print $1 }' | while read -r u; do
-      echo "USER $u"
-      pgrep -u "$u" >/dev/null && echo "RUNNING $u"
-    done
-    exit 0
-  args: { executable: /bin/sh }
+  ansible.builtin.script: { cmd: "found.sh {{ trial_users_root_norm | quote }}", executable: /bin/sh }
   register: trial_users_found
   changed_when: false
   check_mode: false
 
 - name: the trial users, read
   ansible.builtin.set_fact:
-    trial_users_gone: "{{ trial_users_found.stdout_lines | select('match', '^USER ') | map('split') | map('last') | list }}"
-    trial_users_running: "{{ trial_users_found.stdout_lines | select('match', '^RUNNING ') | map('split') | map('last') | list }}"
+    trial_users_gone: "{{ trial_users_lines | select('match', '^USER ') | map('split') | map(attribute=1) | list }}"
+    trial_users_gone_uids: "{{ trial_users_lines | select('match', '^USER ') | map('split') | map(attribute=2) | list }}"
+    trial_users_running: "{{ trial_users_lines | select('match', '^RUNNING ') | map('split') | map('last') | list }}"
+  vars:
+    trial_users_lines: "{{ trial_users_found.stdout_lines | map('trim') | select | list }}"
 
 - name: no trial user runs anything
   ansible.builtin.assert:
     quiet: true
     that: trial_users_running | length == 0
     fail_msg: >-
-      TRIAL-USERS-BUSY host={{ inventory_hostname }}: {{ trial_users_running | join(',') }} still run processes; let their
-      walls finish, run: pgrep -a -u {{ trial_users_running | first | default('') }}
+      TRIAL-USERS-BUSY host={{ inventory_hostname }}: {{ trial_users_running | join(',') }} still run processes;
+      run: sudo -n {{ trial_users_reset }} {{ trial_users_running | first | default('trial1') }}
 
 # the rule goes first, so no new wall starts as a user being removed
 - name: the sudoers drop-in is gone
@@ -35,18 +31,15 @@
   become: true
   register: trial_users_sudoers_gone
 
+- name: root's two programs are gone
+  ansible.builtin.file: { path: "{{ trial_users_bin }}", state: absent }
+  become: true
+
 - name: the login leaves each trial user's group
-  ansible.builtin.shell: |
-    set -eu
-    for u in {{ trial_users_gone | map('quote') | join(' ') }}; do
-      id -nG {{ trial_users_login | quote }} | tr ' ' '\n' | grep -qx "$u" || continue
-      gpasswd -d {{ trial_users_login | quote }} "$u" >/dev/null
-      echo "LEFT $u"
-    done
-  args: { executable: /bin/sh }
+  ansible.builtin.script: { cmd: "leave.sh {{ trial_users_login | quote }} {{ trial_users_gone | map('quote') | join(' ') }}", executable: /bin/sh }
   become: true
   register: trial_users_left
-  changed_when: trial_users_left.stdout | length > 0
+  changed_when: trial_users_left.stdout | trim | length > 0
   when: trial_users_gone | length > 0 and not ansible_check_mode
 
 - name: each trial user is gone
@@ -59,10 +52,25 @@
   become: true
   loop: "{{ trial_users_gone }}"
 
-- name: their homes, scratch and handoff directories are gone
-  ansible.builtin.file: { path: "{{ trial_users_root }}", state: absent }
+- name: their homes, scratch, input and output directories are gone
+  ansible.builtin.file: { path: "{{ trial_users_root_norm }}", state: absent }
   become: true
   register: trial_users_root_gone
+
+- name: files the removed uids still own (a read)
+  ansible.builtin.script:
+    cmd: "leftovers.sh {{ trial_users_gone_uids | join(' ') | quote }} {{ trial_users_leftover_dirs | map('quote') | join(' ') }}"
+    executable: /bin/sh
+  become: true
+  register: trial_users_leftovers
+  changed_when: false
+  check_mode: false
+  when: trial_users_gone_uids | length > 0
+
+- name: each, named (a later account given the uid would own them)
+  ansible.builtin.debug:
+    msg: "TRIAL-USERS-LEFTOVER host={{ inventory_hostname }} {{ item }}"
+  loop: "{{ trial_users_leftovers.stdout_lines | default([]) | map('trim') | select | list }}"
 
 - name: the receipt
   ansible.builtin.debug:
