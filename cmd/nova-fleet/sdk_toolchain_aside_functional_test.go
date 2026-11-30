@@ -106,3 +106,58 @@ func TestFunctionalSDKShareHeldMoveKeepsEachPath(t *testing.T) {
 	assert.DirExists(t, filepath.Join(own, "rustup-1.29.1/toolchains"), "only the named path moves")
 	assert.NoDirExists(t, filepath.Join(own, "rustup-1.29.1/toolchains/stable"))
 }
+
+// sdk-toolchain --check over a shared SDK where trial-assets has run: the play itself (not one script of it) passes,
+// with each nova_sdk_kept entry and its lock (.<name>.lock) counted as its own, and still fails a hand entry. The
+// SDK pins two tools (go and node, which the role looks up by name), present, so nothing is fetched; the shared SDK is a temporary directory of the login's.
+func TestFunctionalSDKToolchainCheckKeepsTheTrialCachesAndLocks(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("a shared SDK is x86_64 Linux only")
+	}
+	if _, err := exec.LookPath("ansible-playbook"); err != nil {
+		t.Skip("ansible-core is not installed on this machine")
+	}
+	fleet, err := filepath.Abs(".")
+	require.NoError(t, err)
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = exec.Command("chmod", "-R", "u+w", tmp).Run() })
+	shared := filepath.Join(tmp, "opt-nova")
+	sdk := filepath.Join(shared, "sdk")
+	makeTree(t, sdk, []string{"bin", "dl", "go-1.0/bin", "node-1.0/bin", "gomodcache-schema/cache", "coursier-schema/https"},
+		[]string{"go-1.0/bin/go", "node-1.0/bin/node", "env.sh", ".gomodcache-schema.lock", ".coursier-schema.lock"}, nil)
+	require.NoError(t, os.Symlink(sdk, filepath.Join(tmp, "sdk"))) // nova_sdk_dir already names the shared SDK
+	// readable by every login and writable by none other, as the shared SDK's own checks want it
+	require.NoError(t, exec.Command("chmod", "-R", "a+rX,go-w", shared).Run())
+	vars := filepath.Join(tmp, "vars.json")
+	require.NoError(t, os.WriteFile(vars, []byte(`{
+  "nova_sdk_shared": true, "nova_shared_dir": "`+shared+`", "nova_sdk_dir": "`+tmp+`/sdk", "nova_sdk_shell_rc": false,
+  "nova_sdk_tools": [
+    {"name": "go", "version": "1.0", "dir": "go-1.0", "probe": "bin/go", "links": ["bin/go"],
+     "linux": {"url": "https://example.invalid/go-1.0.tar.gz", "sha256": "`+strings.Repeat("0", 64)+`"}},
+    {"name": "node", "version": "1.0", "dir": "node-1.0", "probe": "bin/node", "links": ["bin/node"],
+     "linux": {"url": "https://example.invalid/node-1.0.tar.gz", "sha256": "`+strings.Repeat("0", 64)+`"}}],
+  "nova_sdk_rustup": {"version": "0"}, "nova_sdk_cargo_tools": [], "nova_sdk_dotnet_more": []
+}`), 0o600))
+	inv := filepath.Join(tmp, "hosts.ini")
+	require.NoError(t, os.WriteFile(inv, []byte("[runner]\nlocalhost ansible_connection=local ansible_python_interpreter=auto_silent\n"), 0o600))
+	check := func() (string, error) {
+		cmd := exec.Command("ansible-playbook", "-i", inv, filepath.Join(fleet, "sdk-toolchain.yml"), "--check", "-e", "@"+vars)
+		cmd.Env = append(os.Environ(), "ANSIBLE_NOCOLOR=1", "ANSIBLE_LOCAL_TEMP="+filepath.Join(tmp, "ansible-local"),
+			"ANSIBLE_REMOTE_TMP="+filepath.Join(tmp, "ansible-remote"))
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	out, err := check()
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, "SDK-TOOLCHAIN UNPINNED")
+	assert.Contains(t, out, "SDK-TOOLCHAIN host=localhost platform=linux tools=2 present=2 would-install=0")
+
+	// the check is live: a hand entry beside them still fails the run, naming it alone
+	require.NoError(t, os.Mkdir(filepath.Join(sdk, "handmade"), 0o755))
+	out, err = check()
+	assert.Error(t, err)
+	assert.Regexp(t, `SDK-TOOLCHAIN UNPINNED host=localhost: \S+ holds handmade, which no pin names`, out)
+}
