@@ -1,0 +1,318 @@
+---
+# The trial-users role (cmd/nova-fleet/trial-users.yml; cmd/nova-fleet/README.md, "trial-users"). Every refusal comes
+# before the first write but the pinned nova-sandbox's, which follows the write that makes it (shared.yml). Runs as the
+# login; what is root's is written with become.
+
+# WSL's interop runs wsl.exe -u root for any login, so a user of its own is no barrier there
+- name: a WSL machine is left as it is
+  when: "'microsoft' in (ansible_facts['kernel'] | lower) or ansible_facts['system'] != 'Linux'"
+  block:
+    - name: the skip, named
+      ansible.builtin.debug:
+        msg: "TRIAL-USERS SKIP host={{ inventory_hostname }}: {{ 'WSL (its interop gives any login root)' if ansible_facts['system'] == 'Linux' else ansible_facts['system'] }}"
+    - name: nothing more on this machine
+      ansible.builtin.meta: end_host
+
+- name: the names the run writes are plain names
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - trial_users_prefix is match('^[a-z_][a-z0-9_-]{0,26}$')
+      - ansible_facts['user_id'] is match('^[a-z_][a-z0-9_-]{0,31}$')
+      - ansible_facts['user_id'] != 'root'
+      - trial_users_root is match('^/[A-Za-z0-9._/-]+$') and '..' not in trial_users_root and trial_users_root not in ['/', '/var', '/var/lib', '/home', '/tmp']
+      - trial_users_sandbox is match('^/[A-Za-z0-9._/-]+$')
+      - trial_users_env_keep | select('match', '^[A-Z][A-Z0-9_]*$') | list | length == trial_users_env_keep | length
+      - trial_users_env_keep | select('match', '^(LD_|BASH_ENV$|ENV$|SHELLOPTS$|PS4$|IFS$|PATH$|HOME$)') | list | length == 0
+    fail_msg: >-
+      trial-users: trial_users_prefix={{ trial_users_prefix }}, login={{ ansible_facts['user_id'] }},
+      trial_users_root={{ trial_users_root }}, trial_users_sandbox={{ trial_users_sandbox }},
+      trial_users_env_keep={{ trial_users_env_keep | join(',') }}: want a plain lower-case prefix, a login other than root,
+      a root of its own and absolute paths, and env_keep names in upper case and none of LD_*, BASH_ENV, ENV, SHELLOPTS,
+      PS4, IFS, PATH or HOME
+
+- name: the login and its home
+  ansible.builtin.set_fact:
+    trial_users_login: "{{ ansible_facts['user_id'] }}"
+
+- name: removal (trial_users_remove)
+  when: trial_users_remove | bool
+  block:
+    - name: remove.yml
+      ansible.builtin.include_tasks: remove.yml
+    - name: nothing more on this machine
+      ansible.builtin.meta: end_host
+
+- name: nova-reserve's capacity (a read)
+  ansible.builtin.command: { argv: ["{{ nova_bin_dir }}/nova-reserve", status, --dir, "{{ trial_users_reserve_dir }}"] }
+  register: trial_users_reserve
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: (trial_users_slots | string) == ''
+
+- name: the machine's slots
+  ansible.builtin.set_fact:
+    trial_users_n: >-
+      {{ trial_users_slots | string if (trial_users_slots | string) != ''
+         else (trial_users_reserve.stdout | default('') | regex_search('^capacity=([0-9]+)', '\1', multiline=True) | default([''], true) | first) }}
+
+- name: the slots are a number from 1 to 1024
+  ansible.builtin.assert:
+    quiet: true
+    that: (trial_users_n | string) is match('^[1-9][0-9]{0,3}$') and (trial_users_n | int) <= 1024
+    fail_msg: >-
+      TRIAL-USERS-NO-CAPACITY host={{ inventory_hostname }}: nova-reserve in {{ trial_users_reserve_dir }} holds no capacity
+      ({{ (trial_users_reserve.stderr | default('') | trim) or trial_users_n or 'none' }}) and nova_reserve_slots names none;
+      run: nova-fleet health -- -e '{"nova_reserve_slots": {"{{ inventory_hostname }}": <n>}}' -l {{ inventory_hostname }}
+
+- name: the users, by slot
+  ansible.builtin.set_fact:
+    trial_users_names: "{{ range(1, (trial_users_n | int) + 1) | map('string') | map('regex_replace', '^', trial_users_prefix) | list }}"
+
+- name: the accounts that hold the names, and any of the prefix past the slots (a read)
+  ansible.builtin.shell: |
+    set -eu
+    for u in {{ trial_users_names | map('quote') | join(' ') }}; do
+      e=$(getent passwd "$u") || { echo "$u ABSENT"; continue; }
+      echo "$u $(echo "$e" | cut -d: -f3) $(echo "$e" | cut -d: -f6) $(echo "$e" | cut -d: -f7) $(id -nG "$u")"
+    done
+    getent passwd | cut -d: -f1 | grep -E '^'{{ trial_users_prefix | quote }}'[0-9]+$' | while read -r u; do
+      n=${u#{{ trial_users_prefix }}}
+      [ "$n" -gt {{ trial_users_n | int }} ] && echo "EXTRA $u"
+    done
+    exit 0
+  args: { executable: /bin/sh }
+  register: trial_users_accounts
+  changed_when: false
+  check_mode: false
+
+- name: the accounts, read
+  ansible.builtin.set_fact:
+    trial_users_absent: "{{ trial_users_accounts.stdout_lines | select('match', '^\\S+ ABSENT$') | map('split') | map('first') | list }}"
+    trial_users_existing: "{{ trial_users_accounts.stdout_lines | reject('match', '^(EXTRA |\\S+ ABSENT$)') | list }}"
+    trial_users_extra: "{{ trial_users_accounts.stdout_lines | select('match', '^EXTRA ') | map('split') | map('last') | list }}"
+
+# a system uid, the home under trial_users_root, no shell, and only its own group: never a person's or a login's account
+- name: an account that holds a name is a trial user already
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - (item.split()[1] | int) < 1000
+      - item.split()[2] == trial_users_root ~ '/home/' ~ item.split()[0]
+      - item.split()[3] == trial_users_shell
+      - item.split()[4:] == [item.split()[0]]
+    fail_msg: >-
+      TRIAL-USERS-TAKEN host={{ inventory_hostname }}: the account {{ item }} (name uid home shell groups) is not a trial
+      user; remove it or name another prefix, run: nova-fleet trial-users -- -e trial_users_prefix=<prefix> -l {{ inventory_hostname }}
+  loop: "{{ trial_users_existing }}"
+  loop_control: { label: "{{ item.split()[0] }}" }
+
+- name: the shell they are given
+  ansible.builtin.stat: { path: "{{ trial_users_shell }}", get_checksum: false }
+  register: trial_users_shell_stat
+
+- name: the shell is there
+  ansible.builtin.assert:
+    quiet: true
+    that: trial_users_shell_stat.stat.exists
+    fail_msg: "trial-users: no {{ trial_users_shell }} on {{ inventory_hostname }}; run: nova-fleet trial-users -- -e trial_users_shell=<a nologin> -l {{ inventory_hostname }}"
+
+# A trial user is in no group the login's files are in, so what the login keeps from them is what others may not read:
+# each path and every directory above it is read from its mode.
+- name: the login's private paths are closed to other logins (a read)
+  ansible.builtin.shell: |
+    set -u
+    for p in {{ trial_users_private | map('quote') | join(' ') }}; do
+      [ -e "$p" ] || { echo "ABSENT $p"; continue; }
+      open=1
+      d=$(dirname -- "$p")
+      while :; do
+        [ $(( 0$(stat -c %a "$d") & 1 )) -eq 1 ] || open=0
+        [ "$d" = / ] && break
+        d=$(dirname -- "$d")
+      done
+      m=0$(stat -c %a "$p")
+      if [ -d "$p" ]; then [ $(( m & 5 )) -ne 0 ] || open=0; else [ $(( m & 4 )) -ne 0 ] || open=0; fi
+      [ "$open" -eq 1 ] && echo "OPEN $p" || echo "CLOSED $p"
+    done
+    exit 0
+  args: { executable: /bin/sh }
+  register: trial_users_private_modes
+  changed_when: false
+  check_mode: false
+
+- name: no private path is open to other logins
+  ansible.builtin.assert:
+    quiet: true
+    that: trial_users_private_modes.stdout_lines | select('match', '^OPEN ') | list | length == 0
+    fail_msg: >-
+      TRIAL-USERS-PRIVATE-OPEN host={{ inventory_hostname }}: {{ trial_users_private_modes.stdout_lines | select('match', '^OPEN ') | map('regex_replace', '^OPEN ', '') | join(' ') }}
+      can be reached by any login; close it (chmod o-rwx) or its home (chmod 0750), run: chmod 0750 {{ nova_home }}
+
+- name: root's copy of the tools, nova-sandbox among them (shared.yml)
+  ansible.builtin.include_tasks: "{{ role_path }}/../nova-tools-install/tasks/shared.yml"
+
+# The rule names one file: it and every directory above it are root's and written by no one else, or the login could
+# put another program there and run it as a trial user.
+- name: the pinned nova-sandbox and the directories above it (a read)
+  ansible.builtin.shell: |
+    set -u
+    p={{ trial_users_sandbox | quote }}
+    [ -e "$p" ] || { echo "ABSENT $p"; exit 0; }
+    [ -f "$p" ] && [ ! -L "$p" ] || echo "NOT-A-FILE $p"
+    d=$p
+    while :; do
+      s=$(stat -c '%u %a' "$d")
+      [ "${s%% *}" = 0 ] || echo "NOT-ROOTS $d"
+      [ $(( 0${s##* } & 022 )) -eq 0 ] || echo "WRITABLE $d"
+      [ "$d" = / ] && break
+      d=$(dirname -- "$d")
+    done
+    exit 0
+  args: { executable: /bin/sh }
+  register: trial_users_sandbox_stat
+  changed_when: false
+  check_mode: false
+
+- name: the pinned nova-sandbox is root's and only root's to write
+  ansible.builtin.assert:
+    quiet: true
+    that: >-
+      trial_users_sandbox_stat.stdout_lines | length == 0
+      or (ansible_check_mode and trial_users_sandbox_stat.stdout_lines == ['ABSENT ' ~ trial_users_sandbox])
+    fail_msg: >-
+      TRIAL-USERS-SANDBOX host={{ inventory_hostname }}: {{ trial_users_sandbox_stat.stdout_lines | join('; ') }}; the rule
+      may name only a root-owned file no other user can change; run: nova-fleet install -- -e nova_tools_version=<tag> -l {{ inventory_hostname }}
+
+- name: the SDK the walls read, checked readable and not writable by other logins (a read)
+  ansible.builtin.shell: |
+    set -u
+    d={{ trial_users_sdk | quote }}
+    [ -d "$d" ] || { echo "ABSENT $d"; exit 0; }
+    find "$d" -xdev -path "$d/dotnet-home/.nuget" -prune -o ! -type l \( ! -perm -o+r -o \( -type d ! -perm -o+x \) \) -print 2>/dev/null |
+      awk -v d="$d/" '{ p = substr($0, length(d) + 1); split(p, a, "/"); n[a[1]]++; if (!(a[1] in f)) f[a[1]] = $0 }
+        END { for (t in n) print "UNREADABLE " t " " n[t] " " f[t] }'
+    find "$d" -xdev ! -type l -perm -o+w -print 2>/dev/null | head -5 | sed 's/^/WRITABLE /'
+    exit 0
+  args: { executable: /bin/sh }
+  register: trial_users_sdk_modes
+  changed_when: false
+  check_mode: false
+
+- name: the SDK's toolchains other logins cannot read or may write, named
+  ansible.builtin.debug:
+    msg: "TRIAL-USERS-SDK host={{ inventory_hostname }} {{ item }}"
+  loop: "{{ trial_users_sdk_modes.stdout_lines or ['READABLE ' ~ trial_users_sdk] }}"
+
+- name: each trial user's group
+  ansible.builtin.group: { name: "{{ item }}", system: true }
+  become: true
+  loop: "{{ trial_users_names }}"
+  register: trial_users_groups
+
+- name: each trial user (a system user, password locked, no shell, its own group only)
+  ansible.builtin.user:
+    name: "{{ item }}"
+    comment: nova-fleet trial user
+    system: true
+    group: "{{ item }}"
+    groups: ""
+    append: false
+    shell: "{{ trial_users_shell }}"
+    home: "{{ trial_users_root }}/home/{{ item }}"
+    create_home: false
+    password_lock: true
+  become: true
+  loop: "{{ trial_users_names }}"
+  register: trial_users_made
+
+- name: the directories above theirs, root's
+  ansible.builtin.file: { path: "{{ item }}", state: directory, owner: root, group: root, mode: "0755" }
+  become: true
+  loop: ["{{ trial_users_root }}", "{{ trial_users_root }}/home", "{{ trial_users_root }}/handoff"]
+
+# under --check an account the run would make has no uid yet: its directories are shown once it exists
+- name: each home and scratch directory, the user's own (0700)
+  ansible.builtin.file: { path: "{{ item.0 }}", state: directory, owner: "{{ item.1 }}", group: "{{ item.1 }}", mode: "0700" }
+  become: true
+  loop: >-
+    {{ (trial_users_names | map('regex_replace', '^', trial_users_root ~ '/home/') | zip(trial_users_names) | list)
+       + (range(1, (trial_users_n | int) + 1) | map('string') | map('regex_replace', '^', trial_users_root ~ '/slot') | zip(trial_users_names) | list) }}
+  loop_control: { label: "{{ item.0 }}" }
+  when: not (ansible_check_mode and item.1 in trial_users_absent)
+
+# the login writes what a trial reads and reads what it writes; the set-group-id bit gives what is made in it group trialK
+- name: each handoff directory, the login's with group trialK (2770)
+  ansible.builtin.file:
+    path: "{{ trial_users_root }}/handoff/slot{{ item.0 }}"
+    state: directory
+    owner: "{{ trial_users_login }}"
+    group: "{{ item.1 }}"
+    mode: "02770"
+  become: true
+  loop: "{{ range(1, (trial_users_n | int) + 1) | zip(trial_users_names) | list }}"
+  loop_control: { label: "{{ trial_users_root }}/handoff/slot{{ item.0 }}" }
+  when: not (ansible_check_mode and item.1 in trial_users_absent)
+
+- name: the login is in each trial user's group
+  ansible.builtin.user: { name: "{{ trial_users_login }}", groups: "{{ trial_users_names }}", append: true }
+  become: true
+  register: trial_users_login_groups
+  when: not (ansible_check_mode and trial_users_absent | length > 0)
+
+- name: the sudoers drop-in passes visudo (a read, under --check too)
+  ansible.builtin.command:
+    argv: [/usr/sbin/visudo, -c, -f, "-"]
+    stdin: "{{ lookup('ansible.builtin.template', 'sudoers.j2') }}"
+  become: true
+  changed_when: false
+  check_mode: false
+
+- name: the sudoers drop-in
+  ansible.builtin.template:
+    src: sudoers.j2
+    dest: "{{ trial_users_sudoers }}"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: /usr/sbin/visudo -c -f %s
+  become: true
+  register: trial_users_sudoers_file
+
+# once the users exist, their own answers: nothing private reachable, sudo grants them nothing, no group but their own
+- name: what each trial user can reach, as it (a read)
+  ansible.builtin.shell: |
+    set -u
+    for u in {{ trial_users_names | map('quote') | join(' ') }}; do
+      for p in {{ trial_users_private | map('quote') | join(' ') }}; do
+        if runuser -u "$u" -- test -r "$p" || runuser -u "$u" -- test -x "$p"; then echo "REACHES $u $p"; fi
+      done
+      [ "$(id -nG "$u")" = "$u" ] || echo "GROUPS $u $(id -nG "$u")"
+      LC_ALL=C sudo -n -l -U "$u" | grep -q 'is not allowed to run sudo' || echo "SUDO $u"
+    done
+    exit 0
+  args: { executable: /bin/sh }
+  become: true
+  register: trial_users_reach
+  changed_when: false
+  check_mode: false
+  when: not (ansible_check_mode and trial_users_absent | length > 0)
+
+- name: no trial user reaches a private path, has sudo or another group
+  ansible.builtin.assert:
+    quiet: true
+    that: trial_users_reach.stdout_lines | length == 0
+    fail_msg: "TRIAL-USERS-REACH host={{ inventory_hostname }}: {{ trial_users_reach.stdout_lines | join('; ') }}"
+  when: trial_users_reach is not skipped
+
+- name: the receipt
+  ansible.builtin.debug:
+    msg: >-
+      TRIAL-USERS host={{ inventory_hostname }} slots={{ trial_users_n }}
+      created={{ (trial_users_absent | join(',')) or 'none' }}
+      sudoers={{ ('would-write' if ansible_check_mode else 'written') if trial_users_sudoers_file is changed else 'ok' }}
+      login={{ trial_users_login }}
+      {{ ('extra=' ~ trial_users_extra | join(',')) if trial_users_extra | length > 0 else '' }}
+      {{ '(check: nothing changed)' if ansible_check_mode else '' }}
+  changed_when: false

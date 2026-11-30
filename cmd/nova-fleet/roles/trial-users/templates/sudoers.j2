@@ -1,0 +1,11 @@
+# managed by nova-fleet trial-users (nova-tools cmd/nova-fleet trial-users.yml): {{ trial_users_login }} runs the
+# root-owned nova-sandbox, and nothing else, as one of the trial users; their environment is reset and cannot be set.
+Runas_Alias NOVA_TRIAL_USERS = {{ trial_users_names | join(', ') }}
+Cmnd_Alias NOVA_TRIAL_SANDBOX = {{ trial_users_sandbox }}
+Defaults>NOVA_TRIAL_USERS env_reset, !setenv
+{% if trial_users_env_keep | length > 0 %}
+Defaults>NOVA_TRIAL_USERS env_keep = "{{ trial_users_env_keep | join(' ') }}"
+{% else %}
+Defaults>NOVA_TRIAL_USERS !env_keep
+{% endif %}
+{{ trial_users_login }} ALL = (NOVA_TRIAL_USERS) NOPASSWD: NOVA_TRIAL_SANDBOX

@@ -1,0 +1,30 @@
+# purpose: one unprivileged trial user per nova-reserve slot on each Linux bench, which the login runs nova-sandbox as and nothing else (bench group)
+#
+# trial-users.yml (cmd/nova-fleet/README.md, "trial-users"). On each Linux machine of the bench group, for a capacity of
+# N slots: system users trial1..trialN (no shell, password locked, a home of their own at 0700, in no group but their
+# own), a scratch directory each (<root>/slotK, trialK's, 0700), a handoff directory each (<root>/handoff/slotK, the
+# login's, group trialK, 2770) with the login in each trialK group, and one sudoers drop-in that lets the login run the
+# root-owned nova-sandbox, and nothing else, as those users. The login's home and private paths are checked closed to
+# them, and the shared SDK checked readable. N is nova_reserve_slots for the machine when it names one, else the
+# capacity nova-reserve holds there. One line per machine:
+# TRIAL-USERS host=<machine> slots=<N> created=<users|none> sudoers=<ok|written|would-write>.
+#
+#   nova-fleet trial-users --check --diff -- -l <machine>
+#   nova-fleet trial-users -- -l <machine>
+#
+# Remove the users, their groups, directories and the sudoers drop-in:
+#   nova-fleet trial-users -- -e trial_users_remove=true -l <machine>
+- name: one trial user per nova-reserve slot (Linux benches)
+  hosts: bench
+  gather_facts: false
+  tasks:
+    # a Mac's walls are sandbox-exec under the login, and a machine row says its os before anything connects
+    - name: a machine whose row is not linux is left as it is
+      ansible.builtin.meta: end_host
+      when: (nova_os | default('linux')) != 'linux'
+
+    - name: the machine's facts
+      ansible.builtin.setup: { gather_subset: [min] }
+
+    - name: the trial users
+      ansible.builtin.include_role: { name: trial-users }
