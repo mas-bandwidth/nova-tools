@@ -29,12 +29,12 @@ type unit struct {
 }
 
 func unitFor(s sys, name string) unit {
-	u := unit{log: filepath.Join(s.home, ".local", "state", "nova-bus", name+".log")}
+	u := unit{log: filepath.Join(s.home, ".local", "state", "nova-bus", fileName(name)+".log")}
 	if s.goos == "darwin" {
-		u.label, u.mgr = "nova-bus.hook."+name, "launchctl"
+		u.label, u.mgr = "nova-bus.hook."+fileName(name), "launchctl"
 		u.path = filepath.Join(s.home, "Library", "LaunchAgents", u.label+".plist")
 	} else {
-		u.label, u.mgr = "nova-bus-hook-"+name+".service", "systemctl"
+		u.label, u.mgr = "nova-bus-hook-"+unitName(name)+".service", "systemctl"
 		u.path = filepath.Join(s.home, ".config", "systemd", "user", u.label)
 	}
 	return u
@@ -219,7 +219,7 @@ func stopService(ctx context.Context, s sys, name string, stdout, stderr io.Writ
 	}
 	// A failed stop of a unit that was not loaded is not a failure: the
 	// running check after it decides.
-	stop, look := []string{"disable", "--now", u.label}, "systemctl --user status "+u.label
+	stop, look := []string{"disable", "--now", u.label}, "systemctl --user status "+shellQuote(u.label)
 	if u.mgr == "launchctl" {
 		stop, look = []string{"bootout", u.domain(s) + "/" + u.label}, "launchctl print "+u.domain(s)+"/"+u.label
 	}

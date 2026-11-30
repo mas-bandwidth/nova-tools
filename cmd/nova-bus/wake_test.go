@@ -827,7 +827,8 @@ type mgr struct {
 	log     string
 	running bool
 	mute    bool
-	stuck   bool // bootout and disable fail and leave it running
+	stuck   bool   // bootout and disable fail and leave it running
+	name    string // the name its hook claims ("": beta)
 }
 
 func (m *mgr) exec(_ context.Context, _ []string, name string, args ...string) ([]byte, error) {
@@ -849,7 +850,11 @@ func (m *mgr) exec(_ context.Context, _ []string, name string, args ...string) (
 			if err != nil {
 				return nil, err
 			}
-			_, _ = f.WriteString("HOOK HARNESS OK harness=grok\nHOOK OK name=beta waiting=0\n")
+			name := m.name
+			if name == "" {
+				name = "beta"
+			}
+			_, _ = f.WriteString("HOOK HARNESS OK harness=grok\nHOOK OK name=" + name + " waiting=0\n")
 			_ = f.Close()
 		}
 	case (strings.HasPrefix(a, "bootout ") || strings.HasPrefix(a, "--user disable")) && m.stuck:
