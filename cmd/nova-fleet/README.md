@@ -1427,7 +1427,14 @@ commit of the store: check it out in the clone and run again.
 ## health
 
 Guards that let a Linux machine get out of trouble by itself, and a disk report. Each is one file the play owns;
-applying it restarts only the daemon it configures, never the login's units. A darwin machine is skipped.
+applying it restarts only the daemon it configures, never the login's units. A darwin machine gets only the Go build
+cache trim and the reserve capacity below.
+
+- nova-reserve's capacity, on Linux and macOS, for each machine `nova_reserve_slots` names (`{<machine>: <slots>}`,
+  given with `-e`; a machine it does not name keeps its capacity): `nova-reserve set --slots <n>` in `nova_reserve_dir`,
+  only while `nova-reserve status` shows no slot, `gate` or `all` held. A held one leaves it as it is and the run goes
+  on: `RESERVE-CAPACITY SKIP host=<machine> capacity=<n> want=<n>: held <slots>; run again once nova-reserve status shows them free`.
+  The receipt is `RESERVE-CAPACITY host=<machine> slots=<n> unchanged`, `set from <n>`, `would-set from <n>` under `--check`, or `skipped (held)`.
 
 - The journal kept on disk (`/etc/systemd/journald.conf.d/90-nova-journal.conf`), up to `nova_health_journal_max_use`,
   so the boots before a failure can be read.
@@ -1492,6 +1499,7 @@ daemon's environment says `WOULD` and removes nothing.
 |---|---|---|
 | `nova_health_journal`, `nova_health_journal_max_use` | `true`, `4G` | |
 | `nova_health_panic_reboot` | `10` | seconds; `0` is off |
+| `nova_reserve_slots`, `nova_reserve_dir` | `{}`, `/var/tmp/nova-reserve` | each named machine's nova-reserve capacity, e.g. `-e '{"nova_reserve_slots": {"bench-1": 12}}'` |
 | `nova_health_ssh_killable`, `nova_health_ssh_unit` | `true`, `ssh` | `sshd` on Red Hat |
 | `nova_health_log_maxsize`, `nova_health_log_trim`, `nova_health_log_files` | `1G`, 4 GiB, syslog and kern.log | `0` trim is off |
 | `nova_health_user_memory_max_pct` | `85` | `0` is no limit |
@@ -1784,10 +1792,13 @@ wheels (`python3.11`, `python3.15`, as `~/sdk/python-<version>`), CRuby 3.4 (the
 and psych against a pinned libyaml source, each with RuboCop, Steep and RBS from hash-locked source gems (`ruby3.4`, `ruby4.0`,
 as `~/sdk/ruby-<version>`, named by `RUBY_FLOOR` and `RUBY`), serialize v2.1.1's release tree, the family corpus, as
 `~/sdk/serialize-v2.1.1` (its commit in `PIN`, nothing built or linked), clang-format, LLVM (as `~/sdk/llvm`, not on PATH), cppcheck, AFL++, Frama-C with Alt-Ergo and Why3 in their own opam root (`~/sdk/opam`), MrDocs, FFmpeg (built from
-its release tarball), KataGo with its networks, a gtp config and `~/sdk/katago/katago.env`, and SharpFuzz's command line
-(a wrapper on the SDK's dotnet). A Mac gets the tools
+its release tarball), KataGo with its networks, a gtp config and `~/sdk/katago/katago.env`, SharpFuzz's command line
+(a wrapper on the SDK's dotnet), and the tools of schema's newer legs: Kotlin with JUnit's console launcher, Zig,
+TypeScript 7 (the native compiler, in `~/sdk/typescript-7.0.2` with `@types/node`, named by `TSC`; `tsc` stays
+TypeScript 5), Godot (the editor binary, run with `--headless`), Odin, Haxe with utest (its tag's checkout) and scala-cli. A Mac gets the tools
 with a `darwin` pin: Go, Node, Dart, Erlang/OTP, Elixir, the JDK, .NET, Lua, StyLua, Luau, moo, Goose, Lobster, the
-double Squirrel, CPython 3.11 and 3.15 with mypy, CRuby 3.4 and 4.0 with their analyzers, the checked moo, serialize's tree, modernize, and Rust. Erlang/OTP there is built from the release's source (hex.pm
+double Squirrel, CPython 3.11 and 3.15 with mypy, CRuby 3.4 and 4.0 with their analyzers, the checked moo, serialize's tree, modernize, Rust,
+and the tools of schema's newer legs below (there TypeScript 7 is also linked as `tsc`). Erlang/OTP there is built from the release's source (hex.pm
 publishes no macOS build), with crypto and ssl linked statically against Homebrew's `openssl@3` or `openssl@4`, one of which must be on the
 host (`postgresql@18` from `runner-packages` brings one), as must the Xcode command-line tools. Rust there is the
 release's standalone installer (`static.rust-lang.org`, held to its `.sha256`) with `clippy` and `rustfmt`, giving the
@@ -1839,12 +1850,13 @@ version bump installs the new directory beside the old and moves the links.
 | `nova_sdk_dir` | `<home>/sdk` | the SDK directory, used by its real path |
 | `nova_sdk_shared` | on for a Linux runner whose runners are another login's (`github_runner_user`) | Linux: the SDK in `/opt/nova/sdk` (`nova_shared_dir`, made by `github-runners` with a runner login of its own), the login's and readable by every login, with `nova_sdk_dir` a link to it, so a runner login of its own runs the same tools. The shared SDK is installed fresh (its files name their own path) while `~/sdk` stays in use; at the end of the run `~/sdk` becomes a link to it (`SDK-TOOLCHAIN SHARE`) and the old one is deleted. Nothing in it is left writable by other logins, and a run fails on anything in it they cannot read; an old `~/sdk` holding what the shared one lacks (an older version a link names, a directory put there by hand) stays in use and the run fails naming it (`SDK-TOOLCHAIN SHARE-HELD`; compared two levels down, and further into rustup's toolchains and cargo tools and each opam switch's packages and commands); and while any process runs from the old `~/sdk` (its executable, working directory, an open or mapped file) nothing is moved or deleted and the run fails naming the processes, which it never stops (`SDK-TOOLCHAIN SDK-IN-USE`) |
 | `nova_sdk_aside_dir` | empty | `nova_sdk_shared`: a top-level entry of the shared SDK that no pin names (a tool or link put there by hand) fails the run (`SDK-TOOLCHAIN UNPINNED`); with this set to an absolute directory outside the SDK (`-e nova_sdk_aside_dir=/home/nova/sdk-aside-<date>`), each such entry, the play's own leftovers (`env.sh` backups, `<dir>.broken-<time>`) and what `SHARE-HELD` names in the old `~/sdk` are moved there under their own paths once no process of any login runs from them (`SDK-TOOLCHAIN ASIDE`, `SHARE-ASIDE`), never over anything there; undo: move them back |
-| `nova_sdk_tools` | the toolchain above | one entry per tool: `name`, `version`, `dir`, `probe`, `links`, `kind`, `build`, `alias`, `wrapper`, `run`, and a `linux` and/or `darwin` pin (a pin's own `build` replaces the tool's on that platform); a list given with `-e` replaces it whole |
+| `nova_sdk_tools` | the toolchain above | one entry per tool: `name`, `version`, `dir`, `probe`, `links`, `kind`, `build`, `alias`, `wrapper`, `run`, and a `linux` and/or `darwin` pin (a pin's own `build` or `links` replaces the tool's on that platform); a list given with `-e` replaces it whole |
 | `nova_sdk_dotnet_more` | the .NET 8.0 SDK | more SDKs in the dotnet directory, each a `version` and a `url` and `sha512` per platform |
 | `nova_sdk_rustup` | rustup 1.29.1; `1.98.1` with `clippy` and `rustfmt`, and `nightly-2026-10-01` | `version`, the `linux` rustup-init `url`, `sha256` and `host`, the `toolchains` (each `name`, `components`, `targets`; the first is on PATH) and the commands `links` puts in `~/sdk/bin` |
 | `nova_sdk_cargo_tools` | `cargo-fuzz` 0.13.1 | crates built with `cargo install --locked` |
 | `nova_sdk_env` | `DART`, `NODE`, `JAVA`, `JAVAC`, `ELIXIR`, `MIX` set to their commands | make variables `env.sh` exports |
-| `nova_sdk_env_files` | `SQ`: `squirrel-3.2-double/bin/sq`; `LUA`, `LUAU`, `LUAU_ANALYZE`, `MOO`, `MOO_ANALYZE`, `MOO_CHECKED`, `GOOSE`, `LOBSTER`, `RUBY_FLOOR`, `RUBY`, `PYTHON_FLOOR`, `PYTHON`, `MYPY`: each the interpreter or analyzer under its tool's directory; `NOVA_SDK`: `.` (the SDK directory, for a Makefile that stages a pinned toolchain from `~/sdk/<tool>-<version>` instead of downloading it) | make variables naming a file under the SDK; `env.sh` exports each only where that file is executable |
+| `nova_sdk_env_files` | `SQ`: `squirrel-3.2-double/bin/sq`; `LUA`, `LUAU`, `LUAU_ANALYZE`, `MOO`, `MOO_ANALYZE`, `MOO_CHECKED`, `GOOSE`, `LOBSTER`, `RUBY_FLOOR`, `RUBY`, `PYTHON_FLOOR`, `PYTHON`, `MYPY`, `KOTLINC`, `ZIG`, `TSC`, `GODOT`, `ODIN`, `HAXE`, `SCALA_CLI`: each the interpreter, compiler or analyzer under its tool's directory (`GODOT` per platform: a value may be `{linux: <path>, darwin: <path>}`); `NOVA_SDK`: `.` (the SDK directory, for a Makefile that stages a pinned toolchain from `~/sdk/<tool>-<version>` instead of downloading it) | make variables naming a file under the SDK; `env.sh` exports each only where that file is executable |
+| `nova_sdk_env_paths` | `KOTLIN_HOME`, `JUNIT_CONSOLE` (the console launcher's jar), `TS_TYPE_ROOTS` (`@types` of TypeScript 7's prefix), `HAXE_STD_PATH` (Haxe's `std`, which a `haxe` outside its install prefix finds only through it), `UTEST_CP` (utest's `src`) | make variables naming a path under the SDK that is not a command; `env.sh` exports each only where that path exists |
 | `nova_sdk_shell_rc` | `true` | Linux: `~/.bashrc` sources `env.sh` on its first line, unless a line of it already names `sdk/env.sh` |
 
 **Check.** `SDK-TOOLCHAIN host=<machine> platform=<linux|darwin> tools=<n> present=<n> installed=<n> dotnet=<runtimes>`,

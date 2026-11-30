@@ -6,6 +6,7 @@
 # manager that comes back and may lock nova_service_memlock, older tooling's leftovers removed, a DISK line in the journal every 6 hours (DISK-WARN over nova_health_disk_warn_pct), and an
 # hourly clean of what jobs leave in /tmp, the runners' TMPDIRs and the Go build cache.
 # On a Mac only the Go build cache (`go env GOCACHE` of the login) is trimmed, hourly from a LaunchDaemon run as the login.
+# On both, a machine nova_reserve_slots names gets that nova-reserve capacity, set only while no slot is held.
 #
 #   nova-fleet health --check --diff
 #   nova-fleet health

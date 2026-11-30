@@ -47,7 +47,7 @@
             'dest': dest, 'home': home, 'probe': home ~ '/' ~ t.probe,
             'digest': ('sha512:' ~ p.sha512) if p.sha512 is defined else (('sha256:' ~ p.sha256) if p.sha256 is defined else ''),
             'archive': sdk_dir ~ '/dl/' ~ (p.file | default((p.url | default('')) | basename)),
-            'build': p.build | default(t.build | default('')), 'links': t.links | default([]), 'alias': t.alias | default(''),
+            'build': p.build | default(t.build | default('')), 'links': p.links | default(t.links | default([])), 'alias': t.alias | default(''),
             'wrapper': t.wrapper | default(''), 'run': t.run | default('')}) -%}
       {%- endfor -%}
       {{ out }}

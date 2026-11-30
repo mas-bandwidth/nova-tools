@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -32,6 +33,8 @@ type sdkPlatform struct {
 	Integrity string `yaml:"integrity"`
 	Build     string `yaml:"build"`
 	Linker    string `yaml:"linker"`
+	Home      string `yaml:"home"`
+	Links     []any  `yaml:"links"`
 	Extras    []struct {
 		URL    string `yaml:"url"`
 		SHA256 string `yaml:"sha256"`
@@ -64,6 +67,14 @@ func (tool sdkTool) platforms() map[string]*sdkPlatform {
 		out["darwin"] = tool.Darwin
 	}
 	return out
+}
+
+// links is what the role links into <sdk>/bin on a platform: the platform's own, else the tool's.
+func (tool sdkTool) links(p *sdkPlatform) []any {
+	if p.Links != nil {
+		return p.Links
+	}
+	return tool.Links
 }
 
 // build is the build the role runs on a platform: the platform's own, else the tool's.
@@ -214,7 +225,7 @@ func TestSDKToolchainEveryToolIsPinned(t *testing.T) {
 			if why := pinned(tool.Kind, p, tool.build(p)); why != "" {
 				t.Errorf("%s (%s) needs %s", tool.Name, platform, why)
 			}
-			for _, l := range tool.Links {
+			for _, l := range tool.links(p) {
 				name := ""
 				switch v := l.(type) {
 				case string:
@@ -605,7 +616,7 @@ func TestSDKToolchainPinsAreWhereAMakefileStagesThem(t *testing.T) {
 	b, err := os.ReadFile(sdkToolchainRole + "/defaults/main.yml")
 	require.NoError(t, err)
 	var files struct {
-		Env map[string]string `yaml:"nova_sdk_env_files"`
+		Env map[string]any `yaml:"nova_sdk_env_files"`
 	}
 	require.NoError(t, yaml.Unmarshal(b, &files))
 	assert.Equal(t, ".", files.Env["NOVA_SDK"], "NOVA_SDK names the SDK directory, exported where it is")
@@ -647,10 +658,10 @@ func TestSDKToolchainSQIsTheDoubleSquirrel(t *testing.T) {
 	b, err := os.ReadFile(sdkToolchainRole + "/defaults/main.yml")
 	require.NoError(t, err)
 	var files struct {
-		Env map[string]string `yaml:"nova_sdk_env_files"`
+		Env map[string]any `yaml:"nova_sdk_env_files"`
 	}
 	require.NoError(t, yaml.Unmarshal(b, &files))
-	sq := files.Env["SQ"]
+	sq, _ := files.Env["SQ"].(string)
 	dir, _, _ := strings.Cut(sq, "/")
 	var tool *sdkTool
 	d := readSDKDefaults(t)
@@ -665,7 +676,7 @@ func TestSDKToolchainSQIsTheDoubleSquirrel(t *testing.T) {
 	assert.Contains(t, tool.Build, "-DSQUSEDOUBLE")
 	env, err := os.ReadFile(sdkToolchainRole + "/templates/env.sh.j2")
 	require.NoError(t, err)
-	assert.Contains(t, string(env), `if [ -x "{{ sdk_dir }}/{{ v }}" ]; then export {{ k }}=`)
+	assert.Contains(t, string(env), `if [ -x "{{ sdk_dir }}/{{ f }}" ]; then export {{ k }}=`)
 }
 
 // Each make variable env.sh exports for a file under the SDK names a file the role installs there: a tool's probe or
@@ -675,7 +686,7 @@ func TestSDKToolchainEnvFilesNameInstalledFiles(t *testing.T) {
 	b, err := os.ReadFile(sdkToolchainRole + "/defaults/main.yml")
 	require.NoError(t, err)
 	var files struct {
-		Env map[string]string `yaml:"nova_sdk_env_files"`
+		Env map[string]any `yaml:"nova_sdk_env_files"`
 	}
 	require.NoError(t, yaml.Unmarshal(b, &files))
 	for _, k := range []string{"SQ", "LUA", "LUAU", "LUAU_ANALYZE", "MOO", "MOO_ANALYZE", "MOO_CHECKED", "GOOSE", "LOBSTER", "RUBY_FLOOR", "RUBY", "PYTHON_FLOOR", "PYTHON", "MYPY"} {
@@ -686,25 +697,96 @@ func TestSDKToolchainEnvFilesNameInstalledFiles(t *testing.T) {
 		if k == "NOVA_SDK" {
 			continue
 		}
-		dir, rest, _ := strings.Cut(v, "/")
-		var tool *sdkTool
-		for i := range d.Tools {
-			if d.Tools[i].Dir == dir {
-				tool = &d.Tools[i]
+		for platform, path := range envPerPlatform(t, k, v) {
+			dir, rest, _ := strings.Cut(path, "/")
+			var tool *sdkTool
+			for i := range d.Tools {
+				if d.Tools[i].Dir == dir {
+					tool = &d.Tools[i]
+				}
 			}
-		}
-		require.NotNil(t, tool, "%s=%s names a tool's directory", k, v)
-		installed := rest == tool.Probe
-		for _, l := range tool.Links {
-			switch p := l.(type) {
-			case string:
-				installed = installed || rest == p
-			case map[string]any:
-				installed = installed || rest == p["path"]
+			require.NotNil(t, tool, "%s=%s names a tool's directory", k, path)
+			var p *sdkPlatform
+			if platform == "" {
+				for _, q := range tool.platforms() {
+					p = q
+				}
+			} else {
+				p = tool.platforms()[platform]
+				require.NotNil(t, p, "%s (%s): %s has a %s pin", k, platform, tool.Name, platform)
 			}
+			home := ""
+			if p.Home != "" {
+				home = p.Home + "/"
+			}
+			installed := rest == home+tool.Probe
+			for _, l := range tool.links(p) {
+				switch q := l.(type) {
+				case string:
+					installed = installed || rest == home+q
+				case map[string]any:
+					installed = installed || rest == home+fmt.Sprint(q["path"])
+				}
+			}
+			assert.True(t, installed, "%s=%s is %s's probe or one of its links", k, path, tool.Name)
 		}
-		assert.True(t, installed, "%s=%s is %s's probe or one of its links", k, v, tool.Name)
 	}
+}
+
+// envPerPlatform is a nova_sdk_env_files value by platform: "" for one path on every platform, else each platform's.
+func envPerPlatform(t *testing.T, k string, v any) map[string]string {
+	t.Helper()
+	switch x := v.(type) {
+	case string:
+		return map[string]string{"": x}
+	case map[string]any:
+		out := map[string]string{}
+		for platform, path := range x {
+			require.Contains(t, []string{"linux", "darwin"}, platform, "%s: a value per platform names linux or darwin", k)
+			out[platform], _ = path.(string)
+			require.NotEmpty(t, out[platform], "%s (%s) is a path", k, platform)
+		}
+		return out
+	}
+	t.Fatalf("%s is a path or a path per platform, not %T", k, v)
+	return nil
+}
+
+// The toolchains of schema's newer language legs are pinned on Linux and on a Mac, each named by the make variable a
+// leg reads: a command in nova_sdk_env_files, a jar or directory in nova_sdk_env_paths, exported where that path exists.
+func TestSDKToolchainSchemaLegToolchains(t *testing.T) {
+	t.Parallel()
+	d := readSDKDefaults(t)
+	for _, name := range []string{"kotlin", "junit", "zig", "typescript-native", "godot", "odin", "haxe", "utest", "scala-cli"} {
+		tool := sdkToolNamed(t, d, name)
+		assert.NotNil(t, tool.Linux, "%s has a linux pin", name)
+		assert.NotNil(t, tool.Darwin, "%s has a darwin pin", name)
+	}
+	b, err := os.ReadFile(sdkToolchainRole + "/defaults/main.yml")
+	require.NoError(t, err)
+	var vars struct {
+		Files map[string]any    `yaml:"nova_sdk_env_files"`
+		Paths map[string]string `yaml:"nova_sdk_env_paths"`
+	}
+	require.NoError(t, yaml.Unmarshal(b, &vars))
+	for _, k := range []string{"KOTLINC", "ZIG", "TSC", "GODOT", "ODIN", "HAXE", "SCALA_CLI"} {
+		assert.Contains(t, vars.Files, k, "env.sh exports %s where its command is", k)
+	}
+	for _, k := range []string{"KOTLIN_HOME", "JUNIT_CONSOLE", "TS_TYPE_ROOTS", "HAXE_STD_PATH", "UTEST_CP"} {
+		require.Contains(t, vars.Paths, k, "env.sh exports %s where its path is", k)
+	}
+	for k, v := range vars.Paths {
+		dir, _, _ := strings.Cut(v, "/")
+		found := false
+		for _, tool := range d.Tools {
+			found = found || tool.Dir == dir
+		}
+		assert.True(t, found, "%s=%s is under a tool's directory", k, v)
+	}
+	env, err := os.ReadFile(sdkToolchainRole + "/templates/env.sh.j2")
+	require.NoError(t, err)
+	assert.Contains(t, string(env), `{% for k, v in (nova_sdk_env_paths | default({})).items() %}
+if [ -e "{{ sdk_dir }}/{{ v }}" ]; then export {{ k }}="{{ sdk_dir }}/{{ v }}"; fi`)
 }
 
 // sdkToolNamed is the defaults' tool by name.

@@ -7,10 +7,11 @@
 #
 # Digests are the publisher's own: nodejs.org SHASUMS256.txt, the dart-archive .sha256sum, builds.hex.pm builds.txt, the
 # elixir release .sha256sum, Adoptium's .sha256.txt, Microsoft's releases.json (SHA-512), go.dev/dl's JSON, a GitHub
-# release asset's digest, PyPI's digest, python.org's release page, lua.org's download page and static.rust-lang.org's
-# .sha256. A tool built from a git tag is pinned by the tag's commit; a Go tool by its module version (go install checks
-# it against the checksum database); an npm package by the registry's integrity, checked in the lock file the install
-# writes. sbcl and squirrel publish no digest: theirs is the archive's, recorded when it was first pinned.
+# release asset's digest, PyPI's digest, python.org's release page, lua.org's download page, static.rust-lang.org's
+# .sha256, ziglang.org's download index, Godot's SHA512-SUMS.txt and Maven Central's .sha256. A tool built from a git
+# tag is pinned by the tag's commit; a Go tool by its module version (go install checks it against the checksum
+# database); an npm package by the registry's integrity, checked in the lock file the install writes. sbcl, squirrel
+# and haxe publish no digest: theirs is the archive's, recorded when it was first pinned.
 
 # The role follows every symlink in this path before it uses it, so env.sh and every link in <sdk>/bin name the real
 # directory: a sandbox that grants the SDK by its real path cannot traverse a symlink outside its grants.
@@ -63,6 +64,25 @@ nova_sdk_env_files:
   LOBSTER: lobster-v2026.8/bin/lobster
   # cargo runs a wasm32-wasip1 binary (cargo run, cargo test) under this; a test that runs one reads it too
   CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime-50.0.1/wasmtime
+  # schema's Kotlin, Zig, TypeScript, Godot, Odin, Haxe and Scala legs; a value given per platform (linux, darwin) is
+  # exported on that platform only
+  KOTLINC: kotlin-2.4.21/bin/kotlinc
+  ZIG: zig-0.17.1/zig
+  TSC: typescript-7.0.2/node_modules/.bin/tsc
+  GODOT: {linux: godot-4.7.2/Godot, darwin: godot-4.7.2/Godot.app/Contents/MacOS/Godot}
+  ODIN: odin-dev-2026-11a/odin
+  HAXE: haxe-4.3.7/haxe
+  SCALA_CLI: scala-cli-1.19.0/scala-cli
+
+# Make variables naming a file or directory under the SDK that is not a command (a jar, a library or type root),
+# exported from env.sh only where that path exists.
+nova_sdk_env_paths:
+  KOTLIN_HOME: kotlin-2.4.21
+  JUNIT_CONSOLE: junit-6.1.3/junit-platform-console-standalone-6.1.3.jar
+  TS_TYPE_ROOTS: typescript-7.0.2/node_modules/@types
+  # a haxe binary outside its install prefix finds its standard library only through this
+  HAXE_STD_PATH: haxe-4.3.7/std
+  UTEST_CP: utest-1.13.2/src
 
 # One entry per tool. A tool is installed on a platform (linux: x86_64 Linux and WSL; darwin: Apple silicon) only when
 # it has an entry for it. Keys:
@@ -77,6 +97,7 @@ nova_sdk_env_files:
 #           in the git checkout (git) or an empty directory (script), where it must create "$dest" itself
 #   <platform>.build  the build on that platform, in place of build
 #   <platform>.home   the subdirectory probe and links are under (the macOS JDK's Contents/Home)
+#   <platform>.links  the links on that platform, in place of links
 #   <platform>.root   the archive's top directory (default: its one top directory, else the archive's whole content)
 #   <platform>.extras more files fetched with the archive, each {url, sha256, path} placed at <dir>/<path>
 nova_sdk_tools:
@@ -940,6 +961,154 @@ nova_sdk_tools:
       # Written by the sdk-toolchain role: SharpFuzz's command line on the SDK's dotnet (the tool targets net8.0).
       DOTNET_ROLL_FORWARD=Major exec "{{ sdk_dir }}/bin/dotnet" "{{ sdk_dir }}/sharpfuzz-2.2.0/.store/sharpfuzz.commandline/2.2.0/sharpfuzz.commandline/2.2.0/tools/net8.0/any/SharpFuzz.CommandLine.dll" "$@"
     linux: {}
+
+  # The compilers and test runners of schema's Kotlin, Zig, TypeScript, Godot, Odin, Haxe and Scala legs, each named
+  # by its make variable (nova_sdk_env_files, nova_sdk_env_paths). Kotlin runs on the SDK's JDK; F# comes with the .NET
+  # SDK (dotnet fsi, sdk/<version>/FSharp).
+  - name: kotlin
+    version: "2.4.21"
+    dir: kotlin-2.4.21
+    probe: bin/kotlinc
+    links: [bin/kotlinc, bin/kotlin]
+    linux: &kotlin
+      url: https://github.com/JetBrains/kotlin/releases/download/v2.4.21/kotlin-compiler-2.4.21.zip
+      sha256: 7cc140e76daf416a0424a5557f99afd7ca89ebd463ea1101261e3e01c33e75cd
+    darwin: *kotlin
+
+  # JUnit's console launcher, the one jar a Kotlin leg's tests run under (JUNIT_CONSOLE); Maven Central's .sha256.
+  - name: junit
+    version: "6.1.3"
+    dir: junit-6.1.3
+    probe: junit-platform-console-standalone-6.1.3.jar
+    kind: file
+    linux: &junit
+      url: https://repo1.maven.org/maven2/org/junit/platform/junit-platform-console-standalone/6.1.3/junit-platform-console-standalone-6.1.3.jar
+      sha256: e62b96ac475dbcde8599ea905d088f65d90778f86e259b856a49fa5c4ea256ec
+      file: junit-platform-console-standalone-6.1.3.jar
+    darwin: *junit
+
+  # Zig, the compiler with its lib/ beside it; the digest is ziglang.org's download index.
+  - name: zig
+    version: "0.17.1"
+    dir: zig-0.17.1
+    probe: zig
+    links: [zig]
+    linux:
+      url: https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+      sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+    darwin:
+      url: https://ziglang.org/download/0.17.1/zig-aarch64-macos-0.17.1.tar.xz
+      sha256: 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d
+
+  # TypeScript 7, the native compiler (its binary is the optional @typescript/typescript-<os>-<arch> package), in a
+  # prefix of its own with @types/node for TS_TYPE_ROOTS; TSC names it. Each package is held to the registry's
+  # integrity in the lock file the install writes. On a Mac it is also linked as tsc; on Linux tsc stays TypeScript 5.
+  - name: typescript-native
+    version: "7.0.2"
+    dir: typescript-7.0.2
+    probe: node_modules/.bin/tsc
+    links: [node_modules/.bin/tsc]
+    kind: npm
+    build: |
+      case "$(uname -s)-$(uname -m)" in
+        Darwin-arm64) native='@typescript/typescript-darwin-arm64 sha512-gowzar9MwS/aRWp6f3a4KUqzRjAZjOsmGNCM6LcTgXum+dBfgsBVMN+AgvOCCbguXyick6LJhpBszxMebJ8syA==' ;;
+        Linux-x86_64) native='@typescript/typescript-linux-x64 sha512-EYdf2cNg7rgCWJnxCdJ+F3V39O8ihb37eHAu1LK8oAFizgTQbPOK7zHHXbPt8rX24COqODXeI3sIf0fCXG7H/A==' ;;
+        *) echo "SDK-TOOLCHAIN typescript-native: no native compiler pinned for $(uname -s)-$(uname -m)"; exit 1 ;;
+      esac
+      npm install --prefix "$dest" --save-exact --no-audit --no-fund --loglevel=error @types/node@26.6.11 >/dev/null
+      for pin in "$native" \
+        '@types/node sha512-uUyQ2XLEz+EXh34lmS3GhKrkqn/8FU7KUiKRpk347At2bmnMVWss45yz8b4FG/tUtmV1tV/+TVkITItPROyeeQ=='; do
+        set -- $pin
+        got=$(node -e 'const l = require(process.argv[1]); console.log((l.packages["node_modules/" + process.argv[2]] || {}).integrity)' \
+          "$dest/package-lock.json" "$1")
+        [ "$got" = "$2" ] || { echo "SDK-TOOLCHAIN typescript-native: npm installed $1 integrity $got, pinned $2"; exit 1; }
+      done
+    linux:
+      package: typescript
+      version: "7.0.2"
+      integrity: "sha512-8FYau96o3NKOhbjKi/qNvG/W5jhzxkbdm5sj9AbZ/5T5sWqn3hJgLfGx27sRKZWTvyzCP8dLRBTf5tBTSRVUNA=="
+      links: []   # tsc on Linux is TypeScript 5's (the typescript tool)
+    darwin: { package: typescript, version: "7.0.2", integrity: "sha512-8FYau96o3NKOhbjKi/qNvG/W5jhzxkbdm5sj9AbZ/5T5sWqn3hJgLfGx27sRKZWTvyzCP8dLRBTf5tBTSRVUNA==" }
+
+  # Godot, the editor build, which also runs headless (godot --headless; GODOT): on a Mac Godot.app as the zip holds it,
+  # on Linux the zip's one binary renamed Godot. The digests are the release's SHA512-SUMS.txt.
+  - name: godot
+    version: "4.7.2"
+    dir: godot-4.7.2
+    probe: Godot
+    links: [{name: godot, path: Godot}]
+    linux:
+      url: https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64.zip
+      sha512: 9aa00f7a605200940bce3027a567b782f49bd8e940dd06ae9e987bd65aee1b1467edd56ed84fcdcbdd44354bf613bdbb4e5d2913e925850368e150c59ed54c65
+      file: Godot_v4.7.2-stable_linux.x86_64.zip
+      root: .
+      build: mv Godot_v4.7.2-stable_linux.x86_64 Godot && chmod 0755 Godot
+    darwin:
+      url: https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_macos.universal.zip
+      sha512: 38aa16e5bba2083941fc5b3e54be0089bd4cc35e32415f5b9fd9a8a6a7b9818255d44532ea8ef94b5aef56c4b407c2d634fa4f657e4ebe681ebbf59b7bac69ca
+      file: Godot_v4.7.2-stable_macos.universal.zip
+      root: .
+      home: Godot.app/Contents/MacOS
+
+  # Odin's monthly release, the compiler with its core/, base/ and vendor/ beside it; the release asset's digest.
+  - name: odin
+    version: "dev-2026-11a"
+    dir: odin-dev-2026-11a
+    probe: odin
+    links: [odin]
+    linux:
+      url: https://github.com/odin-lang/Odin/releases/download/dev-2026-11a/odin-linux-amd64-dev-2026-11a.tar.gz
+      sha256: 65c9f6e97d6f8a30930e151f270ce5aeaa98fe8b2ba49fe067394e2af04f7618
+    darwin:
+      url: https://github.com/odin-lang/Odin/releases/download/dev-2026-11a/odin-macos-arm64-dev-2026-11a.tar.gz
+      sha256: fa10eee280c8786758e3ff0b8fdd9355e1c9447b1f0b8c72764e25ee4ebc3e22
+
+  # Haxe, the compiler with its std/ beside it (HAXE_STD_PATH). Haxe publishes no digest for these release archives:
+  # each is the archive's, recorded when it was first pinned (2026-11-30), from the 4.3.7 release built at the tag's
+  # commit e0b355c6be312c1b17382603f018cf52522ec651.
+  - name: haxe
+    version: "4.3.7"
+    dir: haxe-4.3.7
+    probe: haxe
+    links: [haxe]
+    linux:
+      url: https://github.com/HaxeFoundation/haxe/releases/download/4.3.7/haxe-4.3.7-linux64.tar.gz
+      sha256: a156b3d039daa572f1f9329870ee753e3c39b7514fe8c818069323579659acca
+    darwin:
+      url: https://github.com/HaxeFoundation/haxe/releases/download/4.3.7/haxe-4.3.7-osx.tar.gz
+      sha256: 1d355cb28bc25784b33acce023caeb28d50ccb14e953134a62b889697947efdc
+
+  # utest, the Haxe test library a Haxe leg compiles in from source (UTEST_CP, its src/): the tag's checkout as it is.
+  - name: utest
+    version: "1.13.2"
+    dir: utest-1.13.2
+    probe: src/utest/Assert.hx
+    kind: git
+    build: |
+      cd "$stage"
+      mv src "$dest"
+    linux: &utest { repo: https://github.com/haxe-utest/utest, ref: "1.13.2", commit: 6fcfec9964d4e876308f3d335a86034c39ff330d }
+    darwin: *utest
+
+  # scala-cli, one native binary gzipped on its own (no tar); the release asset's digest.
+  - name: scala-cli
+    version: "1.19.0"
+    dir: scala-cli-1.19.0
+    probe: scala-cli
+    links: [scala-cli]
+    kind: file
+    build: |
+      gunzip -c ./*.gz >scala-cli
+      rm ./*.gz
+      chmod 0755 scala-cli
+    linux:
+      url: https://github.com/VirtusLab/scala-cli/releases/download/v1.19.0/scala-cli-x86_64-pc-linux.gz
+      sha256: a1abc4164543937b9eb98b640983d4d3084aee989ffa03286a926b1a2fe14254
+      file: scala-cli-1.19.0-x86_64-pc-linux.gz
+    darwin:
+      url: https://github.com/VirtusLab/scala-cli/releases/download/v1.19.0/scala-cli-aarch64-apple-darwin.gz
+      sha256: 992b66a6e33f649f78c9e8b7262f61f951e5b05ff2f8e704d91829b79e80171c
+      file: scala-cli-1.19.0-aarch64-apple-darwin.gz
 
 # More .NET SDKs, each unpacked into the dotnet tool's directory beside its own SDK (its dotnet host is kept, the newer
 # one). An SDK brings its runtimes: 8.0's is what a net8.0 target runs on, rather than rolling forward to 10.0.

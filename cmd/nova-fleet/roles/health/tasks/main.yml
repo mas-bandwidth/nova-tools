@@ -2,6 +2,10 @@
 # The health role (cmd/nova-fleet/health.yml): guards that let a Linux machine recover by itself, and a disk report. Each is a
 # file this role owns (a drop-in, a sysctl file, a unit); applying one restarts only the daemon it configures, never
 # the user's units.
+- name: the nova-reserve capacity nova_reserve_slots names for this machine (reserve.yml; Linux and macOS)
+  ansible.builtin.include_tasks: reserve.yml
+  when: inventory_hostname in nova_reserve_slots
+
 - name: a Mac trims its Go build cache and nothing else (darwin.yml)
   ansible.builtin.include_tasks: darwin.yml
   when: (nova_system | default(ansible_facts['system'])) == 'Darwin'
