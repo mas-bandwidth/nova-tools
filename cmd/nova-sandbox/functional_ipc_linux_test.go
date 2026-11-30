@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/stretchr/testify/assert"
@@ -22,10 +23,50 @@ import (
 // prints one name=result pair for each.
 const ipcChildArg = "nova-sandbox-test-ipc"
 
+// metaChildArg makes the test binary the keyring and metadata probe: it adds a key
+// to the uid's user keyring (and unlinks it), then sets the mode, owner, an xattr and
+// the times of $NOVA_TEST_FILE, a file it may only read, and prints name=result pairs.
+const metaChildArg = "nova-sandbox-test-meta"
+
 func init() {
 	if len(os.Args) == 2 && os.Args[1] == ipcChildArg {
 		os.Exit(ipcChild())
 	}
+	if len(os.Args) == 2 && os.Args[1] == metaChildArg {
+		os.Exit(metaChild())
+	}
+}
+
+func metaChild() int {
+	res := func(err error) string {
+		if err != nil {
+			return unix.ErrnoName(err.(syscall.Errno))
+		}
+		return "ok"
+	}
+	var out []string
+	id, err := unix.AddKey("user", os.Getenv("NOVA_TEST_KEY"), []byte("x"), unix.KEY_SPEC_USER_KEYRING)
+	if err == nil {
+		unix.KeyctlInt(unix.KEYCTL_UNLINK, id, unix.KEY_SPEC_USER_KEYRING, 0, 0)
+	}
+	out = append(out, "add_key="+res(err))
+	_, err = unix.KeyctlInt(unix.KEYCTL_GET_KEYRING_ID, unix.KEY_SPEC_USER_KEYRING, 0, 0, 0)
+	out = append(out, "keyctl="+res(err))
+	f := os.Getenv("NOVA_TEST_FILE")
+	out = append(out, "chmod="+res(unix.Fchmodat(unix.AT_FDCWD, f, 0o604, 0)))
+	out = append(out, "chown="+res(unix.Fchownat(unix.AT_FDCWD, f, os.Getuid(), os.Getgid(), 0)))
+	out = append(out, "setxattr="+res(unix.Setxattr(f, "user.nova-sandbox-test", []byte("x"), 0)))
+	out = append(out, "removexattr="+res(unix.Removexattr(f, "user.nova-sandbox-test")))
+	ts := []unix.Timespec{unix.NsecToTimespec(1e9), unix.NsecToTimespec(1e9)}
+	out = append(out, "utimensat="+res(unix.UtimesNanoAt(unix.AT_FDCWD, f, ts, 0)))
+	if fd, err := unix.Open(f, unix.O_RDONLY|unix.O_CLOEXEC, 0); err != nil {
+		out = append(out, "open="+res(err))
+	} else {
+		out = append(out, "fchmod="+res(unix.Fchmod(fd, 0o600)))
+		unix.Close(fd)
+	}
+	fmt.Println(strings.Join(out, " "))
+	return 0
 }
 
 func ipcChild() int {
@@ -52,7 +93,7 @@ func ipcChild() int {
 		unix.Syscall6(unix.SYS_SEMCTL, id, 0, unix.IPC_RMID, 0, 0, 0)
 	}
 	out = append(out, "semget="+res(errOf(e)))
-	name, _ := unix.BytePtrFromString(fmt.Sprintf("nova-sandbox-test-%d", os.Getpid())) // ignored: no NUL in it
+	name, _ := unix.BytePtrFromString(os.Getenv("NOVA_TEST_MQ_NEW")) // ignored: no NUL in it
 	fd, _, e := unix.Syscall6(unix.SYS_MQ_OPEN, uintptr(unsafe.Pointer(name)), unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC, 0o600, 0, 0, 0)
 	if e == 0 {
 		unix.Close(int(fd))
@@ -93,19 +134,86 @@ func TestFunctionalMinimalWallsRefuseSysVAndMqueue(t *testing.T) {
 	require.Zero(t, e, "mq_open outside the wall")
 	require.NoError(t, unix.Close(int(fd)))
 	t.Cleanup(func() { unix.Syscall(unix.SYS_MQ_UNLINK, uintptr(unsafe.Pointer(qp)), 0, 0) })
+	// The name the probe creates, unlinked here: whether that finds a queue is whether
+	// the wall left one behind.
+	fresh := fmt.Sprintf("nova-sandbox-test-new-%d", os.Getpid())
+	fp, err := unix.BytePtrFromString(fresh)
+	require.NoError(t, err)
+	unlink := func() syscall.Errno {
+		_, _, e := unix.Syscall(unix.SYS_MQ_UNLINK, uintptr(unsafe.Pointer(fp)), 0, 0)
+		return e
+	}
+	t.Cleanup(func() { unlink() })
 	run := func(extra ...string) string {
-		args := append(extra, "--write", job, "--read", filepath.Dir(child), "--env", "NOVA_TEST_MQ", "--", child, ipcChildArg)
+		args := append(extra, "--write", job, "--read", filepath.Dir(child), "--env", "NOVA_TEST_MQ", "--env", "NOVA_TEST_MQ_NEW", "--", child, ipcChildArg)
 		cmd := exec.Command(bin(t), args...)
-		cmd.Env, cmd.Dir = []string{"PATH=/usr/bin:/bin", "HOME=" + job, "NOVA_TEST_MQ=" + q}, job
+		cmd.Env, cmd.Dir = []string{"PATH=/usr/bin:/bin", "HOME=" + job, "NOVA_TEST_MQ=" + q, "NOVA_TEST_MQ_NEW=" + fresh}, job
 		out, err := cmd.Output()
 		require.NoError(t, err)
 		return strings.TrimSpace(string(out))
 	}
-	// The default wall: SysV IPC is open, and the message queue filesystem is outside
-	// every Landlock grant, so making or opening a POSIX queue is already EACCES.
+	// The default wall: SysV IPC is open. Opening a POSIX queue is EACCES, as the
+	// mqueue filesystem is under no grant, but O_CREAT has made the queue by then: the
+	// name outlives the wall, so names alone can carry data from one wall to the next.
 	assert.Equal(t, "shmget=ok msgget=ok semget=ok mq_open=EACCES mq_existing=EACCES", run(), "control")
+	assert.Equal(t, syscall.Errno(0), unlink(), "the default wall left its queue behind")
 	want := "shmget=EPERM msgget=EPERM semget=EPERM mq_open=EPERM mq_existing=EPERM"
-	assert.Equal(t, want, run("--system-roots", "minimal"))
-	assert.Equal(t, want, run("--system-roots", "minimal", "--net-deny"))
-	assert.Equal(t, want, run("--system-roots", "minimal", "--net-deny", "--net-allow", "localhost:1"))
+	for _, extra := range [][]string{{}, {"--net-deny"}, {"--net-deny", "--net-allow", "localhost:1"}} {
+		assert.Equal(t, want, run(append([]string{"--system-roots", "minimal"}, extra...)...), extra)
+		assert.Equal(t, syscall.ENOENT, unlink(), "a minimal wall makes no queue: %v", extra)
+	}
+}
+
+// Under --system-roots minimal the keyring calls and every change to a file's metadata
+// are EPERM: Landlock checks neither, so one wall could set a --read file's mode, owner,
+// xattrs or times, or put a key in the uid's keyring, and the next read them back. The
+// default wall can, which is the control; the test puts the file and keyring back.
+func TestFunctionalMinimalWallsRefuseKeysAndMetadata(t *testing.T) {
+	t.Parallel()
+	job, shared := scratch(t)
+	file := filepath.Join(shared, "data")
+	require.NoError(t, os.WriteFile(file, []byte("d"), 0o644))
+	key := fmt.Sprintf("nova-sandbox-test-%d", os.Getpid())
+	t.Cleanup(func() {
+		if id, err := unix.KeyctlSearch(unix.KEY_SPEC_USER_KEYRING, "user", key, 0); err == nil {
+			unix.KeyctlInt(unix.KEYCTL_UNLINK, id, unix.KEY_SPEC_USER_KEYRING, 0, 0)
+		}
+	})
+	if err := unix.Setxattr(file, "user.probe", []byte("x"), 0); err != nil {
+		t.Skipf("no user xattrs on %s: %v", shared, err)
+	}
+	require.NoError(t, unix.Removexattr(file, "user.probe"))
+	run := func(extra ...string) string {
+		args := append(extra, "--write", job, "--read", shared, "--read", filepath.Dir(child), "--env", "NOVA_TEST_FILE", "--env", "NOVA_TEST_KEY", "--", child, metaChildArg)
+		cmd := exec.Command(bin(t), args...)
+		cmd.Env, cmd.Dir = []string{"PATH=/usr/bin:/bin", "HOME=" + job, "NOVA_TEST_FILE=" + file, "NOVA_TEST_KEY=" + key}, job
+		out, err := cmd.Output()
+		require.NoError(t, err)
+		return strings.TrimSpace(string(out))
+	}
+	stat := func() (unix.Stat_t, int) {
+		var st unix.Stat_t
+		require.NoError(t, unix.Stat(file, &st))
+		n, _ := unix.Listxattr(file, nil) // ignored: an error lists nothing
+		return st, n
+	}
+	assert.Equal(t, "add_key=ok keyctl=ok chmod=ok chown=ok setxattr=ok removexattr=ok utimensat=ok fchmod=ok", run(), "control")
+	st, _ := stat()
+	assert.EqualValues(t, 0o600, st.Mode&0o777, "the default wall changed a file it may only read")
+	assert.EqualValues(t, 1, st.Mtim.Sec)
+	require.NoError(t, os.Chmod(file, 0o644))
+	require.NoError(t, os.Chtimes(file, time.Now(), time.Now()))
+
+	before, xattrs := stat()
+	want := "add_key=EPERM keyctl=EPERM chmod=EPERM chown=EPERM setxattr=EPERM removexattr=EPERM utimensat=EPERM fchmod=EPERM"
+	for _, extra := range [][]string{{}, {"--net-deny"}} {
+		assert.Equal(t, want, run(append([]string{"--system-roots", "minimal"}, extra...)...), extra)
+		after, n := stat()
+		assert.Equal(t, before.Mode, after.Mode)
+		assert.Equal(t, before.Mtim, after.Mtim)
+		assert.Equal(t, before.Ctim, after.Ctim, "nothing about the file changed")
+		assert.Equal(t, xattrs, n)
+	}
+	_, err := unix.KeyctlSearch(unix.KEY_SPEC_USER_KEYRING, "user", key, 0)
+	assert.Error(t, err, "no wall left a key behind")
 }

@@ -32,7 +32,8 @@ const runFlags = `  --read <dir>          readable and executable, recursively. 
   --system-roots <set>  default or minimal: minimal drops /opt (macOS: /opt/homebrew,
                         /opt/local), so a toolchain there needs its own --read, and on
                         Linux grants named devices for /dev, with no /dev/shm, and
-                        refuses SysV IPC and POSIX message queues.
+                        refuses SysV IPC, POSIX message queues, keyrings, and chmod,
+                        chown, xattr and time changes (even in a --write).
 `
 
 const usage = `nova-sandbox: run one command inside a kernel-enforced wall.
@@ -40,6 +41,7 @@ const usage = `nova-sandbox: run one command inside a kernel-enforced wall.
   nova-sandbox [--read <dir>]... [--write <dir>]... [--net-deny [--net-allow <host:port>]...] [--gpu] [--env <name>]... [--system-roots default|minimal] -- <cmd> <args...>
   nova-sandbox check
   nova-sandbox probe
+  nova-sandbox roots [--system-roots default|minimal]
   nova-sandbox help [<verb>]
 
 ` + runFlags + `
@@ -56,6 +58,7 @@ are kept, and an unset --env name is refused.
 
 check   says which backend this machine has and whether it works.
 probe   proves the wall on this machine by running it.
+roots   prints the system roots a wall grants here, and whether it sees the host's /dev/shm.
 Run nova-sandbox <verb> -h for a verb's own usage.
 
 Exit: the command's own status; 2 the invocation is malformed (one line on stderr);
@@ -85,7 +88,7 @@ PROBE FAILED. The steps are listed in the Reference section of cmd/nova-sandbox/
 Exit: 0 PROBE OK; 1 PROBE FAILED; 2 the invocation is malformed.
 `
 
-var verbUsage = map[string]string{"check": checkUsage, "probe": probeUsage}
+var verbUsage = map[string]string{"check": checkUsage, "probe": probeUsage, "roots": rootsUsage}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Environ()))
@@ -117,7 +120,7 @@ func run(args []string, stdout, stderr io.Writer, env []string) int {
 		case len(args) == 2 && verbUsage[args[1]] != "":
 			fmt.Fprint(stdout, verbUsage[args[1]])
 		default:
-			return malformed(stderr, "help", fmt.Sprintf("no help for %q; the verbs are check probe", strings.Join(args[1:], " ")))
+			return malformed(stderr, "help", fmt.Sprintf("no help for %q; the verbs are check probe roots", strings.Join(args[1:], " ")))
 		}
 		return 0
 	case "-h", "--help":
@@ -135,13 +138,15 @@ func run(args []string, stdout, stderr io.Writer, env []string) int {
 			return check(stdout)
 		}
 		return probe(stdout, passedEnv(env, nil))
+	case "roots":
+		return roots(args[1:], stdout, stderr)
 	case clientVerb: // hidden: the probe's act inside the wall
 		return probeClient(args[1:])
 	case applyVerb: // hidden child: exec in place. The parent waits so a signal can be reported.
 		return launch(args[1:], stderr, env, false)
 	}
 	if !strings.HasPrefix(args[0], "-") {
-		return malformed(stderr, "", fmt.Sprintf("unknown verb %s; the verbs are check probe help (see nova-sandbox help), or flags then -- <cmd>", args[0]))
+		return malformed(stderr, "", fmt.Sprintf("unknown verb %s; the verbs are check probe roots help (see nova-sandbox help), or flags then -- <cmd>", args[0]))
 	}
 	if slices.ContainsFunc(beforeDashes(args), isHelp) {
 		fmt.Fprint(stdout, usage)

@@ -39,7 +39,7 @@ nova-sandbox [--read <dir>]... [--write <dir>]... [--net-deny [--net-allow <host
 | `--net-allow <host:port>` | Under `--net-deny`, allow a port named with a loopback host. Linux permits TCP to that port on every destination address; macOS permits TCP and UDP to localhost on it. |
 | `--gpu` | macOS only: allow Metal and video services. On Linux, use `--write /dev/dri`. |
 | `--env <name>` | Pass this variable by name. `PATH`, `HOME`, `LANG` and `TERM` pass without it. Repeatable. An unset name is refused. |
-| `--system-roots minimal` | Drop the broad system roots: `/opt` on Linux, `/opt/homebrew` and `/opt/local` on macOS. A toolchain there is reachable only by its own `--read`. On Linux, `/dev` is narrowed to named devices, `/dev/shm` is closed, and SysV IPC and POSIX message queues are refused. `default`, or no flag, keeps every root. See [System roots](#system-roots). |
+| `--system-roots minimal` | Drop the broad system roots: `/opt` on Linux, `/opt/homebrew` and `/opt/local` on macOS. A toolchain there is reachable only by its own `--read`. On Linux, `/dev` is narrowed to named devices, `/dev/shm` is closed, and SysV IPC, POSIX message queues, the keyrings and every file metadata change (chmod, chown, xattrs, times) are refused. `default`, or no flag, keeps every root. See [System roots](#system-roots) and [What minimal refuses](#what---system-roots-minimal-refuses-on-linux). |
 
 Flags go before `--`; everything after it is the command. Directories must be
 absolute and exist. A missing `--write` names `mkdir -p` of that path. A path
@@ -104,6 +104,45 @@ PROBE OK backend=landlock abi=4
 `PROBE STEP name=<step> expect=allow|deny got=<result>` line per step (20 on
 Linux). `got` can also be `wall_refused` or `untested` (with a `note=`, and it
 proves nothing). The last line is `PROBE OK` (exit 0) or `PROBE FAILED` (exit 1).
+
+## List the system roots: `roots`
+
+```sh
+nova-sandbox roots --system-roots minimal
+```
+
+On a Linux host this prints:
+
+```text
+/usr ro
+/bin ro
+/sbin ro
+/lib ro
+/lib64 ro
+/etc ro
+/run/systemd/resolve ro
+/proc ro
+/dev/zero ro
+/dev/full ro
+/dev/random ro
+/dev/urandom ro
+/dev/null rw
+/dev/tty rw
+shm=none
+```
+
+Each line is `<absolute path> ro` or `<absolute path> rw`, separated by one space,
+in the order the wall grants them; the last line is `shm=host` or `shm=none`.
+`ro` is read, list and run; `rw` also writes (a device file, or `/dev/shm`).
+`shm=host` means the wall reads and writes the host's `/dev/shm`, which every
+wall on the host shares (Linux, `--system-roots default`); `shm=none` means it
+has none (Linux under `minimal`, and macOS in either mode, whose profile grants
+no POSIX shared memory). A root this host lacks is not printed; the
+`resolv.conf` directory (Linux) and the `xcode-select` directory (macOS) are,
+when the wall would grant them. macOS's literal links (`/`, `/etc`, `/tmp`,
+`/var`), granted by name and not as subtrees, are not listed. Without
+`--system-roots`, the default is printed. `roots` runs nothing and applies no
+wall; exit 0, or 2 for a malformed invocation.
 
 ## Refusals
 
@@ -287,23 +326,56 @@ service by path. Local services that need Unix-domain sockets will fail.
 This includes syslog, socket-based NSS lookups, D-Bus and agents. Plain
 `/etc/passwd` lookups remain available. DNS also depends on the network flags.
 
-Seccomp also refuses `ptrace` and `io_uring`. Under `--system-roots minimal` it
-also refuses, with `EPERM`, SysV IPC (`shmget`, `shmat`, `shmctl`, `shmdt`,
-`msgget`, `msgsnd`, `msgrcv`, `msgctl`, `semget`, `semop`, `semctl`,
-`semtimedop`) and POSIX message queues (`mq_open`, `mq_unlink`,
-`mq_timedsend`, `mq_timedreceive`, `mq_notify`, `mq_getsetattr`). SysV
-objects are named by key or number, not by a path Landlock fences, so two walls
-of one uid could otherwise share a segment, queue or semaphore set. POSIX
-queues live on the kernel's mqueue filesystem, which no grant covers, so every
-wall already gets `EACCES` from `mq_open`; `minimal` refuses them before the
-path is looked at. A private IPC
-namespace would need unprivileged user namespaces, which the fleet's Linux
-hosts refuse. A 32-bit caller of the multiplexed `ipc(2)` is another
-architecture and is killed like every such call. A program that uses SysV
-shared memory or message queues fails under `minimal` (some database servers
-and X11 MIT-SHM clients); Go, Java 21, Python and zig were measured to run.
-Without seccomp filter mode,
+Seccomp also refuses `ptrace` and `io_uring`. Without seccomp filter mode,
 the wall refuses to start (`no_seccomp`) and `check` fails.
+
+### What `--system-roots minimal` refuses on Linux
+
+Beyond the roots and `/dev` above, `minimal` closes the channels one wall could
+use to leave data for a later wall of the same uid that Landlock does not see.
+The seccomp filter returns `EPERM` for:
+
+- SysV IPC: `shmget`, `shmat`, `shmctl`, `shmdt`, `msgget`, `msgsnd`,
+  `msgrcv`, `msgctl`, `semget`, `semop`, `semctl`, `semtimedop`. These are named
+  by key or number, not by a path.
+- POSIX message queues: `mq_open`, `mq_unlink`, `mq_timedsend`,
+  `mq_timedreceive`, `mq_notify`, `mq_getsetattr`. In the default wall,
+  `mq_open` with `O_CREAT` returns `EACCES` (the mqueue filesystem is under no
+  grant), but the kernel has made the named queue by then, and it outlives the
+  wall; `mq_unlink` of a queue succeeds. So a default wall can create and delete
+  queue names another wall can test for, and each leaked queue counts against
+  the uid's `RLIMIT_MSGQUEUE`.
+- The keyrings: `add_key`, `request_key`, `keyctl`. The uid's user keyring is
+  shared by every process of the uid.
+- Every change to a file's metadata: `chmod`, `fchmod`, `fchmodat`,
+  `fchmodat2`, `chown`, `fchown`, `lchown`, `fchownat`, `setxattr`, `lsetxattr`,
+  `fsetxattr`, `setxattrat`, `removexattr`, `lremovexattr`, `fremovexattr`,
+  `removexattrat`, `utime`, `utimes`, `futimesat`, `utimensat` (arm64 has only
+  the `*at` and `f*` forms). Landlock does not check these, so in the default
+  wall a command can change the mode, owner, extended attributes and times of a
+  file it may only read, and a later wall can read them back.
+
+A private IPC namespace or keyring would need unprivileged user namespaces,
+which the fleet's Linux hosts refuse. A 32-bit caller (the multiplexed
+`ipc(2)` included) is another architecture and is killed like every such call.
+
+What this costs, measured on Linux under `minimal`: no `chmod`, `chown`,
+xattr or time change on any file, those in the wall's own `--write` included.
+`chmod +x` fails; `touch` of an existing file fails (creating a file works);
+`cp -p` and `tar x` fail to set times; `python3 -m venv` fails (it sets script
+modes), as does anything that installs executables by `chmod`. Prepare such
+files before the wall, with their final modes. Programs using SysV shared
+memory or message queues (some database servers, X11 MIT-SHM) and the kernel
+keyring fail. Go (`build`, `test`, `run`, `vet`), Java 21 (`javac`, `java`),
+Python (ssl, sqlite3, threads, `subprocess`) and zig (`run`, `build-exe`) were
+measured to run.
+
+`minimal` does not close channels between walls that run at the same time:
+`flock` and other locks on a file both can read, `/proc/<pid>` (`cmdline`,
+`comm`, `stat` of the other's processes), `inotify` and `futex` on a shared
+file, CPU, memory and disk timing, and loopback TCP without `--net-deny`.
+Trials run under `--net-deny`, one at a time per shared file set; sequential
+walls share nothing on this list.
 
 ### Probe steps
 

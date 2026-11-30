@@ -39,6 +39,8 @@ func TestNativeArchMatchesTheKernelHeaders(t *testing.T) {
 		unix.SYS_MSGGET, unix.SYS_MSGSND, unix.SYS_MSGRCV, unix.SYS_MSGCTL,
 		unix.SYS_SEMGET, unix.SYS_SEMOP, unix.SYS_SEMCTL, unix.SYS_SEMTIMEDOP,
 		unix.SYS_MQ_OPEN, unix.SYS_MQ_UNLINK, unix.SYS_MQ_TIMEDSEND, unix.SYS_MQ_TIMEDRECEIVE, unix.SYS_MQ_NOTIFY, unix.SYS_MQ_GETSETATTR}, a.ipc)
+	assert.Equal(t, []uint32{unix.SYS_ADD_KEY, unix.SYS_REQUEST_KEY, unix.SYS_KEYCTL}, a.keys)
+	assert.Equal(t, wantMeta, a.meta, "every chmod, chown, xattr and utime form in this architecture's table")
 	assert.EqualValues(t, unix.MSG_FASTOPEN, msgFastopen)
 	assert.EqualValues(t, unix.NETLINK_ROUTE, netlinkRoute)
 	assert.EqualValues(t, unix.AF_UNIX, afUnix)
