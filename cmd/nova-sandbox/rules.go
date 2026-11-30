@@ -26,8 +26,14 @@ const (
 var linuxReadRoots = []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/run/systemd/resolve", "/opt", "/dev", "/proc"}
 
 // linuxBroadRoots are what --system-roots minimal drops: /opt holds whatever a host
-// installs there (the fleet's whole shared SDK), not what a command needs to start.
-var linuxBroadRoots = []string{"/opt"}
+// installs there (the fleet's whole shared SDK), and /dev holds state every wall on
+// the host shares (/dev/shm, other sessions' /dev/pts). minimal grants linuxMinimalDev
+// in its place and no /dev/shm, so walls cannot pass files to one another there.
+var linuxBroadRoots = []string{"/opt", "/dev"}
+
+// linuxMinimalDev are the devices a command opens by name, read-only, under minimal;
+// /dev/null and /dev/tty are linuxWriteFiles.
+var linuxMinimalDev = []string{"/dev/zero", "/dev/full", "/dev/random", "/dev/urandom"}
 
 // linuxWriteFiles are the writable exceptions inside /dev.
 var linuxWriteFiles = []string{"/dev/null", "/dev/tty"}
@@ -97,13 +103,17 @@ func buildRuleset(w *wall, abi int, resolverDir string) *ruleset {
 	if resolverDir != "" && !slices.Contains(roots, resolverDir) && !(w.minimalRoots && underAny(resolverDir, linuxBroadRoots)) {
 		roots = append(roots, resolverDir)
 	}
+	writeDirs := linuxWriteDirs
+	if w.minimalRoots {
+		roots, writeDirs = append(roots, linuxMinimalDev...), nil
+	}
 	for _, r := range roots {
 		rs.rules = append(rs.rules, rule{path: r, mask: readMask})
 	}
 	for _, f := range linuxWriteFiles {
 		rs.rules = append(rs.rules, rule{path: f, mask: fileMask(abi)})
 	}
-	for _, d := range linuxWriteDirs {
+	for _, d := range writeDirs {
 		rs.rules = append(rs.rules, rule{path: d, mask: rs.fs})
 	}
 	for _, r := range w.reads {

@@ -108,11 +108,17 @@ func TestRulesetMinimalRoots(t *testing.T) {
 	require.True(t, ok, "an explicit --read under /opt is granted")
 	assert.EqualValues(t, readMask, r.mask)
 	assert.True(t, r.must)
-	for _, d := range []string{"/usr", "/bin", "/lib", "/etc", "/dev", "/proc"} {
+	for _, d := range []string{"/usr", "/bin", "/lib", "/etc", "/proc", "/dev/null", "/dev/tty", "/dev/urandom", "/dev/zero"} {
 		_, ok := find(rs, d)
 		assert.True(t, ok, d)
 	}
-	assert.Len(t, rs.rules, len(linuxReadRoots)-len(linuxBroadRoots)+len(linuxWriteFiles)+len(linuxWriteDirs)+3)
+	for _, d := range []string{"/dev", "/dev/shm", "/dev/pts"} {
+		_, ok := find(rs, d)
+		assert.False(t, ok, "%s is shared by every wall on the host", d)
+	}
+	r, _ = find(rs, "/dev/urandom")
+	assert.EqualValues(t, readMask, r.mask, "a device is read-only; addPath drops the directory bits on a file")
+	assert.Len(t, rs.rules, len(linuxReadRoots)-len(linuxBroadRoots)+len(linuxMinimalDev)+len(linuxWriteFiles)+3)
 
 	_, ok = find(buildRuleset(w, 6, "/opt/resolver"), "/opt/resolver")
 	assert.False(t, ok, "a resolver directory inside a dropped root would reopen it")

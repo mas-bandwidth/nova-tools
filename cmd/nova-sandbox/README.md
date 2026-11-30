@@ -39,7 +39,7 @@ nova-sandbox [--read <dir>]... [--write <dir>]... [--net-deny [--net-allow <host
 | `--net-allow <host:port>` | Under `--net-deny`, allow a port named with a loopback host. Linux permits TCP to that port on every destination address; macOS permits TCP and UDP to localhost on it. |
 | `--gpu` | macOS only: allow Metal and video services. On Linux, use `--write /dev/dri`. |
 | `--env <name>` | Pass this variable by name. `PATH`, `HOME`, `LANG` and `TERM` pass without it. Repeatable. An unset name is refused. |
-| `--system-roots minimal` | Drop the broad system roots: `/opt` on Linux, `/opt/homebrew` and `/opt/local` on macOS. A toolchain there is reachable only by its own `--read`. `default`, or no flag, keeps every root. See [System roots](#system-roots). |
+| `--system-roots minimal` | Drop the broad system roots: `/opt` on Linux, `/opt/homebrew` and `/opt/local` on macOS. A toolchain there is reachable only by its own `--read`. On Linux, `/dev` is narrowed to named devices and `/dev/shm` is closed. `default`, or no flag, keeps every root. See [System roots](#system-roots). |
 
 Flags go before `--`; everything after it is the command. Directories must be
 absolute and exist. A missing `--write` names `mkdir -p` of that path. A path
@@ -145,7 +145,7 @@ If the command is killed by signal N, stderr gains
 
 ## Guarantees
 
-- Outside the system roots and your grants, the command cannot open, list, run, create, rename or delete files. It can write only beneath `--write` grants, plus `/dev/null`, `/dev/tty` and, on Linux, `/dev/shm`.
+- Outside the system roots and your grants, the command cannot open, list, run, create, rename or delete files. It can write only beneath `--write` grants, plus `/dev/null`, `/dev/tty` and, on Linux, `/dev/shm` (not under `--system-roots minimal`).
 - Restrictions pass to every child process.
 - Without `--net-deny` the network is unrestricted. With it, Linux allows no TCP, UDP or raw sockets, and macOS no outbound IP or DNS socket. Names in `/etc/hosts` resolve on Linux. If the host cannot enforce this, the tool refuses to start.
 - With `--net-allow`, Linux allows TCP connect to that port on every address; listen and accept are refused. macOS allows TCP and UDP to localhost on it.
@@ -210,7 +210,7 @@ The command can always read and run these paths.
 
 `--system-roots minimal` drops the broad roots, those a host fills with
 whatever it installs: `/opt` on Linux, and `/opt/homebrew` and `/opt/local` on
-macOS. What the command needs to start (the loader, libraries, `/etc`, `/dev`,
+macOS. What the command needs to start (the loader, libraries, `/etc`,
 `/proc`) stays. A `--read` beneath a dropped root grants that directory and
 nothing beside or above it, so a wall can see one toolchain in a shared SDK
 without the rest of it:
@@ -233,6 +233,28 @@ tool directory in `--read`, never a parent like `~/sdk` (a grant through a
 symlink widens to its target), and run tools by absolute path: with a
 toolchain's directory closed, a bare command name can fall through PATH to a
 system copy of the tool.
+
+On Linux, `minimal` also replaces the `/dev` root with the devices a command
+opens by name: `/dev/null` and `/dev/tty` (read and write), `/dev/zero`,
+`/dev/full`, `/dev/random` and `/dev/urandom` (read). `/dev/stdin`, `/dev/stdout`,
+`/dev/stderr` and `/dev/fd/N` still work: they lead into `/proc`. `/dev/shm`
+is neither readable nor writable. It is one directory for every process on the
+host, so in the default wall a command can leave a file there for the next wall
+to read, and read what any same-uid process keeps there. `/dev/pts` is closed
+too: other sessions' terminals are there.
+
+Without `/dev/shm`, POSIX shared memory and named semaphores fail with
+`EACCES`: `shm_open(3)` and `sem_open(3)` and everything built on them. In
+Python, `multiprocessing.Lock`, `Queue`, `Event` and `shared_memory` fail,
+while a `spawn` `Process` with no shared state runs (`multiprocessing.Pool`
+already fails in the default wall). Chromium, PostgreSQL's POSIX dynamic shared
+memory and anything else that uses `shm_open` fail the same way. Go, the JVM
+(Java 21: `java -version`, single-file and compiled programs, threads), zig and
+ordinary Python programs were measured to run. No wall gets a private
+`/dev/shm`: glibc finds it at a fixed path with no variable to point it
+elsewhere, and replacing the path would need a mount namespace, which the
+fleet's Linux hosts do not allow unprivileged. A run that needs shared memory
+can name `--write /dev/shm`, which reopens the shared directory for that wall.
 
 On Linux each Landlock ABI adds a rule: 2 rename across directories, 3
 truncate, 4 TCP, 5 ioctl on devices, 6 signal and abstract-socket scope.

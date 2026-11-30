@@ -782,3 +782,35 @@ func TestFunctionalMinimalRootsGrantOnlyTheNamedOptDir(t *testing.T) {
 	code, _, _ = sandbox(t, job, "--system-roots", "minimal", "--write", job, "--", "/bin/ls", "/opt")
 	assert.NotEqual(t, 0, code, "with no grant under it, /opt itself is closed")
 }
+
+// /dev/shm is one directory for every process on the host. Under --system-roots minimal
+// a wall can neither leave a file there nor read one: two walls in a row cannot pass
+// state through it. The default still writes it, which makes the denial mean something.
+func TestFunctionalMinimalWallsShareNoShm(t *testing.T) {
+	t.Parallel()
+	linuxOnly(t)
+	if fi, err := os.Stat("/dev/shm"); err != nil || !fi.IsDir() {
+		t.Skip("no /dev/shm on this host")
+	}
+	job, _ := scratch(t)
+	name := fmt.Sprintf("/dev/shm/nova-sandbox-test-%d-%d", os.Getpid(), time.Now().UnixNano())
+	t.Cleanup(func() { _ = os.Remove(name); _ = os.Remove(name + "-default") }) // ignored: a file the wall never made
+	minimal := []string{"--system-roots", "minimal", "--write", job, "--", "/bin/sh", "-c"}
+
+	code, _, stderr := sandbox(t, job, "--write", job, "--", "/bin/sh", "-c", "echo d > "+name+"-default")
+	require.Equal(t, 0, code, "control: the default wall writes /dev/shm: %s", stderr)
+
+	code, _, _ = sandbox(t, job, append(minimal, "echo first > "+name)...)
+	assert.NotEqual(t, 0, code, "the first wall cannot leave a file in /dev/shm")
+	assert.NoFileExists(t, name)
+
+	require.NoError(t, os.WriteFile(name, []byte("left"), 0o600)) // as a wall before this one could
+	code, stdout, _ := sandbox(t, job, append(minimal, "cat "+name+"; ls /dev/shm")...)
+	assert.NotEqual(t, 0, code)
+	assert.NotContains(t, stdout, "left", "the second wall cannot read what was left there")
+	assert.NotContains(t, stdout, "nova-sandbox-test", "nor list it")
+
+	code, stdout, stderr = sandbox(t, job, append(minimal, "head -c 4 /dev/urandom | wc -c; echo x > /dev/null; cat /dev/null")...)
+	assert.Equal(t, 0, code, stderr)
+	assert.Equal(t, "4\n", stdout, "the named devices still open")
+}

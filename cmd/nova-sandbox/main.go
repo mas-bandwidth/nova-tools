@@ -30,7 +30,8 @@ const runFlags = `  --read <dir>          readable and executable, recursively. 
                         MTLCompiler, CoreMedia videoencoder and videodecoder services.
   --env <name>          pass NAME from the environment, never as an argument. Repeatable. PATH, HOME, LANG, TERM pass without it; unset is refused.
   --system-roots <set>  default or minimal: minimal drops /opt (macOS: /opt/homebrew,
-                        /opt/local), so a toolchain there needs its own --read.
+                        /opt/local), so a toolchain there needs its own --read, and on
+                        Linux grants named devices for /dev, with no /dev/shm.
 `
 
 const usage = `nova-sandbox: run one command inside a kernel-enforced wall.

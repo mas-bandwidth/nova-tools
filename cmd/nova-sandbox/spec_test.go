@@ -365,8 +365,8 @@ func TestSystemRootsMinimal(t *testing.T) {
 	assert.Equal(t, darwinRoots, systemRoots("darwin", false), "the default is unchanged")
 	assert.Contains(t, systemRoots("linux", false), "/opt")
 
-	assert.Equal(t, []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/run/systemd/resolve", "/dev", "/proc"},
-		systemRoots("linux", true))
+	assert.Equal(t, []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/run/systemd/resolve", "/proc"},
+		systemRoots("linux", true), "/dev is granted device by device under minimal (rules.go)")
 	assert.Equal(t, []string{"/usr", "/bin", "/sbin", "/System", "/Library", "/private/etc", "/private/var/select", "/private/var/db/timezone", "/dev"},
 		systemRoots("darwin", true))
 	for _, goos := range []string{"linux", "darwin"} {
