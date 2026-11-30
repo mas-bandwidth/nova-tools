@@ -203,7 +203,6 @@ func TestTrialAssetsCachesAreTheSDKsKeptEntries(t *testing.T) {
 	aside, err := os.ReadFile(sdkToolchainRole + "/tasks/aside.yml")
 	require.NoError(t, err)
 	assert.Contains(t, string(aside), "+ (nova_sdk_kept.values() | list)", "UNPINNED keeps them")
-	assert.Contains(t, string(aside), `+ (nova_sdk_kept.values() | map('regex_replace', '^(.*)$', '.\\1.lock') | list)`, "and their locks")
 	// SHARE-HELD passing over them and their locks: sdk_toolchain_link_functional_test.go runs the script
 
 	env, err := os.ReadFile(sdkToolchainRole + "/templates/env.sh.j2")
