@@ -99,6 +99,19 @@ func scratch(t *testing.T) (job, out string) {
 	return
 }
 
+// sockDir is a fresh short directory under /tmp for a unix socket, outside every
+// grant: sun_path holds 108 bytes, and t.TempDir under a long TMPDIR (a CI runner's)
+// with a long test name passes that, so bind fails with EINVAL.
+func sockDir(t *testing.T) string {
+	t.Helper()
+	d, err := os.MkdirTemp("/tmp", "nsq")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(d) }) // ignored: a leftover empty directory under /tmp is harmless
+	d, err = filepath.EvalSymlinks(d)
+	require.NoError(t, err)
+	return d
+}
+
 // linuxOnly skips a test or step that checks the Landlock and seccomp wall: the
 // macOS sandbox-exec profile fences other things (README.md, Reference).
 func linuxOnly(t *testing.T) {
@@ -308,8 +321,7 @@ except PermissionError: print("socket eperm")`)
 	// sendmsg on it: the bytes go to the peer, never to a datagram socket by path.
 	t.Run("seqpacket pair cannot reach a path", func(t *testing.T) {
 		linuxOnly(t)
-		_, out := scratch(t)
-		path := filepath.Join(out, "dgram")
+		path := filepath.Join(sockDir(t), "dgram")
 		l, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"})
 		require.NoError(t, err)
 		defer l.Close()
@@ -351,8 +363,8 @@ print(b.recv(64), b.recv(64))`, path)
 func TestUnixSocketIsFenced(t *testing.T) {
 	t.Parallel()
 	linuxOnly(t)
-	job, out := scratch(t)
-	sock := filepath.Join(out, "s")
+	job, _ := scratch(t)
+	sock := filepath.Join(sockDir(t), "s")
 	l, err := net.Listen("unix", sock)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = l.Close() })
