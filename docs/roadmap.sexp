@@ -1,9 +1,9 @@
 ; docs/roadmap.sexp: the data the tables in ROADMAP.md are generated from (nova-roadmap render).
 (:schema 1
  :root "goal"
- :page (:roadmaps ("future"))
+ :page (:roadmaps ("future" "inside-nexus"))
  :nodes
- ((:id "goal" :type :work-set :children ("future"))
+ ((:id "goal" :type :work-set :children ("future" "inside-nexus"))
   (:id "future" :type :roadmap :title "Future work"
    :rows (
      ("reserve-slots-are-cores" "nova-reserve slots bound CPU, so N one-slot jobs cannot saturate a bench")
@@ -149,4 +149,31 @@
   (:id "t-runner-git-probe" :type :task :title "nova-fleet github-runners probes workspace clones that make git abort in checkout" :state :todo
    :note "Draft in closed PR #6421, branch fleet/runner-workspace-git-probe (kept). A shallow promisor (tree:0) workspace clone made git abort in actions/checkout's fetch (BUG: builtin/pack-objects.c: should_include_obj, pack-objects died of signal 6). The draft adds tasks/git-probe.yml, off by default (-e nova_runner_git_probe=true), Linux only, printing GIT-PROBE receipts; finishing it means bringing it up to main and the owner agreeing to the new variable and receipts.")
   (:id "t-runner-memory-max" :type :task :title "nova-fleet github-runner bounds each Linux runner's memory with MemoryMax" :state :todo
-   :note "Draft in closed PR #6407, branch fleet/runner-memory-max (kept). It adds github_runner_memory_max_pct (default 50, 0 for no bound) rendered as MemoryMax in the runner unit, beside main's OOMPolicy=continue. Evidence then: single CI processes at 25 GB to 127 GB caused global OOMs that killed other runners' jobs. Finishing it means bringing it up to main and the owner agreeing to cap every Linux runner by default.")))
+   :note "Draft in closed PR #6407, branch fleet/runner-memory-max (kept). It adds github_runner_memory_max_pct (default 50, 0 for no bound) rendered as MemoryMax in the runner unit, beside main's OOMPolicy=continue. Evidence then: single CI processes at 25 GB to 127 GB caused global OOMs that killed other runners' jobs. Finishing it means bringing it up to main and the owner agreeing to cap every Linux runner by default.")
+  ; The end state (Glenn, 2026-11-29): every nova-tools piece becomes a nexus verb, then nova-tools is frozen and archived.
+  (:id "inside-nexus" :type :roadmap :title "End state: nova-tools moves into Nexus"
+   :rows (
+     ("nexus-built-tools" "1. cairn, roadmap, reserve, config and secrets: already Nexus builds (nexus-cairn, nexus-roadmap, nexus-reserve, nexus-config, nexus-secrets); each becomes `nexus <verb>` in the one binary ([nexus Meta-harness 10](https://github.com/robotgamedevelopers/nexus/blob/main/docs/ROADMAP.md#meta-harness))")
+     ("nexus-fleet-sandbox" "2. fleet and sandbox become `nexus fleet` and `nexus sandbox` ([nexus Meta-harness 10](https://github.com/robotgamedevelopers/nexus/blob/main/docs/ROADMAP.md#meta-harness))")
+     ("nexus-bus-replaced" "3. nova-bus replaced by Nexus's bus and inbox for AIs living in Nexus ([nexus Meta-harness 3](https://github.com/robotgamedevelopers/nexus/blob/main/docs/ROADMAP.md#meta-harness))")
+     ("nexus-seed-pointer" "4. The public Nova seed docs that reference nova-tools get an honest pointer to the Nexus replacement, before archiving")
+     ("nexus-freeze-archive" "5. Once parity is proven inside Nexus, nova-tools is frozen and archived: no further maintenance, a README pointing to Nexus, the repository read-only ([nexus Meta-harness 12](https://github.com/robotgamedevelopers/nexus/blob/main/docs/ROADMAP.md#meta-harness))")
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("nexus-built-tools" "done" "t-nexus-built-tools")
+     ("nexus-fleet-sandbox" "done" "t-nexus-fleet-sandbox")
+     ("nexus-bus-replaced" "done" "t-nexus-bus-replaced")
+     ("nexus-seed-pointer" "done" "t-nexus-seed-pointer")
+     ("nexus-freeze-archive" "done" "t-nexus-freeze-archive")
+     ))
+  (:id "t-nexus-built-tools" :type :task :title "cairn, roadmap, reserve, config and secrets as nexus verbs" :state :todo
+   :note "Why: Nexus already ships its own builds of these pieces (nexus tools/, nexus-ai-work in its Layers); two copies drift. Tracked in Nexus as t-mh-tools-verbs. Measure: each verb in the one nexus binary, existing records migrated, nothing on a Nexus host calls the nova-* binary.")
+  (:id "t-nexus-fleet-sandbox" :type :task :title "fleet and sandbox as nexus verbs" :state :todo
+   :note "Tracked in Nexus as t-mh-tools-verbs. Measure: fleet plays and sandboxed runs work through nexus alone, with the same tests.")
+  (:id "t-nexus-bus-replaced" :type :task :title "nova-bus replaced by Nexus's bus" :state :todo
+   :note "Tracked in Nexus as t-mh-retire-nova-bus. Measure: no nova-bus hook on any AI living in Nexus; delivery exactly once through Nexus.")
+  (:id "t-nexus-seed-pointer" :type :task :title "Honest pointers from the public Nova seed docs to the replacement" :state :todo
+   :note "Why: mas-bandwidth/nova is public, and people follow it to set up an AI friend; an archived nova-tools with no pointer is a dead end. At 2026-11-29 nova-tools is named in its README.md, AGENTS.md, ROADMAP.md, docs/TOOLS.md, docs/GETTING-STARTED.md, docs/HARNESSES.md, docs/GERMINATION-CHECK.md, docs/SECURITY.md, docs/OPEN-PROBLEMS.md and others. Each gets a pointer saying plainly what replaced nova-tools and how to use it, done before nova-tools is archived. Measure: no seed doc tells a reader to install or run nova-tools without saying it is frozen and where to go instead.")
+  (:id "t-nexus-freeze-archive" :type :task :title "nova-tools frozen and archived once parity is proven inside Nexus" :state :todo
+   :note "Glenn, 2026-11-29: \"I don't want to maintain nova-sprint or nova-tools after we complete the merge into nexus. I think nexus is the only way I want to work now.\" After the verbs above reach parity and the seed docs point onward (t-nexus-seed-pointer): no further maintenance, the README points to Nexus, the repository read-only. Archiving is Glenn's org-level action, his step. Tracked in Nexus as t-mh-freeze-nova.")))
