@@ -1,0 +1,82 @@
+---
+# <sdk>/coursier-schema (nova_trial_coursier_dir): a coursier cache holding what `scala-cli test --server=false` needs to
+# compile and run a munit test with no network (files/coursier.sh): scala-cli and the JDK of the SDK, the Scala and
+# munit of nova_trial_coursier. .nova-schema/ in it names what it was made for (PIN) and the tree.py digest of what it
+# holds (DIGEST). Read-only and readable by every login. Present means the same pin, the same files, and an offline run
+# against it, from a fresh HOME and user.home, passes; anything else is made again in a stage beside it, under its
+# lock, and exchanged into place. A wall uses it with COURSIER_CACHE pointed here, COURSIER_MODE=offline and
+# --server=false; one already reading the old cache keeps the old inodes until it ends; trials grant it per run.
+- name: the coursier cache's lock
+  ansible.builtin.set_fact:
+    trial_coursier: "{{ trial_sdk }}/{{ nova_trial_coursier_dir }}"
+    trial_coursier_lock: "{{ trial_sdk }}/.{{ nova_trial_coursier_dir }}.lock"
+    trial_coursier_args:
+      - "{{ trial_python }}"
+      - "{{ trial_tools.path }}"
+      - "{{ trial_sdk }}"
+      - "{{ nova_trial_coursier_dir }}"
+      - "{{ nova_trial_coursier.scala_cli }}"
+      - "{{ nova_trial_coursier.java }}"
+      - "{{ nova_trial_coursier.scala }}"
+      - "{{ nova_trial_coursier.munit }}"
+
+- name: what an interrupted run left beside the coursier cache, swept
+  ansible.builtin.command:
+    argv: >-
+      {{ (trial_tree + ['sweep', '--dry', trial_coursier]) if ansible_check_mode else
+         (trial_tree + ['lock', trial_coursier_lock] + trial_tree + ['sweep', trial_coursier]) }}
+  register: trial_coursier_swept
+  changed_when: (trial_coursier_swept.stdout_lines | reject('match', '^held ') | list | length > 0) and not ansible_check_mode
+  check_mode: false
+
+# "held <dir>": a live run's work directory (this run's own among them), left
+- name: what was swept
+  ansible.builtin.debug:
+    msg: >-
+      TRIAL-ASSETS {{ 'WOULD-SWEEP' if ansible_check_mode else 'SWEPT' }} host={{ inventory_hostname }}:
+      {{ trial_coursier_swept.stdout_lines | reject('match', '^held ') | join(', ') }}
+  when: trial_coursier_swept.stdout_lines | reject('match', '^held ') | list | length > 0
+
+- name: another run's work directory, left
+  ansible.builtin.debug:
+    msg: "TRIAL-ASSETS HELD host={{ inventory_hostname }}: {{ item }} (a live run's, or an interrupted run's until nova_trial_work_hold)"
+  loop: "{{ trial_coursier_swept.stdout_lines | select('match', '^held ') | map('regex_replace', '^held ', '') | reject('equalto', trial_tools.path) | list }}"
+
+- name: the coursier cache's state (a read; an offline scala-cli run)
+  ansible.builtin.command:
+    argv: "{{ ['/bin/bash', trial_tools.path ~ '/coursier.sh', 'probe'] + trial_coursier_args }}"
+  register: trial_coursier_probe
+  changed_when: false
+  check_mode: false
+
+- name: the coursier cache's state
+  ansible.builtin.set_fact:
+    trial_coursier_state: "{{ trial_coursier_probe.stdout_lines[0] | default('broken') }}"
+
+- name: a broken coursier cache
+  ansible.builtin.debug:
+    msg: "TRIAL-ASSETS BROKEN host={{ inventory_hostname }} coursier: {{ trial_coursier_probe.stdout_lines[1:] | join(' / ') }}"
+  when: trial_coursier_state == 'broken'
+
+- name: what a run would do to the coursier cache
+  ansible.builtin.debug:
+    msg: >-
+      TRIAL-ASSETS WOULD-{{ {'missing': 'INSTALL', 'replace': 'REPLACE', 'broken': 'REPAIR'}[trial_coursier_state] }}
+      host={{ inventory_hostname }} coursier scala={{ nova_trial_coursier.scala }} munit={{ nova_trial_coursier.munit }}
+      scala-cli={{ nova_trial_coursier.scala_cli }} into={{ trial_coursier }}
+  when: ansible_check_mode and trial_coursier_state != 'present'
+
+- name: the coursier cache, filled by one run, checked offline and put in place (under its lock)
+  ansible.builtin.command:
+    argv: >-
+      {{ trial_tree + ['lock', trial_coursier_lock, '/bin/bash', trial_tools.path ~ '/coursier.sh', 'build']
+         + trial_coursier_args }}
+  register: trial_coursier_installed
+  changed_when: "'TRIAL-ASSETS-INSTALLED' in trial_coursier_installed.stdout"
+  when: not ansible_check_mode and trial_coursier_state != 'present'
+
+- name: what became of the coursier cache
+  ansible.builtin.set_fact:
+    trial_coursier_result: >-
+      {{ 'present' if trial_coursier_state == 'present' else
+         (('would-' ~ {'missing': 'install', 'replace': 'replace', 'broken': 'repair'}[trial_coursier_state]) if ansible_check_mode else 'installed') }}

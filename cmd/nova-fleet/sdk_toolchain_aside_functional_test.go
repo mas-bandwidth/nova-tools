@@ -41,17 +41,20 @@ func TestFunctionalSDKAsideNamesHandEntriesAndThePlaysOwn(t *testing.T) {
 	sdk := filepath.Join(t.TempDir(), "sdk")
 	makeTree(t, sdk,
 		[]string{"bin", "dl", "go1.26.10/bin", "rustup-1.29.1", "cargo-fuzz-0.13.1", "playwright-1.64.1", "go1.26.6", "ruby-4.0.9.broken-20261126T021123Z"},
-		[]string{"env.sh", "env.sh.123.2026-11-10@03:56:50~", "playwright.env", ".hidden"},
+		[]string{"env.sh", "env.sh.123.2026-11-10@03:56:50~", "playwright.env", ".hidden", ".gomodcache-schema.stage-ab12",
+			".coursier-schema.old-20261130T000000Z-1", ".other.stage-x"},
 		map[string]string{"llvm": "llvm-22.1.8", "jazzerjs": "/home/nova/sdk/jazzerjs-4.0.0"})
 	sh := sdkToolchainScript(t, "aside.yml", "what the shared SDK holds that no pin names", map[string]string{
 		"{{ (' ' ~ (sdk_managed | join(' ')) ~ ' ') | quote }}": " bin dl env.sh dotnet-home go1.26.10 llvm rustup-1.29.1 cargo-fuzz-0.13.1 ",
 		"{{ sdk_dir | quote }}":                                 sdk,
+		sdkKeptExpr:                                             sdkKept,
 	})
 	got := runScript(t, sh)
 	assert.ElementsMatch(t, []string{
-		"HAND playwright-1.64.1", "HAND go1.26.6", "HAND playwright.env", "HAND .hidden", "HAND jazzerjs",
+		"HAND playwright-1.64.1", "HAND go1.26.6", "HAND playwright.env", "HAND .hidden", "HAND jazzerjs", "HAND .other.stage-x",
 		"OWN ruby-4.0.9.broken-20261126T021123Z", "OWN env.sh.123.2026-11-10@03:56:50~",
-	}, got, "a dangling link is named; a managed short name (llvm) is not")
+		"OWN .gomodcache-schema.stage-ab12", "OWN .coursier-schema.old-20261130T000000Z-1",
+	}, got, "a dangling link is named; a managed short name (llvm) is not; a kept entry's leftover is trial-assets' own")
 }
 
 func TestFunctionalSDKAsideMovesEachEntryAndNeverOverwrites(t *testing.T) {

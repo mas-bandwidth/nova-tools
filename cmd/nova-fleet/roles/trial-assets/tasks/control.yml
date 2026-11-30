@@ -1,0 +1,112 @@
+---
+# On the control node, once for the run (main.yml includes it delegated to localhost, run_once): each pinned commit
+# fetched by its hash into a scratch bare repository with the control node's git credential; the referee's `git
+# archive`, its sha256 and its tree's digest (files/tree.py, the same unpacking a bench does); schema's go.mod and go.sum
+# with theirs. Under --check too: what a bench holds is judged against these. Of the referee only the archive outlives
+# the fetch (the repositories and the unpacked tree go in the same shell, under a trap, once the digest is taken), and
+# main.yml removes the archive once every bench has its copy, and the work directory at the end, whatever happened.
+- name: each commit is named, as 40 hex digits
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - nova_schema_referee_ref | default('') is match('^[0-9a-f]{40}$')
+      - nova_schema_ref | default('') is match('^[0-9a-f]{40}$')
+    fail_msg: >-
+      TRIAL-ASSETS STOP: name each commit, its full 40-hex hash: -e nova_schema_referee_ref=<commit> -e nova_schema_ref=<commit>
+      (a branch's head: gh api repos/mas-bandwidth/schema-referee/commits/main -q .sha); there is no default, so
+      nothing floats
+
+# Inside nova-fleet's own private directory (NOVA_FLEET_DIR), which it removes on every exit, an interrupt included;
+# system temp when the play runs without it.
+- name: the control node's work directory
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: nova-fleet-trial-assets.
+    path: "{{ lookup('ansible.builtin.env', 'NOVA_FLEET_DIR') | default(omit, true) }}"
+  register: trial_ctl_tmp
+  check_mode: false
+  changed_when: false   # scratch: a run that changes nothing else reports nothing
+
+# git reads no system or global config (no URL-scoped helper, no insteadOf) and asks one credential helper, the one
+# named; it never prompts. An archive whose tree has a .gitattributes with export-ignore or export-subst would not be
+# the commit's tree, and a name with a newline cannot be judged line by line: both are refused.
+- name: the commits, fetched by hash; the referee's archive and digest, schema's go.mod and go.sum
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      cd {{ trial_ctl_tmp.path | quote }}
+      ok=
+      trap '[ -n "$ok" ] || rm -rf referee.tar go.mod go.sum referee.digest; rm -rf referee.git schema.git referee' EXIT
+      trap 'exit 130' INT TERM
+      fetch() {   # <name> <repository> <commit>
+        git init -q --bare "$1.git"
+        git -C "$1.git" -c credential.helper= -c credential.helper={{ nova_trial_git_credential | quote }} \
+          fetch -q --no-tags --depth 1 "$2" "$3" \
+          || { echo "TRIAL-ASSETS FETCH-FAILED $2 $3: the control node's git credential ({{ nova_trial_git_credential }}) cannot read it, or the commit is not there" >&2; exit 1; }
+        got=$(git -C "$1.git" rev-parse --verify --quiet "$3^{commit}") || true
+        [ "$got" = "$3" ] || { echo "TRIAL-ASSETS FETCH-FAILED $2: $3 is not a commit there" >&2; exit 1; }
+      }
+      ref={{ nova_schema_referee_ref | quote }}
+      fetch referee {{ (nova_trial_git_base ~ '/' ~ nova_trial_referee_repo ~ '.git') | quote }} "$ref"
+      fetch schema {{ (nova_trial_git_base ~ '/' ~ nova_trial_schema_repo ~ '.git') | quote }} {{ nova_schema_ref | quote }}
+      if [ "$(git -C referee.git ls-tree -r -z --name-only "$ref" | tr -cd '\n' | wc -c)" -ne 0 ]; then
+        echo "TRIAL-ASSETS STOP: the referee at $ref has a file name with a newline" >&2; exit 1
+      fi
+      while IFS= read -r f; do
+        if git -C referee.git show "$ref:$f" | grep -E 'export-(ignore|subst)' >/dev/null; then
+          echo "TRIAL-ASSETS STOP: the referee at $ref has $f with export-ignore or export-subst: its archive would not be its tree" >&2
+          exit 1
+        fi
+      done < <(git -C referee.git ls-tree -r --name-only "$ref" | { grep -E '(^|/)\.gitattributes$' || true; })
+      git -C referee.git archive --format=tar -o ../referee.tar "$ref"
+      git -C schema.git show {{ (nova_schema_ref ~ ':go.mod') | quote }} >go.mod
+      git -C schema.git show {{ (nova_schema_ref ~ ':go.sum') | quote }} >go.sum
+      {{ ansible_playbook_python | quote }} -I {{ (role_path ~ '/files/tree.py') | quote }} extract referee.tar referee
+      {{ ansible_playbook_python | quote }} -I {{ (role_path ~ '/files/tree.py') | quote }} digest referee >referee.digest
+      # an interrupt window for the tests alone (trial_assets_functional_test.go)
+      if [ "${TRIAL_ASSETS_TEST_PAUSE:-}" = fetch ]; then echo $$ >"$TRIAL_ASSETS_TEST_PAUSED"; while :; do sleep 0.1; done; fi
+      ok=1
+    executable: /bin/bash
+  environment:
+    GIT_CONFIG_GLOBAL: /dev/null
+    GIT_CONFIG_NOSYSTEM: "1"
+    GIT_TERMINAL_PROMPT: "0"
+    PYTHONDONTWRITEBYTECODE: "1"
+  changed_when: false
+  check_mode: false
+  register: trial_ctl_fetch
+  failed_when: false
+
+- name: the work directory, removed after a failed fetch
+  ansible.builtin.file: { path: "{{ trial_ctl_tmp.path }}", state: absent }
+  check_mode: false
+  changed_when: false
+  when: trial_ctl_fetch.rc != 0
+
+- name: the fetch failed
+  ansible.builtin.fail:
+    msg: "TRIAL-ASSETS STOP: the control node could not fetch the pinned commits: {{ trial_ctl_fetch.stderr | default('') }}"
+  when: trial_ctl_fetch.rc != 0
+
+- name: the sha256 of the referee's archive, go.mod and go.sum
+  ansible.builtin.stat: { path: "{{ trial_ctl_tmp.path }}/{{ item }}", checksum_algorithm: sha256 }
+  loop: [referee.tar, go.mod, go.sum]
+  register: trial_ctl_sums
+
+- name: what each bench is judged against
+  ansible.builtin.set_fact:
+    trial_ctl:
+      dir: "{{ trial_ctl_tmp.path }}"
+      referee_commit: "{{ nova_schema_referee_ref }}"
+      referee_tar: "{{ trial_ctl_tmp.path }}/referee.tar"
+      referee_tar_sha256: "{{ trial_ctl_sums.results[0].stat.checksum }}"
+      referee_digest: "{{ lookup('ansible.builtin.file', trial_ctl_tmp.path ~ '/referee.digest') | trim }}"
+      schema_commit: "{{ nova_schema_ref }}"
+      gomod_sha256: "{{ trial_ctl_sums.results[1].stat.checksum }}"
+      gosum_sha256: "{{ trial_ctl_sums.results[2].stat.checksum }}"
+
+- name: the commits
+  ansible.builtin.debug:
+    msg: >-
+      TRIAL-ASSETS control referee={{ trial_ctl.referee_commit }} archive-sha256={{ trial_ctl.referee_tar_sha256 }}
+      tree={{ trial_ctl.referee_digest }} schema={{ trial_ctl.schema_commit }} go.sum-sha256={{ trial_ctl.gosum_sha256 }}

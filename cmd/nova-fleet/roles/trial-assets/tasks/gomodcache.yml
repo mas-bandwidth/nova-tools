@@ -1,0 +1,87 @@
+---
+# <sdk>/gomodcache-schema (nova_trial_gomodcache_dir): Go's module cache holding exactly schema's module dependencies at
+# nova_schema_ref, for a wall that builds schema with GOMODCACHE pointed here and GOPROXY=off (files/gomodcache.sh).
+# .nova-schema/ in it keeps the commit and the control node's go.mod and go.sum as they came. Read-only and readable by
+# every login. Present means made from the same commit's go.mod and go.sum, and an offline go mod download and go mod
+# verify against it pass; anything else is made again in a stage beside it, under its lock, and exchanged into place.
+# A wall already reading the old cache keeps the old inodes until it ends; trials grant the cache per run.
+- name: the Go module cache's lock
+  ansible.builtin.set_fact:
+    trial_gomodcache: "{{ trial_sdk }}/{{ nova_trial_gomodcache_dir }}"
+    trial_gomodcache_lock: "{{ trial_sdk }}/.{{ nova_trial_gomodcache_dir }}.lock"
+
+- name: what an interrupted run left beside the Go module cache, swept
+  ansible.builtin.command:
+    argv: >-
+      {{ (trial_tree + ['sweep', '--dry', trial_gomodcache]) if ansible_check_mode else
+         (trial_tree + ['lock', trial_gomodcache_lock] + trial_tree + ['sweep', trial_gomodcache]) }}
+  register: trial_gomodcache_swept
+  changed_when: (trial_gomodcache_swept.stdout_lines | reject('match', '^held ') | list | length > 0) and not ansible_check_mode
+  check_mode: false
+
+# "held <dir>": a live run's work directory (this run's own among them), left
+- name: what was swept
+  ansible.builtin.debug:
+    msg: >-
+      TRIAL-ASSETS {{ 'WOULD-SWEEP' if ansible_check_mode else 'SWEPT' }} host={{ inventory_hostname }}:
+      {{ trial_gomodcache_swept.stdout_lines | reject('match', '^held ') | join(', ') }}
+  when: trial_gomodcache_swept.stdout_lines | reject('match', '^held ') | list | length > 0
+
+- name: another run's work directory, left
+  ansible.builtin.debug:
+    msg: "TRIAL-ASSETS HELD host={{ inventory_hostname }}: {{ item }} (a live run's, or an interrupted run's until nova_trial_work_hold)"
+  loop: "{{ trial_gomodcache_swept.stdout_lines | select('match', '^held ') | map('regex_replace', '^held ', '') | reject('equalto', trial_tools.path) | list }}"
+
+- name: the Go module cache's state (a read; an offline go mod download and verify)
+  ansible.builtin.command:
+    argv:
+      - /bin/bash
+      - "{{ trial_tools.path }}/gomodcache.sh"
+      - probe
+      - "{{ trial_python }}"
+      - "{{ trial_tools.path }}"
+      - "{{ trial_sdk }}"
+      - "{{ nova_trial_gomodcache_dir }}"
+      - "{{ trial.schema_commit }}"
+      - "{{ trial.gomod_sha256 }}"
+      - "{{ trial.gosum_sha256 }}"
+  register: trial_gomodcache_probe
+  changed_when: false
+  check_mode: false
+
+- name: the Go module cache's state
+  ansible.builtin.set_fact:
+    trial_gomodcache_state: "{{ trial_gomodcache_probe.stdout_lines[0] | default('broken') }}"
+
+- name: a broken Go module cache
+  ansible.builtin.debug:
+    msg: "TRIAL-ASSETS BROKEN host={{ inventory_hostname }} gomodcache: {{ trial_gomodcache_probe.stdout_lines[1:] | join(' / ') }}"
+  when: trial_gomodcache_state == 'broken'
+
+- name: what a run would do to the Go module cache
+  ansible.builtin.debug:
+    msg: >-
+      TRIAL-ASSETS WOULD-{{ {'missing': 'INSTALL', 'replace': 'REPLACE', 'broken': 'REPAIR'}[trial_gomodcache_state] }}
+      host={{ inventory_hostname }} gomodcache schema={{ trial.schema_commit }} into={{ trial_gomodcache }}
+  when: ansible_check_mode and trial_gomodcache_state != 'present'
+
+- name: schema's go.mod and go.sum, copied out
+  ansible.builtin.copy: { src: "{{ trial.dir }}/{{ item }}", dest: "{{ trial_tools.path }}/{{ item }}", mode: "0600" }
+  loop: [go.mod, go.sum]
+  when: not ansible_check_mode and trial_gomodcache_state != 'present'
+
+- name: the Go module cache, made in a stage, verified and put in place (under its lock)
+  ansible.builtin.command:
+    argv: >-
+      {{ trial_tree + ['lock', trial_gomodcache_lock, '/bin/bash', trial_tools.path ~ '/gomodcache.sh', 'build', trial_python,
+         trial_tools.path, trial_sdk, nova_trial_gomodcache_dir, trial.schema_commit, trial.gomod_sha256, trial.gosum_sha256,
+         trial_tools.path, nova_trial_goproxy] }}
+  register: trial_gomodcache_installed
+  changed_when: "'TRIAL-ASSETS-INSTALLED' in trial_gomodcache_installed.stdout"
+  when: not ansible_check_mode and trial_gomodcache_state != 'present'
+
+- name: what became of the Go module cache
+  ansible.builtin.set_fact:
+    trial_gomodcache_result: >-
+      {{ 'present' if trial_gomodcache_state == 'present' else
+         (('would-' ~ {'missing': 'install', 'replace': 'replace', 'broken': 'repair'}[trial_gomodcache_state]) if ansible_check_mode else 'installed') }}
