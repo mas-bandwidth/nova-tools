@@ -223,8 +223,16 @@ A symlink to a granted directory resolves. Under `minimal` the directory of
 `resolv.conf` is not granted when it lies under a dropped root. On Linux,
 Landlock does not fence `stat`: a path outside the wall can still be stat'd
 (`ls -ld`, `test -e`), so its name, size, mode and times are visible, while its
-contents and listing are denied. This holds for every path outside the wall,
-not only under a dropped root.
+contents and listing are denied. `readlink` and extended attributes are not
+fenced either, so a symlink outside the wall shows its target. This holds for
+every path outside the wall, not only under a dropped root. Under `minimal`, the
+xcode-select developer directory is still granted when it lies under a dropped
+root (it is judged against the wall's own roots), so a host whose xcode-select
+points under /opt/homebrew or /opt/local opens that one directory. Name each
+tool directory in `--read`, never a parent like `~/sdk` (a grant through a
+symlink widens to its target), and run tools by absolute path: with a
+toolchain's directory closed, a bare command name can fall through PATH to a
+system copy of the tool.
 
 On Linux each Landlock ABI adds a rule: 2 rename across directories, 3
 truncate, 4 TCP, 5 ioctl on devices, 6 signal and abstract-socket scope.
