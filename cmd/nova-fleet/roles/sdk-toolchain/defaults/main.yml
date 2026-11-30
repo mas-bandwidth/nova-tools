@@ -1003,12 +1003,24 @@ nova_sdk_tools:
   # TypeScript 7, the native compiler (its binary is the optional @typescript/typescript-<os>-<arch> package), in a
   # prefix of its own with @types/node for TS_TYPE_ROOTS; TSC names it. Each package is held to the registry's
   # integrity in the lock file the install writes. On a Mac it is also linked as tsc; on Linux tsc stays TypeScript 5.
+  # The build runs in the directory after it is moved into place, so the run probe checks again what the build added
+  # (the native package and @types/node, each with its pinned integrity in the lock): an install cut short is broken,
+  # moved aside and installed again.
   - name: typescript-native
     version: "7.0.2"
     dir: typescript-7.0.2
     probe: node_modules/.bin/tsc
     links: [node_modules/.bin/tsc]
     kind: npm
+    run: |
+      case "$(uname -s)-$(uname -m)" in
+        Darwin-arm64) native=darwin-arm64 sum=sha512-gowzar9MwS/aRWp6f3a4KUqzRjAZjOsmGNCM6LcTgXum+dBfgsBVMN+AgvOCCbguXyick6LJhpBszxMebJ8syA== ;;
+        Linux-x86_64) native=linux-x64 sum=sha512-EYdf2cNg7rgCWJnxCdJ+F3V39O8ihb37eHAu1LK8oAFizgTQbPOK7zHHXbPt8rX24COqODXeI3sIf0fCXG7H/A== ;;
+        *) exit 1 ;;
+      esac
+      test -d "node_modules/@typescript/typescript-$native" && test -f node_modules/@types/node/package.json \
+        && grep -qF "\"integrity\": \"$sum\"" package-lock.json \
+        && grep -qF '"integrity": "sha512-uUyQ2XLEz+EXh34lmS3GhKrkqn/8FU7KUiKRpk347At2bmnMVWss45yz8b4FG/tUtmV1tV/+TVkITItPROyeeQ=="' package-lock.json
     build: |
       case "$(uname -s)-$(uname -m)" in
         Darwin-arm64) native='@typescript/typescript-darwin-arm64 sha512-gowzar9MwS/aRWp6f3a4KUqzRjAZjOsmGNCM6LcTgXum+dBfgsBVMN+AgvOCCbguXyick6LJhpBszxMebJ8syA==' ;;
@@ -1050,7 +1062,8 @@ nova_sdk_tools:
       root: .
       home: Godot.app/Contents/MacOS
 
-  # Odin's monthly release, the compiler with its core/, base/ and vendor/ beside it; the release asset's digest.
+  # Odin's monthly release, the compiler with its core/, base/ and vendor/ beside it; the release asset's digest. Odin
+  # links what it builds with clang from PATH: runner-packages' clang on Linux, the Xcode command-line tools on a Mac.
   - name: odin
     version: "dev-2026-11a"
     dir: odin-dev-2026-11a

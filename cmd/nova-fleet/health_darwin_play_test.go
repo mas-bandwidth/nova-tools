@@ -54,3 +54,17 @@ func TestHealthSetsTheNamedReserveCapacity(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(d), "\nnova_reserve_slots: {}\n", "no machine is named by default")
 }
+
+// A machine without nova-reserve keeps the rest of the health play: the capacity is skipped with a named line before
+// any nova-reserve command runs.
+func TestHealthReserveSkipsAMachineWithoutNovaReserve(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile("roles/health/tasks/reserve.yml")
+	require.NoError(t, err)
+	r := string(b)
+	stat := strings.Index(r, `ansible.builtin.stat: { path: "{{ nova_bin_dir }}/nova-reserve"`)
+	skip := strings.Index(r, "no {{ nova_bin_dir }}/nova-reserve;")
+	block := strings.Index(r, "when: health_reserve_bin.stat.exists\n  block:")
+	status := strings.Index(r, `"{{ nova_bin_dir }}/nova-reserve", status`)
+	require.True(t, stat > 0 && skip > stat && block > skip && status > block, "stat, then the skip line, then every nova-reserve command inside the block")
+}

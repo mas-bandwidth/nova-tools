@@ -1435,6 +1435,7 @@ cache trim and the reserve capacity below.
   only while `nova-reserve status` shows no slot, `gate` or `all` held. A held one leaves it as it is and the run goes
   on: `RESERVE-CAPACITY SKIP host=<machine> capacity=<n> want=<n>: held <slots>; run again once nova-reserve status shows them free`.
   The receipt is `RESERVE-CAPACITY host=<machine> slots=<n> unchanged`, `set from <n>`, `would-set from <n>` under `--check`, or `skipped (held)`.
+  A machine without `nova-reserve` in `nova_bin_dir` keeps the rest of the play: `RESERVE-CAPACITY SKIP host=<machine> want=<n>: no <bin>/nova-reserve; run: nova-fleet install -- -e nova_tools_version=<tag> -l <machine>`.
 
 - The journal kept on disk (`/etc/systemd/journald.conf.d/90-nova-journal.conf`), up to `nova_health_journal_max_use`,
   so the boots before a failure can be read.
@@ -1795,7 +1796,8 @@ as `~/sdk/ruby-<version>`, named by `RUBY_FLOOR` and `RUBY`), serialize v2.1.1's
 its release tarball), KataGo with its networks, a gtp config and `~/sdk/katago/katago.env`, SharpFuzz's command line
 (a wrapper on the SDK's dotnet), and the tools of schema's newer legs: Kotlin with JUnit's console launcher, Zig,
 TypeScript 7 (the native compiler, in `~/sdk/typescript-7.0.2` with `@types/node`, named by `TSC`; `tsc` stays
-TypeScript 5), Godot (the editor binary, run with `--headless`), Odin, Haxe with utest (its tag's checkout) and scala-cli. A Mac gets the tools
+TypeScript 5; a run probe holds the native package and `@types/node` to their pinned integrity), Godot (the editor binary, run with `--headless`), Odin (which links with
+`clang` from `runner-packages`), Haxe with utest (its tag's checkout) and scala-cli. A Mac gets the tools
 with a `darwin` pin: Go, Node, Dart, Erlang/OTP, Elixir, the JDK, .NET, Lua, StyLua, Luau, moo, Goose, Lobster, the
 double Squirrel, CPython 3.11 and 3.15 with mypy, CRuby 3.4 and 4.0 with their analyzers, the checked moo, serialize's tree, modernize, Rust,
 and the tools of schema's newer legs below (there TypeScript 7 is also linked as `tsc`). Erlang/OTP there is built from the release's source (hex.pm
