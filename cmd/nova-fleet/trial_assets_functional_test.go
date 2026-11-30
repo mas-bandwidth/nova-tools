@@ -7,6 +7,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
@@ -228,6 +229,47 @@ func TestFunctionalTrialAssetsTreePy(t *testing.T) {
 		assert.NoDirExists(t, dir+"/.c.old-2")
 		assert.NoDirExists(t, dir+"/.c.stage-1")
 		assert.DirExists(t, dir+"/.other.stage-4")
+		// without an exchange (a filesystem with none; TRIAL_ASSETS_TEST_NO_EXCHANGE, the tests' switch), two renames:
+		// the old one aside in its own directory, then the stage in place
+		makeTree(t, dir, []string{".n.stage-1/new", "n/old"}, nil, nil)
+		require.NoError(t, exec.Command("chmod", "-R", "a-w", dir+"/n", dir+"/.n.stage-1").Run())
+		cmd := exec.Command("python3", "-I", trialAssetsRole+"/files/tree.py", "place", dir+"/.n.stage-1", dir+"/n")
+		cmd.Env = append(os.Environ(), "TRIAL_ASSETS_TEST_NO_EXCHANGE=1")
+		b, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(b))
+		old := strings.TrimSpace(string(b))
+		assert.Regexp(t, `/\.n\.old-[0-9a-f]{8}$`, old)
+		assert.DirExists(t, dir+"/n/new")
+		assert.DirExists(t, old+"/old")
+		assert.NoDirExists(t, dir+"/.n.stage-1")
+
+		// two runs' work directories: the sweep removes the one no live run holds, and leaves the held one
+		makeTree(t, dir, []string{".w.work-live", ".w.work-dead", ".w.work-old"}, []string{".w.work-dead/.held"}, nil)
+		_, err = treePy(t, "hold", dir+"/.w.work-live/.held", "60")
+		require.NoError(t, err)
+		_, err = treePy(t, "hold", dir+"/.w.work-live/.held", "60")
+		assert.Error(t, err, "a held lock is not taken twice")
+		out, _ = treePy(t, "sweep", "--dry", dir+"/w")
+		assert.Equal(t, dir+"/.w.work-dead\nheld "+dir+"/.w.work-live\n"+dir+"/.w.work-old", out)
+		out, _ = treePy(t, "sweep", dir+"/w")
+		assert.Equal(t, dir+"/.w.work-dead\nheld "+dir+"/.w.work-live\n"+dir+"/.w.work-old", out)
+		assert.DirExists(t, dir+"/.w.work-live")
+		assert.NoDirExists(t, dir+"/.w.work-dead")
+		assert.NoDirExists(t, dir+"/.w.work-old")
+		// the holder lets go once its directory is gone
+		require.NoError(t, os.RemoveAll(dir+"/.w.work-live"))
+		require.NoError(t, os.Mkdir(dir+"/.w.work-live", 0o755))
+		require.Eventually(t, func() bool {
+			_, err := treePy(t, "hold", dir+"/.w.work-live/.held", "1")
+			return err == nil
+		}, 10*time.Second, 200*time.Millisecond)
+
+		// a link in a lock's place is refused, never followed
+		require.NoError(t, os.Symlink(dir+"/target", dir+"/.l.lock"))
+		_, err = treePy(t, "lock", dir+"/.l.lock", "true")
+		assert.Error(t, err)
+		assert.NoFileExists(t, dir+"/target")
+
 		// a second holder of the lock waits for the first
 		lock := dir + "/.c.lock"
 		first := exec.Command("python3", "-I", trialAssetsRole+"/files/tree.py", "lock", lock, "sh", "-c", "sleep 2")
@@ -289,9 +331,11 @@ uh=
 for a in "$@"; do case "$a" in -Duser.home=*) uh=${a#-Duser.home=}; break ;; esac; done
 [ -n "$uh" ] || uh=$TRIAL_STANDIN_PASSWD_HOME
 mkdir -p "$uh/.cache/stand-in" && echo run >>"$uh/.cache/stand-in/runs"
-for v in COURSIER_REPOSITORIES COURSIER_MIRRORS COURSIER_CREDENTIALS JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS JAVA_OPTS; do
+for v in COURSIER_REPOSITORIES COURSIER_MIRRORS COURSIER_CREDENTIALS JDK_JAVA_OPTIONS JAVA_OPTS; do
   eval "x=\${$v+set}"; [ -z "$x" ] || { echo "$v is set"; exit 1; }
 done
+[ "${JAVA_TOOL_OPTIONS:-}" = -XX:-UsePerfData ] || { echo "JAVA_TOOL_OPTIONS is '${JAVA_TOOL_OPTIONS:-}', not -XX:-UsePerfData alone"; exit 1; }
+case "$PWD" in "$TRIAL_STANDIN_WORK"/.schema-referee.work-*/tmp.*) ;; *) echo "run in $PWD, not under the run's work directory"; exit 1 ;; esac
 [ "$uh" = "$HOME" ] || { echo "user.home $uh is not HOME $HOME"; exit 1; }
 case "$SCALA_CLI_HOME" in "$HOME"/*) ;; *) echo "SCALA_CLI_HOME $SCALA_CLI_HOME is not in HOME"; exit 1 ;; esac
 case " $* " in *" --server=false "*) ;; *) echo "not --server=false"; exit 1 ;; esac
@@ -317,7 +361,7 @@ type trialFixture struct {
 	fleet, tmp, repos, referee, schema string
 	refA, schemaA                      string
 	sdk, home, realHome, ctlTmp, inv   string
-	hang, started                      string
+	hang, started, paused              string
 }
 
 func newTrialFixture(t *testing.T) *trialFixture {
@@ -331,6 +375,7 @@ func newTrialFixture(t *testing.T) *trialFixture {
 	require.NoError(t, err)
 	// the caches are read-only, as on a bench: writable again before the temporary directory goes
 	t.Cleanup(func() { _ = exec.Command("chmod", "-R", "u+w", f.tmp).Run() })
+	t.Cleanup(func() { _ = exec.Command("pkill", "-f", "tree.py hold "+f.tmp+"/").Run() }) // a holder an interrupted run left
 
 	f.repos = filepath.Join(f.tmp, "repos")
 	f.referee = trialRepo(t, filepath.Join(f.repos, "schema-referee.git"))
@@ -364,7 +409,7 @@ func newTrialFixture(t *testing.T) *trialFixture {
 	}
 	f.inv = filepath.Join(f.tmp, "hosts.ini")
 	require.NoError(t, os.WriteFile(f.inv, []byte("[bench]\nlocalhost ansible_connection=local ansible_python_interpreter=auto_silent\n"), 0o600))
-	f.hang, f.started = filepath.Join(f.tmp, "hang"), filepath.Join(f.tmp, "started")
+	f.hang, f.started, f.paused = filepath.Join(f.tmp, "hang"), filepath.Join(f.tmp, "started"), filepath.Join(f.tmp, "paused")
 	return f
 }
 
@@ -386,6 +431,7 @@ func (f *trialFixture) commandOf(ctx context.Context, bin string, head []string,
 	cmd.Env = append(os.Environ(), "ANSIBLE_NOCOLOR=1", "TMPDIR="+f.ctlTmp, "HOME="+f.realHome,
 		"ANSIBLE_LOCAL_TEMP="+filepath.Join(f.tmp, "ansible-local"), "ANSIBLE_REMOTE_TMP="+filepath.Join(f.tmp, "ansible-remote"),
 		"TRIAL_STANDIN_PASSWD_HOME="+f.realHome, "TRIAL_STANDIN_HANG="+f.hang, "TRIAL_STANDIN_STARTED="+f.started,
+		"TRIAL_STANDIN_WORK="+f.home, "TRIAL_ASSETS_TEST_PAUSED="+f.paused,
 		// the login's own settings, which no run may take: each would change what is fetched or how
 		"JAVA_TOOL_OPTIONS=-Dpoison", "JDK_JAVA_OPTIONS=-Dpoison", "JAVA_OPTS=-Dpoison", "COURSIER_REPOSITORIES=https://poison.invalid",
 		"COURSIER_MIRRORS=/poison", "COURSIER_CREDENTIALS=poison", "GOFLAGS=-mod=mod", "GOPROXY=https://poison.invalid",
@@ -577,38 +623,75 @@ func TestFunctionalTrialAssetsRefusals(t *testing.T) {
 	f.leftovers()
 }
 
-// An interrupt (SIGINT to the run, as Ctrl-C sends it) while the coursier cache is being made leaves no referee
-// bytes anywhere but the tree itself, and nothing of the control node's; the next run sweeps what was left beside the
-// destinations and finishes.
-func TestFunctionalTrialAssetsInterruptLeavesNoRefereeBytes(t *testing.T) {
-	t.Parallel()
-	f := newTrialFixture(t)
-	require.NoError(t, os.WriteFile(f.hang, nil, 0o644))
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	// through nova-fleet, as a run is made: it forwards the interrupt to ansible-playbook and removes its own directory,
-	// where the control node's scratch is (NOVA_FLEET_DIR)
-	cmd := f.commandOf(ctx, buildFleet(t), []string{"trial-assets", "--inventory", f.inv, "--"}, f.refA)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	// a file, not a pipe: the interrupted run's command can outlive it (ansible does not stop a module it started)
-	logf, err := os.Create(filepath.Join(f.tmp, "interrupted.log"))
-	require.NoError(t, err)
-	defer logf.Close()
-	cmd.Stdout, cmd.Stderr = logf, logf
-	out := struct{ String func() string }{func() string { b, _ := os.ReadFile(logf.Name()); return string(b) }}
-	require.NoError(t, cmd.Start())
-	deadline := time.Now().Add(3 * time.Minute)
-	for {
-		if _, err := os.Stat(f.started); err == nil {
-			break
-		}
-		require.True(t, time.Now().Before(deadline), "the coursier build never started:\n%s", out.String())
-		time.Sleep(200 * time.Millisecond)
+// needPosix skips a test that runs the play through nova-fleet where ansible.posix is not visible: nova-fleet refuses
+// to run without it (as CI installs it, ANSIBLE_COLLECTIONS_PATH names where)
+func needPosix(t *testing.T) {
+	t.Helper()
+	out, err := exec.Command("ansible-galaxy", "collection", "list", "ansible.posix").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "ansible.posix") {
+		t.Skip("the ansible.posix collection is not visible here (ansible-galaxy collection list ansible.posix)")
 	}
-	require.NoError(t, syscall.Kill(-cmd.Process.Pid, syscall.SIGINT))
-	assert.Error(t, cmd.Wait(), "the run was interrupted")
+}
 
-	// every file of the run's directories but the tree itself (and the repositories it came from)
+// fleetRun is the play run through a nova-fleet binary, in a process group of its own, its output in a file (not a
+// pipe: a command an interrupted run started can outlive it).
+type fleetRun struct {
+	cmd  *exec.Cmd
+	done chan error
+	log  string
+}
+
+// startFleet runs it with env added
+func (f *trialFixture) startFleet(t *testing.T, refereeRef string, env ...string) *fleetRun {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	t.Cleanup(cancel)
+	cmd := f.commandOf(ctx, buildFleet(t), []string{"trial-assets", "--inventory", f.inv, "--"}, refereeRef)
+	cmd.Env = append(cmd.Env, env...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	r := &fleetRun{cmd: cmd, done: make(chan error, 1), log: filepath.Join(f.tmp, fmt.Sprintf("run-%d.log", time.Now().UnixNano()))}
+	logf, err := os.Create(r.log)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = logf.Close() })
+	cmd.Stdout, cmd.Stderr = logf, logf
+	require.NoError(t, cmd.Start())
+	go func() { r.done <- cmd.Wait() }()
+	return r
+}
+
+func (r *fleetRun) output() string { b, _ := os.ReadFile(r.log); return string(b) }
+
+// until polls cond every few milliseconds; it fails at once when the run has ended first
+func (r *fleetRun) until(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Minute)
+	for !cond() {
+		select {
+		case err := <-r.done:
+			r.done <- err
+			t.Fatalf("the run ended (%v) before %s:\n%s", err, what, r.output())
+		default:
+		}
+		require.True(t, time.Now().Before(deadline), "%s never came:\n%s", what, r.output())
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+func (r *fleetRun) wait(t *testing.T) error {
+	t.Helper()
+	select {
+	case err := <-r.done:
+		return err
+	case <-time.After(3 * time.Minute):
+		t.Fatalf("the run did not end:\n%s", r.output())
+		return nil
+	}
+}
+
+// refereeHolders is every file under the fixture holding referee bytes, but the repositories they came from, the tree
+// itself and the paths allow matches
+func (f *trialFixture) refereeHolders(t *testing.T, allow ...string) []string {
+	t.Helper()
 	var holders []string
 	require.NoError(t, filepath.WalkDir(f.tmp, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -617,6 +700,11 @@ func TestFunctionalTrialAssetsInterruptLeavesNoRefereeBytes(t *testing.T) {
 		if p == f.repos || p == f.dest() {
 			return filepath.SkipDir
 		}
+		for _, a := range allow {
+			if ok, _ := filepath.Match(a, p); ok {
+				return filepath.SkipDir
+			}
+		}
 		if d.Type().IsRegular() {
 			if b, err := os.ReadFile(p); err == nil && bytes.Contains(b, []byte(refereeMarker)) {
 				holders = append(holders, p)
@@ -624,7 +712,23 @@ func TestFunctionalTrialAssetsInterruptLeavesNoRefereeBytes(t *testing.T) {
 		}
 		return nil
 	}))
-	assert.Empty(t, holders, "no referee bytes outside the tree after an interrupt:\n%s", out.String())
+	return holders
+}
+
+// An interrupt (SIGINT to the run, as Ctrl-C sends it) while the coursier cache is being made leaves no referee
+// bytes anywhere but the tree itself, and nothing of the control node's; the next run sweeps what was left beside the
+// destinations and finishes.
+func TestFunctionalTrialAssetsInterruptLeavesNoRefereeBytes(t *testing.T) {
+	t.Parallel()
+	f := newTrialFixture(t)
+	needPosix(t)
+	require.NoError(t, os.WriteFile(f.hang, nil, 0o644))
+	r := f.startFleet(t, f.refA)
+	r.until(t, "the coursier build started", func() bool { _, err := os.Stat(f.started); return err == nil })
+	require.NoError(t, syscall.Kill(-r.cmd.Process.Pid, syscall.SIGINT))
+	assert.Error(t, r.wait(t), "the run was interrupted")
+
+	assert.Empty(t, f.refereeHolders(t), "no referee bytes outside the tree after an interrupt:\n%s", r.output())
 	assert.Contains(t, f.readme(), refereeMarker, "the tree was in place before the interrupt")
 	m, _ := filepath.Glob(f.ctlTmp + "/nova-fleet-*")
 	assert.Empty(t, m, "nova-fleet's directory, and the control node's scratch in it, are gone")
@@ -634,19 +738,117 @@ func TestFunctionalTrialAssetsInterruptLeavesNoRefereeBytes(t *testing.T) {
 	// the command the interrupt left running goes on once let go, under the cache's lock; the next run waits for it,
 	// sweeps the rest and finds all three in place (the coursier cache made by either)
 	require.NoError(t, os.Remove(f.hang))
+	f.unheld(t)
 	res := f.mustRun(f.refA)
 	got := receipt(res)
 	assert.Contains(t, got, "referee=present ("+f.refA[:12]+") gomodcache=present ("+f.schemaA[:12]+") coursier=", res)
 	assert.Regexp(t, `coursier=(present|installed)$`, got)
+	f.swept(t)
+}
+
+// unheld ends an interrupted run's holder, as nova_trial_work_hold running out would, and waits until it has let its
+// work directory go
+func (f *trialFixture) unheld(t *testing.T) {
+	t.Helper()
+	m, _ := filepath.Glob(f.home + "/.schema-referee.work-*")
+	for _, w := range m {
+		_ = exec.Command("pkill", "-f", "tree.py hold "+w+"/.held").Run()
+	}
+	deadline := time.Now().Add(time.Minute)
+	for {
+		out, _ := treePy(t, "sweep", "--dry", f.dest())
+		if !strings.Contains(out, "held ") {
+			return
+		}
+		require.True(t, time.Now().Before(deadline), "the work directory is still held: %s", out)
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// swept: nothing left beside a destination, and in temp only ansible's own module payloads (ansible_*), which an
+// interrupted ansible leaves and which hold no referee bytes
+func (f *trialFixture) swept(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(time.Minute)
 	for _, glob := range []string{f.home + "/.schema-referee.work-*", f.sdk + "/.*.stage-*", f.sdk + "/.*.old-*"} {
 		m, _ := filepath.Glob(glob)
 		assert.Empty(t, m, "swept: %s", glob)
 	}
-	// and the command the interrupt left running has finished and cleaned its own scratch; only ansible's module
-	// payloads (ansible_*), which an interrupted ansible leaves and which hold no referee bytes (above), may remain
-	m, _ = filepath.Glob(f.ctlTmp + "/*")
-	m = slices.DeleteFunc(m, func(p string) bool { return strings.HasPrefix(filepath.Base(p), "ansible_") })
-	assert.Empty(t, m, "nothing else is left in temp")
+	for { // a command the interrupt left running cleans its own scratch when it ends
+		m, _ := filepath.Glob(f.ctlTmp + "/*")
+		m = slices.DeleteFunc(m, func(p string) bool { return strings.HasPrefix(filepath.Base(p), "ansible_") })
+		if len(m) == 0 || time.Now().After(deadline) {
+			assert.Empty(t, m, "nothing else is left in temp")
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	assert.Empty(t, f.refereeHolders(t), "no referee bytes outside the tree")
+}
+
+// An interrupt inside each window that holds referee bytes outside the tree: the control node's fetch (the repositories,
+// the unpacked tree and the archive), and referee.sh once it has unpacked (the archive and the stage) and once it has
+// taken the digest (the stage). Each shell's own trap removes them: nothing of the referee is left anywhere.
+func TestFunctionalTrialAssetsInterruptWindows(t *testing.T) {
+	t.Parallel()
+	for _, point := range []string{"fetch", "extract", "digest"} {
+		t.Run(point, func(t *testing.T) {
+			t.Parallel()
+			f := newTrialFixture(t)
+			needPosix(t)
+			r := f.startFleet(t, f.refA, "TRIAL_ASSETS_TEST_PAUSE="+point)
+			var pid int
+			r.until(t, "the "+point+" window", func() bool {
+				b, err := os.ReadFile(f.paused)
+				if err == nil && strings.HasSuffix(string(b), "\n") {
+					_, err = fmt.Sscan(string(b), &pid)
+					return err == nil && pid > 0
+				}
+				return false
+			})
+			if point != "fetch" {
+				assert.NotEmpty(t, f.refereeHolders(t), "the window holds referee bytes")
+			}
+			require.NoError(t, syscall.Kill(pid, syscall.SIGINT))
+			assert.Error(t, r.wait(t), "the interrupted step fails the run")
+			assert.Empty(t, f.refereeHolders(t), "no referee bytes anywhere after an interrupt at %s:\n%s", point, r.output())
+			assert.NoDirExists(t, f.dest())
+			m, _ := filepath.Glob(f.home + "/.schema-referee.*")
+			m = slices.DeleteFunc(m, func(p string) bool { return strings.HasSuffix(p, ".lock") })
+			assert.Empty(t, m, "the failed run removed its scratch itself")
+		})
+	}
+}
+
+// An interrupt while ansible copies the archive out: ansible stages the copy in the remote temp first, and an interrupt
+// leaves it there. The copy task's remote temp is the run's work directory, so the archive's bytes are there and in no
+// ~/.ansible/tmp, and the next run sweeps them.
+func TestFunctionalTrialAssetsInterruptedCopy(t *testing.T) {
+	t.Parallel()
+	f := newTrialFixture(t)
+	needPosix(t)
+	// an archive big enough that the copy takes a while: random bytes, after the marker, that neither git nor tar shrink
+	big := make([]byte, 192<<20)
+	_, _ = cryptorand.Read(big)
+	ref := trialCommit(t, f.referee, map[string]string{"big.bin": refereeMarker + string(big)})
+	r := f.startFleet(t, ref)
+	// wherever ansible stages it: the copy task's remote temp, or ~/.ansible/tmp (ANSIBLE_REMOTE_TMP) if that were it
+	r.until(t, "ansible's staged copy of the archive", func() bool {
+		for _, glob := range []string{f.home + "/.schema-referee.work-*/ansible-tmp-*/.source.tar", f.tmp + "/ansible-remote/ansible-tmp-*/.source.tar"} {
+			if m, _ := filepath.Glob(glob); len(m) > 0 {
+				return true
+			}
+		}
+		return false
+	})
+	require.NoError(t, syscall.Kill(-r.cmd.Process.Pid, syscall.SIGINT))
+	assert.Error(t, r.wait(t), "the run was interrupted")
+	assert.Empty(t, f.refereeHolders(t, f.home+"/.schema-referee.work-*"),
+		"no referee bytes but in the run's work directory (not ~/.ansible/tmp, not the control node's):\n%s", r.output())
+	f.unheld(t)
+	res := f.mustRun(ref)
+	assert.Contains(t, receipt(res), "referee=installed ("+ref[:12]+")", res)
+	f.swept(t)
 }
 
 // env.sh names each kept cache where its directory is, and leaves GOMODCACHE and COURSIER_CACHE as they were.
@@ -666,4 +868,22 @@ printf '%s|%s|%s|%s' "${GOMODCACHE_SCHEMA:-unset}" "${COURSIER_CACHE_SCHEMA:-uns
 	require.NoError(t, os.Mkdir(filepath.Join(sdk, "gomodcache-schema"), 0o755))
 	require.NoError(t, os.Mkdir(filepath.Join(sdk, "coursier-schema"), 0o755))
 	assert.Equal(t, sdk+"/gomodcache-schema|"+sdk+"/coursier-schema|/mine|/mine-too", source())
+}
+
+// A hangup reaches the play as an interrupt does (and nova-fleet then removes its directory): runCmd forwards SIGHUP.
+func TestHangupForwarded(t *testing.T) {
+	ready := filepath.Join(t.TempDir(), "ready")
+	go func() {
+		for {
+			if _, err := os.Stat(ready); err == nil {
+				_ = syscall.Kill(os.Getpid(), syscall.SIGHUP)
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+	code, err := runCmd("sh", []string{"-c", `trap 'exit 7' HUP; touch "$1"; while :; do sleep 0.05; done`, "sh", ready}, os.Environ())
+	if err != nil || code != 7 {
+		t.Errorf("hung-up child: code %d err %v, want 7 (its HUP trap)", code, err)
+	}
 }

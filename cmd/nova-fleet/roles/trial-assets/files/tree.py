@@ -13,15 +13,20 @@
                                   print "ok", or "refused: <why>" (exit 3): dest's parent must be the login's home (by
                                   realpath, case-folded on macOS), dest not a link and not in the SDK, and, when it
                                   exists, a directory owned by login
-  tree.py lock <file> <cmd...>    run cmd holding an exclusive flock on file (made 0644 if missing) for its whole life
-  tree.py sweep [--dry] [--keep <path>] <dest>
-                                  remove what an interrupted run left beside dest (.<name>.stage-*, .<name>.old-*,
-                                  .<name>.work-*, but <path>, this run's own), read-only trees made writable first;
-                                  print each
+  tree.py lock <file> <cmd...>    run cmd holding an exclusive flock on file (made 0644 if missing; a link is refused)
+                                  for its whole life
+  tree.py hold <file> <seconds>   hold an exclusive flock on file (a run's work directory's .held) from a detached
+                                  process, until the file's directory is gone or <seconds> have passed; exit once it
+                                  holds it (1 if another does)
+  tree.py sweep [--dry] <dest>    remove what an interrupted run left beside dest (.<name>.stage-*, .<name>.old-*, and
+                                  each .<name>.work-* whose .held lock it can take: a live run's is left), read-only
+                                  trees made writable first (no link followed); print each, and "held <path>" for each
+                                  work directory left
   tree.py place <stage> <dest>    put stage at dest: when dest exists, exchange the two in one rename
                                   (renameat2 RENAME_EXCHANGE on Linux, renamex_np RENAME_SWAP on macOS; two renames
-                                  where the filesystem has neither), so stage then holds the old tree; print that path,
-                                  or nothing when there was no old tree
+                                  where the filesystem has neither, or TRIAL_ASSETS_TEST_NO_EXCHANGE=1, a switch for the
+                                  tests alone), so stage then holds the old tree; print that path, or nothing when there
+                                  was no old tree
 
 The control node's digest of its own extraction is the one a bench's tree must have: equal means the same commit.
 """
@@ -39,6 +44,7 @@ import shutil
 import stat
 import sys
 import tarfile
+import time
 
 
 def refuse(msg, code=2):
@@ -181,11 +187,80 @@ def where(dest, home, sdk, login):
     return ""
 
 
+def open_lock(path):
+    # O_NOFOLLOW: a link put in the lock's place is refused, never followed; readable, as a shared SDK holds nothing
+    # another login cannot read
+    return os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+
+
 def lock(path, cmd):
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)  # readable: a shared SDK holds nothing another login cannot read
+    fd = open_lock(path)
     fcntl.flock(fd, fcntl.LOCK_EX)
     os.set_inheritable(fd, True)
     os.execvp(cmd[0], cmd)
+
+
+def hold(path, seconds):
+    r, w = os.pipe()
+    if os.fork():
+        os.close(w)
+        sys.exit(0 if os.read(r, 1) == b"1" else 1)
+    os.close(r)
+    os.setsid()
+    os.chdir("/")
+    try:
+        fd = open_lock(path)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.write(w, b"0")
+        os._exit(1)
+    null = os.open(os.devnull, os.O_RDWR)
+    for i in (0, 1, 2):
+        os.dup2(null, i)
+    os.write(w, b"1")
+    os.close(w)
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and os.path.lexists(path):
+        time.sleep(1)
+    os._exit(0)
+
+
+def free(work):
+    """Remove a run's work directory when no live run holds its .held lock; False when one does."""
+    held = os.path.join(work, ".held")
+    try:
+        fd = os.open(held, os.O_RDWR | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        fd = None
+    except OSError:
+        return False
+    try:
+        if fd is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return False
+    remove(work)
+    if fd is not None:
+        os.close(fd)
+    return True
+
+
+def busy(work):
+    """Whether a live run holds the work directory's .held lock (a read: the lock is let go at once)."""
+    try:
+        fd = os.open(os.path.join(work, ".held"), os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
 
 
 def leftovers(dest):
@@ -197,6 +272,8 @@ def leftovers(dest):
 
 
 def exchange(a, b):
+    if os.environ.get("TRIAL_ASSETS_TEST_NO_EXCHANGE") == "1":
+        return False
     libc = ctypes.CDLL(ctypes.util.find_library("c") or None, use_errno=True)
     a, b = os.fsencode(a), os.fsencode(b)
     if sys.platform == "darwin" and hasattr(libc, "renamex_np"):
@@ -245,25 +322,25 @@ def main(argv):
         print("ok")
     elif len(argv) >= 4 and argv[1] == "lock":
         lock(argv[2], argv[3:])
-    elif len(argv) >= 3 and argv[1] == "sweep":
-        args, dry, keep = argv[2:-1], False, None
-        while args:
-            if args[0] == "--dry":
-                dry, args = True, args[1:]
-            elif args[0] == "--keep" and len(args) > 1:
-                keep, args = os.path.realpath(args[1]), args[2:]
-            else:
-                refuse("usage: tree.py sweep [--dry] [--keep <path>] <dest>")
+    elif len(argv) == 4 and argv[1] == "hold":
+        hold(argv[2], int(argv[3]))
+    elif len(argv) in (3, 4) and argv[1] == "sweep" and (len(argv) == 3 or argv[2] == "--dry"):
+        dry = len(argv) == 4
         for p in leftovers(argv[-1]):
-            if keep and os.path.realpath(p) == keep:
-                continue
-            print(p)
-            if not dry:
-                remove(p)
+            work = os.path.basename(p).rsplit(".", 1)[-1].startswith("work-")
+            if dry:
+                held = work and busy(p)
+                print(("held " if held else "") + p)
+            elif work and not free(p):
+                print("held " + p)
+            else:
+                if os.path.lexists(p):
+                    remove(p)
+                print(p)
     elif len(argv) == 4 and argv[1] == "place":
         print(place(argv[2], argv[3]))
     else:
-        refuse("usage: tree.py extract|digest|where|lock|sweep|place ... (see its docstring)")
+        refuse("usage: tree.py extract|digest|where|lock|hold|sweep|place ... (see its docstring)")
 
 
 if __name__ == "__main__":

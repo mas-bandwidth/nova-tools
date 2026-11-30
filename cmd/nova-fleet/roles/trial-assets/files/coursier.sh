@@ -16,15 +16,27 @@
 # itself (-D) and for the test's JVM (--java-opt), and none of the login's COURSIER_REPOSITORIES, COURSIER_MIRRORS,
 # COURSIER_CREDENTIALS, JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS or JAVA_OPTS. So nothing comes from, or goes to, the
 # login's own caches (~/Library/Caches, ~/.cache): scala-cli's native launcher takes its cache from user.home and
-# SCALA_CLI_HOME, not HOME. --server=false: a wall runs no Bloop server either. Refuses (exit 1) when the SDK's
-# scala-cli or JDK is not the version named.
+# SCALA_CLI_HOME, not HOME. Its JVMs run with JAVA_TOOL_OPTIONS=-XX:-UsePerfData alone (no /tmp/hsperfdata_<login>),
+# and the scratch is under <tools> (the run's work directory beside the referee), never system temp. --server=false: a
+# wall runs no Bloop server either. Refuses (exit 1) when the SDK's scala-cli or JDK is not the version named.
+#
+# DIGEST catches accidents (a jar added, changed or removed by a stray write once the cache was made writable): the
+# login owns the cache and could rewrite DIGEST with it, so it is no defence against the login. The offline run is the
+# real check that the cache holds what a wall needs.
 set -euo pipefail
 [ $# -eq 9 ] || { echo "usage: coursier.sh probe|build <python> <tools> <sdk> <dir> <scala-cli version> <java major> <scala> <munit>" >&2; exit 2; }
 verb=$1 py=$2 tools=$3 sdk=$4 dir=$5 cli_version=$6 java_major=$7 scala=$8 munit=$9
 export PYTHONDONTWRITEBYTECODE=1
 cache="$sdk/$dir"
 tree() { "$py" -I "$tools/tree.py" "$@"; }
-gone() { [ -z "$1" ] || ! [ -e "$1" ] || { chmod -R u+w "$1" 2>/dev/null || true; rm -rf "$1"; }; }
+# gone <path>: remove it; a link is removed as a link, and nothing below is reached through one (find -P, rm -rf)
+gone() {
+  [ -n "$1" ] || return 0
+  if [ -L "$1" ]; then rm -f "$1"; return 0; fi
+  [ -e "$1" ] || return 0
+  find -P "$1" ! -type l -exec chmod u+w {} + 2>/dev/null || true
+  rm -rf "$1"
+}
 
 # shellcheck disable=SC1091
 . "$sdk/env.sh"
@@ -45,7 +57,7 @@ trap 'exit 130' INT TERM
 # scala_test <cache> <coursier mode, or empty for the default>: one munit test, compiled and run; its log on failure
 scala_test() {
   local rc=0
-  w=$(mktemp -d)
+  w=$(mktemp -d "$tools/tmp.XXXXXX")
   mkdir "$w/home" "$w/tmp" "$w/t"
   cat >"$w/t/trial.test.scala" <<EOF
 //> using scala $scala
@@ -56,7 +68,7 @@ EOF
     cd "$w"
     exec env -u COURSIER_MODE -u COURSIER_REPOSITORIES -u COURSIER_MIRRORS -u COURSIER_EXTRA_MIRRORS \
       -u COURSIER_CREDENTIALS -u COURSIER_CACHE_SERVER -u COURSIER_MAVEN_SETTINGS -u COURSIER_ARCHIVE_CACHE \
-      -u JAVA_TOOL_OPTIONS -u JDK_JAVA_OPTIONS -u JAVA_OPTS \
+      -u JAVA_TOOL_OPTIONS -u JDK_JAVA_OPTIONS -u JAVA_OPTS JAVA_TOOL_OPTIONS=-XX:-UsePerfData \
       ${2:+COURSIER_MODE="$2"} \
       HOME="$w/home" TMPDIR="$w/tmp" XDG_CACHE_HOME="$w/home/.cache" XDG_CONFIG_HOME="$w/home/.config" \
       XDG_DATA_HOME="$w/home/.local/share" SCALA_CLI_HOME="$w/home/.scala-cli" \

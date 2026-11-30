@@ -6,12 +6,15 @@
 #       (an offline `go mod download` and `go mod verify` against it fail; their last lines follow), or present
 #   gomodcache.sh build <same> <src> <goproxy>
 #       under tree.py lock: <src> holds the control node's go.mod and go.sum, checked against their sha256 and kept,
-#       as they came, in .nova-schema/ with the commit. A copy of them is given to `go mod download` (GOFLAGS=-mod=readonly,
-#       GOPROXY=<goproxy>, GOSUMDB pinned: go checks every module against go.sum) into an empty stage beside the cache,
-#       then `go mod verify` with GOPROXY=off; the copy must be unchanged after. The stage is made read-only and
+#       as they came, in .nova-schema/ with the commit. A copy of them is given to `go mod download` (GOPROXY=<goproxy>,
+#       GOSUMDB pinned: go checks every module against go.sum, and one go.sum lacks against the checksum database) into an
+#       empty stage beside the cache, then `go mod verify` with GOPROXY=off. The copy must be byte for byte unchanged
+#       after: that comparison, not a GOFLAGS -mod setting (which download and verify do not read), is the guard that go
+#       wrote nothing into them. The stage is made read-only and
 #       readable by every login and put in place by tree.py place; the old cache is deleted.
 #
-# Every go run has the Go environment named here and nothing of the login's: GOENV=off, the variables that pick a
+# Its scratch is under <tools> (the run's work directory beside the referee), never system temp. Every go run has the Go
+# environment named here and nothing of the login's: GOENV=off, GOFLAGS empty, the variables that pick a
 # proxy, a checksum database or private modules set explicitly, and a scratch HOME (go's telemetry counters go there,
 # not into the login's ~/Library or ~/.config).
 set -euo pipefail
@@ -22,8 +25,15 @@ export PYTHONDONTWRITEBYTECODE=1
 cache="$sdk/$dir"
 tree() { "$py" -I "$tools/tree.py" "$@"; }
 sha() { "$py" -I -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1" 2>/dev/null; }
-gone() { [ -z "$1" ] || ! [ -e "$1" ] || { chmod -R u+w "$1" 2>/dev/null || true; rm -rf "$1"; }; }
-work=$(mktemp -d); stage=; old=
+# gone <path>: remove it; a link is removed as a link, and nothing below is reached through one (find -P, rm -rf)
+gone() {
+  [ -n "$1" ] || return 0
+  if [ -L "$1" ]; then rm -f "$1"; return 0; fi
+  [ -e "$1" ] || return 0
+  find -P "$1" ! -type l -exec chmod u+w {} + 2>/dev/null || true
+  rm -rf "$1"
+}
+work=$(mktemp -d "$tools/tmp.XXXXXX"); stage=; old=
 trap 'gone "$work"; gone "$stage"; gone "$old"' EXIT
 trap 'exit 130' INT TERM
 
@@ -31,7 +41,7 @@ trap 'exit 130' INT TERM
 go() {
   local proxy=$1 modcache=$2; shift 2
   env -u GOFLAGS -u GONOSUMCHECK -u GONOSUMDB -u GOPRIVATE -u GONOPROXY -u GOINSECURE -u GOVCS \
-    GOENV=off GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly GOPROXY="$proxy" GOSUMDB=sum.golang.org \
+    GOENV=off GOTOOLCHAIN=local GOWORK=off GOFLAGS= GOPROXY="$proxy" GOSUMDB=sum.golang.org TMPDIR="$work" \
     GONOSUMDB= GOPRIVATE= GONOPROXY= GOINSECURE= GOCACHE="$work/gocache" GOPATH="$work/gopath" GOMODCACHE="$modcache" \
     HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_CACHE_HOME="$work/home/.cache" \
     "$sdk/bin/go" "$@"

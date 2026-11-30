@@ -20,6 +20,10 @@ nova_trial_home: "{{ ansible_facts['user_dir'] }}"
 nova_trial_referee_dir: "{{ nova_trial_home }}/schema-referee"
 nova_trial_login: "{{ ansible_facts['user_id'] }}"
 
+# How long a run's work directory (<home>/.schema-referee.work-*) is held against another run's sweep, at most: a run
+# that is interrupted leaves its holder until then, and the next run's sweep removes it after.
+nova_trial_work_hold: 14400
+
 # Where a bench's go downloads schema's modules from (each is checked against go.sum; GOSUMDB is sum.golang.org).
 nova_trial_goproxy: https://proxy.golang.org
 

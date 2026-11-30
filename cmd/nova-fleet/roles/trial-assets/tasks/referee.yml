@@ -28,16 +28,24 @@
 - name: what an interrupted run left beside the referee, swept
   ansible.builtin.command:
     argv: >-
-      {{ (trial_tree + ['sweep', '--dry', '--keep', trial_tools.path, nova_trial_referee_dir]) if ansible_check_mode else
-         (trial_tree + ['lock', trial_referee_lock] + trial_tree + ['sweep', '--keep', trial_tools.path, nova_trial_referee_dir]) }}
+      {{ (trial_tree + ['sweep', '--dry', nova_trial_referee_dir]) if ansible_check_mode else
+         (trial_tree + ['lock', trial_referee_lock] + trial_tree + ['sweep', nova_trial_referee_dir]) }}
   register: trial_referee_swept
-  changed_when: trial_referee_swept.stdout | length > 0 and not ansible_check_mode
+  changed_when: (trial_referee_swept.stdout_lines | reject('match', '^held ') | list | length > 0) and not ansible_check_mode
   check_mode: false
 
+# "held <dir>": a live run's work directory (this run's own among them), left
 - name: what was swept
   ansible.builtin.debug:
-    msg: "TRIAL-ASSETS {{ 'WOULD-SWEEP' if ansible_check_mode else 'SWEPT' }} host={{ inventory_hostname }}: {{ trial_referee_swept.stdout_lines | join(', ') }}"
-  when: trial_referee_swept.stdout | length > 0
+    msg: >-
+      TRIAL-ASSETS {{ 'WOULD-SWEEP' if ansible_check_mode else 'SWEPT' }} host={{ inventory_hostname }}:
+      {{ trial_referee_swept.stdout_lines | reject('match', '^held ') | join(', ') }}
+  when: trial_referee_swept.stdout_lines | reject('match', '^held ') | list | length > 0
+
+- name: another run's work directory, left
+  ansible.builtin.debug:
+    msg: "TRIAL-ASSETS HELD host={{ inventory_hostname }}: {{ item }} (a live run's, or an interrupted run's until nova_trial_work_hold)"
+  loop: "{{ trial_referee_swept.stdout_lines | select('match', '^held ') | map('regex_replace', '^held ', '') | reject('equalto', trial_tools.path) | list }}"
 
 - name: the referee tree's digest (a read)
   ansible.builtin.command: { argv: "{{ trial_tree + ['digest', nova_trial_referee_dir] }}" }
@@ -59,8 +67,12 @@
       into={{ nova_trial_referee_dir }}{{ '' if trial_referee_state == 'missing' else ' (the tree there is another commit, or was changed in place)' }}
   when: ansible_check_mode and trial_referee_state != 'present'
 
+# ansible stages a copy in its remote temp first (ansible-tmp-*/.source*), which an interrupt leaves behind: here that
+# is the run's own 0700 work directory, swept by the next run, never ~/.ansible/tmp
 - name: the referee's archive, copied out
   ansible.builtin.copy: { src: "{{ trial.referee_tar }}", dest: "{{ trial_tools.path }}/referee.tar", mode: "0600" }
+  vars:
+    ansible_remote_tmp: "{{ trial_tools.path }}"
   when: not ansible_check_mode and trial_referee_state != 'present'
 
 - name: the referee's tree, checked and put in place (under its lock)
@@ -68,7 +80,7 @@
     argv: >-
       {{ trial_tree + ['lock', trial_referee_lock, '/bin/bash', trial_tools.path ~ '/referee.sh', 'build', trial_python,
          trial_tools.path, trial_tools.path, nova_trial_referee_dir, trial.referee_tar_sha256, trial.referee_digest,
-         trial.referee_commit] }}
+         trial.referee_commit, nova_trial_home, trial_sdk, nova_trial_login] }}
   register: trial_referee_installed
   changed_when: "'TRIAL-ASSETS-INSTALLED' in trial_referee_installed.stdout"
   when: not ansible_check_mode and trial_referee_state != 'present'

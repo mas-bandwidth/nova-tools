@@ -16,13 +16,21 @@
       {{ (trial_tree + ['sweep', '--dry', trial_gomodcache]) if ansible_check_mode else
          (trial_tree + ['lock', trial_gomodcache_lock] + trial_tree + ['sweep', trial_gomodcache]) }}
   register: trial_gomodcache_swept
-  changed_when: trial_gomodcache_swept.stdout | length > 0 and not ansible_check_mode
+  changed_when: (trial_gomodcache_swept.stdout_lines | reject('match', '^held ') | list | length > 0) and not ansible_check_mode
   check_mode: false
 
+# "held <dir>": a live run's work directory (this run's own among them), left
 - name: what was swept
   ansible.builtin.debug:
-    msg: "TRIAL-ASSETS {{ 'WOULD-SWEEP' if ansible_check_mode else 'SWEPT' }} host={{ inventory_hostname }}: {{ trial_gomodcache_swept.stdout_lines | join(', ') }}"
-  when: trial_gomodcache_swept.stdout | length > 0
+    msg: >-
+      TRIAL-ASSETS {{ 'WOULD-SWEEP' if ansible_check_mode else 'SWEPT' }} host={{ inventory_hostname }}:
+      {{ trial_gomodcache_swept.stdout_lines | reject('match', '^held ') | join(', ') }}
+  when: trial_gomodcache_swept.stdout_lines | reject('match', '^held ') | list | length > 0
+
+- name: another run's work directory, left
+  ansible.builtin.debug:
+    msg: "TRIAL-ASSETS HELD host={{ inventory_hostname }}: {{ item }} (a live run's, or an interrupted run's until nova_trial_work_hold)"
+  loop: "{{ trial_gomodcache_swept.stdout_lines | select('match', '^held ') | map('regex_replace', '^held ', '') | reject('equalto', trial_tools.path) | list }}"
 
 - name: the Go module cache's state (a read; an offline go mod download and verify)
   ansible.builtin.command:

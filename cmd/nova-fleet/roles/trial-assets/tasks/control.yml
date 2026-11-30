@@ -63,6 +63,8 @@
       git -C schema.git show {{ (nova_schema_ref ~ ':go.sum') | quote }} >go.sum
       {{ ansible_playbook_python | quote }} -I {{ (role_path ~ '/files/tree.py') | quote }} extract referee.tar referee
       {{ ansible_playbook_python | quote }} -I {{ (role_path ~ '/files/tree.py') | quote }} digest referee >referee.digest
+      # an interrupt window for the tests alone (trial_assets_functional_test.go)
+      if [ "${TRIAL_ASSETS_TEST_PAUSE:-}" = fetch ]; then echo $$ >"$TRIAL_ASSETS_TEST_PAUSED"; while :; do sleep 0.1; done; fi
       ok=1
     executable: /bin/bash
   environment:

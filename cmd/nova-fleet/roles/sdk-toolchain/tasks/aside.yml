@@ -36,12 +36,17 @@
   ansible.builtin.shell: |
     set -eu
     managed={{ (' ' ~ (sdk_managed | join(' ')) ~ ' ') | quote }}
+    kept={{ (' ' ~ (nova_sdk_kept.values() | join(' ')) ~ ' ') | quote }}
     cd {{ sdk_dir | quote }}
     for e in * .[!.]*; do
       [ -e "$e" ] || [ -L "$e" ] || continue
       case "$managed" in *" $e "*) continue ;; esac
+      # a stage or old copy another play's interrupted run left beside what it keeps (.<kept>.stage-*, .<kept>.old-*)
+      # is that play's own leftover, as env.sh's backups are this play's
+      k=${e#.}; k=${k%%.stage-*}; k=${k%%.old-*}
       case "$e" in
         env.sh.*~ | *.broken-[0-9]*) echo "OWN $e" ;;
+        .*.stage-* | .*.old-*) case "$kept" in *" $k "*) echo "OWN $e" ;; *) echo "HAND $e" ;; esac ;;
         *) echo "HAND $e" ;;
       esac
     done

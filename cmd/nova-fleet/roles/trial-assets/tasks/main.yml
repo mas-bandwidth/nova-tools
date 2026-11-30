@@ -51,6 +51,14 @@
       check_mode: false
       changed_when: false
 
+    # held for the run's whole life by a detached process (tree.py hold), so another run's sweep leaves it; the holder
+    # goes when the directory does, or after nova_trial_work_hold seconds when an interrupted run left it
+    - name: the bench's scratch, held for this run
+      ansible.builtin.command:
+        argv: ["{{ trial_python }}", -I, "{{ trial_tools.path }}/tree.py", hold, "{{ trial_tools.path }}/.held", "{{ nova_trial_work_hold }}"]
+      check_mode: false
+      changed_when: false
+
     - name: the SDK directory's real path
       ansible.builtin.command:
         argv: ["{{ trial_python }}", -I, -c, "import os, sys; print(os.path.realpath(sys.argv[1]))", "{{ nova_sdk_dir }}"]
