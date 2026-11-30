@@ -1,0 +1,97 @@
+---
+# The trial-assets role on a bench (cmd/nova-fleet/trial-assets.yml): the referee's tree (referee.yml), then the two
+# offline caches in the SDK (gomodcache.yml, coursier.yml), each judged against what the control node fetched
+# (control.yml, once per run, delegated to the control node: a play of its own on localhost would be left out by -l).
+# Runs as the login: nothing here becomes root.
+- name: a platform the SDK installs on
+  ansible.builtin.assert:
+    quiet: true
+    that: >-
+      (ansible_facts['system'] == 'Linux' and ansible_facts['architecture'] == 'x86_64')
+      or (ansible_facts['system'] == 'Darwin' and ansible_facts['architecture'] in ['arm64', 'aarch64'])
+    fail_msg: >-
+      {{ inventory_hostname }} is {{ ansible_facts['system'] }} {{ ansible_facts['architecture'] }}: trial-assets builds its caches
+      with sdk-toolchain's SDK, which installs on x86_64 Linux (WSL too) and Apple-silicon macOS; leave it out with
+      -l '!{{ inventory_hostname }}'
+
+# Once for the run, on the control node; its registered results and facts reach every bench of the run. A failure there
+# stops every bench.
+- name: the pinned commits, fetched on the control node
+  any_errors_fatal: true
+  block:
+    - name: the commits, fetched and unpacked
+      ansible.builtin.include_tasks:
+        file: control.yml
+        apply: { delegate_to: localhost, run_once: true }
+      run_once: true
+
+- name: what the control node fetched
+  ansible.builtin.set_fact:
+    trial: "{{ trial_ctl }}"
+    trial_python: "{{ ansible_facts['python']['executable'] }}"
+
+# Scratch for what the control node copies out (the archive, go.mod and go.sum), only on a run that installs; a check
+# copies nothing. Removed at the end, whatever happened.
+- name: the referee, the Go module cache and the coursier cache
+  block:
+    - name: the bench's scratch for the copies
+      ansible.builtin.tempfile: { state: directory, prefix: nova-fleet-trial-assets. }
+      register: trial_tmp
+      when: not ansible_check_mode
+      changed_when: false   # scratch: a run that changes nothing else reports nothing
+
+    - name: the referee's tree
+      ansible.builtin.include_tasks: referee.yml
+
+    - name: the SDK directory's real path
+      ansible.builtin.command:
+        argv: ["{{ trial_python }}", -I, -c, "import os, sys; print(os.path.realpath(sys.argv[1]))", "{{ nova_sdk_dir }}"]
+      register: trial_sdk_real
+      changed_when: false
+      check_mode: false
+
+    - name: the SDK's go, scala-cli and env.sh
+      ansible.builtin.stat: { path: "{{ trial_sdk_real.stdout }}/{{ item }}", get_checksum: false }
+      loop: [env.sh, bin/go, bin/scala-cli]
+      register: trial_sdk_tools
+
+    - name: the SDK is in place (sdk-toolchain runs first)
+      ansible.builtin.assert:
+        quiet: true
+        that: trial_sdk_tools.results | rejectattr('stat.exists') | list | length == 0
+        fail_msg: >-
+          TRIAL-ASSETS STOP host={{ inventory_hostname }}: {{ trial_sdk_real.stdout }} lacks
+          {{ trial_sdk_tools.results | rejectattr('stat.exists') | map(attribute='item') | join(', ') }}; run:
+          nova-fleet sdk-toolchain -- -l {{ inventory_hostname }}, then trial-assets again
+
+    - name: the SDK, by its real path
+      ansible.builtin.set_fact:
+        trial_sdk: "{{ trial_sdk_real.stdout }}"
+
+    - name: Go's module cache of schema's dependencies
+      ansible.builtin.include_tasks: gomodcache.yml
+
+    - name: the coursier cache of schema's Scala leg
+      ansible.builtin.include_tasks: coursier.yml
+
+    - name: the receipt
+      ansible.builtin.debug:
+        msg: >-
+          TRIAL-ASSETS host={{ inventory_hostname }} referee={{ trial_referee_result }} ({{ trial.referee_commit[:12] }})
+          gomodcache={{ trial_gomodcache_result }} ({{ trial.schema_commit[:12] }})
+          coursier={{ trial_coursier_result }}{{ ' (check: nothing changed)' if ansible_check_mode else '' }}
+      changed_when: false
+  always:
+    - name: the control node's work directory, removed
+      ansible.builtin.file: { path: "{{ trial_ctl.dir }}", state: absent }
+      delegate_to: localhost
+      run_once: true
+      changed_when: false
+      check_mode: false   # the control node's scratch goes under --check too
+      when: trial_ctl is defined
+
+    - name: the bench's copies, removed
+      ansible.builtin.file: { path: "{{ trial_tmp.path }}", state: absent }
+      when: trial_tmp.path is defined
+      changed_when: false
+      check_mode: false

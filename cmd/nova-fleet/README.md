@@ -263,6 +263,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `redis` | the Redis nova-bus talks to, on each machine of the services group | `nova_seal_*` to seal its password |
 | `runner-packages` | the packages a CI runner's tests need, from `nova_runner_packages` (a CI toolchain by default), on each machine of the bench and runner groups (a sprint card's gate needs what a CI job needs); packages only, nothing started. `join` runs it for a bench or runner | nothing; `-l` the machines |
 | `sdk-toolchain` | the pinned language toolchains in each bench and runner login's `~/sdk` (Go, Node, Dart, Erlang/Elixir, Java, .NET 10 and 8, linters, fuzzers, provers), Rust through a pinned rustup; as the login, only what is missing. `join` runs it for a bench or runner | nothing; `-l` the machines |
+| `trial-assets` | what schema's benchmark trial walls read on each bench: `~/schema-referee` (the private schema-referee repository at a commit, copied out from the control node, mode 0700) and, in the login's SDK, an offline Go module cache and coursier cache for schema (bench group) | `nova_schema_referee_ref` and `nova_schema_ref` (each a 40-hex commit; no default); `gh` on the control node logged in with read access to both repositories; `sdk-toolchain` run first |
 | `seat` | each machine's seat in the secrets store | `nova_seal_store` |
 | `secrets-refresh` | the control node's encrypted store pushed to every machine with `ansible.posix.synchronize` (`verify_host: true`, no `.git`, stale files deleted, 0700/0600); no machine runs a timer (pull mode is retired; one left is removed) | `nova_seal_store` (the control node's clone) to push |
 | `services` | one supervised unit per service record, on the machine the record names (bench, runner and services groups) | the inventory's `nova_services` |
@@ -1872,6 +1873,63 @@ one line per machine (`would-install=<n>` under `--check`, counting the tools; t
 `WOULD-INSTALL` lines). Another platform is refused, naming `-l '!<machine>'`.
 **Rollback.** The play removes nothing: set the old version back in the defaults (with its URL and digest) and run it
 again, and the links name the old directory, which is still there.
+
+## trial-assets
+
+What schema's benchmark trial walls read, on each machine of the `bench` group (Linux and macOS), as its login and
+never root. Each commit is given at run time as its full hash; there is no default, so nothing floats to a branch's
+head. Run `sdk-toolchain` first: the caches are built with the SDK's `go`, `scala-cli` and JDK.
+
+```
+nova-fleet trial-assets --check -- -e nova_schema_referee_ref=<commit> -e nova_schema_ref=<commit> -l <machine>
+nova-fleet trial-assets -- -e nova_schema_referee_ref=<commit> -e nova_schema_ref=<commit> -l bench
+```
+
+- `~/schema-referee`: mas-bandwidth/schema-referee at `nova_schema_referee_ref`, mode 0700, the login's. The repository
+  is private and no bench holds a key for it, nor gets one: the control node fetches the commit by its hash into a
+  scratch bare repository with its own git credential (`credential.helper` set to `nova_trial_git_credential`, `!gh
+  auth git-credential`, alone), makes a `git archive` of it, and unpacks it itself (`roles/trial-assets/files/tree.py`)
+  to take the tree's digest (every path, file content, executable bit and link target). A bench whose tree has that
+  digest is left as it is. Otherwise the archive is copied out, checked against the control node's sha256, unpacked by
+  the same `tree.py` into a stage beside the tree, checked against the digest, and renamed into place; the old tree is
+  renamed aside first and then deleted, so a reader sees the old tree or the new one, never part of one. A tree edited
+  in place is replaced the same way. The path must be a plain directory (not a link) outside `/opt` and every root a
+  nova-sandbox wall is granted whole (`nova_trial_system_roots`).
+- `<sdk>/gomodcache-schema` (`GOMODCACHE_SCHEMA`): Go's module cache of exactly schema's module dependencies at
+  `nova_schema_ref` (now `pgregory.net/rapid` v1.3.0): the control node takes that commit's `go.mod` and `go.sum`, and
+  the bench runs `GOMODCACHE=<stage> go mod download` with them (go checks every module against `go.sum`), then `go mod
+  verify` with `GOPROXY=off`. `.nova-schema/` in it keeps the commit, `go.mod` and `go.sum`. Present means the same
+  commit's files and an offline `go mod download` and `go mod verify` against it pass; anything else is made again in
+  a stage and renamed into place.
+- `<sdk>/coursier-schema` (`COURSIER_CACHE_SCHEMA`): a coursier cache holding what `scala-cli test --server=false`
+  needs to compile and run a munit test offline (`nova_trial_coursier`: scala-cli 1.19.0, the JDK 21 of the SDK,
+  Scala 3.10.1, munit 1.2.1), filled by one such run on a scratch test with `COURSIER_CACHE` pointed at the stage, then
+  made read-only and checked by the same run with `COURSIER_MODE=offline`, each with a fresh `HOME` and `TMPDIR`
+  (`roles/trial-assets/files/coursier.sh`). `.nova-schema/PIN` names the scala-cli, JDK, Scala and munit it was made
+  for. Every run judges it by that pin and the offline run.
+
+Both caches are read-only (directories 0555, files 0444) and readable by every login (in a shared SDK a runner login
+reads them too). They are sdk-toolchain's `nova_sdk_kept` entries: its `UNPINNED` check keeps them, the old `~/sdk`'s
+`SHARE-HELD` check passes over them (trial-assets makes them again in the shared SDK), and `env.sh` exports
+`GOMODCACHE_SCHEMA` and `COURSIER_CACHE_SCHEMA` where each directory is, for reference: `GOMODCACHE` and
+`COURSIER_CACHE` are left as they are, and a wall points them at these itself (with `GOPROXY=off` and
+`COURSIER_MODE=offline`).
+
+| Variable | Default | |
+|---|---|---|
+| `nova_schema_referee_ref` | none | schema-referee's commit, 40 hex digits |
+| `nova_schema_ref` | none | schema's commit whose `go.mod` and `go.sum` the Go module cache is made from |
+| `nova_trial_git_base` | `https://github.com/mas-bandwidth` | the repositories are `<base>/<name>.git` (`nova_trial_referee_repo`, `nova_trial_schema_repo`) |
+| `nova_trial_git_credential` | `!gh auth git-credential` | the control node's git credential helper, the only one its fetch asks |
+| `nova_trial_referee_dir` | `~/schema-referee` | the referee's tree |
+| `nova_trial_coursier` | scala-cli `1.19.0`, java `21`, scala `3.10.1`, munit `1.2.1` | what the coursier cache is for; scala-cli and the JDK must be the SDK's |
+
+**Check.** One line per machine: `TRIAL-ASSETS host=<machine> referee=<state> (<commit>) gomodcache=<state> (<commit>)
+coursier=<state>`, each state `present`, `installed`, or under `--check` `would-install` (missing), `would-replace`
+(another commit or pin, or a tree changed in place) or `would-repair` (a cache that fails its offline check, named by
+`TRIAL-ASSETS BROKEN`). A second run at the same commits changes nothing. Under `--check` the control node still
+fetches the commits (into scratch it removes), so a bench is judged against them; nothing on a bench is written.
+**Rollback.** Run it again with the old commits: the tree and the Go cache are replaced by theirs.
 
 ## prompt
 

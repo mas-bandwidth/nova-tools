@@ -47,10 +47,13 @@
   ansible.builtin.shell: |
     set -eu
     shared={{ (nova_shared_dir ~ '/sdk') | quote }}
+    kept={{ (' ' ~ (nova_sdk_kept.values() | join(' ')) ~ ' ') | quote }}
     cd {{ nova_sdk_dir | quote }}
     for e in * .[!.]* */* */.[!.]* rustup-*/cargo/bin rustup-*/toolchains/* rustup-*/cargo/bin/* opam/*/lib opam/*/bin opam/*/lib/* opam/*/bin/*; do
       [ -e "$e" ] || [ -L "$e" ] || continue
       case "$e" in dl | dl/*) continue ;; esac
+      # what another play keeps in the SDK (nova_sdk_kept): it makes it again in the shared one
+      case "$kept" in *" ${e%%/*} "*) continue ;; esac
       # below a top-level link nothing is compared, the link itself is (a version it names that the shared SDK lacks is
       # named on its own)
       top=${e%%/*}

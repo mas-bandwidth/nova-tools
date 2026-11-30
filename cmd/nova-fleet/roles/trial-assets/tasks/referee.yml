@@ -1,0 +1,125 @@
+---
+# ~/schema-referee (nova_trial_referee_dir): the referee's tree at the pinned commit, the login's, mode 0700. The tree is
+# judged by its digest (files/tree.py: every path, file content, executable bit and link target) against the control
+# node's own unpacking of the same archive, so a tree at another commit, or one edited in place, is replaced. A
+# replacement is unpacked into a stage beside the tree (same filesystem), checked, and renamed into place; the old tree
+# is renamed aside first and then deleted, so a reader sees the old tree or the new one, never a partial one.
+- name: the referee's directory, its parent's real path (a read)
+  ansible.builtin.command:
+    argv:
+      - "{{ trial_python }}"
+      - -I
+      - -c
+      - "import os, sys; p = sys.argv[1]; print(os.path.realpath(os.path.dirname(p))); print('link' if os.path.islink(p) else 'plain')"
+      - "{{ nova_trial_referee_dir }}"
+  register: trial_referee_where
+  changed_when: false
+  check_mode: false
+
+- name: the referee is the login's own, outside every system root a wall is granted
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - nova_trial_referee_dir is match('^/[^ ]+$')
+      - nova_trial_referee_dir | basename is match('^[A-Za-z0-9][A-Za-z0-9._-]*$')
+      - trial_referee_where.stdout_lines[1] == 'plain'
+      # neither the path given nor its real one is a system root or under one
+      - not (nova_trial_referee_dir is match(trial_roots_re))
+      - not ((trial_referee_where.stdout_lines[0] ~ '/' ~ (nova_trial_referee_dir | basename)) is match(trial_roots_re))
+    fail_msg: >-
+      TRIAL-ASSETS STOP host={{ inventory_hostname }}: {{ nova_trial_referee_dir }} (in {{ trial_referee_where.stdout_lines[0] }})
+      must be a plain directory of the login's own, not a link and not under {{ nova_trial_system_roots | join(', ') }}
+  vars:
+    trial_roots_re: "^({{ nova_trial_system_roots | map('regex_escape') | join('|') }})(/|$)"
+
+- name: the referee tree's digest (a read)
+  ansible.builtin.script:
+    cmd: "{{ role_path }}/files/tree.py digest {{ nova_trial_referee_dir | quote }}"
+    executable: "{{ trial_python }}"
+  register: trial_referee_digest
+  changed_when: false
+  check_mode: false
+
+- name: the referee's state
+  ansible.builtin.set_fact:
+    trial_referee_state: >-
+      {{ 'present' if (trial_referee_digest.stdout | trim) == trial.referee_digest
+         else ('missing' if (trial_referee_digest.stdout | trim) == 'missing' else 'replace') }}
+
+- name: what a run would do to the referee
+  ansible.builtin.debug:
+    msg: >-
+      TRIAL-ASSETS WOULD-{{ 'INSTALL' if trial_referee_state == 'missing' else 'REPLACE' }} host={{ inventory_hostname }}
+      referee={{ trial.referee_commit }}
+      into={{ nova_trial_referee_dir }}{{ '' if trial_referee_state == 'missing' else ' (the tree there is another commit, or was changed in place)' }}
+  when: ansible_check_mode and trial_referee_state != 'present'
+
+- name: the referee's archive and the unpacker, copied out
+  ansible.builtin.copy: { src: "{{ item.src }}", dest: "{{ trial_tmp.path }}/{{ item.dest }}", mode: "0600" }
+  loop:
+    - { src: "{{ trial.referee_tar }}", dest: referee.tar }
+    - { src: "{{ role_path }}/files/tree.py", dest: tree.py }
+  loop_control: { label: "{{ item.dest }}" }
+  when: not ansible_check_mode and trial_referee_state != 'present'
+
+- name: the archive that arrived (a read)
+  ansible.builtin.stat: { path: "{{ trial_tmp.path }}/referee.tar", checksum_algorithm: sha256 }
+  register: trial_referee_tar
+  when: not ansible_check_mode and trial_referee_state != 'present'
+
+- name: the archive is the control node's
+  ansible.builtin.assert:
+    quiet: true
+    that: trial_referee_tar.stat.checksum == trial.referee_tar_sha256
+    fail_msg: >-
+      TRIAL-ASSETS STOP host={{ inventory_hostname }}: the referee archive arrived with sha256 {{ trial_referee_tar.stat.checksum }},
+      the control node's is {{ trial.referee_tar_sha256 }}; nothing was changed
+  when: not ansible_check_mode and trial_referee_state != 'present'
+
+- name: the referee's tree, staged, checked and renamed into place
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      dest={{ nova_trial_referee_dir | quote }}
+      parent=$(dirname -- "$dest"); name=$(basename -- "$dest")
+      stage=$(mktemp -d "$parent/.$name.stage-XXXXXX"); old=
+      trap 'rm -rf "$stage"; [ -z "$old" ] || { chmod -R u+w "$old"; rm -rf "$old"; }' EXIT
+      rmdir "$stage"
+      {{ trial_python | quote }} -I {{ (trial_tmp.path ~ '/tree.py') | quote }} extract {{ (trial_tmp.path ~ '/referee.tar') | quote }} "$stage"
+      got=$({{ trial_python | quote }} -I {{ (trial_tmp.path ~ '/tree.py') | quote }} digest "$stage")
+      [ "$got" = {{ trial.referee_digest | quote }} ] \
+        || { echo "TRIAL-ASSETS referee: the tree unpacked here has digest $got, the control node's {{ trial.referee_digest }}"; exit 1; }
+      chmod 0700 "$stage"
+      if [ -e "$dest" ] || [ -L "$dest" ]; then
+        old="$parent/.$name.old-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+        mv "$dest" "$old"
+      fi
+      mv "$stage" "$dest"
+      echo "TRIAL-ASSETS-INSTALLED referee {{ trial.referee_commit }}"
+    executable: /bin/bash
+  register: trial_referee_installed
+  changed_when: "'TRIAL-ASSETS-INSTALLED' in trial_referee_installed.stdout"
+  when: not ansible_check_mode and trial_referee_state != 'present'
+
+- name: the referee's tree is the login's alone
+  ansible.builtin.file: { path: "{{ nova_trial_referee_dir }}", state: directory, mode: "0700" }
+  when: not ansible_check_mode or trial_referee_state == 'present'
+
+- name: the referee's tree, its owner (a read)
+  ansible.builtin.stat: { path: "{{ nova_trial_referee_dir }}", get_checksum: false }
+  register: trial_referee_stat
+
+- name: the referee's tree is owned by the login
+  ansible.builtin.assert:
+    quiet: true
+    that: trial_referee_stat.stat.pw_name == ansible_facts['user_id']
+    fail_msg: >-
+      TRIAL-ASSETS STOP host={{ inventory_hostname }}: {{ nova_trial_referee_dir }} is owned by {{ trial_referee_stat.stat.pw_name }},
+      not the login {{ ansible_facts['user_id'] }}; move it aside by hand and run trial-assets again
+  when: trial_referee_stat.stat.exists
+
+- name: what became of the referee
+  ansible.builtin.set_fact:
+    trial_referee_result: >-
+      {{ 'present' if trial_referee_state == 'present' else
+         (('would-install' if trial_referee_state == 'missing' else 'would-replace') if ansible_check_mode else 'installed') }}

@@ -1,0 +1,32 @@
+# purpose: what schema's benchmark trial walls read on each bench: the schema-referee tree at a pinned commit, and offline Go module and coursier caches for schema in the login's SDK
+#
+# trial-assets.yml (cmd/nova-fleet/README.md, "trial-assets"). On each machine of the bench group, as its login and
+# never root (run sdk-toolchain first: the caches are built with the SDK's go and scala-cli):
+#
+#   ~/schema-referee                 mas-bandwidth/schema-referee at nova_schema_referee_ref (a commit), mode 0700. The
+#                                    repository is private and a bench holds no key for it: the control node fetches
+#                                    the commit with its own git credential (gh's), makes a `git archive` of it and
+#                                    copies that out, checked by its sha256; the bench unpacks it beside the tree,
+#                                    checks the tree's digest against the control node's own unpacking, and renames
+#                                    it into place. Never under /opt or a system root a sandbox grants every wall.
+#   <sdk>/gomodcache-schema          Go's module cache of schema's module dependencies at nova_schema_ref (a commit):
+#                                    `go mod download` of its go.mod and go.sum (go checks each module against go.sum)
+#                                    into an empty cache, then `go mod verify` with GOPROXY=off; read-only
+#   <sdk>/coursier-schema            a coursier cache holding what `scala-cli test --server=false` needs to compile and
+#                                    run a munit test (scala-cli, Scala and munit as pinned, the SDK's JDK), built by
+#                                    one such run and then run again with COURSIER_MODE=offline; read-only
+#
+# Each is checked every run (the tree's digest; each cache's pin and an offline run against it) and left as it is when
+# it holds; a missing, stale or broken one is built beside it and renamed into place, the old one then deleted. One
+# line per machine: TRIAL-ASSETS host=<machine> referee=<state> gomodcache=<state> coursier=<state>, each state
+# present, installed, or under --check would-install (missing), would-replace (another commit or pin) or would-repair
+# (broken).
+#
+#   nova-fleet trial-assets --check -- -e nova_schema_referee_ref=<commit> -e nova_schema_ref=<commit> -l <machine>
+#   nova-fleet trial-assets -- -e nova_schema_referee_ref=<commit> -e nova_schema_ref=<commit> -l bench
+- name: what schema's benchmark trial walls read, on each bench
+  hosts: bench
+  gather_facts: true
+  gather_subset: [min]
+  roles:
+    - trial-assets
