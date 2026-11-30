@@ -1,13 +1,17 @@
 #!/bin/sh
-# nova-trial-reset trial<K>: between two trials of slot K, as root (sudo -n), kill every process of trial<K> and empty
-# its home, its scratch and its output directory. Installed root's by nova-fleet trial-users
-# (cmd/nova-fleet/README.md, "trial-users"); the play sets root= below to its trial_users_root.
+# nova-trial-reset [--kill] trial<K>: as root (sudo -n), stop and kill every process of trial<K>; without --kill, then
+# empty its home, its scratch and its output directory and give each back its owner and mode. A trial's processes can
+# outlive its wall, so the worker runs --kill the moment the wall returns, before it reads anything, and the full reset
+# between trials. Installed root's by nova-fleet trial-users (cmd/nova-fleet/README.md, "trial-users"); the play sets
+# root= below to its trial_users_root.
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 root=/var/lib/nova-trial
-refuse() { echo "nova-trial-reset: $1; run: nova-trial-reset trial<K>" >&2; exit "$2"; }
-[ $# -eq 1 ] || refuse "want one argument, the trial user" 2
+refuse() { echo "nova-trial-reset: $1; run: nova-trial-reset [--kill] trial<K>" >&2; exit "$2"; }
+kill_only=0
+if [ $# -eq 2 ] && [ "$1" = --kill ]; then kill_only=1; shift; fi
+[ $# -eq 1 ] || refuse "want the trial user, after --kill or alone" 2
 u=$1
 k=${u#trial}
 case $u in trial*) ;; *) refuse "$u is not trial<K>" 2 ;; esac
@@ -18,18 +22,28 @@ home=$(echo "$e" | cut -d: -f6)
 if [ "$uid" -le 0 ] || [ "$uid" -ge 1000 ] || [ "$home" != "$root/home/$u" ]; then
   refuse "$u (uid $uid, home $home) is not a trial user of $root" 1
 fi
-# a process forked between pkill's scan and its kill escapes one pass: kill until none is left
+# Each pass stops every process of the uid first, so none forks while the kill runs, then kills them all; a process
+# forked between a pass's scan and its signal is caught by the next one.
 passes=0
 while pgrep -u "$uid" >/dev/null; do
   [ "$passes" -lt 50 ] || refuse "$u still runs processes after 50 passes" 1
+  pkill -STOP -u "$uid" || true
   pkill -KILL -u "$uid" || true
   passes=$((passes + 1))
   sleep 0.1
 done
+if [ "$kill_only" -eq 1 ]; then
+  echo "TRIAL-KILL user=$u uid=$uid passes=$passes"
+  exit 0
+fi
 # nothing of the user runs now, so nothing changes under these while they are emptied; find -delete removes a link,
 # never what it names
-for d in "$root/home/$u" "$root/slot$k" "$root/out/slot$k"; do
+for d in "$root/home/$u:0700" "$root/slot$k:0700" "$root/out/slot$k:0750"; do
+  mode=${d##*:}
+  d=${d%:*}
   if [ -L "$d" ] || [ ! -d "$d" ]; then refuse "$d is not a directory" 1; fi
   find "$d" -xdev -mindepth 1 -delete
+  chown "$u:$u" "$d"
+  chmod "$mode" "$d"
 done
-echo "TRIAL-RESET user=$u uid=$uid kill_passes=$passes"
+echo "TRIAL-RESET user=$u uid=$uid passes=$passes"

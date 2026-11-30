@@ -64,12 +64,15 @@ func TestTrialUsersSudoersGrantsOnlyThePinnedWall(t *testing.T) {
 		"Runas_Alias NOVA_TRIAL_USERS = {{ trial_users_names | join(', ') }}",
 		// sudo-rs: the listed arguments must come first, exactly; the trailing * allows any after them
 		"Cmnd_Alias NOVA_TRIAL_SANDBOX = {{ trial_users_sandbox }} --system-roots minimal --net-deny *",
+		// no arguments listed: any; nova-trial-reset itself refuses all but [--kill] trial<K>
+		"Cmnd_Alias NOVA_TRIAL_RESET = {{ trial_users_reset }}",
 		"Defaults>NOVA_TRIAL_USERS env_reset, !setenv",
 		`Defaults>NOVA_TRIAL_USERS env_keep = "{{ trial_users_env_keep | join(' ') }}"`,
 		"Defaults>NOVA_TRIAL_USERS !env_keep",
 		"{{ trial_users_login }} ALL = (NOVA_TRIAL_USERS) NOPASSWD:NOSETENV: NOVA_TRIAL_SANDBOX",
+		"{{ trial_users_login }} ALL = (root) NOPASSWD:NOSETENV: NOVA_TRIAL_RESET",
 	}, rules)
-	for _, never := range []string{" SETENV", ":SETENV", "(ALL", ":ALL", "NOPASSWD: ALL", "(root"} {
+	for _, never := range []string{" SETENV", ":SETENV", "(ALL", ":ALL", "NOPASSWD: ALL"} {
 		assert.NotContains(t, strings.Join(rules, "\n"), never)
 	}
 	assert.Equal(t, 1, strings.Count(text, "*"), "the one wildcard is the trailing argument")
@@ -94,6 +97,7 @@ func TestTrialUsersDefaults(t *testing.T) {
 	assert.Equal(t, "/usr/sbin/nologin", d["trial_users_shell"])
 	assert.Equal(t, []any{}, d["trial_users_env_keep"])
 	assert.Equal(t, []any{}, d["trial_users_logins"], "no login is assumed to be the fleet's")
+	assert.Equal(t, "", d["trial_users_hosts"], "no machine is assumed")
 	assert.Equal(t, map[string]any{}, d["nova_reserve_slots"], "no machine's slots are assumed")
 	assert.Contains(t, d["trial_users_private"], "{{ nova_home }}")
 	m, err := os.ReadFile(trialUsersRole + "/tasks/main.yml")
@@ -190,13 +194,29 @@ func TestTrialUsersAccountsAndDirectories(t *testing.T) {
 	assert.Contains(t, receipt["msg"], "reach={{ 'unverified' if trial_users_reach is skipped else 'ok' }}")
 }
 
-// The root is /var/lib/nova-trial or under it, whatever .. or // the variable holds.
-func TestTrialUsersRootIsAllowlisted(t *testing.T) {
+// Removal deletes the root, the programs' directory, the sudoers drop-in and the limits file: each is the play's own
+// path and no other, checked first, before the machine is read (trial_users_functional_test.go runs the refusals).
+func TestTrialUsersRemovalTargetsArePinned(t *testing.T) {
 	t.Parallel()
 	tasks := trialUsersTasks(t, "main.yml")
+	first := tasks[0]
+	assert.Equal(t, "the paths and names the run writes are its own", first["name"])
+	that := first["ansible.builtin.assert"].(map[string]any)["that"].([]any)
+	for _, want := range []string{
+		"(trial_users_root | normpath) == '/var/lib/nova-trial' or (trial_users_root | normpath).startswith('/var/lib/nova-trial/')",
+		"trial_users_bin == '/opt/nova/trial/bin'",
+		"trial_users_sudoers == '/etc/sudoers.d/90-nova-trial-users'",
+		"trial_users_limits == '/etc/security/limits.d/90-nova-trial-users.conf'",
+		"trial_users_sandbox == trial_users_bin ~ '/nova-sandbox' and trial_users_reset == trial_users_bin ~ '/nova-trial-reset'",
+	} {
+		assert.Contains(t, that, want)
+	}
 	assert.Equal(t, "{{ trial_users_root | normpath }}", trialUsersTask(t, tasks, "the login")["ansible.builtin.set_fact"].(map[string]any)["trial_users_root_norm"])
-	that := trialUsersTask(t, tasks, "the paths and names the run writes are its own")["ansible.builtin.assert"].(map[string]any)["that"]
-	assert.Contains(t, that, "trial_users_root_norm == '/var/lib/nova-trial' or trial_users_root_norm.startswith('/var/lib/nova-trial/')")
+	for _, f := range []string{"main.yml", "remove.yml"} {
+		b, err := os.ReadFile(trialUsersRole + "/tasks/" + f)
+		require.NoError(t, err)
+		assert.NotContains(t, string(b), "{{ trial_users_root }}/", "%s: every path is the normalized root", f)
+	}
 }
 
 // Removal runs only under trial_users_remove, refuses while a trial user runs anything, takes the rule away before the
@@ -208,7 +228,7 @@ func TestTrialUsersRemovalIsBehindItsFlag(t *testing.T) {
 
 	tasks := trialUsersTasks(t, "remove.yml")
 	order := []string{"the trial users on the machine, and their processes (a read)", "no trial user runs anything", "the sudoers drop-in is gone",
-		"root's two programs are gone", "the login leaves each trial user's group", "each trial user is gone",
+		"root's two programs are gone", "their limits are gone", "the login leaves each trial user's group", "each trial user is gone",
 		"their homes, scratch, input and output directories are gone", "files the removed uids still own (a read)"}
 	for i := 1; i < len(order); i++ {
 		a, b := trialUsersIndex(tasks, order[i-1]), trialUsersIndex(tasks, order[i])
@@ -220,7 +240,8 @@ func TestTrialUsersRemovalIsBehindItsFlag(t *testing.T) {
 	assert.Contains(t, string(b), "trial_users_leftover_dirs: [/tmp, /var/tmp, /dev/shm]")
 }
 
-// Only machines named with -l, whose row is linux, which opted in (removal needs no opt-in), and not WSL.
+// Only machines -l names and trial_users_hosts lists (a -l reaching any other refuses the whole run), whose row is
+// linux, not WSL, and whose login is listed.
 func TestTrialUsersPlayScope(t *testing.T) {
 	t.Parallel()
 	b, err := os.ReadFile("trial-users.yml")
@@ -229,15 +250,48 @@ func TestTrialUsersPlayScope(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal(b, &plays))
 	require.Len(t, plays, 1)
 	assert.Equal(t, "bench", plays[0]["hosts"])
+	assert.Equal(t, true, plays[0]["any_errors_fatal"])
 	tasks := tasksOf(t, plays[0])
-	assert.Equal(t, "ansible_limit is defined and (ansible_limit | string | length) > 0", tasks[0]["ansible.builtin.assert"].(map[string]any)["that"])
+	hosts := tasks[0]
+	assert.Equal(t, true, hosts["run_once"])
+	assert.Equal(t, []any{
+		"ansible_limit is defined and (ansible_limit | string | length) > 0",
+		"trial_users_listed | length > 0",
+		"trial_users_listed | reject('match', '^[A-Za-z0-9][A-Za-z0-9._-]*$') | list | length == 0",
+		"ansible_play_hosts_all | difference(trial_users_listed) | length == 0",
+	}, hosts["ansible.builtin.assert"].(map[string]any)["that"])
 	assert.Equal(t, "end_host", tasks[1]["ansible.builtin.meta"])
 	assert.Equal(t, "(nova_os | default('linux')) != 'linux'", tasks[1]["when"])
-	assert.Equal(t, "not (nova_trial_bench | default(false) | bool) and not (trial_users_remove | default(false) | bool)", tasks[2]["when"])
+	assert.NotContains(t, string(b), "nova_trial_bench", "the opt-in is the run's list, not a host variable")
 	m, err := os.ReadFile(trialUsersRole + "/tasks/main.yml")
 	require.NoError(t, err)
 	assert.Contains(t, string(m), "'microsoft' in (ansible_facts['kernel'] | lower)", "WSL is skipped: its interop gives any login root")
 	assert.Contains(t, string(m), "- trial_users_login in trial_users_logins")
+}
+
+// The download is staged in root's own 0700 directory, verified there, installed from there, and the installed file is
+// hashed again; each trial user gets hard limits.
+func TestTrialUsersStagingAndLimits(t *testing.T) {
+	t.Parallel()
+	tasks := trialUsersTasks(t, "main.yml")
+	block := trialUsersTask(t, tasks, "the verified nova-sandbox")
+	assert.Equal(t, true, block["become"], "the staging directory is root's")
+	assert.NotNil(t, trialUsersTask(t, tasks, "root's directory for the download (0700; a read's scratch)")["ansible.builtin.tempfile"])
+	rehash := trialUsersTask(t, tasks, "the installed file is the release's")["ansible.builtin.assert"].(map[string]any)
+	assert.Contains(t, rehash["that"], "(trial_users_installed.stat.checksum | default('')) == trial_users_sha256")
+	assert.Less(t, trialUsersIndex(tasks, "root's nova-sandbox, the verified file"), trialUsersIndex(tasks, "the installed file, hashed again"))
+
+	b, err := os.ReadFile(trialUsersRole + "/templates/limits.j2")
+	require.NoError(t, err)
+	for _, want := range []string{"{{ u }} hard nproc {{ trial_users_nproc }}", "{{ u }} hard fsize {{ trial_users_fsize_kib }}", "{{ u }} hard nofile {{ trial_users_nofile }}"} {
+		assert.Contains(t, string(b), want)
+	}
+	d, err := os.ReadFile(trialUsersRole + "/defaults/main.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(d), "trial_users_nproc: 512\n")
+	r, err := os.ReadFile(trialUsersRole + "/files/nova-trial-reset")
+	require.NoError(t, err)
+	assert.Contains(t, string(r), "  pkill -STOP -u \"$uid\" || true\n  pkill -KILL -u \"$uid\" || true\n", "each pass stops, then kills")
 }
 
 // Every script the role runs is one of files/, run under /bin/sh, and every one of files/ has a functional test.

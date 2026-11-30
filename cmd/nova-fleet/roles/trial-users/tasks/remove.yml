@@ -35,6 +35,10 @@
   ansible.builtin.file: { path: "{{ trial_users_bin }}", state: absent }
   become: true
 
+- name: their limits are gone
+  ansible.builtin.file: { path: "{{ trial_users_limits }}", state: absent }
+  become: true
+
 - name: the login leaves each trial user's group
   ansible.builtin.script: { cmd: "leave.sh {{ trial_users_login | quote }} {{ trial_users_gone | map('quote') | join(' ') }}", executable: /bin/sh }
   become: true

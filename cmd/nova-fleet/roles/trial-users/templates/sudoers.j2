@@ -1,7 +1,9 @@
 # managed by nova-fleet trial-users (nova-tools cmd/nova-fleet trial-users.yml): {{ trial_users_login }} runs root's
-# nova-sandbox as one of the trial users, only with --system-roots minimal --net-deny first; their environment is reset.
+# nova-sandbox as one of the trial users, only with --system-roots minimal --net-deny first, and root's nova-trial-reset
+# as root (it takes only trial<K>); their environment is reset.
 Runas_Alias NOVA_TRIAL_USERS = {{ trial_users_names | join(', ') }}
 Cmnd_Alias NOVA_TRIAL_SANDBOX = {{ trial_users_sandbox }} --system-roots minimal --net-deny *
+Cmnd_Alias NOVA_TRIAL_RESET = {{ trial_users_reset }}
 Defaults>NOVA_TRIAL_USERS env_reset, !setenv
 {% if trial_users_env_keep | length > 0 %}
 Defaults>NOVA_TRIAL_USERS env_keep = "{{ trial_users_env_keep | join(' ') }}"
@@ -9,3 +11,4 @@ Defaults>NOVA_TRIAL_USERS env_keep = "{{ trial_users_env_keep | join(' ') }}"
 Defaults>NOVA_TRIAL_USERS !env_keep
 {% endif %}
 {{ trial_users_login }} ALL = (NOVA_TRIAL_USERS) NOPASSWD:NOSETENV: NOVA_TRIAL_SANDBOX
+{{ trial_users_login }} ALL = (root) NOPASSWD:NOSETENV: NOVA_TRIAL_RESET
