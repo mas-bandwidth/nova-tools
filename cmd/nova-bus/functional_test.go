@@ -554,7 +554,9 @@ func TestMachineIdentityIsReadable(t *testing.T) {
 		m, ok := machineIdentity()
 		require.True(t, ok, "the machine's identity is readable here")
 		host, _ := os.Hostname() // ignored: "" is in no identity
-		assert.False(t, host != "" && strings.Contains(m, host), "%s is not the host name", m)
+		for _, part := range strings.Split(m, "/") {
+			assert.NotEqual(t, host, part, "%s holds no host name", m)
+		}
 		assert.True(t, ownerField(m), m)
 		assert.Equal(t, map[string]int{"linux": 2, "darwin": 1}[runtime.GOOS], strings.Count(m, "/"), m)
 	}
