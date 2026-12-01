@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -477,8 +480,8 @@ func TestHelp(t *testing.T) {
 		}
 	}
 	_, out, _ := call(t, newFake(), nil, "", "help")
-	assert.Contains(t, out, "One hook per name: a hook that finds the name held by a hook of this\n      machine whose process has ended takes it at once")
-	assert.Contains(t, out, "otherwise waits up to 40 s for it to lapse")
+	assert.Contains(t, out, "One hook per name: a hook that finds the name held by a hook of this\n      machine whose process and children have ended takes it at once")
+	assert.Contains(t, out, "that finds it held otherwise waits up to 40 s for it to lapse")
 	assert.Contains(t, out, "nova-bus pending --as <name> [--list]")
 }
 
@@ -558,26 +561,20 @@ func TestRestartWaitsForACrashedHooksKey(t *testing.T) {
 	assert.Equal(t, "1-0\talpha\t-\tone\t1\n", out.String())
 }
 
-// ownerHere is a hook of machine "m" with pid 200; the processes of m that
-// run are the pids in live.
+// ownerHere is a hook of machine "m" with pid 200 and process group 250; the
+// processes of m that run are the pids in live, and a group has a member when
+// live holds its -pgid.
 func ownerHere(live ...int) owner {
-	return owner{machine: "m", pid: 200, alive: func(pid int) bool {
-		for _, l := range live {
-			if l == pid {
-				return true
-			}
-		}
-		return false
-	}}
+	return owner{machine: "m", pid: 200, group: 250, alive: func(pid int) bool { return slices.Contains(live, pid) }}
 }
 
 // The hook of this machine that held the name was killed (or exited with
-// Redis gone, so its release never ran): the restarted hook sees that its
-// process has ended and takes the name at once, with no wait.
+// Redis gone, so its release never ran), and no child of it runs: the
+// restarted hook sees that and takes the name at once, with no wait.
 func TestRestartTakesOverADeadHookOfThisMachine(t *testing.T) {
 	t.Parallel()
 	f := newFake()
-	f.claim(t, "beta", "2026-11-05T11:59:55Z\tdead\tm\t100", presenceTTL)
+	f.claim(t, "beta", "2026-11-05T11:59:55Z\tdead\tm\t100\t150", presenceTTL)
 	f.clock = t0.Add(5 * time.Second)
 	send(t, f, "one", "1")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -585,7 +582,7 @@ func TestRestartTakesOverADeadHookOfThisMachine(t *testing.T) {
 	var out, errOut bytes.Buffer
 	code := runHook(ctx, f, "beta", testAddr, f, &out, &errOut, nil, "again", nil, ownerHere())
 	assert.Equal(t, 0, code, errOut.String())
-	assert.True(t, strings.HasPrefix(errOut.String(), "HOOK TAKEOVER name=beta held_since=2026-11-05T11:59:55Z owner=m:100\nHOOK OK name=beta waiting=1\n"), errOut.String())
+	assert.True(t, strings.HasPrefix(errOut.String(), "HOOK TAKEOVER name=beta held_since=2026-11-05T11:59:55Z owner=m:100 group=150\nHOOK OK name=beta waiting=1\n"), errOut.String())
 	assert.Empty(t, f.afters, "no wait")
 	assert.Equal(t, []time.Time{t0.Add(5 * time.Second)}, f.takeovers)
 	assert.Equal(t, "1-0\talpha\t-\tone\t1\n", out.String())
@@ -596,39 +593,75 @@ func TestRestartTakesOverADeadHookOfThisMachine(t *testing.T) {
 func TestWaitingHookTakesOverWhenTheHolderDies(t *testing.T) {
 	t.Parallel()
 	f := newFake()
-	f.claim(t, "beta", "2026-11-05T12:00:00Z\tfirst\tm\t100", time.Hour)
+	f.claim(t, "beta", "2026-11-05T12:00:00Z\tfirst\tm\t100\t150", time.Hour)
 	ctx, cancel := context.WithCancel(context.Background())
 	f.idle = cancel
 	polls := 0
 	own := ownerHere()
-	own.alive = func(int) bool { polls++; return polls <= 3 } // alive at the start and two polls
+	own.alive = func(pid int) bool {
+		if pid == 100 {
+			polls++
+		}
+		return pid == 100 && polls <= 3
+	} // alive at the start and two polls
 	var out, errOut bytes.Buffer
 	code := runHook(ctx, f, "beta", testAddr, f, &out, &errOut, nil, "again", nil, own)
 	assert.Equal(t, 0, code, errOut.String())
-	assert.True(t, strings.HasPrefix(errOut.String(), "HOOK WAIT name=beta held_since=2026-11-05T12:00:00Z ttl=30s budget=40s\nHOOK TAKEOVER name=beta held_since=2026-11-05T12:00:00Z owner=m:100\nHOOK OK"), errOut.String())
+	assert.True(t, strings.HasPrefix(errOut.String(), "HOOK WAIT name=beta held_since=2026-11-05T12:00:00Z ttl=30s budget=40s\nHOOK TAKEOVER name=beta held_since=2026-11-05T12:00:00Z owner=m:100 group=150\nHOOK OK"), errOut.String())
 	assert.Len(t, f.afters, 3, "taken at the first poll after it died")
 	assert.Equal(t, []time.Time{t0.Add(3 * time.Second)}, f.takeovers)
 }
 
-// What is not a dead hook of this machine is waited out as before: a live
-// one of this machine, one of another machine (its pid is never looked up
-// here), and a value from a hook that names no owner.
+// A killed hook's child (its --exec command, its codex queue) still runs in
+// the hook's process group: the name is not taken while it does, so the
+// unacked entry is never run a second time beside it; the poll after the
+// group's last member ends takes it (tla/Presence.tla TakeOverOnlyWhenGroupEnded).
+func TestAKilledHooksRunningChildHoldsTheName(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	f.claim(t, "beta", "2026-11-05T12:00:00Z\tfirst\tm\t100\t150", time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	f.idle = cancel
+	looks := 0
+	own := ownerHere()
+	own.alive = func(pid int) bool {
+		if pid == -150 {
+			looks++
+			return looks <= 3 // the child runs at the start and two polls
+		}
+		return false // the hook itself is dead throughout
+	}
+	var out, errOut bytes.Buffer
+	code := runHook(ctx, f, "beta", testAddr, f, &out, &errOut, nil, "again", nil, own)
+	assert.Equal(t, 0, code, errOut.String())
+	assert.True(t, strings.HasPrefix(errOut.String(), "HOOK WAIT name=beta held_since=2026-11-05T12:00:00Z ttl=30s budget=40s\nHOOK TAKEOVER name=beta held_since=2026-11-05T12:00:00Z owner=m:100 group=150\nHOOK OK"), errOut.String())
+	assert.Len(t, f.afters, 3, "taken at the first poll after the group emptied")
+	assert.Equal(t, []time.Time{t0.Add(3 * time.Second)}, f.takeovers)
+}
+
+// What is not a dead hook of this machine with an empty group is waited out
+// as before: a live one of this machine, one whose child runs, one of another
+// machine (its pid is never looked up here), and a value that names no owner
+// or no group.
 func TestOnlyADeadHookOfThisMachineIsTakenOver(t *testing.T) {
 	t.Parallel()
 	for _, held := range []string{
-		"2026-11-05T12:00:00Z\tlive\tm\t100",  // running
-		"2026-11-05T12:00:00Z\tother\tn\t100", // another machine
-		"2026-11-05T12:00:00Z\told",           // no owner named
-		"2026-11-05T12:00:00Z\tself\tm\t200",  // this process
-		"2026-11-05T12:00:00Z\tbad\tm\tx",     // not a pid
+		"2026-11-05T12:00:00Z\tlive\tm\t100\t150",   // running
+		"2026-11-05T12:00:00Z\tchild\tm\t101\t151",  // dead, its child running
+		"2026-11-05T12:00:00Z\tother\tn\t102\t152",  // another machine
+		"2026-11-05T12:00:00Z\told",                 // no owner named
+		"2026-11-05T12:00:00Z\tnogroup\tm\t103",     // no group named (a hook of #6536)
+		"2026-11-05T12:00:00Z\tself\tm\t200\t250",   // this process
+		"2026-11-05T12:00:00Z\tbad\tm\tx\t150",      // not a pid
+		"2026-11-05T12:00:00Z\tbadgroup\tm\t104\t0", // not a group
 	} {
 		f := newFake()
 		f.claim(t, "beta", held, time.Hour)
 		looked := []int{}
-		own := ownerHere(100)
+		own := ownerHere(100, -151)
 		own.alive = func(pid int) bool {
 			looked = append(looked, pid)
-			return pid == 100
+			return pid == 100 || pid == -151
 		}
 		var out, errOut bytes.Buffer
 		code := runHook(context.Background(), f, "beta", testAddr, f, &out, &errOut, nil, "again", nil, own)
@@ -637,7 +670,7 @@ func TestOnlyADeadHookOfThisMachineIsTakenOver(t *testing.T) {
 		assert.NotContains(t, errOut.String(), "TAKEOVER", held)
 		assert.Equal(t, held, f.presence["beta"], held)
 		assert.Empty(t, f.takeovers, held)
-		if !strings.HasPrefix(held, "2026-11-05T12:00:00Z\tlive") {
+		if f := strings.Split(held, "\t")[1]; f != "live" && f != "child" {
 			assert.Empty(t, looked, "%s: no process looked up", held)
 		}
 	}
@@ -648,40 +681,112 @@ func TestOnlyADeadHookOfThisMachineIsTakenOver(t *testing.T) {
 func TestTakeOverNeverOverwritesAnotherClaim(t *testing.T) {
 	t.Parallel()
 	f := newFake()
-	f.claim(t, "beta", "late\tclaim\tm\t300", presenceTTL)
-	held, err := f.TakeOver(context.Background(), "beta", "early\tdead\tm\t100", testValue, presenceTTL)
+	f.claim(t, "beta", "late\tclaim\tm\t300\t350", presenceTTL)
+	held, err := f.TakeOver(context.Background(), "beta", "early\tdead\tm\t100\t150", testValue, presenceTTL)
 	require.NoError(t, err)
-	assert.Equal(t, "late\tclaim\tm\t300", held)
-	assert.Equal(t, "late\tclaim\tm\t300", f.presence["beta"])
+	assert.Equal(t, "late\tclaim\tm\t300\t350", held)
+	assert.Equal(t, "late\tclaim\tm\t300\t350", f.presence["beta"])
 }
 
 func TestOwnerSuffixAndDead(t *testing.T) {
 	t.Parallel()
 	own := ownerHere()
-	assert.Equal(t, "\tm\t200", own.suffix())
-	assert.Empty(t, owner{pid: 200}.suffix(), "a machine with no name names no owner")
-	assert.True(t, own.dead("s\tt\tm\t100"))
-	assert.False(t, owner{pid: 200, alive: own.alive}.dead("s\tt\t\t100"), "no machine: never dead")
-	assert.False(t, owner{machine: "m", pid: 200}.dead("s\tt\tm\t100"), "no way to look: never dead")
-	assert.False(t, own.dead("s\tt\tm\t0"))
-	assert.False(t, own.dead("s\tt\tm\t-4"))
-	assert.False(t, own.dead("s\tt\tm\t100\textra"))
-	machine, pid, ok := heldBy("s\tt\tm\t100")
+	assert.Equal(t, "\tm\t200\t250", own.suffix())
+	assert.Empty(t, owner{pid: 200, group: 250}.suffix(), "a machine with no identity names no owner")
+	assert.Empty(t, owner{machine: "m", pid: 200}.suffix(), "a hook with no group names no owner")
+	assert.True(t, own.dead("s\tt\tm\t100\t150"))
+	assert.False(t, ownerHere(-150).dead("s\tt\tm\t100\t150"), "its group has a member")
+	assert.False(t, ownerHere(100).dead("s\tt\tm\t100\t150"), "it runs")
+	assert.False(t, owner{pid: 200, alive: own.alive}.dead("s\tt\t\t100\t150"), "no machine: never dead")
+	assert.False(t, owner{machine: "m", pid: 200}.dead("s\tt\tm\t100\t150"), "no way to look: never dead")
+	assert.False(t, own.dead("s\tt\tm\t0\t150"))
+	assert.False(t, own.dead("s\tt\tm\t-4\t150"))
+	assert.False(t, own.dead("s\tt\tm\t100\t-150"))
+	assert.False(t, own.dead("s\tt\tm\t100"), "a value of #6536 names no group")
+	assert.False(t, own.dead("s\tt\tm\t100\t150\textra"))
+	machine, pid, group, ok := heldBy("s\tt\tm\t100\t150")
 	assert.True(t, ok)
-	assert.Equal(t, "m:100", fmt.Sprintf("%s:%d", machine, pid))
-	_, _, ok = heldBy("s\tt")
+	assert.Equal(t, "m:100:150", fmt.Sprintf("%s:%d:%d", machine, pid, group))
+	_, _, _, ok = heldBy("s\tt")
 	assert.False(t, ok, "a value from before the owner check names none")
 }
 
-func TestThisProcessNamesItsMachineAndPid(t *testing.T) {
+// The machine is its id and its boot's, never the host name: a value names
+// the host's ids, read where they are kept.
+func TestMachineIdentityParts(t *testing.T) {
 	t.Parallel()
-	own := thisProcess()
-	host, err := os.Hostname()
-	require.NoError(t, err)
-	assert.True(t, strings.HasPrefix(own.machine, host), own.machine)
+	dir := t.TempDir()
+	empty, id := dir+"/empty", dir+"/machine-id"
+	require.NoError(t, os.WriteFile(empty, []byte("\n"), 0o600))
+	require.NoError(t, os.WriteFile(id, []byte("0123abcd\n"), 0o600))
+	got, ok := machineID(dir+"/none", empty, id)
+	assert.True(t, ok)
+	assert.Equal(t, "0123abcd", got)
+	_, ok = machineID(dir+"/none", empty)
+	assert.False(t, ok, "no id: no owner")
+	ioreg := "+-o J616sAP  <class IOPlatformExpertDevice>\n  {\n    \"IOPlatformSerialNumber\" = \"X\"\n    \"IOPlatformUUID\" = \"D83EA673-CA06-5EA0-A3F4-664450D58832\"\n  }\n"
+	got, ok = platformUUID(ioreg)
+	assert.True(t, ok)
+	assert.Equal(t, "D83EA673-CA06-5EA0-A3F4-664450D58832", got)
+	for _, bad := range []string{"", "\"IOPlatformUUID\" = \"\"", "\"IOPlatformUUID\" = \"open", "\"IOPlatformUUID\" = \"a b\""} {
+		_, ok = platformUUID(bad)
+		assert.False(t, ok, bad)
+	}
+	if runtime.GOOS == "darwin" || (runtime.GOOS == "linux" && hasMachineID()) {
+		m, ok := machineIdentity()
+		require.True(t, ok, "the machine's identity is readable here")
+		host, _ := os.Hostname() // ignored: "" is in no identity
+		assert.False(t, host != "" && strings.Contains(m, host), "%s is not the host name", m)
+		assert.True(t, ownerField(m), m)
+		assert.Equal(t, map[string]int{"linux": 2, "darwin": 1}[runtime.GOOS], strings.Count(m, "/"), m)
+	}
+}
+
+// hasMachineID is whether this Linux host has a machine id (a minimal
+// container image may have none).
+func hasMachineID() bool {
+	_, ok := machineID("/etc/machine-id", "/var/lib/dbus/machine-id")
+	return ok
+}
+
+// needIdentity skips a test of the take-over where no hook can name its
+// machine: there, every key is waited out.
+func needIdentity(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "linux" && !hasMachineID() || runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("no machine identity here: no hook is taken over")
+	}
+}
+
+// A hook's owner is this process and a process group its children join; the
+// group's leader ends when the hook stops, and a child left running keeps it.
+// Not parallel: the group is the process's own, and every child joins it.
+func TestHookOwnerStartsAGroupItsChildrenJoin(t *testing.T) {
+	needIdentity(t)
+	own, stop := hookOwner()
+	require.NotEmpty(t, own.machine)
+	require.Positive(t, own.group)
 	assert.Equal(t, os.Getpid(), own.pid)
 	assert.True(t, own.alive(os.Getpid()), "this process runs")
+	assert.True(t, own.alive(-own.group), "the group has its leader")
 	assert.False(t, own.dead("s\tt"+own.suffix()), "this process is never dead to itself")
+	var b bytes.Buffer
+	code, err := realShell(context.Background(), nil, "", "ps -o pgid= -p $$", &b)
+	require.NoError(t, err)
+	require.Equal(t, 0, code)
+	assert.Equal(t, strconv.Itoa(own.group), strings.TrimSpace(b.String()), "an --exec command runs in the group")
+	out, err := realExec(context.Background(), nil, "/bin/sh", "-c", "ps -o pgid= -p $$")
+	require.NoError(t, err)
+	assert.Equal(t, strconv.Itoa(own.group), strings.TrimSpace(string(out)), "a codex queue, an agentapi runs in the group")
+	b.Reset()
+	_, err = realShell(context.Background(), nil, "", "sleep 2 >/dev/null 2>&1 & echo $!", &b) // a child left running
+	require.NoError(t, err)
+	stop()
+	assert.True(t, own.alive(-own.group), "the left child keeps the group")
+	assert.Eventually(t, func() bool { return !own.alive(-own.group) }, 10*time.Second, 50*time.Millisecond, "the group ends with its last member")
+	out, err = realExec(context.Background(), nil, "/bin/sh", "-c", "ps -o pgid= -p $$")
+	require.NoError(t, err)
+	assert.NotEqual(t, strconv.Itoa(own.group), strings.TrimSpace(string(out)), "after stop, no child joins")
 }
 
 // A live duplicate keeps its key: the second hook gives up after 40 s and

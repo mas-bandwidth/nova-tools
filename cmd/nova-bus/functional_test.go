@@ -99,6 +99,7 @@ func (h *hookProc) nextWithin(t *testing.T, d time.Duration) string {
 // printed again, the acked ones are not.
 func TestAHookKilledAndRestarted(t *testing.T) {
 	t.Parallel()
+	needIdentity(t)
 	addr := startRedis(t)
 	bin := filepath.Join(t.TempDir(), "nova-bus")
 	build := exec.Command("go", "build", "-o", bin, ".")
@@ -148,6 +149,68 @@ func TestAHookKilledAndRestarted(t *testing.T) {
 	n, err := c.XLen(ctx, "bus:beta").Result()
 	require.NoError(t, err)
 	assert.Zero(t, n, "each acked entry is deleted: the inbox holds only what waits")
+}
+
+// TestAKilledHooksExecIsNotRunAgainBesideIt kills a hook while its --exec
+// command runs for an entry, and hooks back in at once: the entry, unacked,
+// is run again, but never while the first run goes on. The first run, and
+// the sleep it started, die with the hook (its process group's leader kills
+// the group; on Linux the kernel kills the command too), and the name, held
+// until the group is empty, is taken over within a poll or two.
+func TestAKilledHooksExecIsNotRunAgainBesideIt(t *testing.T) {
+	t.Parallel()
+	needIdentity(t)
+	addr := startRedis(t)
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "nova-bus")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	build.Stderr = os.Stderr
+	require.NoError(t, build.Run())
+	c := redis.NewClient(&redis.Options{Addr: addr})
+	t.Cleanup(func() { _ = c.Close() }) // ignored: closing a test client
+	hookIn(t, c, "alpha")
+	log := filepath.Join(dir, "runs")
+	command := `echo "start $$" >> ` + log + `; sleep 3; echo "end $$" >> ` + log
+	start := func(name string) (*exec.Cmd, string) {
+		t.Helper()
+		errs := filepath.Join(dir, name+".stderr")
+		f, err := os.Create(errs)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = f.Close() }) // ignored: a test's file
+		cmd := exec.Command(bin, "hook", "--as", "beta", "--exec", command)
+		cmd.Env = append(os.Environ(), "NOVA_BUS_REDIS="+addr)
+		cmd.Stdout, cmd.Stderr = f, f
+		require.NoError(t, cmd.Start())
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }) // ignored: may already be dead
+		return cmd, errs
+	}
+	runs := func() []string {
+		b, _ := os.ReadFile(log) // ignored: absent is no run yet
+		return strings.Fields(strings.ReplaceAll(string(b), "\n", " "))
+	}
+	first, _ := start("first")
+	send := exec.Command(bin, "send", "--as", "alpha", "--to", "beta", "--new", "s", "b")
+	send.Env = append(os.Environ(), "NOVA_BUS_REDIS="+addr)
+	out, err := send.CombinedOutput()
+	require.NoError(t, err, string(out))
+	require.Eventually(t, func() bool { return len(runs()) == 2 }, wait, 20*time.Millisecond, "the first run started")
+	firstPid := runs()[1]
+	require.NoError(t, first.Process.Kill())
+	_ = first.Wait() // ignored: killed
+
+	killed := time.Now()
+	_, errs := start("second")
+	require.Eventually(t, func() bool { return len(runs()) >= 6 || (len(runs()) >= 4 && runs()[2] == "start") }, wait, 20*time.Millisecond, "run again")
+	again := time.Since(killed)
+	time.Sleep(4 * time.Second) // every run that will end has ended
+	r := strings.Join(runs(), " ")
+	b, err := os.ReadFile(errs)
+	require.NoError(t, err)
+	assert.Contains(t, string(b), "HOOK TAKEOVER name=beta", "taken over, not waited out")
+	assert.NotContains(t, r, "end "+firstPid, "the first run died with its hook")
+	assert.True(t, strings.HasPrefix(r, "start "+firstPid+" start "), r)
+	assert.Less(t, again, 3*time.Second, "taken over, never waited out, nor waited for the first run's sleep")
+	assert.Equal(t, 2, strings.Count(r, "start "), r)
 }
 
 // TestPresenceWhoAndPending runs who and pending against a real Redis while a
