@@ -186,11 +186,12 @@ If the command is killed by signal N, stderr gains
 | `not_executable` | 126 | Not an executable file. Fix its permissions. |
 | `scratch` | 125 | The default `TMPDIR`, `.nova-sandbox-tmp` under the first `--write`, is a file or link, or could not be made. Remove it, or pass `--env TMPDIR` naming a directory inside a `--write`. |
 | `no_sandbox`, `no_seccomp`, `net_unenforceable`, `sandbox_failed` | 125 | The host cannot apply the wall. Run `check` and use a host that can. |
+| `survivors` | 125 | Linux: after the command exited, processes it started could not be killed in 500 rounds (for example stuck in uninterruptible sleep). Their pids are listed. |
 
 ## Guarantees
 
 - Outside the system roots and your grants, the command cannot open, list, run, create, rename or delete files. It can write only beneath `--write` grants, plus `/dev/null`, `/dev/tty` and, on Linux, `/dev/shm` (not under `--system-roots minimal`).
-- Restrictions pass to every child process.
+- Restrictions pass to every child process. On Linux no process the command started outlives the run (see Reference).
 - Without `--net-deny` the network is unrestricted. With it, Linux allows no TCP, UDP or raw sockets, and macOS no outbound IP or DNS socket. Names in `/etc/hosts` resolve on Linux. If the host cannot enforce this, the tool refuses to start.
 - With `--net-allow`, Linux allows TCP connect to that port on every address; listen and accept are refused. macOS allows TCP and UDP to localhost on it.
 - Linux also refuses `ptrace`, `io_uring` and Unix-domain sockets (syslog, D-Bus and agents fail). No flag opens them.
@@ -199,7 +200,7 @@ If the command is killed by signal N, stderr gains
 
 - Needs Linux 5.13 or later with seccomp filter mode (Landlock; `--net-deny` needs ABI 4). `check` reports yours.
 - CPU, memory, processes and disk use are not limited.
-- nova-sandbox waits for the command, in the same process group, so a terminal read keeps working. SIGINT, SIGTERM, SIGHUP and SIGQUIT are forwarded to the command. On Linux the command is killed when the waiter dies. On macOS, SIGKILL of the waiter can leave the command running. See Reference below.
+- nova-sandbox waits for the command, in the same process group, so a terminal read keeps working. SIGINT, SIGTERM, SIGHUP and SIGQUIT are forwarded to the command. On Linux every process the command started is killed and reaped before nova-sandbox returns, unless the waiter itself is killed by SIGKILL. On macOS a process the command backgrounds keeps running after it returns, and SIGKILL of the waiter can leave the command running. See Reference below.
 
 ## Reference
 
@@ -236,10 +237,40 @@ place. A command killed by signal N makes the parent print
 SIGINT, SIGTERM, SIGHUP and SIGQUIT delivered to the waiter are forwarded to
 the command's pid.
 
-On Linux the child is started with `Pdeathsig` SIGKILL. When the waiter dies
-for any reason, including SIGKILL, the kernel kills the command. On macOS
-there is no `Pdeathsig`. The four signals above are forwarded only while the
-waiter is still alive to do it. SIGKILL of the waiter is not caught, and the
+On Linux nothing the command started outlives the run, in every mode. The
+waiter is a child subreaper (`PR_SET_CHILD_SUBREAPER`), so a process the
+command backgrounds, double-forks or moves to a new session is reparented to
+it, not to init. When the command exits, by itself or after a forwarded
+signal, the waiter SIGKILLs every process still below it (through a pidfd,
+which cannot hit a later process given the same pid), reaps them, and repeats
+until none is left, so a process that keeps forking is outrun: SIGKILL stops
+each generation from forking again. Only then does it exit with the command's
+status. A process still there after 500 rounds is a refusal:
+`SANDBOX REFUSED reason=survivors: processes the command started outlived it
+and could not be killed (<n> named): [<pids>]`, exit 125 (a child `/proc` never
+listed is refused with none named). A daemon the command starts
+therefore ends with the run; start it outside the wall if it must stay.
+The four signals stay caught until the reaping is over, so a second Ctrl-C or
+SIGTERM does not stop it halfway. The reaping ends when the waiter has no
+child left (`wait4` reports `ECHILD`), not on a list from `/proc`, which can
+miss a process that is forking. While the command runs, an orphan that exits
+stays a zombie of the waiter until the command ends, and a zombie counts
+against a cgroup's `pids.max`; a long command that leaves many short-lived
+orphans should run under a cap with room for them.
+
+The child is started with `Pdeathsig` SIGKILL, so when the waiter dies for
+any reason, including SIGKILL, the kernel kills the command. Its other
+processes are then reparented to init or the nearest subreaper above the
+waiter, and nothing kills them: a waiter killed by SIGKILL is the one way a
+process can outlive a Linux wall. Kill the waiter with SIGTERM, which is
+forwarded and then followed by the reaping above.
+
+On macOS there is no subreaper and no `Pdeathsig`. A process the command
+backgrounds is reparented to launchd when its parent exits and keeps running
+after nova-sandbox returns; a process-group kill would also hit the waiter's
+own pipeline, which shares the group so a terminal read keeps working, and is
+escaped by `setsid`, so none is done. The four signals above are forwarded
+only while the waiter is alive. SIGKILL of the waiter is not caught, and the
 command can keep running.
 
 `check` OK is followed by the line `next: nova-sandbox probe`.

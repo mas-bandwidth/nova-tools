@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -871,4 +872,70 @@ func TestFunctionalMinimalWallsShareNoShm(t *testing.T) {
 	code, stdout, stderr = sandbox(t, job, append(minimal, "head -c 4 /dev/urandom | wc -c; echo x > /dev/null; cat /dev/null")...)
 	assert.Equal(t, 0, code, stderr)
 	assert.Equal(t, "4\n", stdout, "the named devices still open")
+}
+
+// survivors lists the processes still alive whose argv is "sleep <marker>": every
+// process the reaper tests start is one, so any left after a run outlived its wall.
+func survivors(marker string) []string {
+	var out []string
+	ents, _ := os.ReadDir("/proc") // ignored: an unreadable /proc lists nothing, and the run's own assertions fail
+	for _, e := range ents {
+		b, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		if err == nil && string(b) == "sleep\x00"+marker+"\x00" {
+			st, _ := os.ReadFile(filepath.Join("/proc", e.Name(), "stat")) // ignored: gone between the two reads
+			out = append(out, strings.TrimSpace(string(st)))
+		}
+	}
+	return out
+}
+
+// Every process the command starts is dead when nova-sandbox returns, however it was
+// detached: backgrounded in a subshell, double-forked into a new session, a grandchild
+// under a parent that is itself still running, or one of 200 forked in a loop that may
+// still be forking when the command exits (bounded: the test shares its host). In
+// every mode, and when the waiter is told to stop by a signal.
+func TestFunctionalNothingOutlivesTheWall(t *testing.T) {
+	t.Parallel()
+	linuxOnly(t)
+	marker := fmt.Sprintf("3600.%d", os.Getpid())
+	t.Cleanup(func() { // a failed run's leftovers, killed so they do not outlive the test
+		for _, s := range survivors(marker) {
+			if pid, err := strconv.Atoi(strings.Fields(s)[0]); err == nil {
+				_ = syscall.Kill(pid, syscall.SIGKILL) // ignored: it may be gone already
+			}
+		}
+	})
+	script := `m=$1
+(sleep $m &)
+( (setsid sleep $m &) & )
+sh -c "sleep $m & exec sleep $m" &
+(i=0; while [ $i -lt 200 ]; do sleep $m & i=$((i+1)); done; exec sleep $m) &
+n=0; until [ "$(pgrep -c -f "^sleep $m\$")" -ge 205 ]; do n=$((n+1)); [ $n -lt 500 ] || exit 3; sleep 0.01; done
+exit 0`
+	for _, mode := range [][]string{{}, {"--system-roots", "minimal"}} {
+		job, _ := scratch(t)
+		args := append(append([]string{}, mode...), "--net-deny", "--write", job, "--", "/bin/sh", "-c", script, "sh", marker)
+		code, _, stderr := sandbox(t, job, args...)
+		// 3 is every one of the 205 sleeps not seen running: a form that started nothing.
+		assert.Equal(t, 0, code, "the command's own status, all 205 sleeps seen running: %s", stderr)
+		assert.Empty(t, survivors(marker), "%v: nothing the command started outlives the wall", mode)
+	}
+
+	// The waiter told to stop: SIGTERM goes to the command, and then the rest is reaped.
+	job, _ := scratch(t)
+	cmd := exec.Command(bin(t), "--system-roots", "minimal", "--net-deny", "--write", job, "--", "/bin/sh", "-c",
+		`(sleep $1 &); sleep $1 & sleep $1; wait`, "sh", marker)
+	cmd.Env, cmd.Dir = []string{"PATH=/usr/bin:/bin", "HOME=" + job}, job
+	require.NoError(t, cmd.Start())
+	deadline := time.Now().Add(5 * time.Second)
+	for len(survivors(marker)) < 3 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	require.Len(t, survivors(marker), 3, "the command's three sleeps started")
+	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+	err := cmd.Wait()
+	var ee *exec.ExitError
+	require.ErrorAs(t, err, &ee)
+	assert.Equal(t, 143, ee.ExitCode(), "the shell died of the forwarded SIGTERM")
+	assert.Empty(t, survivors(marker), "nothing outlives a wall stopped by a signal")
 }
