@@ -100,9 +100,44 @@ func rowLine(k *kind, r Row, cut bool) string {
 		if rs := []rune(v); cut && f.cut && len(rs) > 60 {
 			v = string(rs[:60]) + "..."
 		}
+		if m, ok := envMap(f, v); cut && ok && len(m) > 0 { // a list names an env's size; show and --json print it
+			v = fmt.Sprintf("%d keys (run: nova-config %s show %s)", len(m), k.name, r.Name)
+			line += " " + f.name + "=" + value(v)
+			continue
+		}
 		line += " " + f.name + "=" + fieldValue(f, v)
 	}
 	return line
+}
+
+// envMap is an env field's value as a map, and whether it reads as one.
+func envMap(f field, v string) (m map[string]string, ok bool) {
+	return m, f.typ == "env" && json.Unmarshal([]byte(cmp.Or(v, "{}")), &m) == nil
+}
+
+// envChangeLines are a set's changes to an env field one key a line, null for
+// a key added or removed (a one-key runner_env change was ~5 KB of history).
+func envChangeLines(f field, old, cur string) ([]string, bool) {
+	a, okA := envMap(f, old)
+	b, okB := envMap(f, cur)
+	if !okA || !okB {
+		return nil, false
+	}
+	side := func(m map[string]string, k string) string {
+		if v, ok := m[k]; ok {
+			return oddEscapes.Replace(marshal(v))
+		}
+		return "null"
+	}
+	var out []string
+	keys := maps.Clone(a)
+	maps.Copy(keys, b)
+	for _, k := range slices.Sorted(maps.Keys(keys)) {
+		if side(a, k) != side(b, k) {
+			out = append(out, "  "+f.name+"."+k+": "+side(a, k)+" -> "+side(b, k))
+		}
+	}
+	return out, len(out) > 0 // no key changed ("" against {}): the whole values say what did
 }
 
 // printRows prints list (services nil) or show lines, or one JSON object with typed values.
@@ -171,6 +206,10 @@ func changeLines(k *kind, op string, before, after map[string]string) []string {
 		switch {
 		case op == "set" && had == has && old == cur:
 		case op == "set":
+			if lines, ok := envChangeLines(f, old, cur); ok && had && has {
+				out = append(out, lines...)
+				continue
+			}
 			out = append(out, "  "+n+": "+val(f, old, had)+" -> "+val(f, cur, has))
 		case op == "add" && has:
 			out = append(out, "  "+n+": "+val(f, cur, true))
