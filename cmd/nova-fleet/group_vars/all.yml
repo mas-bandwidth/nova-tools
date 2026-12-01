@@ -52,6 +52,12 @@ nova_login_memlock: unlimited
 # alone and listed.
 nova_retire_units: []
 
+# Units services.yml did not write, of any name, to retire so a record can take
+# them over (a JSON list of exact launchd labels or plist basenames on darwin,
+# systemd unit names on linux). Each must be on the machine, and is retired under
+# nova_service_only too, before any unit is loaded.
+nova_retire_foreign: []
+
 # The service records services.yml renders and restarts, by name (a list, or one
 # comma-separated word); empty is every record of the machine. Under it every
 # other unit is left as it is and nothing is retired.

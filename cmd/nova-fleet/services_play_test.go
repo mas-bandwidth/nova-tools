@@ -284,3 +284,52 @@ func TestServicesPlayNeverChangesTheModeOfALogDirectoryThatExists(t *testing.T) 
 	assert.Equal(t, "0700", asText(file["mode"]), "a directory the play makes is the login's alone")
 	assert.Equal(t, "not item.stat.exists", asText(tasks[1]["when"]), "a directory that exists keeps its mode")
 }
+
+// nova_retire_foreign hands a unit the play did not write over to a record: its names are checked and found before
+// the play writes anything, it is retired outside nova_service_only's guard, a darwin job is booted out by its own
+// Label and waited for, and every retirement runs before any unit is loaded, so the old listener is gone first.
+func TestServicesPlayRetiresForeignUnitsBeforeLoading(t *testing.T) {
+	t.Parallel()
+	plays := servicesPlays(t)
+	tasks := flattenTasks(t, tasksOf(t, plays[0]))
+	at := func(name string) int {
+		t.Helper()
+		i := taskIndex(tasks, name)
+		require.GreaterOrEqual(t, i, 0, "services.yml has no task %q", name)
+		return i
+	}
+	firstWrite := at("the unit directory")
+	for _, name := range []string{"nova_retire_foreign is a list", "every name nova_retire_foreign gives is an exact unit name",
+		"nova_retire_foreign names none of this play's own units", "the units nova_retire_foreign names, in either place",
+		"every unit nova_retire_foreign names is on this machine"} {
+		assert.Less(t, at(name), firstWrite, "%q runs after the play writes", name)
+	}
+	a, ok := tasks[at("nova_retire_foreign is a list")]["ansible.builtin.assert"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "nova_retire_foreign is not string and nova_retire_foreign is not mapping and nova_retire_foreign is iterable", asText(a["that"]))
+
+	retire, ok := tasks[at("the units to retire")]["ansible.builtin.set_fact"].(map[string]any)
+	require.True(t, ok)
+	expr := asText(retire["service_retire"])
+	guard := regexp.MustCompile(`\{%-\s*endif\s*-%\}`).FindAllStringIndex(expr, -1)
+	require.NotEmpty(t, guard)
+	foreign := regexp.MustCompile(`service_foreign_found`).FindStringIndex(expr)
+	require.NotNil(t, foreign, "service_retire does not take the units nova_retire_foreign names")
+	assert.Greater(t, foreign[0], guard[len(guard)-1][1], "the foreign units are retired only without nova_service_only")
+
+	bootout := tasks[at("unload the retired (darwin")]
+	assert.Contains(t, asText(bootout["ansible.builtin.command"]), "item.label | default(", "a foreign job is booted out by its Label")
+	wait := at("wait until launchd has let go of the retired foreign units (darwin)")
+	assert.Greater(t, wait, at("unload the retired (darwin"))
+	for _, load := range []string{"load the enabled (darwin)", "start the enabled, stop the disabled (linux)"} {
+		assert.Less(t, at("remove the retired unit files"), at(load))
+		assert.Less(t, at("stop the retired (linux)"), at(load))
+		assert.Less(t, wait, at(load))
+	}
+
+	g, err := os.ReadFile("group_vars/all.yml")
+	require.NoError(t, err)
+	var gv map[string]any
+	require.NoError(t, yaml.Unmarshal(g, &gv))
+	assert.Equal(t, []any{}, gv["nova_retire_foreign"])
+}

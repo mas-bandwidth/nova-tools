@@ -421,11 +421,17 @@ nova-fleet services -- -e nova_service_restart=reader
 - Every unit carries a mark. A marked unit no row names, or one in the other place (user versus system), is retired;
   `--check` lists it as `WOULD-RETIRE`. A unit of another tool is left alone and named in a `NOTE`;
   `nova_retire_units` names any to retire.
+- `nova_retire_foreign` hands a unit of any name over to a row: a JSON list of exact launchd labels or plist basenames
+  (macOS; the job is booted out by the `Label` its file holds) or systemd unit names (Linux; `app` is `app.service`).
+  Each is retired like a marked unit, under `nova_service_only` too, before any unit is loaded, and `--check` lists it
+  as `WOULD-RETIRE`. A glob, a path, one of the play's own names, or a name no unit on the machine has is refused,
+  naming it, before anything is written:
+  `nova-fleet services -- -l <machine> -e nova_service_only=app -e '{"nova_retire_foreign":["com.example.app"]}'`.
 - A host with no rows retires nothing by itself: a run that would retire every marked unit on it refuses, naming
   them, unless `-e nova_service_retire_all=true`.
 - A unit whose file changed is restarted, and named in the receipt (`restarted=<names>`, `would-restart=<names>` under
   `--check`). `-e nova_service_only=a,b`
-  renders and restarts only those rows and retires nothing; `-e nova_service_restart=a,b` restarts those rows even if
+  renders and restarts only those rows and retires nothing but what `nova_retire_foreign` names; `-e nova_service_restart=a,b` restarts those rows even if
   unchanged. A name no row carries is refused before anything is written.
 - Each host ends with one receipt line: `SERVICES host=<machine> place=<unit dir> records=<n> enabled=<n>
   written=<n> retired=<n>`, then ` restarted=<names>` (` would-restart=`), ` only=<names>` and ` (check: nothing
