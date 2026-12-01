@@ -49,10 +49,13 @@ func supervise(args []string, env []string, stderr io.Writer) int {
 		}
 	}()
 	err = cmd.Wait()
-	signal.Stop(sigs)
+	// The command's pid is reaped and may be reused: forwarding stops. The signals stay
+	// caught until the reaping is over, so a second Ctrl-C does not end the waiter halfway.
 	close(done)
 	<-stopped
-	if left := reapDescendants(); len(left) > 0 {
+	left, clean := reapDescendants()
+	signal.Stop(sigs)
+	if !clean {
 		return report(stderr, "", []refusal{refuse("survivors", "%d processes the command started outlived it and could not be killed: %v", len(left), left)})
 	}
 	if ee, ok := err.(*exec.ExitError); ok {

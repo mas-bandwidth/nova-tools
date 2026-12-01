@@ -1,0 +1,5 @@
+config	module	expected	property	deadlock
+Reap.cfg	Reap.tla	pass	-	ignore-terminal
+ReapBrokenNoSubreaper.cfg	Reap.tla	invariant	NothingOutlives	ignore-terminal
+ReapBrokenListOnly.cfg	Reap.tla	invariant	NothingOutlives	ignore-terminal
+ReapBrokenNoSignals.cfg	Reap.tla	invariant	NothingOutlives	ignore-terminal

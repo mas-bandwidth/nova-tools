@@ -895,13 +895,14 @@ func TestFunctionalNothingOutlivesTheWall(t *testing.T) {
 ( (setsid sleep $m &) & )
 sh -c "sleep $m & exec sleep $m" &
 (i=0; while [ $i -lt 200 ]; do sleep $m & i=$((i+1)); done; exec sleep $m) &
-n=0; until [ "$(pgrep -c -f "^sleep $m\$")" -ge 8 ] || [ $n -ge 500 ]; do n=$((n+1)); sleep 0.01; done
+n=0; until [ "$(pgrep -c -f "^sleep $m\$")" -ge 205 ]; do n=$((n+1)); [ $n -lt 500 ] || exit 3; sleep 0.01; done
 exit 0`
 	for _, mode := range [][]string{{}, {"--system-roots", "minimal"}} {
 		job, _ := scratch(t)
 		args := append(append([]string{}, mode...), "--net-deny", "--write", job, "--", "/bin/sh", "-c", script, "sh", marker)
 		code, _, stderr := sandbox(t, job, args...)
-		assert.Equal(t, 0, code, "the command's own status: %s", stderr)
+		// 3 is every one of the 205 sleeps not seen running: a form that started nothing.
+		assert.Equal(t, 0, code, "the command's own status, all 205 sleeps seen running: %s", stderr)
 		assert.Empty(t, survivors(marker), "%v: nothing the command started outlives the wall", mode)
 	}
 

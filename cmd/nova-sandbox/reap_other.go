@@ -6,4 +6,4 @@ package main
 // launchd and out of reach. cmd/nova-sandbox/README.md says what that means.
 func becomeSubreaper() error { return nil }
 
-func reapDescendants() []int { return nil }
+func reapDescendants() ([]int, bool) { return nil, true }

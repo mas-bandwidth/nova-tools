@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// The reaper's logic, pure so the tests drive it on any OS: reap_linux.go supplies the
+// The reaper's logic (tla/Reap.tla), pure so the tests drive it on any OS: reap_linux.go supplies the
 // kernel's process table and signals.
 
 // childrenOf lists the children of pid from a /proc tree: every task's
@@ -48,30 +48,26 @@ func descendantsOf(proc string, root int) []kin {
 
 // reaper is what reapAll needs of the host.
 type reaper struct {
-	list  func() []kin // every process below the reaper
+	list  func() []kin // every process below the reaper, as /proc shows it: exact only for a frozen task
 	kill  func(kin)    // SIGKILL one of them
-	reap  func() bool  // wait for exited children without blocking; false when none is left
+	reap  func() bool  // reap exited children; true once none is left (ECHILD), the end
 	pause func()       // between rounds
 }
 
 // reapRounds bounds reapAll: a fork bomb is a new generation each round, and SIGKILL
 // stops a generation from forking, so the rounds converge; what is left after them
-// could not be killed.
+// could not be killed. 500 is a guess.
 const reapRounds = 500
 
-// reapAll kills and reaps every process below the reaper until none is left, and
-// returns the pids that survived every round.
-func reapAll(r reaper) []int {
-	var left []kin
+// reapAll kills and reaps every process below the reaper until it has no child, and
+// is false, with the pids still listed, when that did not happen within reapRounds.
+func reapAll(r reaper) ([]int, bool) {
 	for range reapRounds {
-		left = r.list()
-		for _, k := range left {
+		for _, k := range r.list() {
 			r.kill(k)
 		}
-		for r.reap() {
-		}
-		if len(left) == 0 && len(r.list()) == 0 {
-			return nil
+		if r.reap() {
+			return nil, true
 		}
 		r.pause()
 	}
@@ -79,7 +75,7 @@ func reapAll(r reaper) []int {
 	for _, k := range r.list() {
 		pids = append(pids, k.pid)
 	}
-	return pids
+	return pids, false
 }
 
 // statParent is the parent pid in a /proc/<pid>/stat line, or 0. The command name is

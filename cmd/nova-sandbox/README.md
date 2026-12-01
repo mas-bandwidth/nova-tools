@@ -243,6 +243,13 @@ status. A process still there after 500 rounds is a refusal:
 `SANDBOX REFUSED reason=survivors: <n> processes the command started outlived
 it and could not be killed: [<pids>]`, exit 125. A daemon the command starts
 therefore ends with the run; start it outside the wall if it must stay.
+The four signals stay caught until the reaping is over, so a second Ctrl-C or
+SIGTERM does not stop it halfway. The reaping ends when the waiter has no
+child left (`wait4` reports `ECHILD`), not on a list from `/proc`, which can
+miss a process that is forking. While the command runs, an orphan that exits
+stays a zombie of the waiter until the command ends, and a zombie counts
+against a cgroup's `pids.max`; a long command that leaves many short-lived
+orphans should run under a cap with room for them.
 
 The child is started with `Pdeathsig` SIGKILL, so when the waiter dies for
 any reason, including SIGKILL, the kernel kills the command. Its other

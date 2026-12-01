@@ -56,6 +56,7 @@ type table struct {
 	parent     map[int]int
 	unkillable map[int]bool
 	forks      map[int]int // a pid that forks this many more children before it dies
+	hidden     map[int]int // a pid /proc leaves out of this many lists
 	next       int
 	dead       []int
 	rounds     int
@@ -66,6 +67,10 @@ func (tb *table) reaper() reaper {
 		list: func() []kin {
 			var out []kin
 			for p, pp := range tb.parent {
+				if tb.hidden[p] > 0 {
+					tb.hidden[p]--
+					continue
+				}
 				if !slices.Contains(tb.dead, p) {
 					out = append(out, kin{p, pp})
 				}
@@ -90,15 +95,21 @@ func (tb *table) reaper() reaper {
 				}
 			}
 		},
-		reap: func() bool {
-			for i, p := range tb.dead {
-				if tb.parent[p] == 1 || tb.parent[p] == 0 {
+		reap: func() bool { // every dead child of the reaper reaped; true when it has none
+			for i := 0; i < len(tb.dead); {
+				if p := tb.dead[i]; tb.parent[p] == 1 {
 					delete(tb.parent, p)
 					tb.dead = slices.Delete(tb.dead, i, i+1)
-					return true
+					continue
+				}
+				i++
+			}
+			for _, pp := range tb.parent {
+				if pp == 1 {
+					return false
 				}
 			}
-			return false
+			return true
 		},
 		pause: func() { tb.rounds++ },
 	}
@@ -109,7 +120,9 @@ func TestReapAllKillsEveryGeneration(t *testing.T) {
 	// The command's backgrounded sleep (2, orphaned to the reaper) and a double fork:
 	// 3's child 4 forked 5 and exited, so 5 is the reaper's and 4 a zombie below 3.
 	tb := &table{parent: map[int]int{2: 1, 3: 1, 4: 3, 5: 1}, next: 100}
-	assert.Empty(t, reapAll(tb.reaper()))
+	left, clean := reapAll(tb.reaper())
+	assert.True(t, clean)
+	assert.Empty(t, left)
 	assert.Empty(t, tb.parent, "every process killed and reaped")
 }
 
@@ -117,7 +130,8 @@ func TestReapAllOutlastsAForkBomb(t *testing.T) {
 	t.Parallel()
 	// Every bomb process forks again before its SIGKILL lands, 30 generations deep.
 	tb := &table{parent: map[int]int{2: 1}, forks: map[int]int{2: 30}, next: 100}
-	assert.Empty(t, reapAll(tb.reaper()))
+	_, clean := reapAll(tb.reaper())
+	assert.True(t, clean)
 	assert.Empty(t, tb.parent)
 	assert.Greater(t, tb.rounds, 1, "it took more than one round")
 }
@@ -125,7 +139,9 @@ func TestReapAllOutlastsAForkBomb(t *testing.T) {
 func TestReapAllNamesWhatSurvives(t *testing.T) {
 	t.Parallel()
 	tb := &table{parent: map[int]int{2: 1, 3: 1}, unkillable: map[int]bool{3: true}, next: 100}
-	assert.Equal(t, []int{3}, reapAll(tb.reaper()))
+	left, clean := reapAll(tb.reaper())
+	assert.False(t, clean)
+	assert.Equal(t, []int{3}, left)
 	assert.Equal(t, reapRounds, tb.rounds, "it tried every round before giving up")
 	_, ok := tb.parent[2]
 	assert.False(t, ok, "the killable one is gone")
@@ -134,6 +150,29 @@ func TestReapAllNamesWhatSurvives(t *testing.T) {
 func TestReapAllWithNothingBelowIsOneRound(t *testing.T) {
 	t.Parallel()
 	tb := &table{parent: map[int]int{}}
-	assert.Empty(t, reapAll(tb.reaper()))
+	_, clean := reapAll(tb.reaper())
+	assert.True(t, clean)
 	assert.Zero(t, tb.rounds)
+}
+
+func TestReapAllDoesNotEndOnAnEmptyList(t *testing.T) {
+	t.Parallel()
+	// /proc's children lists are exact only for a frozen task: 2, the reaper's child,
+	// is missing from the first three lists. The reaping ends on the kernel's word
+	// that no child is left, so 2 is still killed and reaped.
+	tb := &table{parent: map[int]int{2: 1, 3: 2}, hidden: map[int]int{2: 3, 3: 3}, next: 100}
+	_, clean := reapAll(tb.reaper())
+	assert.True(t, clean)
+	assert.Empty(t, tb.parent, "the process /proc left out is killed and reaped")
+	assert.GreaterOrEqual(t, tb.rounds, 3, "it went on past the empty lists")
+}
+
+func TestReapAllRefusesAChildItCannotList(t *testing.T) {
+	t.Parallel()
+	// A child that is never listed is never killed: the reaper still has a child, so
+	// the run is not clean even though no pid can be named.
+	tb := &table{parent: map[int]int{2: 1}, hidden: map[int]int{2: 1 << 30}, next: 100}
+	left, clean := reapAll(tb.reaper())
+	assert.False(t, clean)
+	assert.Empty(t, left)
 }
