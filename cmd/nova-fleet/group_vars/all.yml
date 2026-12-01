@@ -144,6 +144,15 @@ nova_runner_packages:
     - zlib1g-dev
     - libopengl0
     - libglx0
+    # the Linux desktop window's build (nexus -DNEXUS_WINDOW=ON: Prax's Wayland and fontconfig backends, found through
+    # pkg-config, wayland-scanner from libwayland-dev's libwayland-bin), and a font fontconfig resolves for the text its
+    # headless screenshot tests set
+    - libwayland-dev
+    - wayland-protocols
+    - libxkbcommon-dev
+    - libdecor-0-dev
+    - libfontconfig-dev
+    - fonts-dejavu-core
     # the same libraries built for s390x, for the big-endian build (nova_runner_foreign_architectures)
     - "libsodium-dev:s390x"
     - "libbpf-dev:s390x"
