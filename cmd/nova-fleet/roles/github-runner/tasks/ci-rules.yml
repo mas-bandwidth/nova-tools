@@ -84,9 +84,9 @@
     set -euo pipefail
     for w in {{ github_runner_base_dir | quote }}/*/_work; do
       [ -d "$w" ] || continue
-      # a directory the login cannot chmod (another owner's) is said, and fails nothing
+      # a directory the login cannot chmod (another owner has it) is said, and fails nothing
       c=$(find -H "$w" -type d ! -perm -u+rwx -exec chmod u+rwx {} \; -print | wc -l) ||
-        echo "UNSEAL-LEFT $w: a directory there is not the runner login's to open (run: find $w -type d ! -perm -u+rwx)"
+        echo "UNSEAL-LEFT $w: a directory there belongs to another owner (run: find $w -type d ! -perm -u+rwx)"
       [ "$c" -eq 0 ] || echo "UNSEALED $w dirs=$c"
     done
   args: { executable: /bin/bash }
