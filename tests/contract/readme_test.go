@@ -128,6 +128,7 @@ var docRefusals = map[string]refusalCase{
 	`not_found`:      {tool: "sandbox", argv: []string{"--", "nosuchcmd-for-the-doc-test"}},
 	`not_executable`: {tool: "sandbox", argv: []string{"--read", "@tmp", "--", "@tmp/plain"}, files: []string{"plain"}},
 	`no_sandbox`:     {tool: "sandbox", why: "a host without Landlock or sandbox-exec"},
+	`survivors`:      {tool: "sandbox", why: "a process the kernel cannot kill, stuck in uninterruptible sleep"},
 	`usage: seat add <seat> <age1...>; the seat is letters, digits, - and _`:        {tool: "secrets", argv: []string{"seat", "add", "bad/seat", "age1x", "--store", "@tmp"}},
 	`set: empty or multi-line value on stdin; the value must be one non-empty line`: {tool: "secrets", why: needsSeat},
 	`nova-secrets set: value is over 65536 bytes; a secret is a key or token`:       {tool: "secrets", why: needsSeat},
