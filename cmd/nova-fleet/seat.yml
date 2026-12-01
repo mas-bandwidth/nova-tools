@@ -4,7 +4,8 @@
 # inventory name unless a host variable says otherwise), the name nova-secrets --as and services.yml open it by.
 #
 #   1. on the machine: the seat key <nova_secrets_key_dir>/<seat>.key made by age-keygen where it is missing, never over
-#      an existing file and never copied; only its public half leaves the machine.
+#      an existing file and never copied, of the kind of the store's recovery key (post-quantum for an age1pq1...
+#      recovery key, else classic); only its public half leaves the machine.
 #   2. on the control node, in the store clone nova_seal_store (each machine's task delegated there, one at a time):
 #      where .sops.yaml has no rule for the seat,
 #      `nova-secrets seat add <seat> <public half> --store <clone>`, which writes the rule and commits it. A rule that
@@ -48,9 +49,17 @@
     - name: the key directory (private)
       ansible.builtin.file: { path: "{{ nova_secrets_key_dir }}", state: directory, mode: "0700" }
 
+    # The seat key is of the kind of the store's recovery key (age1pq1...: post-quantum, else classic): nova-secrets
+    # refuses a seat file sealed to both kinds. -pq and -pq=false mean the same in age 1.3 and 1.4, whose defaults differ.
+    - name: the store's recovery key, whose kind the seat key takes (control node)
+      ansible.builtin.slurp: { src: "{{ nova_seal_store }}/recovery.pub" }
+      delegate_to: localhost
+      become: false
+      register: seat_store_rec
+
     - name: "the seat key {{ nova_seat }}, made here where it is missing (the private half never leaves this machine)"
       ansible.builtin.command:
-        argv: ["{{ nova_age_keygen }}", -o, "{{ nova_secrets_key_dir }}/{{ nova_seat }}.key"]
+        argv: ["{{ nova_age_keygen }}", "{{ '-pq' if (seat_store_rec.content | b64decode | trim) is match('^age1pq1') else '-pq=false' }}", -o, "{{ nova_secrets_key_dir }}/{{ nova_seat }}.key"]
         creates: "{{ nova_secrets_key_dir }}/{{ nova_seat }}.key"
       register: seat_keygen
 

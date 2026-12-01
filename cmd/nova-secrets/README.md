@@ -18,7 +18,8 @@ who a grant reaches.
 
 [Install one tool](../../docs/README.md#install-one-tool), choosing `tool=secrets`.
 The [shared guide](../../docs/README.md) covers choosing tools and trying them together.
-You need sops 3.x, age-keygen and git, with a git commit identity configured.
+You need sops 3.12 or later, age-keygen 1.3 or later and git, with a git commit identity configured: those
+versions read and write post-quantum age keys ([Post-quantum keys](#post-quantum-keys)).
 
 For a local trial, start at [init and seat add](#init-and-seat-add): those blocks
 use explicit temporary paths and example values. The fresh-node shortcut below
@@ -57,8 +58,8 @@ work=$(mktemp -d)
 secrets_dir="$work/store"
 key_dir="$work/keys"
 mkdir -p "$key_dir"
-age-keygen -o "$key_dir/web.key"
-age-keygen -o "$key_dir/recovery.key"
+age-keygen -pq -o "$key_dir/web.key"
+age-keygen -pq -o "$key_dir/recovery.key"
 chmod 600 "$key_dir/web.key" "$key_dir/recovery.key"
 nova-secrets init --store "$secrets_dir" --pins "$work/pins" --recovery "$(age-keygen -y "$key_dir/recovery.key")"
 nova-secrets seat add web "$(age-keygen -y "$key_dir/web.key")" --store "$secrets_dir"
@@ -185,7 +186,7 @@ machine, and the control node reads only its public half, over SSH.
 
 ```sh
 printf 'example-bus-password\n' | nova-secrets set NOVA_BUS_PASSWORD --store "$secrets_dir" --pins "$work/pins" --key "$key_dir/web.key" --as web
-age-keygen -o "$key_dir/db.key"
+age-keygen -pq -o "$key_dir/db.key"
 chmod 600 "$key_dir/db.key"
 nova-secrets seat add db "$(age-keygen -y "$key_dir/db.key")" --store "$secrets_dir"
 nova-secrets grant NOVA_BUS_PASSWORD --to db --pub "$(age-keygen -y "$key_dir/db.key")" --pins "$work/pins" --store "$secrets_dir" --key "$key_dir/web.key" --as web
@@ -289,6 +290,54 @@ END
 `unset NOVA_SECRETS_SEAT` or `--as` is never needed for this; a refusal names
 the store or seat it tried.
 
+## Post-quantum keys
+
+age has two kinds of key. A post-quantum key (`age-keygen -pq`: `AGE-SECRET-KEY-PQ-1...`, public half
+`age1pq1...`) is ML-KEM-768 with X25519; a classic key (`AGE-SECRET-KEY-1...`, `age1...`) is X25519 alone, which a
+future quantum computer could break, opening any file sealed to it then, from a copy taken now
+([age and post-quantum cryptography](https://age-encryption.org/pq-warning)).
+
+- The keys a fresh node's `set` makes are post-quantum. `init` names the `age-keygen` for the node's key of the
+  recovery key's kind: `-pq`, or `-pq=false` for a classic store (age 1.4 makes post-quantum keys by default, 1.3
+  classic ones, and the flag is the same in both).
+- A file is sealed to keys of one kind. sops seals a file's data key to each recipient on its own, so one classic
+  recipient beside post-quantum ones leaves the file as open as a classic one. `set`, `grant` and `rekey` refuse
+  such a set before sops runs, and `seat add` refuses a rule that would make one (`mixed-recipients`).
+- A classic store keeps working: its files open, and `set` and `grant` write them, to classic keys.
+
+### rekey: move a store to post-quantum keys
+
+`rekey` re-seals every seat file, `<seat>.yaml` and `<seat>.grants.yaml`, to new keys. It runs on the control node,
+which holds the pins, with the recovery key, the one key that opens every file:
+
+```sh
+age-keygen -pq -o "$work/keys/recovery-pq.key"
+age-keygen -pq -o "$work/keys/web-pq.key"
+printf 'web %s\nrecovery %s\n' "$(age-keygen -y "$work/keys/web-pq.key")" "$(age-keygen -y "$work/keys/recovery-pq.key")" > "$work/new-keys"
+nova-secrets rekey --store "$secrets_dir" --key "$key_dir/recovery.key" --keys "$work/new-keys" --verify-key "$work/keys/recovery-pq.key" --pins "$work/pins"
+```
+
+- `--keys` has one line `<seat> <age1pq1...>` for every seat with a rule or a file, and one `recovery <age1pq1...>`.
+  Each seat's new key is made on that seat's machine; only its public half travels.
+- `--key` has no default: it is the recovery key, given by hand.
+- Write-ahead: each file is sealed to its seat's new key and the new recovery key into a copy beside it,
+  `.<file>.rekey.yaml`, and the copy is opened with `--verify-key`, the new recovery key, to the same values. Only
+  when every copy is, the copies replace their files; then `.sops.yaml` and `recovery.pub` name the new keys, in one
+  commit; then the pins `<pins>/recovery.pub` and each `<pins>/<seat>.pub` there name them. A refusal before the
+  replace leaves the store and the pins as they were, with the copies removed.
+- At every step each file opens with the old recovery key or the new one, and none is sealed to both kinds. A rekey
+  that stopped part way is run again as it was: a file sealed to its new keys already is opened with `--verify-key`
+  and kept. Until the commit, `git -C <store> checkout -- .` puts the store back.
+- The store must have no change git has not committed, but a stopped rekey's own.
+- It prints `SECRETS REKEY OK seats=<n> files=<n> resealed=<n> pins=<n> committed`, or `unchanged` when there was
+  nothing to re-seal; pushing is yours. Each machine then puts its new key in the place of its old one
+  (`~/.config/nova-secrets/<seat>.key`, or `NOVA_SECRETS_KEY`) and pulls the store. The old keys open nothing that is
+  current; keep the old recovery key offline until every seat has read its values with its new key, since it still
+  opens the store's history.
+
+The model is `tla/Rekey.tla`: each file opens at every step, none is mixed, the rules follow the files and the pins
+the rules, and a run ends.
+
 ## Refusals
 
 Runtime refusals print one line, `SECRETS <VERB> REFUSED reason=<reason>: <why>`,
@@ -310,7 +359,9 @@ nothing was written, `no-pin` that a pin is missing or not private,
 that a grants file's names are not the ledger's, `duplicate-name` that a name
 is in both of a seat's files, `not-regular` that a seat file is not a regular
 file, `recovery-key` that `--key` is the recovery key, which is for recovery
-only, `no-sops`
+only, `mixed-recipients` that a file would be sealed to a classic key and a
+post-quantum one together, `not-verified` that a `rekey` copy did not open with
+the new recovery key to its file's values and no file was replaced, `no-sops`
 that sops was not found, and `no-command` that exec's command was not found.
 `sops` and `git` mean that program failed, and `other` covers the rest. A caller
 that hides a command's output, such as an Ansible task with `no_log`, can show
@@ -323,7 +374,7 @@ status through.
 | Missing `--store`, `--key` or command | Pass the flag or set its variable. |
 | Store exists, is not empty, or is inside another git work tree | Use a new directory with an existing parent. |
 | `--recovery` is not an age public key | Pass `age-keygen -y <file>` output. |
-| `usage: seat add <seat> <age1...>; the seat is letters, digits, - and _` | Use a valid seat name and a full `age1` key (`age1` and 58 lowercase letters and digits). A seat refuses the recovery key (`that key is the recovery key, not a seat's`). |
+| `usage: seat add <seat> <age1...>; the seat is letters, digits, - and _` | Use a valid seat name and a full age public key: post-quantum, `age1pq1` and 1952 lowercase letters and digits, or classic, `age1` and 58. A seat refuses the recovery key (`that key is the recovery key, not a seat's`). |
 | No rule or no seat file | `seat add`, then `set` with the seat's key. |
 | Key file must be mode 0600 and owned by you | `chmod 600` the file. |
 | Key is not the key in `.sops.yaml` for the seat (`not-recipient`) | Use the right `--key` and `--as`. The control node's key opens no machine's grants file, by design. To change a seat's key, edit its `age:` in `.sops.yaml`, then re-key the file with a key it lists. |
@@ -335,6 +386,8 @@ status through.
 | A name is in both `<seat>.yaml` and `<seat>.grants.yaml` (`duplicate-name`) | Remove it from `<seat>.yaml` with sops, or stop granting it. |
 | A seat file is a symlink or not a regular file (`not-regular`) | Remove it and run again. |
 | A grants file's names are not what this node's ledger granted (`grants-changed`) | The store was edited, or the ledger is lost. Remove the file from the store, commit, and grant again: an absent file is written again from the ledger. |
+| A file would be sealed to classic and post-quantum keys together (`mixed-recipients`) | Every seat key and the recovery key are of one kind. A seat for a classic store gets a classic key (`age-keygen -pq=false`); move the store to post-quantum keys with `rekey` ([Post-quantum keys](#post-quantum-keys)). |
+| A `rekey` copy did not open with `--verify-key` to its file's values (`not-verified`) | No file was replaced and the copies are removed. Check that `--verify-key` is the private half of the `recovery` line in `--keys`, then run again. |
 | `--key` is the recovery key (`recovery-key`) | The recovery key is for recovery only; use the seat's own key. |
 | `set: empty or multi-line value on stdin; the value must be one non-empty line` | Pipe one non-empty line without a NUL byte; a terminal is refused. |
 | `nova-secrets set: value is over 65536 bytes; a secret is a key or token` (exit 2) | Store a key or token, not a file. Nothing was written. |
@@ -360,6 +413,9 @@ Guarantees:
   those keys.
 - `grant` fills only names the control node was asked for; a name planted in a grants file refuses the grant.
 - No verb follows a symlinked seat file.
+- No file is sealed to a classic and a post-quantum key together.
+- `rekey` replaces no file before its new copy, and every other one, opened with the new recovery key to the same
+  values; no value is printed.
 
 Limits:
 

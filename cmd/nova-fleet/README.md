@@ -1306,7 +1306,9 @@ Each machine's seat in the secrets store. The seat is `nova_seat`, the machine's
 otherwise: the name `nova-secrets --as` and `services` open it by.
 
 1. On the machine: `<nova_secrets_key_dir>/<seat>.key` made by `age-keygen` where it is missing; never over an
-   existing file, never copied. Only the public half leaves the machine.
+   existing file, never copied. It is of the kind of the store's `recovery.pub`: post-quantum (`-pq`) for an
+   `age1pq1...` recovery key, else classic (`-pq=false`), since nova-secrets refuses a seat file sealed to both kinds.
+   Only the public half leaves the machine.
 2. On the control node, in your clone of the store (`nova_seal_store`): where `.sops.yaml` has no rule for the seat,
    `nova-secrets seat add <seat> <public half> --store <clone>`, which writes the rule and commits it. The public
    half is also pinned outside the store, `<nova_seal_pins>/<seat>.pub`, the key `nova-secrets grant` seals to,

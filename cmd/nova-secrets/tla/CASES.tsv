@@ -9,3 +9,10 @@ RecipientsBrokenHeldFromStore.cfg	Recipients.tla	invariant	OnlyGrantedNames	igno
 RecipientsBrokenSetRule.cfg	Recipients.tla	invariant	NoOwnLeak	ignore-terminal
 RecipientsBrokenTrustFile.cfg	Recipients.tla	temporal	Filled	ignore-terminal
 RecipientsBrokenSelfPin.cfg	Recipients.tla	invariant	OperatorNeverRecipient|NoGrantLeak	ignore-terminal
+Rekey.cfg	Rekey.tla	pass	-	ignore-terminal
+RekeyBrokenNoVerify.cfg	Rekey.tla	invariant	AlwaysOpens	ignore-terminal
+RekeyBrokenMixed.cfg	Rekey.tla	invariant	NeverMixed	ignore-terminal
+RekeyBrokenInPlace.cfg	Rekey.tla	invariant	AlwaysOpens	ignore-terminal
+RekeyBrokenRulesFirst.cfg	Rekey.tla	invariant	RulesFollowFiles	ignore-terminal
+RekeyBrokenPinsFirst.cfg	Rekey.tla	invariant	PinsFollowRules	ignore-terminal
+RekeyBrokenNoKeep.cfg	Rekey.tla	temporal	Ends	ignore-terminal
