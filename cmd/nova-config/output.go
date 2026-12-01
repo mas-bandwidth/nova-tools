@@ -100,9 +100,63 @@ func rowLine(k *kind, r Row, cut bool) string {
 		if rs := []rune(v); cut && f.cut && len(rs) > 60 {
 			v = string(rs[:60]) + "..."
 		}
+		if n, ok := envKeys(f, v); cut && ok && n > 0 {
+			// a list names an environment's size, not its values: one bench's
+			// runner_env is ~3 KB, so a fleet's machine list was tens of KB an
+			// AI's tool result could not hold; show and --json print every key
+			line += " " + f.name + "=" + value(fmt.Sprintf("%d keys (show %s prints them)", n, r.Name))
+			continue
+		}
 		line += " " + f.name + "=" + fieldValue(f, v)
 	}
 	return line
+}
+
+// envKeys is how many keys an env field's value holds, and whether it is an
+// env field whose value reads as one.
+func envKeys(f field, v string) (int, bool) {
+	if f.typ != "env" || v == "" {
+		return 0, false
+	}
+	var m map[string]string
+	if json.Unmarshal([]byte(v), &m) != nil {
+		return 0, false
+	}
+	return len(m), true
+}
+
+// envChangeLines are a set's changes to an env field, one line per key it
+// adds, removes or changes (`name.KEY: before -> after`, null when absent),
+// so a one-key change to a ~3 KB runner_env is one line, not the whole
+// object twice; ok is false when either side does not read as an env.
+func envChangeLines(n, old, cur string) ([]string, bool) {
+	var a, b map[string]string
+	if json.Unmarshal([]byte(cmp.Or(old, "{}")), &a) != nil || json.Unmarshal([]byte(cmp.Or(cur, "{}")), &b) != nil {
+		return nil, false
+	}
+	keys := slices.Sorted(maps.Keys(a))
+	for k := range b {
+		if _, ok := a[k]; !ok {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	side := func(m map[string]string, k string) string {
+		if v, ok := m[k]; ok {
+			return oddEscapes.Replace(marshal(v))
+		}
+		return "null"
+	}
+	var out []string
+	for _, k := range keys {
+		if av, had := a[k]; had {
+			if bv, has := b[k]; has && av == bv {
+				continue
+			}
+		}
+		out = append(out, "  "+n+"."+k+": "+side(a, k)+" -> "+side(b, k))
+	}
+	return out, true
 }
 
 // printRows prints list (services nil) or show lines, or one JSON object with typed values.
@@ -170,6 +224,12 @@ func changeLines(k *kind, op string, before, after map[string]string) []string {
 		cur, has := after[n]
 		switch {
 		case op == "set" && had == has && old == cur:
+		case op == "set" && had && has && f.typ == "env":
+			if lines, ok := envChangeLines(n, old, cur); ok {
+				out = append(out, lines...)
+			} else {
+				out = append(out, "  "+n+": "+val(f, old, had)+" -> "+val(f, cur, has))
+			}
 		case op == "set":
 			out = append(out, "  "+n+": "+val(f, old, had)+" -> "+val(f, cur, has))
 		case op == "add" && has:
