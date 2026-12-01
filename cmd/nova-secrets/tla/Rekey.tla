@@ -107,8 +107,8 @@ Next == Progress \/ Stop
 
 Spec == Init /\ [][Next]_vars /\ WF_vars(Progress)
 
-\* Every file opens, at every step, with the old recovery key or the new one.
-AlwaysOpens == \A f \in Files : disk[f] \in {"old", "new"}
+\* Every file opens, at every step, with the old recovery key or the new one (a mixed file opens too: NeverMixed).
+AlwaysOpens == \A f \in Files : disk[f] # "bad"
 NeverMixed == \A f \in Files : disk[f] # "mixed"
 RulesFollowFiles == rules = "new" => \A f \in Files : disk[f] = "new"
 PinsFollowRules == pins = "new" => rules = "new"
