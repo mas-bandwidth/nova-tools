@@ -232,7 +232,7 @@ func makeScratch(dir string) *refusal {
 	if fi, lerr := os.Lstat(dir); errors.Is(err, fs.ErrExist) && lerr == nil && fi.IsDir() {
 		return nil
 	}
-	r := refuse("scratch", "the default TMPDIR %s could not be made a directory: %v; remove it, or pass --env TMPDIR naming a directory inside a --write", dir, err)
+	r := refuse("scratch", "the default TMPDIR %s could not be made a directory: %v; remove what is there, or pass --env TMPDIR naming a directory inside a --write; run: rm %s", dir, err, dir)
 	return &r
 }
 

@@ -59,7 +59,9 @@ when set by `nova-reserve`).
 never an argument. An unset name is refused. Point `HOME` inside a `--write`.
 `TMPDIR`, unless `--env` passes it, and `GOTMPDIR`, unless `--env` passes it or
 `TMPDIR`, name `DIR/.nova-sandbox-tmp` under the first `--write DIR`, made 0700
-if missing; with no `--write` they are left unset.
+if missing; with no `--write` they are left unset. The directory and what the
+command leaves in it stay after the run (add it to a checkout's `.gitignore`);
+a first `--write` the caller cannot write to is refused (`scratch`).
 
 ```sh
 work_dir=$(mktemp -d)
@@ -184,7 +186,7 @@ If the command is killed by signal N, stderr gains
 | `bad_env` | 2 | `--env` is not a name of letters, digits and underscores, or the name is unset on a run. Set it in the environment; the value is never an argument. |
 | `not_found` | 127 | Command is on no PATH entry. Fix PATH or the path. |
 | `not_executable` | 126 | Not an executable file. Fix its permissions. |
-| `scratch` | 125 | The default `TMPDIR`, `.nova-sandbox-tmp` under the first `--write`, is a file or link, or could not be made. Remove it, or pass `--env TMPDIR` naming a directory inside a `--write`. |
+| `scratch` | 125 | The default `TMPDIR`, `.nova-sandbox-tmp` under the first `--write`, is a file or link, or could not be made. Remove it (`run: rm <dir>`), or pass `--env TMPDIR` naming a directory inside a `--write`. |
 | `no_sandbox`, `no_seccomp`, `net_unenforceable`, `sandbox_failed` | 125 | The host cannot apply the wall. Run `check` and use a host that can. |
 | `survivors` | 125 | Linux: after the command exited, processes it started could not be killed in 500 rounds (for example stuck in uninterruptible sleep). Their pids are listed. |
 

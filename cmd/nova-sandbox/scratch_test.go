@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -20,6 +21,7 @@ func TestScratchEnvDefaultsTheTemporaryDirectory(t *testing.T) {
 	dir := filepath.Join("/work/a", scratchName)
 
 	env, got := scratchEnv(w, kept, nil)
+	parentEnv := env
 	assert.Equal(t, dir, got)
 	assert.Equal(t, []string{"PATH=/usr/bin", "HOME=/work/a", "TMPDIR=" + dir, "GOTMPDIR=" + dir}, env)
 	assert.Equal(t, []string{"PATH=/usr/bin", "HOME=/work/a"}, kept, "kept is not changed in place")
@@ -36,10 +38,14 @@ func TestScratchEnvDefaultsTheTemporaryDirectory(t *testing.T) {
 	assert.Equal(t, "", got)
 	assert.Equal(t, kept, env, "no --write: nothing is writable to point at")
 
-	// the wall-apply child gets the parent's env, whose TMPDIR passedEnv drops
-	// (not an --env name), and computes the same values
-	child, _ := scratchEnv(w, passedEnv(env, nil), nil)
-	parent, _ := scratchEnv(w, kept, nil)
+	// the wall-apply child gets the parent's env, whose TMPDIR and GOTMPDIR
+	// passedEnv drops (not --env names), and computes the same values; a passed
+	// TMPDIR survives passedEnv and is kept by both
+	child, _ := scratchEnv(w, passedEnv(parentEnv, nil), nil)
+	assert.Equal(t, parentEnv, child)
+	passed := append(slices.Clone(kept), "TMPDIR=/work/b/t")
+	parent, _ := scratchEnv(w, passed, []string{"TMPDIR"})
+	child, _ = scratchEnv(w, passedEnv(parent, []string{"TMPDIR"}), []string{"TMPDIR"})
 	assert.Equal(t, parent, child)
 }
 
@@ -59,7 +65,7 @@ func TestMakeScratch(t *testing.T) {
 	r := makeScratch(file)
 	require.NotNil(t, r)
 	assert.Equal(t, "scratch", r.reason)
-	assert.Contains(t, r.text, "pass --env TMPDIR naming a directory inside a --write")
+	assert.Contains(t, r.text, "pass --env TMPDIR naming a directory inside a --write; run: rm "+file)
 
 	link := filepath.Join(root, "link")
 	require.NoError(t, os.Symlink(t.TempDir(), link))
