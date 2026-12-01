@@ -454,3 +454,70 @@ func TestSSHNamesLeavesAnIncludeInsideABlock(t *testing.T) {
 	assert.Contains(t, out, "SSH-NAMES bench-1 INCLUDE LEFT ALONE")
 	assert.Contains(t, out, "SSH-NAMES bench-1 machines=3 online=2 config=written known_hosts=written include=inside-a-block")
 }
+
+// sshKeyPair makes an unencrypted ed25519 pair at dir/name and returns its SHA256 fingerprint.
+func sshKeyPair(t *testing.T, dir, name string) string {
+	t.Helper()
+	keygen, err := exec.LookPath("ssh-keygen")
+	if err != nil {
+		t.Skip("ssh-keygen is not installed on this machine")
+	}
+	p := filepath.Join(dir, name)
+	out, err := exec.Command(keygen, "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", p).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	out, err = exec.Command(keygen, "-l", "-E", "sha256", "-f", p+".pub").Output()
+	require.NoError(t, err)
+	return strings.Fields(string(out))[1]
+}
+
+// A retired fingerprint moves its pair to ~/.ssh/retired/, and only a pair whose private half derives that public
+// key: a .pub carrying a retired key beside another private key, or a private half behind a passphrase, is left and
+// said. --check moves nothing, and a value that is not a list of fingerprints is refused before anything runs.
+func TestSSHNamesRemovesRetiredKeyPairs(t *testing.T) {
+	t.Parallel()
+	f := newSSHNamesFleet(t, nil)
+	macSSH := filepath.Join(f.home["mac-1"], ".ssh")
+	benchSSH := filepath.Join(f.home["bench-1"], ".ssh")
+	retired := sshKeyPair(t, macSSH, "id_ed25519")
+	sshKeyPair(t, macSSH, "deploy-key")
+	sshKeyPair(t, benchSSH, "id_ed25519")
+	pub, err := os.ReadFile(filepath.Join(macSSH, "id_ed25519.pub"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(benchSSH, "id_ed25519.pub"), pub, 0o644)) // the retired public half, another private one
+	locked := filepath.Join(benchSSH, "id_locked")
+	out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "a passphrase", "-f", locked).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	out, err = exec.Command("ssh-keygen", "-l", "-E", "sha256", "-f", locked+".pub").Output()
+	require.NoError(t, err)
+	lockedFP := strings.Fields(string(out))[1]
+	retire := `{"nova_ssh_retired_keys": ["` + retired + `", "` + lockedFP + `"]}`
+
+	for _, bad := range []string{`{"nova_ssh_retired_keys": "` + retired + `"}`, `{"nova_ssh_retired_keys": ["$(touch x)"]}`} {
+		got, err := f.run(t, "", "-e", bad)
+		require.Error(t, err, got)
+		assert.Contains(t, got, "nova_ssh_retired_keys must be a list of SHA256 fingerprints")
+		assert.FileExists(t, filepath.Join(macSSH, "id_ed25519"), "nothing moved on a refused value")
+	}
+
+	got, err := f.run(t, "", "--check", "-e", retire)
+	require.NoError(t, err, got)
+	assert.Contains(t, got, "SSH-NAMES mac-1 RETIRED-KEYS would-retire "+filepath.Join(macSSH, "id_ed25519")+" "+retired)
+	assert.FileExists(t, filepath.Join(macSSH, "id_ed25519"))
+
+	got, err = f.run(t, "", "-e", retire)
+	require.NoError(t, err, got)
+	assert.Contains(t, got, "SSH-NAMES mac-1 RETIRED-KEYS retired "+filepath.Join(macSSH, "id_ed25519")+" "+retired)
+	assert.Contains(t, got, "left "+filepath.Join(benchSSH, "id_ed25519")+" "+retired+": the private half does not derive")
+	assert.Contains(t, got, "left "+locked+" "+lockedFP+": the private half does not derive", "a passphrase is left")
+	assert.NoFileExists(t, filepath.Join(macSSH, "id_ed25519"))
+	assert.NoFileExists(t, filepath.Join(macSSH, "id_ed25519.pub"))
+	assert.FileExists(t, filepath.Join(macSSH, "retired", "id_ed25519"), "moved, not deleted")
+	assert.FileExists(t, filepath.Join(macSSH, "retired", "id_ed25519.pub"))
+	assert.FileExists(t, filepath.Join(macSSH, "deploy-key"), "a pair not retired stays")
+	assert.FileExists(t, filepath.Join(benchSSH, "id_ed25519"), "a private half that derives another key stays")
+	assert.FileExists(t, locked, "a private half behind a passphrase stays")
+
+	got, err = f.run(t, "", "-e", `{"nova_ssh_retired_keys": ["`+retired+`"]}`)
+	require.NoError(t, err, got)
+	assert.Contains(t, got, "SSH-NAMES mac-1 RETIRED-KEYS none here")
+}
