@@ -386,8 +386,8 @@ this session one when git has none). The examples below use it:
 ```sh
 git config user.email > /dev/null || export GIT_AUTHOR_NAME=ai GIT_AUTHOR_EMAIL=ai@example.com GIT_COMMITTER_NAME=ai GIT_COMMITTER_EMAIL=ai@example.com
 mkdir -p "$work/keys"
-age-keygen -o "$work/keys/here.key" 2> /dev/null
-age-keygen -o "$work/keys/recovery.key" 2> /dev/null
+age-keygen -pq -o "$work/keys/here.key" 2> /dev/null
+age-keygen -pq -o "$work/keys/recovery.key" 2> /dev/null
 chmod 600 "$work/keys/here.key"
 nova-secrets init --store "$work/store" --pins "$work/pins" --recovery "$(age-keygen -y "$work/keys/recovery.key")"
 nova-secrets seat add here "$(age-keygen -y "$work/keys/here.key")" --store "$work/store"
@@ -680,7 +680,7 @@ real fleet `db`'s key is made on `db`, and only its public half comes back:
 
 ```sh
 printf 'example-bus-password\n' | nova-secrets set NOVA_BUS_PASSWORD
-age-keygen -o "$work/keys/db.key" 2> /dev/null
+age-keygen -pq -o "$work/keys/db.key" 2> /dev/null
 chmod 600 "$work/keys/db.key"
 nova-secrets seat add db "$(age-keygen -y "$work/keys/db.key")" --store "$work/store"
 nova-secrets grant NOVA_BUS_PASSWORD --to db --pub "$(age-keygen -y "$work/keys/db.key")"

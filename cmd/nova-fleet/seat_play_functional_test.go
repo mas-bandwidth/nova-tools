@@ -136,3 +136,34 @@ func TestFunctionalJoinCheckReportsTheSeatItFound(t *testing.T) {
 		assert.Contains(t, out, want, "seat_state %q", state)
 	}
 }
+
+// TestFunctionalSeatKeyIsOfTheStoreRecoveryKind runs seat.yml's tasks from the store's recovery key to the key made, on
+// a store whose recovery.pub is post-quantum and on one whose recovery.pub is classic, with the real age-keygen: the
+// seat key is of the recovery key's kind, so no seat file is sealed to both kinds.
+func TestFunctionalSeatKeyIsOfTheStoreRecoveryKind(t *testing.T) {
+	t.Parallel()
+	keygen, err := exec.LookPath("age-keygen")
+	if err != nil {
+		t.Skip("age-keygen is not installed on this machine")
+	}
+	if _, err := exec.LookPath("ansible-playbook"); err != nil {
+		t.Skip("ansible-core is not installed on this machine")
+	}
+	tasks := playTasks(t, "seat.yml", "the store's recovery key", "the key is private")
+	for flag, want := range map[string]string{"-pq": "AGE-SECRET-KEY-PQ-1", "-pq=false": "AGE-SECRET-KEY-1"} {
+		t.Run(flag, func(t *testing.T) {
+			t.Parallel()
+			dir, store := t.TempDir(), t.TempDir()
+			rec := filepath.Join(dir, "recovery.key")
+			require.NoError(t, exec.Command(keygen, flag, "-o", rec).Run())
+			pub, err := exec.Command(keygen, "-y", rec).Output()
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(store, "recovery.pub"), pub, 0o644))
+			out, err := runLocalPlay(t, tasks, map[string]any{"nova_secrets_key_dir": dir, "nova_seat": "m1", "nova_age_keygen": keygen, "nova_seal_store": store})
+			require.NoError(t, err, out)
+			b, err := os.ReadFile(filepath.Join(dir, "m1.key"))
+			require.NoError(t, err)
+			assert.Contains(t, string(b), "\n"+want, "the seat key is of the recovery key's kind")
+		})
+	}
+}
