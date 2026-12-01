@@ -443,7 +443,7 @@ func runWake(t *testing.T, f *fake, w waker) (string, string, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	f.idle = cancel
 	var out, errOut bytes.Buffer
-	err := hook(ctx, f, "beta", testValue, f, &logWriter{&out, f}, &errOut, func(int64) {}, w, nil)
+	err := hook(ctx, f, "beta", testValue, f, &logWriter{&out, f}, &errOut, func(int64) {}, w, nil, owner{})
 	cancel()
 	return out.String(), errOut.String(), err
 }
@@ -495,7 +495,7 @@ func TestFailedWakeExitsOneAndReleasesPresence(t *testing.T) {
 	f := newFake()
 	send(t, f, "s1", "b")
 	var out, errOut bytes.Buffer
-	code := runHook(context.Background(), f, "beta", testAddr, f, &out, &errOut, &wakeFake{fail: map[string]bool{"1-0": true}}, "nova-bus hook --as beta --harness grok --grok-home /h", nil)
+	code := runHook(context.Background(), f, "beta", testAddr, f, &out, &errOut, &wakeFake{fail: map[string]bool{"1-0": true}}, "nova-bus hook --as beta --harness grok --grok-home /h", nil, owner{})
 	assert.Equal(t, 1, code)
 	assert.Equal(t, "HOOK OK name=beta waiting=1\nnext: NOVA_BUS_REDIS=127.0.0.1:1 nova-bus send --as beta --to <name> <subject> <body>\nHOOK WAKE FAILED harness=antigravity id=1-0 reason=socket gone\\nsecond line\n"+
 		"nova-bus hook: the wake of 1-0 failed and it waits unhandled; once the harness answers, run: nova-bus hook --as beta --harness grok --grok-home /h\n", errOut.String())
@@ -827,7 +827,8 @@ type mgr struct {
 	log     string
 	running bool
 	mute    bool
-	stuck   bool // bootout and disable fail and leave it running
+	stuck   bool   // bootout and disable fail and leave it running
+	name    string // the name its hook claims ("": beta)
 }
 
 func (m *mgr) exec(_ context.Context, _ []string, name string, args ...string) ([]byte, error) {
@@ -849,7 +850,11 @@ func (m *mgr) exec(_ context.Context, _ []string, name string, args ...string) (
 			if err != nil {
 				return nil, err
 			}
-			_, _ = f.WriteString("HOOK HARNESS OK harness=grok\nHOOK OK name=beta waiting=0\n")
+			name := m.name
+			if name == "" {
+				name = "beta"
+			}
+			_, _ = f.WriteString("HOOK HARNESS OK harness=grok\nHOOK OK name=" + name + " waiting=0\n")
 			_ = f.Close()
 		}
 	case (strings.HasPrefix(a, "bootout ") || strings.HasPrefix(a, "--user disable")) && m.stuck:

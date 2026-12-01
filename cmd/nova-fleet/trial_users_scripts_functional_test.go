@@ -1,0 +1,452 @@
+//go:build functional
+
+package main
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// trial_users_scripts_functional_test.go runs every script in roles/trial-users/files under dash (/bin/sh where there
+// is no dash), with fixture files for the accounts and stand-ins for getent, id, runuser, sudo, pgrep, ps, pkill, kill, gpasswd,
+// chown and sleep, so each script's output is checked on inputs the fleet's hosts give it, the users already made included.
+
+const trialUsersFiles = "roles/trial-users/files"
+
+// trialUsersStubs are the stand-ins, each reading its answers from $FAKE.
+var trialUsersStubs = map[string]string{
+	"getent": `[ "$1" = passwd ] || exit 2
+if [ $# -eq 1 ]; then cat "$FAKE/passwd"; exit 0; fi
+grep "^$2:" "$FAKE/passwd" || exit 2`,
+	"id": `[ "$1" = -nG ] || exit 2
+l=$(grep "^$2 " "$FAKE/groups") || { echo "id: $2: no such user" >&2; exit 1; }
+echo "${l#* }"`,
+	// runuser -u <user> -- <command>: true fails for a user in runuser-broken; test answers from reach, default 1
+	"runuser": `u=$2; shift 3
+if grep -qx "$u" "$FAKE/runuser-broken" 2>/dev/null; then echo "runuser: cannot run as $u" >&2; exit 1; fi
+[ "$1" = true ] && exit 0
+rc=$(awk -v k="$u $2 $3" '$1 " " $2 " " $3 == k { print $4 }' "$FAKE/reach" 2>/dev/null)
+exit "${rc:-1}"`,
+	"sudo": `u=$4
+if grep -qx "$u" "$FAKE/sudo" 2>/dev/null; then echo "User $u may run the following commands on bench-1:"; exit 0; fi
+echo "User $u is not allowed to run sudo on bench-1."`,
+	// ps -e -ww -o pid=,ppid=,uid=,stat=,args=: its nth call prints $FAKE/ps.<n> (the last there is, past the end) when
+	// there is a ps.1; otherwise one sleeping process of uid U for each count in $FAKE/running.<U>, which pkill takes one off
+	"ps": `[ "$*" = "-e -ww -o pid= -o ppid= -o uid= -o stat= -o args=" ] || exit 2
+n=$(( $(cat "$FAKE/ps.calls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE/ps.calls"
+if [ -f "$FAKE/ps.1" ]; then
+  while [ ! -f "$FAKE/ps.$n" ]; do n=$((n - 1)); done
+  cat "$FAKE/ps.$n"; exit 0
+fi
+echo "    1     0     0 Ss   /sbin/init"
+for f in "$FAKE"/running.*; do
+  [ -f "$f" ] || continue
+  i=0; while [ "$i" -lt "$(cat "$f")" ]; do echo " $((5000 + i))     1 ${f##*.} S    sh -c x"; i=$((i + 1)); done
+done`,
+	"kill": `echo "kill $*" >> "$FAKE/log"`,
+	// pgrep -u <uid>: running while $FAKE/running.<uid> holds a count above 0; pkill takes one off
+	"pgrep": `f="$FAKE/running.$2"; [ -f "$f" ] && [ "$(cat "$f")" -gt 0 ]`,
+	"pkill": `f="$FAKE/running.$3"; echo "pkill $*" >> "$FAKE/log"; [ -f "$f" ] || exit 1
+[ "$1" = -KILL ] && echo $(( $(cat "$f") - 1 )) > "$f"
+exit 0`,
+	"chown":   `echo "chown $*" >> "$FAKE/log"`,
+	"gpasswd": `echo "gpasswd $*" >> "$FAKE/log"`,
+	"sleep":   `exit 0`,
+}
+
+func trialUsersShell() string {
+	if p, err := exec.LookPath("dash"); err == nil {
+		return p
+	}
+	return "/bin/sh"
+}
+
+type trialUsersFake struct {
+	dir, bin string
+}
+
+func newTrialUsersFake(t *testing.T, files map[string]string) trialUsersFake {
+	t.Helper()
+	f := trialUsersFake{dir: t.TempDir(), bin: t.TempDir()}
+	for name, body := range trialUsersStubs {
+		require.NoError(t, os.WriteFile(filepath.Join(f.bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755))
+	}
+	for name, text := range files {
+		require.NoError(t, os.WriteFile(filepath.Join(f.dir, name), []byte(text), 0o644))
+	}
+	return f
+}
+
+// run runs script (a path) under the shell with the stand-ins first on PATH.
+func (f trialUsersFake) run(t *testing.T, script string, args ...string) (string, string, int) {
+	t.Helper()
+	cmd := exec.Command(trialUsersShell(), append([]string{script}, args...)...)
+	cmd.Env = []string{"PATH=" + f.bin + ":/usr/bin:/bin:/usr/sbin:/sbin", "FAKE=" + f.dir, "LC_ALL=C"}
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	err := cmd.Run()
+	code := 0
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		code = ee.ExitCode()
+	} else {
+		require.NoError(t, err)
+	}
+	return out.String(), errb.String(), code
+}
+
+const trialUsersPasswd = "root:x:0:0:root:/root:/bin/bash\n" +
+	"nova:x:1001:1001::/home/nova:/bin/bash\n" +
+	"trial1:x:998:998:nova-fleet trial user:/var/lib/nova-trial/home/trial1:/usr/sbin/nologin\n" +
+	"trial2:x:997:997:nova-fleet trial user:/var/lib/nova-trial/home/trial2:/usr/sbin/nologin\n"
+
+func TestFunctionalTrialUsersAccountsScript(t *testing.T) {
+	t.Parallel()
+	script := filepath.Join(trialUsersFiles, "accounts.sh")
+	groups := "trial1 trial1\ntrial2 trial2\ntrial9 trial9\n"
+
+	// a first run: no trial user yet
+	f := newTrialUsersFake(t, map[string]string{"passwd": "root:x:0:0:root:/root:/bin/bash\n", "groups": ""})
+	out, errOut, code := f.run(t, script, "2")
+	assert.Equal(t, 0, code, errOut)
+	assert.Equal(t, "trial1 ABSENT\ntrial2 ABSENT\n", out)
+
+	// a second run: every user made already, none past the slots (a while loop whose last test is false is not a failure)
+	f = newTrialUsersFake(t, map[string]string{"passwd": trialUsersPasswd, "groups": groups})
+	out, errOut, code = f.run(t, script, "2")
+	assert.Equal(t, 0, code, errOut)
+	assert.Equal(t, "trial1 998 /var/lib/nova-trial/home/trial1 /usr/sbin/nologin trial1\n"+
+		"trial2 997 /var/lib/nova-trial/home/trial2 /usr/sbin/nologin trial2\n", out)
+
+	// fewer slots than users, and one past them
+	f = newTrialUsersFake(t, map[string]string{"passwd": trialUsersPasswd + "trial9:x:990:990::/var/lib/nova-trial/home/trial9:/usr/sbin/nologin\n", "groups": groups})
+	out, errOut, code = f.run(t, script, "1")
+	assert.Equal(t, 0, code, errOut)
+	assert.Equal(t, "trial1 998 /var/lib/nova-trial/home/trial1 /usr/sbin/nologin trial1\nEXTRA trial2\nEXTRA trial9\n", out)
+}
+
+// A directory whose ancestors are all searchable by others: under /tmp, not the per-user temporary directory a Mac
+// gives t.TempDir (0700).
+func openTempDir(t *testing.T) string {
+	t.Helper()
+	d, err := os.MkdirTemp("/tmp", "trial-users-test.")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(d) }) // ignored: a leftover temporary directory fails nothing
+	require.NoError(t, os.Chmod(d, 0o755))
+	return d
+}
+
+func TestFunctionalTrialUsersPrivateScript(t *testing.T) {
+	t.Parallel()
+	d := openTempDir(t)
+	mk := func(p string, mode os.FileMode, dir bool) string {
+		p = filepath.Join(d, p)
+		if dir {
+			require.NoError(t, os.Mkdir(p, mode))
+		} else {
+			require.NoError(t, os.WriteFile(p, nil, mode))
+		}
+		require.NoError(t, os.Chmod(p, mode))
+		return p
+	}
+	home := mk("home", 0o750, true)
+	ssh := filepath.Join(home, ".ssh")
+	require.NoError(t, os.Mkdir(ssh, 0o755)) // open itself, closed by the home above it
+	require.NoError(t, os.Chmod(ssh, 0o755))
+	open := mk("open", 0o755, true)
+	enter := mk("enter", 0o711, true)
+	readable := mk("readable", 0o644, false)
+	closedFile := mk("closed", 0o600, false)
+	f := newTrialUsersFake(t, nil)
+	out, errOut, code := f.run(t, filepath.Join(trialUsersFiles, "private.sh"), home, ssh, open, enter, readable, closedFile, filepath.Join(d, "none"))
+	assert.Equal(t, 0, code, errOut)
+	assert.Equal(t, "CLOSED "+home+"\nCLOSED "+ssh+"\nOPEN "+open+"\nOPEN "+enter+"\nOPEN "+readable+"\nCLOSED "+closedFile+"\nABSENT "+filepath.Join(d, "none")+"\n", out)
+}
+
+func TestFunctionalTrialUsersPinnedScript(t *testing.T) {
+	t.Parallel()
+	script := filepath.Join(trialUsersFiles, "pinned.sh")
+	f := newTrialUsersFake(t, nil)
+	// root's file in root's directories, no link on the way: nothing to say (Ubuntu's /bin and coreutils are links)
+	plain := ""
+	for _, c := range []string{"/usr/bin/dash", "/bin/dash"} {
+		if fi, err := os.Lstat(c); err == nil && fi.Mode().IsRegular() {
+			plain = c
+			break
+		}
+	}
+	require.NotEmpty(t, plain, "no dash to stand for root's file")
+	out, errOut, code := f.run(t, script, plain)
+	assert.Equal(t, 0, code, errOut)
+	assert.Equal(t, "", out)
+
+	d := openTempDir(t)
+	out, _, _ = f.run(t, script, filepath.Join(d, "none"))
+	assert.Equal(t, "ABSENT "+filepath.Join(d, "none")+"\n", out)
+	require.NoError(t, os.Symlink("/usr/bin/env", filepath.Join(d, "link")))
+	out, _, _ = f.run(t, script, filepath.Join(d, "link"))
+	assert.Contains(t, out, "NOT-A-FILE "+filepath.Join(d, "link")+"\nLINK "+filepath.Join(d, "link")+"\n")
+	if os.Getuid() == 0 {
+		t.Skip("as root every fixture is root's: the owner rows need an ordinary user")
+	}
+	bin := filepath.Join(d, "bin")
+	require.NoError(t, os.Mkdir(bin, 0o777))
+	require.NoError(t, os.Chmod(bin, 0o777))
+	p := filepath.Join(bin, "nova-sandbox")
+	require.NoError(t, os.WriteFile(p, nil, 0o755))
+	out, errOut, code = f.run(t, script, p)
+	assert.Equal(t, 0, code, errOut)
+	assert.Contains(t, out, "NOT-ROOTS "+p+"\n")
+	assert.Contains(t, out, "NOT-ROOTS "+bin+"\nWRITABLE "+bin+"\n")
+	assert.NotContains(t, out, "NOT-ROOTS /\n")
+}
+
+func TestFunctionalTrialUsersSDKScript(t *testing.T) {
+	t.Parallel()
+	script := filepath.Join(trialUsersFiles, "sdk.sh")
+	f := newTrialUsersFake(t, nil)
+	d := t.TempDir()
+	for _, p := range []string{"go/bin", "jdk/lib", "zig"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(d, p), 0o755))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(d, "go/bin/go"), nil, 0o755))
+	for _, p := range []string{"", "go", "go/bin", "go/bin/go", "jdk", "jdk/lib", "zig"} { // whatever the umask
+		require.NoError(t, os.Chmod(filepath.Join(d, p), 0o755))
+	}
+	out, errOut, code := f.run(t, script, d)
+	assert.Equal(t, 0, code, errOut)
+	assert.Equal(t, "", out, "all readable says nothing")
+
+	require.NoError(t, os.WriteFile(filepath.Join(d, "jdk/lib/a"), nil, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(d, "jdk/lib/b"), nil, 0o640))
+	require.NoError(t, os.Chmod(filepath.Join(d, "jdk/lib/b"), 0o640))
+	require.NoError(t, os.Chmod(filepath.Join(d, "zig"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(d, "go/bin/w"), nil, 0o666))
+	require.NoError(t, os.Chmod(filepath.Join(d, "go/bin/w"), 0o666))
+	out, errOut, code = f.run(t, script, d)
+	assert.Equal(t, 0, code, errOut)
+	assert.Equal(t, "UNREADABLE jdk 2 "+filepath.Join(d, "jdk/lib/a")+"\nUNREADABLE zig 1 "+filepath.Join(d, "zig")+"\nWRITABLE "+filepath.Join(d, "go/bin/w")+"\n",
+		strings.Replace(out, filepath.Join(d, "jdk/lib/b"), filepath.Join(d, "jdk/lib/a"), 1), "find's order within a toolchain is the filesystem's")
+
+	out, _, _ = f.run(t, script, filepath.Join(d, "none"))
+	assert.Equal(t, "ABSENT "+filepath.Join(d, "none")+"\n", out)
+}
+
+// Fails closed: runuser that cannot run as the user, and test failing for another reason than "no", are errors.
+func TestFunctionalTrialUsersReachScript(t *testing.T) {
+	t.Parallel()
+	f := newTrialUsersFake(t, map[string]string{
+		"groups":         "trial1 trial1\ntrial2 trial2\ntrial3 trial3\ntrial4 trial4 nova\ntrial5 trial5\ntrial6 trial6\n",
+		"reach":          "trial1 -x /home/nova 0\ntrial3 -r /home/nova 2\n",
+		"runuser-broken": "trial2\n",
+		"sudo":           "trial5\n",
+	})
+	out, errOut, code := f.run(t, filepath.Join(trialUsersFiles, "reach.sh"), "trial1 trial2 trial3 trial4 trial5 trial6", "/home/nova", "/home/nova/.ssh")
+	assert.Equal(t, 0, code, errOut)
+	assert.Equal(t, "REACHES trial1 /home/nova\n"+
+		"ERROR trial2 runuser cannot run as it\n"+
+		"ERROR trial3 test -r /home/nova exit 2\n"+
+		"GROUPS trial4 trial4 nova\n"+
+		"SUDO trial5\n", out)
+}
+
+func TestFunctionalTrialUsersRemovalScripts(t *testing.T) {
+	t.Parallel()
+	f := newTrialUsersFake(t, map[string]string{
+		"passwd":      trialUsersPasswd + "trial3:x:996:996::/home/trial3:/bin/sh\ntrial4:x:1004:1004::/var/lib/nova-trial/home/trial4:/bin/sh\n",
+		"groups":      "nova nova sudo trial1\n",
+		"running.998": "1\n",
+	})
+	out, errOut, code := f.run(t, filepath.Join(trialUsersFiles, "found.sh"), "/var/lib/nova-trial")
+	assert.Equal(t, 0, code, errOut)
+	assert.Equal(t, "USER trial1 998\nRUNNING trial1\nUSER trial2 997\n", out, "only system accounts whose home is the root's")
+
+	out, errOut, code = f.run(t, filepath.Join(trialUsersFiles, "leave.sh"), "nova", "trial1", "trial2")
+	assert.Equal(t, 0, code, errOut)
+	assert.Equal(t, "LEFT trial1\n", out)
+	log, err := os.ReadFile(filepath.Join(f.dir, "log"))
+	require.NoError(t, err)
+	assert.Equal(t, "gpasswd -d nova trial1\n", string(log))
+
+	d := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(d, "tmp/x"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(d, "tmp/x/f"), nil, 0o644))
+	me := strconv.Itoa(os.Getuid())
+	out, errOut, code = f.run(t, filepath.Join(trialUsersFiles, "leftovers.sh"), me+" 4242", filepath.Join(d, "tmp"), filepath.Join(d, "none"))
+	assert.Equal(t, 0, code, errOut)
+	assert.Equal(t, "LEFTOVER "+me+" 3 "+filepath.Join(d, "tmp")+"\n", out)
+}
+
+// nova-trial-reset with its root and PATH pointed at a fixture: the two lines the play and this test rewrite.
+func trialUsersReset(t *testing.T, f trialUsersFake, root string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(trialUsersFiles, "nova-trial-reset"))
+	require.NoError(t, err)
+	text := string(b)
+	for _, line := range []string{"\nroot=/var/lib/nova-trial\n", "\nPATH=/usr/sbin:/usr/bin:/sbin:/bin\n"} {
+		require.Equal(t, 1, strings.Count(text, line), line)
+	}
+	text = strings.Replace(text, "\nroot=/var/lib/nova-trial\n", "\nroot="+root+"\n", 1)
+	text = strings.Replace(text, "\nPATH=/usr/sbin:/usr/bin:/sbin:/bin\n", "\nPATH="+f.bin+":/usr/bin:/bin\n", 1)
+	p := filepath.Join(t.TempDir(), "nova-trial-reset")
+	require.NoError(t, os.WriteFile(p, []byte(text), 0o755))
+	return p
+}
+
+func TestFunctionalTrialUsersResetRefuses(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	f := newTrialUsersFake(t, map[string]string{"passwd": trialUsersPasswd + "trial7:x:1007:1007::" + root + "/home/trial7:/bin/sh\n" +
+		"trial8:x:995:995::/home/trial8:/usr/sbin/nologin\n"})
+	reset := trialUsersReset(t, f, root)
+	for _, args := range [][]string{{}, {"root"}, {"trial"}, {"trial0"}, {"trial01"}, {"trial1x"}, {"../trial1"}, {"trial-1"},
+		{"trial1", "trial2"}, {"nova"}, {"--kill"}, {"--kill", "root"}, {"--kill", "trial1", "trial2"}, {"trial1", "--kill"}, {"--wipe", "trial1"}} {
+		_, errOut, code := f.run(t, reset, args...)
+		assert.Equal(t, 2, code, "%q: %s", args, errOut)
+		assert.Contains(t, errOut, "run: nova-trial-reset [--kill] trial<K>")
+	}
+	for _, u := range []string{"trial3", "trial7", "trial8"} { // no such user; uid 1000 or above; home elsewhere
+		_, errOut, code := f.run(t, reset, u)
+		assert.Equal(t, 1, code, "%s: %s", u, errOut)
+	}
+	log, _ := os.ReadFile(filepath.Join(f.dir, "log")) // ignored: absent means nothing was killed
+	assert.Empty(t, string(log), "a refused name kills nothing")
+}
+
+// A full reset stops and kills every process of the user, pass after pass, empties its three directories and gives
+// each back its owner and mode.
+func TestFunctionalTrialUsersResetKillsAndEmpties(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	f := newTrialUsersFake(t, map[string]string{
+		"passwd":      "trial2:x:997:997::" + root + "/home/trial2:/usr/sbin/nologin\n",
+		"running.997": "2\n", // one process forked past the first pass
+	})
+	outside := filepath.Join(t.TempDir(), "keep")
+	require.NoError(t, os.WriteFile(outside, []byte("x"), 0o644))
+	for _, d := range []string{"home/trial2/.cache", "slot2/work/deep", "out/slot2", "slot1/other"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(root, d), 0o755))
+	}
+	require.NoError(t, os.Chmod(filepath.Join(root, "out/slot2"), 0o777)) // a trial may chmod its own directory
+	require.NoError(t, os.WriteFile(filepath.Join(root, "slot2/work/deep/f"), nil, 0o400))
+	require.NoError(t, os.Symlink(outside, filepath.Join(root, "out/slot2/link")))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "slot1/other/f"), nil, 0o644))
+
+	out, errOut, code := f.run(t, trialUsersReset(t, f, root), "trial2")
+	assert.Equal(t, 0, code, errOut)
+	assert.Equal(t, "TRIAL-RESET user=trial2 uid=997 passes=2\n", out)
+	for d, mode := range map[string]os.FileMode{"home/trial2": 0o700, "slot2": 0o700, "out/slot2": 0o750} {
+		e, err := os.ReadDir(filepath.Join(root, d))
+		require.NoError(t, err, "the directory itself stays")
+		assert.Empty(t, e, d)
+		fi, err := os.Stat(filepath.Join(root, d))
+		require.NoError(t, err)
+		assert.Equal(t, mode, fi.Mode().Perm(), d)
+	}
+	_, err := os.Stat(outside)
+	assert.NoError(t, err, "a link is removed, never what it names")
+	_, err = os.Stat(filepath.Join(root, "slot1/other/f"))
+	assert.NoError(t, err, "another slot is left alone")
+	log, err := os.ReadFile(filepath.Join(f.dir, "log"))
+	require.NoError(t, err)
+	assert.Equal(t, "pkill -STOP -u 997\npkill -KILL -u 997\npkill -STOP -u 997\npkill -KILL -u 997\n"+
+		"chown trial2:trial2 "+root+"/home/trial2\nchown trial2:trial2 "+root+"/slot2\nchown trial2:trial2 "+root+"/out/slot2\n", string(log),
+		"each pass stops before it kills")
+
+	// a missing directory is refused
+	require.NoError(t, os.Remove(filepath.Join(root, "out/slot2")))
+	_, errOut, code = f.run(t, trialUsersReset(t, f, root), "trial2")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, errOut, "out/slot2 is not a directory")
+}
+
+// --kill stops and kills, and leaves every directory as it is: the worker runs it the moment a wall returns.
+func TestFunctionalTrialUsersResetKillOnly(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	f := newTrialUsersFake(t, map[string]string{
+		"passwd":      "trial3:x:996:996::" + root + "/home/trial3:/usr/sbin/nologin\n",
+		"running.996": "1\n",
+	})
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "out/slot3"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "out/slot3/result"), []byte("r"), 0o644))
+	out, errOut, code := f.run(t, trialUsersReset(t, f, root), "--kill", "trial3")
+	assert.Equal(t, 0, code, errOut)
+	assert.Equal(t, "TRIAL-KILL user=trial3 uid=996 passes=1\n", out)
+	_, err := os.Stat(filepath.Join(root, "out/slot3/result"))
+	assert.NoError(t, err, "the output stays for the worker to read")
+	log, err := os.ReadFile(filepath.Join(f.dir, "log"))
+	require.NoError(t, err)
+	assert.Equal(t, "pkill -STOP -u 996\npkill -KILL -u 996\n", string(log))
+
+	// nothing running: no pass, no signal
+	f = newTrialUsersFake(t, map[string]string{"passwd": "trial3:x:996:996::" + root + "/home/trial3:/usr/sbin/nologin\n"})
+	out, errOut, code = f.run(t, trialUsersReset(t, f, root), "--kill", "trial3")
+	assert.Equal(t, 0, code, errOut)
+	assert.Equal(t, "TRIAL-KILL user=trial3 uid=996 passes=0\n", out)
+}
+
+// A zombie of the trial user runs nothing, so it never holds a reset (it once kept a slot "still running" after 50
+// passes, its parent the login's sudo, stopped): a stopped parent is continued so it reaps, before the kill of each pass
+// and while zombies are left; one that never reaps is killed only when it is the login's sudo -u for this trial or
+// root's nova-sandbox writing its slot, and any other is reported and left alone.
+func TestFunctionalTrialUsersResetZombies(t *testing.T) {
+	t.Parallel()
+	const (
+		pid1     = "    1     0     0 Ss   /sbin/pid1\n"
+		sudo     = "  700   600  1000 T    sudo -n -u trial2 /opt/nova/trial/bin/nova-sandbox --system-roots minimal -- sh\n"
+		zombie   = "  701   700   997 Z    [sh] <defunct>\n"
+		zombie2  = "  702   700   997 Z    [opencode] <defunct>\n"
+		live     = "  701   700   997 T    sh -c x\n"
+		otherCmd = "  700   600     0 T    python3 /srv/runner.py -u trial2\n"
+		sudo3    = "  700   600  1000 T    sudo -n -u trial3 sh -c x -u trial2\n"
+		sandbox  = "  700   600     0 S    /opt/nova/trial/bin/nova-sandbox --read /x --write ROOT/slot2 -- sh\n"
+	)
+	root := t.TempDir()
+	cont10 := strings.Repeat("kill -CONT 700\n", 10)
+	for _, tc := range []struct {
+		name   string
+		ps     []string
+		passes int
+		log    string
+		errOut string
+	}{
+		{"reaped once its stopped parent runs", []string{pid1 + sudo + zombie + zombie2, pid1 + sudo + zombie + zombie2, pid1}, 0,
+			"kill -CONT 700\n", ""},
+		{"a live process, then its zombie", []string{pid1 + sudo + live, pid1 + sudo + zombie, pid1 + sudo + zombie, pid1}, 1,
+			"pkill -STOP -u 997\nkill -CONT 700\npkill -KILL -u 997\nkill -CONT 700\n", ""},
+		{"the trial's wedged sudo is killed", []string{pid1 + sudo + zombie + zombie2}, 0,
+			cont10 + "kill -KILL 700\n", "nova-trial-reset: killed 700, the wedged parent of 2 zombie(s) of trial2"},
+		{"the trial's wedged nova-sandbox is killed", []string{pid1 + strings.ReplaceAll(sandbox, "ROOT", root) + zombie}, 0,
+			"kill -KILL 700\n", "nova-trial-reset: killed 700, the wedged parent of 1 zombie(s) of trial2"},
+		{"another parent is reported", []string{pid1 + otherCmd + zombie}, 0,
+			cont10, "nova-trial-reset: trial2 leaves 1 zombie(s) of parent 700, not run for trial2 and not killed (pid ppid uid state command: 700 600 0 T python3 /srv/runner.py -u trial2)"},
+		{"another trial's sudo is reported", []string{pid1 + sudo3 + zombie}, 0,
+			cont10, "nova-trial-reset: trial2 leaves 1 zombie(s) of parent 700, not run for trial2 and not killed"},
+	} {
+		files := map[string]string{"passwd": "trial2:x:997:997::" + root + "/home/trial2:/usr/sbin/nologin\n"}
+		for i, p := range tc.ps {
+			files["ps."+strconv.Itoa(i+1)] = p
+		}
+		f := newTrialUsersFake(t, files)
+		out, errOut, code := f.run(t, trialUsersReset(t, f, root), "--kill", "trial2")
+		assert.Equal(t, 0, code, "%s: %s", tc.name, errOut)
+		assert.Equal(t, "TRIAL-KILL user=trial2 uid=997 passes="+strconv.Itoa(tc.passes)+"\n", out, tc.name)
+		log, _ := os.ReadFile(filepath.Join(f.dir, "log")) // ignored: absent means no signal
+		assert.Equal(t, tc.log, string(log), tc.name)
+		if tc.errOut == "" {
+			assert.Empty(t, errOut, tc.name)
+		} else {
+			assert.Contains(t, errOut, tc.errOut, tc.name)
+		}
+	}
+}

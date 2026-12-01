@@ -107,10 +107,12 @@ var verbUsage = map[string]string{
       rewrites and restarts the unit.
       --service stop stops and removes the unit. Not for claude without
       --codex-thread: its wake is the Monitor of the session itself.
-      One hook per name: a hook that finds the name held waits up to 40 s for
-      it to lapse (a restart after a crash), then claims it or, if it is still
-      held, exits 1 "name already hooked". On stderr: HOOK HARNESS OK once the
-      harness answered, HOOK WAIT while waiting, HOOK OK name=<name>
+      One hook per name: a hook that finds the name held by a hook of this
+      machine whose process has ended takes it at once; one that finds it held
+      otherwise waits up to 40 s for it to lapse (a crash on another machine),
+      then claims it or, if it is still held, exits 1 "name already hooked".
+      On stderr: HOOK HARNESS OK once the harness answered, HOOK TAKEOVER when
+      it took a dead hook's name, HOOK WAIT while waiting, HOOK OK name=<name>
       waiting=<n> once claimed, then the line next: <the send line>. On stdout, where the
       Monitor sees it: HOOK RECONNECTED name=<name> waiting=<n> once a lost
       connection is back, and HOOK BAD id=<id> missing=<fields> for an entry
@@ -144,7 +146,9 @@ var verbUsage = map[string]string{
 var verbOrder = []string{"send", "hook", "who", "pending", "show", "help"}
 
 const usageFooter = `
-A name is letters, digits, '.', '_' and '-'. Exit 0 ok, 1 refused or failed,
+A name is letters, digits, '.', '_' and '-'; --to also takes nexus/<name>, a
+Nexus server's hook. --as nexus/<name> needs --nexus-server (else exit 2), which
+needs the server's mark (else exit 1; README, Nexus names). Exit 0 ok, 1 refused or failed,
 2 usage error. A verb that acts as you (send, pending) refuses until you
 are hooked in, and says how. Environment: NOVA_BUS_REDIS=host:port (required),
 NOVA_BUS_USER and NOVA_BUS_PASSWORD (optional; AUTH as that user, else default).
@@ -159,8 +163,8 @@ func usage() string {
 }
 
 // verbs maps each verb to the flags it takes.
-var verbs = map[string][]string{"send": {"as", "to", "re", "new"}, "hook": append([]string{"as", "harness", "service", "exec", "codex-thread", "resolve"}, slices.Sorted(maps.Keys(flagWants))...),
-	"who": {}, "pending": {"as", "list"}, "show": {"as", "codex-thread"}}
+var verbs = map[string][]string{"send": {"as", "nexus-server", "to", "re", "new"}, "hook": append([]string{"as", "nexus-server", "harness", "service", "exec", "codex-thread", "resolve"}, slices.Sorted(maps.Keys(flagWants))...),
+	"who": {}, "pending": {"as", "nexus-server", "list"}, "show": {"as", "nexus-server", "codex-thread"}}
 
 // Group is the consumer group, and consumer, every hook reads its inbox with.
 const group = "hook"
@@ -209,6 +213,10 @@ type Store interface {
 	// present, which it returns ("" when claimed); Release deletes it only if
 	// it still holds value.
 	Claim(ctx context.Context, name, value string, ttl time.Duration) (string, error)
+	// TakeOver sets name's presence to value for ttl if it is absent or still
+	// holds dead, a value whose hook has ended (owner.dead); otherwise it
+	// returns what it holds ("" when taken).
+	TakeOver(ctx context.Context, name, dead, value string, ttl time.Duration) (string, error)
 	Release(ctx context.Context, name, value string) error
 	// Presence returns every present name and its value ("" if unreadable).
 	Presence(ctx context.Context) (map[string]string, error)
@@ -242,8 +250,8 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	home, _ := os.UserHomeDir() // ignored: "" when HOME is unset, refused where a path is built on it
 	exe, _ := os.Executable()   // ignored: "" when unknown, refused by --service
-	s := sys{uid: os.Getuid(), goos: runtime.GOOS, home: home, exe: exe, devOf: realDevOf, outGone: stdoutGone, environ: os.Environ,
-		exec: realExec, look: exec.LookPath, program: realProgram, shell: realShell}
+	s := sys{uid: os.Getuid(), goos: runtime.GOOS, home: home, exe: exe, mark: serverMark, devOf: realDevOf, outGone: stdoutGone, environ: os.Environ,
+		exec: realExec, look: exec.LookPath, program: realProgram, shell: realShell, own: thisProcess()}
 	code := run(ctx, os.Args[1:], os.Getenv, os.Stdin, os.Stdout, os.Stderr, dialRedis, realClock{}, s)
 	stop()
 	os.Exit(code)
@@ -280,6 +288,7 @@ func run(ctx context.Context, args []string, env func(string) string, stdin io.R
 	command := fs.String("exec", "", "")
 	codexThread := fs.String("codex-thread", "", "")
 	resolve := fs.String("resolve", "", "")
+	nexusServer := fs.Bool("nexus-server", false, "")
 	hflags := map[string]*string{}
 	for f := range flagWants {
 		hflags[f] = fs.String(f, "", "")
@@ -337,9 +346,9 @@ func run(ctx context.Context, args []string, env func(string) string, stdin io.R
 	}
 	bad = nil // the names this verb uses that are not a name's shape
 	if verb == "send" {
-		bad = slices.DeleteFunc(slices.Clone(names), validName)
+		bad = slices.DeleteFunc(slices.Clone(names), validRecipient)
 	}
-	if (verb != "who" && verb != "show" || *as != "") && !validName(*as) {
+	if (verb != "who" && verb != "show" || *as != "") && !validName(*as) && !nexusName(*as) {
 		bad = append([]string{*as}, bad...)
 	}
 	switch {
@@ -354,15 +363,17 @@ func run(ctx context.Context, args []string, env func(string) string, stdin io.R
 	case verb == "send" && slices.Contains(names, ""):
 		return misuse(stderr, verb, "empty name in --to %q", *to)
 	case len(bad) > 0:
-		return misuse(stderr, verb, "bad name %q: a name is letters, digits, '.', '_' and '-'", bad[0])
+		return misuse(stderr, verb, "bad name %q: a name is letters, digits, '.', '_' and '-' (a recipient may also be nexus/<name>)", bad[0])
+	case nexusName(*as) && !*nexusServer:
+		return misuse(stderr, verb, "%s is a Nexus name, and only the Nexus server acts as one (--nexus-server): act as a plain name, or send to it with --to", *as)
 	case *re != "" && !idShape(*re):
 		return misuse(stderr, verb, "--re %q is not a message id like 1730800000000-0 (as hook prints it)", *re)
 	case verb == "hook" && *service && fs.NArg() > 0 && !stop:
 		return misuse(stderr, verb, "--service takes only stop after it, not %q", strings.Join(fs.Args(), " "))
 	case verb == "show" && (fs.NArg() != 1 || agentsSnippets[fs.Arg(0)] == "" && !codexShowing):
 		return misuse(stderr, verb, "show takes one of agents, codex-agents, codex-wake")
-	case verb == "show" && !codexShowing && (*as != "" || *codexThread != ""):
-		return misuse(stderr, verb, "show %s takes no flags; --as and --codex-thread are for show codex-wake", fs.Arg(0))
+	case verb == "show" && !codexShowing && (*as != "" || *codexThread != "" || *nexusServer):
+		return misuse(stderr, verb, "show %s takes no flags; --as, --nexus-server and --codex-thread are for show codex-wake", fs.Arg(0))
 	case (codexShowing || *resolve != "") && !safeID(*codexThread):
 		return misuse(stderr, verb, "missing --codex-thread <id> (the chat's thread id, as the hook was given it)")
 	case verb != "send" && verb != "show" && fs.NArg() != 0 && !stop:
@@ -383,6 +394,17 @@ func run(ctx context.Context, args []string, env func(string) string, stdin io.R
 		return misuse(stderr, verb, "HOME is unset, and the unit, its log and the wake state live under it: set HOME")
 	case s.exe == "" && verb == "hook" && *service && !stop:
 		return misuse(stderr, verb, "this program's own path is unknown, so no unit can run it: run it by its full path")
+	}
+	// --nexus-server is the Nexus server's alone: refused, exit 1, unless
+	// this process can read the server's mark (names.go).
+	if *nexusServer {
+		mark := ""
+		if s.mark != nil {
+			mark = s.mark()
+		}
+		if err := serverGate(mark, s.uid); err != nil {
+			return fail(stderr, verb, "--nexus-server refused: only the Nexus server holds it, and this process cannot read its mark: %s; act as a plain name, or send to it with --to; run: nova-bus %s -h", escaper.Replace(err.Error()), verb)
+		}
 	}
 	if codexShowing {
 		return codexShow(s, *as, *codexThread, stdout, stderr)
@@ -434,6 +456,9 @@ func run(ctx context.Context, args []string, env func(string) string, stdin io.R
 		}
 		if *service {
 			unitArgs := []string{"hook", "--as", *as, "--harness", *harness}
+			if *nexusServer {
+				unitArgs = append(unitArgs, "--nexus-server")
+			}
 			if *command != "" {
 				unitArgs = append(unitArgs, "--exec", *command)
 			}
@@ -478,7 +503,7 @@ func run(ctx context.Context, args []string, env func(string) string, stdin io.R
 		if stdoutIsNull(s) { // no reader to lose; Darwin's poll(2) reports POLLNVAL for /dev/null
 			s.outGone = nil
 		}
-		return runHook(ctx, store, *as, addr, clk, stdout, stderr, w, again, s.outGone)
+		return runHook(ctx, store, *as, addr, clk, stdout, stderr, w, again, s.outGone, s.own)
 	case "who":
 		return who(ctx, store, addr, clk.Now(), stdout, stderr)
 	case "pending":
@@ -578,15 +603,15 @@ func missingFields(m Msg) string {
 // fails or loses its reader, or a wake fails (exit 1), releasing presence; or until
 // the name is found hooked by another process (exit 1, its presence left alone)
 // (tla/Presence.tla Exit, Claim: OnlyOwnerDeletes, GoneAfterExit).
-func runHook(ctx context.Context, store Store, name, addr string, clk Clock, stdout, stderr io.Writer, w waker, again string, gone func() bool) int {
+func runHook(ctx context.Context, store Store, name, addr string, clk Clock, stdout, stderr io.Writer, w waker, again string, gone func() bool, own owner) int {
 	var sid [16]byte
 	_, _ = rand.Read(sid[:]) // ignored: crypto/rand.Read never fails
-	value := fmt.Sprintf("%s\t%x", clk.Now().UTC().Format(time.RFC3339), sid)
+	value := fmt.Sprintf("%s\t%x", clk.Now().UTC().Format(time.RFC3339), sid) + own.suffix()
 	var logged time.Time
 	announced := false
 	onClaim := func(waiting int64) { // HOOK OK once; after a reconnect, HOOK RECONNECTED where the Monitor sees it
 		if !announced {
-			fmt.Fprintf(stderr, "HOOK OK name=%s waiting=%d\nnext: NOVA_BUS_REDIS=%s nova-bus send --as %s --to <name> <subject> <body>\n", name, waiting, addr, name)
+			fmt.Fprintf(stderr, "HOOK OK name=%s waiting=%d\nnext: NOVA_BUS_REDIS=%s nova-bus send --as %s --to <name> <subject> <body>\n", name, waiting, addr, asArg(name))
 			announced = true
 		} else if !logged.IsZero() {
 			fmt.Fprintf(stdout, "HOOK RECONNECTED name=%s waiting=%d\n", name, waiting)
@@ -594,7 +619,7 @@ func runHook(ctx context.Context, store Store, name, addr string, clk Clock, std
 		}
 	}
 	for {
-		err := hook(ctx, store, name, value, clk, stdout, stderr, onClaim, w, gone)
+		err := hook(ctx, store, name, value, clk, stdout, stderr, onClaim, w, gone, own)
 		var we writeError
 		var wf wakeFailed
 		if errors.Is(err, errHooked) {
@@ -633,7 +658,9 @@ func runHook(ctx context.Context, store Store, name, addr string, clk Clock, std
 	}
 }
 
-// hook claims name's presence, waiting for another hook's key to lapse
+// hook claims name's presence, taking it at once from a hook of this machine
+// whose process has ended (tla/Presence.tla TakeOver: DeadTakenInAPoll) and
+// otherwise waiting for another hook's key to lapse
 // (tla/Presence.tla Start, Poll, GiveUp: WaitClaims, WaitEnds), then delivers
 // and acks the pending entries, then the new ones, until an error. Each call
 // starts from the pending list, so a batch handed by a read whose reply was
@@ -643,9 +670,25 @@ func runHook(ctx context.Context, store Store, name, addr string, clk Clock, std
 // and the next hook delivers it (tla/Bus.tla FailWake), as does one whose
 // outcome is unknown. Presence is refreshed when due before every delivery, and a wake is
 // bounded by wakeLimit, so a batch never outlives the key (tla/Presence.tla R).
-func hook(ctx context.Context, store Store, name, value string, clk Clock, out, stderr io.Writer, onClaim func(waiting int64), w waker, gone func() bool) error {
+func hook(ctx context.Context, store Store, name, value string, clk Clock, out, stderr io.Writer, onClaim func(waiting int64), w waker, gone func() bool, own owner) error {
 	stream := "bus:" + name
-	held, err := store.Claim(ctx, name, value, presenceTTL)
+	// claim claims the name, or takes it over from a hook of this machine
+	// whose process has ended: its key would otherwise hold the name for up
+	// to presenceTTL (a hook killed, or one whose release found no Redis).
+	claim := func() (string, error) {
+		held, err := store.Claim(ctx, name, value, presenceTTL)
+		if err != nil || held == "" || !own.dead(held) {
+			return held, err
+		}
+		dead := held
+		if held, err = store.TakeOver(ctx, name, dead, value, presenceTTL); err == nil && held == "" {
+			since, _, _ := strings.Cut(dead, "\t")
+			machine, pid, _ := heldBy(dead) // ignored: dead names its owner, or own.dead would not have said so
+			fmt.Fprintf(stderr, "HOOK TAKEOVER name=%s held_since=%s owner=%s:%d\n", name, since, machine, pid)
+		}
+		return held, err
+	}
+	held, err := claim()
 	if err == nil && held != "" {
 		since, _, _ := strings.Cut(held, "\t")
 		fmt.Fprintf(stderr, "HOOK WAIT name=%s held_since=%s ttl=%s budget=%s\n", name, since, presenceTTL, presenceTTL+presenceRefresh)
@@ -655,7 +698,7 @@ func hook(ctx context.Context, store Store, name, value string, clk Clock, out, 
 				return ctx.Err()
 			case <-clk.After(claimPoll):
 			}
-			held, err = store.Claim(ctx, name, value, presenceTTL)
+			held, err = claim()
 		}
 	}
 	if err == nil && held != "" {
@@ -824,8 +867,8 @@ func who(ctx context.Context, store Store, addr string, now time.Time, stdout, s
 		if t, err := time.Parse(time.RFC3339, start); err == nil {
 			up = max(now.Sub(t), 0).Truncate(time.Second).String()
 		}
-		if rest != "" {
-			up += "\t" + rest
+		if session, _, _ := strings.Cut(rest, "\t"); session != "" { // the owner's machine and pid after it are not shown
+			up += "\t" + session
 		}
 		fmt.Fprintf(stdout, "%s\t%s\n", n, up)
 	}

@@ -39,6 +39,8 @@ func TestPlaysTargetTheirGroups(t *testing.T) {
 		"ssh-names":       {"all:!windows"},
 		"prompt":          {"all:!windows"},
 		"push-guard":      {workers},
+		"trial-assets":    {"bench"},              // the control node's fetch is delegated to localhost, once (-l would leave out a play of its own)
+		"trial-users":     {"bench"},              // the benches, where trial walls run
 		"windows-runners": {workers + ":windows"}, // and plain Windows hosts, which are in group windows only
 	}
 	for _, name := range plays(tree) {

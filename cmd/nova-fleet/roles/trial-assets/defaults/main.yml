@@ -1,0 +1,44 @@
+---
+# trial-assets.yml's defaults (cmd/nova-fleet/README.md, "trial-assets"): what schema's benchmark trial walls read on
+# a bench.
+
+# The commits, each 40 hex digits, given at run time with -e; there is no default, so nothing floats to a branch's head:
+#   nova_schema_referee_ref   mas-bandwidth/schema-referee's commit for ~/schema-referee
+#   nova_schema_ref           mas-bandwidth/schema's commit whose go.mod and go.sum the Go module cache is made from
+
+# Where the control node fetches them, with its own git credential: credential.helper is this alone (the control
+# node's gh login), so a bench never holds one. The repositories are <base>/<name>.git.
+nova_trial_git_base: https://github.com/mas-bandwidth
+nova_trial_git_credential: "!gh auth git-credential"
+nova_trial_referee_repo: schema-referee
+nova_trial_schema_repo: schema
+
+# The referee's tree: in the login's home (its directory, by realpath, must be the home's; case-folded on macOS), not a
+# link, not in the SDK, and owned by the login. A trial wall reads it and works on a scratch copy of its own
+# (run-referee.sh copies the tree before it runs anything), so no run writes here.
+nova_trial_home: "{{ ansible_facts['user_dir'] }}"
+nova_trial_referee_dir: "{{ nova_trial_home }}/schema-referee"
+nova_trial_login: "{{ ansible_facts['user_id'] }}"
+
+# How long a run's work directory (<home>/.schema-referee.work-*) is held against another run's sweep, at most: a run
+# that is interrupted leaves its holder until then, and the next run's sweep removes it after.
+nova_trial_work_hold: 14400
+
+# Where a bench's go downloads schema's modules from (each is checked against go.sum; GOSUMDB is sum.golang.org).
+nova_trial_goproxy: https://proxy.golang.org
+
+# The SDK the caches go in, by its real path, as sdk-toolchain resolves it (the same variable: an override names both).
+nova_sdk_dir: "{{ ansible_facts['user_dir'] }}/sdk"
+
+# The caches' directories under the SDK: sdk-toolchain's nova_sdk_kept names the same two (its UNPINNED check keeps them
+# and env.sh exports GOMODCACHE_SCHEMA and COURSIER_CACHE_SCHEMA where they are).
+nova_trial_gomodcache_dir: gomodcache-schema
+nova_trial_coursier_dir: coursier-schema
+
+# What the coursier cache is for: the scala-cli of the SDK (its directory is scala-cli-<version>), the JDK's major
+# version (JAVA_HOME from the SDK's env.sh), and the Scala and munit a schema Scala test names in its using directives.
+nova_trial_coursier:
+  scala_cli: "1.19.0"
+  java: "21"
+  scala: "3.10.1"
+  munit: "1.2.1"

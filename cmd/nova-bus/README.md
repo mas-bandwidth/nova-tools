@@ -69,8 +69,9 @@ nothing wrapped around it:
 Monitor: NOVA_BUS_REDIS=<host:port> nova-bus hook --as <name>
 ```
 
-Its first lines are the start, on stderr: `HOOK HARNESS OK ...` (another harness only), `HOOK WAIT name=<name>
-held_since=... ttl=30s budget=40s` while a dead hook's key lapses, then `HOOK OK name=<name> waiting=<n>` once it holds the name, then
+Its first lines are the start, on stderr: `HOOK HARNESS OK ...` (another harness only), `HOOK TAKEOVER name=<name>
+held_since=... owner=<machine>:<pid>` when it takes the name from a hook of its own machine whose process has
+ended, `HOOK WAIT name=<name> held_since=... ttl=30s budget=40s` while another machine's dead hook's key lapses, then `HOOK OK name=<name> waiting=<n>` once it holds the name, then
 `next: NOVA_BUS_REDIS=<host:port> nova-bus send --as <name> --to <name> <subject> <body>`: the line that names how to
 answer. From then each message is one line on stdout, `<id><TAB><from><TAB><re or ->
 <TAB><subject><TAB><body>`, for example `1762400000000-0	alpha	-	hi	are you there?`, and each line becomes a
@@ -249,15 +250,44 @@ restarted hook resumes exactly where it stopped. Delivery is at least once: a me
 was killed, and not yet marked, is delivered again by the next hook; a marked message is never delivered again. The hook runs until killed and
 reconnects by itself when the connection drops; a plain kill at any moment is safe.
 
-While a hook runs it holds the key `bus:presence:<name>` (TTL 30 s, set again every 10 s, value its start time and a
-token of its own) and deletes it, only if it still holds its token, on SIGINT, SIGTERM or a failed stdout. One hook
-per name: a hook that finds another hook's token present waits up to 40 s for it to lapse (a restart after a
-crash), then claims the name, or exits 1 if the other hook is still refreshing it. **who** prints `WHO OK present=<n>`, then
+While a hook runs it holds the key `bus:presence:<name>` (TTL 30 s, set again every 10 s, value its start time, a
+token of its own, its machine and its pid) and deletes it, only if it still holds its token, on SIGINT, SIGTERM or a failed stdout. One hook
+per name: a hook that finds another hook's token present takes the name at once if that hook ran on this machine
+and its process has ended (killed, or its release found Redis gone); otherwise it waits up to 40 s for the token to
+lapse (a crash on another machine), then claims the name, or exits 1 if the other hook is still refreshing it. **who** prints `WHO OK present=<n>`, then
 `<name><TAB><uptime><TAB><session>` for each running hook, sorted by name. The session is a 16-byte hex id,
 kept across reconnects and changed on restart; a crashed hook drops out within 30 s. **pending** prints
 `PENDING OK waiting=<n>` for `<name>`'s unacked messages, and with `--list` their
 `<id><TAB><from><TAB><subject>` (the subject only, never the body), consuming nothing; it also runs once a hook
 for the name has ended (to see what a failed wake left), and refuses a name no hook has ever read.
+
+## Nexus names
+
+`nexus/<name>` (`<name>` a plain name other than `.` and `..`, the whole at most 128 bytes) is the hook the Nexus
+server runs for one of its AIs, beside the plain `<name>` an AI hooks outside Nexus. No other `/` is a name.
+
+- **Sending to one** is open to everyone: `nova-bus send --as alpha --to nexus/alice <subject> <body>`.
+- **Acting as one** (`--as nexus/<name>` on send, hook, pending and show codex-wake) is the server's alone, and
+  takes `--nexus-server`; without it the name is refused, exit 2. `--nexus-server` itself is refused, exit 1,
+  unless the process can open and read the server's mark, `~/.config/nova-bus/nexus-server`: a regular file of
+  this user's (no symlink), mode 0600 or tighter, in a directory no one else writes. `~` is the account's home
+  from the user database, never `$HOME`. Its content means nothing; the server writes it, and the sandbox
+  wall of every AI the server runs leaves it out of the AI's reads, so an AI's own nova-bus cannot open it.
+- **The gate's limit:** the server and its AIs run as one login, so this is the wall's line, not the kernel's.
+  A process outside every wall, or one that talks to Redis itself with the bus login, is not held by it. So the
+  walls must also deny what starts a process outside them: writing `~/Library/LaunchAgents` or
+  `~/.config/systemd/user` and running `launchctl` or `systemctl` (`hook --service --exec` is such a process).
+  The answer lines a Nexus hook prints (`next:`, a Codex wake) carry `--nexus-server`: the server answers for
+  its AI. The
+  line that holds everyone is a bus login of the server's own, with the presence keys `bus:presence:nexus/*`
+  written by that login alone; Redis ACL key patterns cannot subtract one pattern from `~bus:*`, so that step
+  also needs the other logins' patterns written around it.
+- **Keys** keep the name as it is: `bus:nexus/alice`, `bus:presence:nexus/alice` (a `/` means nothing to Redis,
+  and no name holds a `:`), so `who` prints `nexus/alice` and the ACL pattern `~bus:*` covers it.
+- **Paths, labels and units** take the `/` encoded, so it is never a folder: `~` in files and launchd labels
+  (`~/.local/state/nova-bus/nexus~alice.log`, `nova-bus.hook.nexus~alice`, `nexus~alice-codex-<thread>/`) and
+  systemd's own `\x2f` in a unit name, which refuses `~` (`nova-bus-hook-nexus\x2falice.service`). No plain
+  name holds a `~` or a `\`, so both are one to one (`--` would not be: `nexus--alice` is a plain name).
 
 `nova-bus help` prints the usage.
 
@@ -288,7 +318,7 @@ Answer a message with `nova-bus send --as <name> --to <from> --re <id> <subject>
 | Code | When |
 |---|---|
 | 0 | done; help; a hook stopped by SIGINT or SIGTERM |
-| 1 | refused or failed: Redis unreachable or erring, `SEND FAILED`, a send to a name no hook has held, `name already hooked`, stdout failing or its reader gone, a harness that does not answer at start, a wake or exec that failed, `HOOK SERVICE FAILED` |
+| 1 | refused or failed: Redis unreachable or erring, `SEND FAILED`, a send to a name no hook has held, `name already hooked`, stdout failing or its reader gone, a harness that does not answer at start, a wake or exec that failed, `HOOK SERVICE FAILED`, `--nexus-server` without the server's mark |
 | 2 | a malformed invocation |
 
 A malformed invocation is refused in one stderr line,
@@ -298,7 +328,8 @@ stdout and nothing done in Redis. Missing inputs are named all at once
 (host:port)`). Each other case is named on its own: an unknown flag, or a flag
 the verb does not take (`unknown flag --x`); a flag without a value; a bad
 `--list` value; a name that is not letters, digits, `.`, `_` and `-` (for
-`--as` and every `--to` name); a `--re` that is not `<ms>-<seq>`; an empty
+`--as` and every `--to` name; a `--to` name may also be `nexus/<name>`); `--as nexus/<name>` without
+`--nexus-server`; a `--re` that is not `<ms>-<seq>`; an empty
 name in `--to` (`a,,b`); an empty subject; more than a subject and a body; an
 argument to hook, who or pending ("takes no arguments"); a harness
 flag the harness does not take, a missing one, a harness or events directory
@@ -351,8 +382,10 @@ NOVA_BUS_REDIS=<addr> is the fleet's Redis and that it is up`.
   `\\`, `\n`, `\r` and `\t`, so a line never splits. pending escapes the
   subject the same way.
 - Presence of `<name>` is the string key `bus:presence:<name>`, whose value is
-  the hook's start time (RFC 3339 UTC, to the second), a tab, and a random
-  token that process made at start.
+  the hook's start time (RFC 3339 UTC, to the second), a tab, a random
+  token that process made at start, a tab, its machine (the host name, and on
+  Linux its pid namespace), a tab, and its pid. A value from an older hook has
+  only the first two.
 
 ## Delivery
 
@@ -405,11 +438,20 @@ reader, however long that takes.
 Presence means one thing: a hook process is alive for this name.
 
 - **One hook per name.** On start the hook claims the key: one Lua script sets
-  it with a 30 s TTL unless it holds another process's value. If it does, the
-  hook prints `HOOK WAIT name=<name> held_since=<holder's start> ttl=30s
+  it with a 30 s TTL unless it holds another process's value. If that value
+  names a hook of this machine whose process has ended (kill(2) with signal 0
+  finds no such pid), the hook takes the key at once: a second script sets it
+  only if it still holds that value, so a hook that claimed meanwhile keeps
+  it, and the hook prints `HOOK TAKEOVER name=<name> held_since=<holder's start>
+  owner=<machine>:<pid>` to stderr. A hook of the same machine so never waits
+  out a killed hook, or one whose release found Redis gone (a server that
+  stopped its own Redis first). A value of another machine, of an older hook
+  that names no owner, or of a process still running is not taken: the hook
+  prints `HOOK WAIT name=<name> held_since=<holder's start> ttl=30s
   budget=40s` to stderr and tries again every second for at most 40 s (the TTL
-  plus one refresh). A hook restarted by a
-  supervisor after a crash so waits out the dead hook's key and claims the
+  plus one refresh), taking the key at the first poll after its holder's
+  process ends if that holder is of this machine. A hook restarted after a
+  crash on another machine so waits out the dead hook's key and claims the
   name within about 30 s. If the key is still held after 40 s, another hook is
   alive and refreshing it: the hook prints `nova-bus hook: name already
   hooked: <name> after 40s; run: nova-bus who` and exits 1, touching nothing.
@@ -438,7 +480,8 @@ Presence means one thing: a hook process is alive for this name.
 - **A hook dies before acking.** The message stays pending and is printed again
   by the next hook on that name.
 - **A hook crashes or its machine is lost.** Its presence lapses within 30 s;
-  until then who lists it, and a new hook on that name waits for it.
+  until then who lists it, and a new hook on that name waits for it, unless
+  it runs on the same machine: then it takes the name at once.
 - **stdout blocks** (the reader stopped reading). The hook cannot refresh, so
   its presence lapses within 30 s while the process lives.
 - **A Grok/Antigravity wake or exec fails.** `HOOK WAKE FAILED` or `HOOK EXEC FAILED` on
