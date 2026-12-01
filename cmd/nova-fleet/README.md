@@ -2165,7 +2165,9 @@ runs. For each trial of slot K the worker (the login):
 
 1. Checks the free space of the filesystem `<root>` is on, and deals no trial when it is short.
 2. Runs `sudo -n /opt/nova/trial/bin/nova-trial-reset trialK`: it stops and kills every process of `trialK` (each
-   pass `pkill -STOP -u`, then `pkill -KILL -u`, until `pgrep` finds none), empties `<root>/home/trialK`,
+   pass `pkill -STOP -u`, `SIGCONT` to a stopped parent of another user, then `pkill -KILL -u`, until `ps` shows none
+   but zombies; a parent that still has not reaped them is killed if it is the login's `sudo -u trialK` or root's
+   `nova-sandbox` writing `<root>/slotK`, and otherwise named on stderr and left), empties `<root>/home/trialK`,
    `<root>/slotK` and `<root>/out/slotK`, and gives each back `trialK:trialK` and its mode (`0700`, `0700`, `0750`). It
    refuses any argument but `[--kill] trial<K>`, and a user that is not one of this play's.
 3. Makes `<root>/in/slotK` afresh: removes it, then creates it `<login>:trialK` `0750` and writes the inputs there,
