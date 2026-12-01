@@ -153,3 +153,45 @@ func TestServicesPlayTimersOnlyForEveryRows(t *testing.T) {
 	assert.Contains(t, out, `TIMERS=periodic"`, out)
 	assert.NotContains(t, out, "kept", out)
 }
+
+// The log directory tasks, run by ansible-core on localhost: a log in the home directory leaves the home directory's
+// mode as it was, and a log in a missing directory makes that directory 0700.
+func TestFunctionalServicesPlayLogDirectoryKeepsAnExistingMode(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("ansible-playbook"); err != nil {
+		t.Skip("ansible-core is not installed on this machine; TestServicesPlayNeverChangesTheModeOfALogDirectoryThatExists still runs")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("the modes are the login's; run as an ordinary user")
+	}
+	dir := t.TempDir()
+	home := filepath.Join(dir, "home")
+	require.NoError(t, os.Mkdir(home, 0o700))
+	require.NoError(t, os.Chmod(home, 0o751))
+	missing := filepath.Join(dir, "state", "services")
+	play := []map[string]any{{
+		"hosts": "localhost", "connection": "local", "gather_facts": false,
+		"vars": map[string]any{
+			"nova_home":       home,
+			"service_records": []map[string]any{{"log": "~/a.log"}, {"log": filepath.Join(missing, "b.log")}},
+		},
+		"tasks": logDirTasks(t),
+	}}
+	b, err := yaml.Marshal(play)
+	require.NoError(t, err)
+	playbook := filepath.Join(dir, "logdirs.yml")
+	require.NoError(t, os.WriteFile(playbook, b, 0o644))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ansible-playbook", "-i", "localhost,", playbook)
+	cmd.Env = append(os.Environ(), "ANSIBLE_NOCOLOR=1")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	st, err := os.Stat(home)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o751), st.Mode().Perm(), "the home directory keeps its mode:\n%s", out)
+	st, err = os.Stat(missing)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o700), st.Mode().Perm(), "a missing directory is made the login's alone:\n%s", out)
+}

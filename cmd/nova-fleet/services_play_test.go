@@ -250,3 +250,37 @@ func TestRetireUnitsMustBeAList(t *testing.T) {
 	assert.Contains(t, asText(a["fail_msg"]), `-e '{"nova_retire_units":["name"]}'`)
 	assert.Less(t, i, taskIndex(tasks, "the units to retire"))
 }
+
+// logDirTasks are the tasks that read and make the directories of the records' logs: every task whose loop names the
+// records' log paths or the stat of them.
+func logDirTasks(t *testing.T) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, play := range servicesPlays(t) {
+		for _, task := range flattenTasks(t, tasksOf(t, play)) {
+			loop := asText(task["loop"])
+			if strings.Contains(loop, "map(attribute='log')") || strings.Contains(loop, "service_log_dirs") {
+				out = append(out, task)
+			}
+		}
+	}
+	return out
+}
+
+// A record's log may sit in any directory, the home directory too: the play makes a missing directory 0700 and never
+// changes the mode of one that exists.
+func TestServicesPlayNeverChangesTheModeOfALogDirectoryThatExists(t *testing.T) {
+	t.Parallel()
+	tasks := logDirTasks(t)
+	require.Len(t, tasks, 2, "a stat of each log's directory, then the directories that are missing")
+	stat, ok := tasks[0]["ansible.builtin.stat"].(map[string]any)
+	require.True(t, ok, "the first task reads whether each directory exists")
+	assert.Equal(t, "{{ item }}", asText(stat["path"]))
+	assert.Equal(t, "service_log_dirs", asText(tasks[0]["register"]))
+	file, ok := tasks[1]["ansible.builtin.file"].(map[string]any)
+	require.True(t, ok, "the second task makes the directories")
+	assert.Equal(t, "{{ service_log_dirs.results }}", asText(tasks[1]["loop"]))
+	assert.Equal(t, "{{ item.item }}", asText(file["path"]))
+	assert.Equal(t, "0700", asText(file["mode"]), "a directory the play makes is the login's alone")
+	assert.Equal(t, "not item.stat.exists", asText(tasks[1]["when"]), "a directory that exists keeps its mode")
+}
