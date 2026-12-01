@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,7 +15,9 @@ import (
 // supervise runs the hidden child and returns its status. The child stays in this
 // process group, so a terminal read is not stopped. SIGINT, SIGTERM, SIGHUP and
 // SIGQUIT are forwarded to the child's pid. On Linux, procAttr sets Pdeathsig so
-// the command dies with the waiter. There is no Pdeathsig on other systems.
+// the command dies with the waiter, and the waiter is a child subreaper: when the
+// command exits, every process it left behind is killed and reaped before the waiter
+// returns, and one that cannot be killed is a refusal. Neither exists on other systems.
 func supervise(args []string, env []string, stderr io.Writer) int {
 	self, err := os.Executable()
 	if err != nil {
@@ -23,6 +26,9 @@ func supervise(args []string, env []string, stderr io.Writer) int {
 	cmd := exec.Command(self, append([]string{applyVerb}, args...)...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.Env = os.Stdin, os.Stdout, os.Stderr, env
 	cmd.SysProcAttr = procAttr()
+	if err := becomeSubreaper(); err != nil {
+		return report(stderr, "", []refusal{refuse("sandbox_failed", "this process could not become the reaper of the command's processes: %v", err)})
+	}
 	if err = cmd.Start(); err != nil {
 		return report(stderr, "", []refusal{refuse("sandbox_failed", "the command could not be started: %v", err)})
 	}
@@ -34,8 +40,8 @@ func supervise(args []string, env []string, stderr io.Writer) int {
 		for {
 			select {
 			case s := <-sigs:
-				// ESRCH is a command that exited before the signal reached it.
-				if err := syscall.Kill(cmd.Process.Pid, s.(syscall.Signal)); err != nil && err != syscall.ESRCH {
+				// Through the pidfd, so never to a reused pid; ErrProcessDone is a command already waited for.
+				if err := cmd.Process.Signal(s); err != nil && !errors.Is(err, os.ErrProcessDone) {
 					fmt.Fprintf(stderr, "nova-sandbox: %v could not be forwarded to the command: %v\n", s, err)
 				}
 			case <-done:
@@ -44,9 +50,15 @@ func supervise(args []string, env []string, stderr io.Writer) int {
 		}
 	}()
 	err = cmd.Wait()
-	signal.Stop(sigs)
+	// The command's pid is reaped and may be reused: forwarding stops. The signals stay
+	// caught until the reaping is over, so a second Ctrl-C does not end the waiter halfway.
 	close(done)
 	<-stopped
+	left, clean := reapDescendants()
+	signal.Stop(sigs)
+	if !clean {
+		return report(stderr, "", []refusal{refuse("survivors", "processes the command started outlived it and could not be killed (%d named): %v", len(left), left)})
+	}
 	if ee, ok := err.(*exec.ExitError); ok {
 		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
 			n := int(ws.Signal())
