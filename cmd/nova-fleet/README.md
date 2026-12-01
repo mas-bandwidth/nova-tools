@@ -946,9 +946,9 @@ real `Runner.Worker` and ends with it.
 **A sealed workspace is opened** (`.sh` hooks: Linux and macOS). A job that leaves a read-only directory (mode 555)
 in its workspace stops the next job's `actions/checkout` from emptying it (exit 128 at checkout, on every later job).
 The job-started hook gives the runner login `u+rwx` on every directory under `GITHUB_WORKSPACE` that lacks it, before
-the checkout. It follows no symlink, so nothing outside the workspace changes. A failure is a `::warning::` line and
+the checkout. It follows no symlink below the workspace, so nothing outside it changes. A failure is a `::warning::` line and
 never fails the job. The `ci-rules` play does the same at once over every Linux runner's `_work` and prints
-`UNSEALED <dir> dirs=<n>` for each one it fixed.
+`UNSEALED <dir> dirs=<n>` for each one it fixed (`UNSEAL-LEFT <dir>` where a directory is another owner's).
 
 The hooks enforce only these rows. That unit tests use no real time, sleep or network, and that unit and functional jobs
 run in parallel, is the rule repositories follow; no hook checks it.

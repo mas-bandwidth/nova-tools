@@ -49,7 +49,7 @@ func ciRun(t *testing.T, sh ciShell, dir, stdin string, env []string, args ...st
 	argv := sh.argv(filepath.Join(dir, "nova-ci-rules"+sh.ext), args...)
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin = strings.NewReader(stdin)
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = append(append(os.Environ(), "GITHUB_WORKSPACE="), env...) // never the CI job's own checkout
 	out, err := cmd.Output()
 	if ee, ok := err.(*exec.ExitError); ok {
 		return ee.ExitCode(), string(out)

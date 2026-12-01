@@ -81,11 +81,12 @@
 # login, with no job disturbed (chmod only, nothing removed). Prints what it fixed.
 - name: no runner's workspace holds a read-only directory (Linux)
   ansible.builtin.shell: |
-    set -eu
-    n=0
+    set -euo pipefail
     for w in {{ github_runner_base_dir | quote }}/*/_work; do
       [ -d "$w" ] || continue
-      c=$(find -P "$w" -type d ! -perm -u+rwx -print -exec chmod u+rwx {} \; | wc -l)
+      # a directory the login cannot chmod (another owner's) is said, and fails nothing
+      c=$(find -H "$w" -type d ! -perm -u+rwx -exec chmod u+rwx {} \; -print | wc -l) ||
+        echo "UNSEAL-LEFT $w: a directory there is not the runner login's to open (run: find $w -type d ! -perm -u+rwx)"
       [ "$c" -eq 0 ] || echo "UNSEALED $w dirs=$c"
     done
   args: { executable: /bin/bash }

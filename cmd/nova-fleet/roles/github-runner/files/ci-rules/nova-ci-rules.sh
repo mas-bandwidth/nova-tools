@@ -184,12 +184,12 @@ fail_started() {
 # workspace (amd-3 nexus runners, 2026-12-01: tlc_placement_trace_reuse-tmp_rejected/.../builds/) stops actions/checkout
 # emptying the workspace, which exits 128 on every later job at checkout, a few seconds each, so the runner drains the
 # queue failing. The hook runs as the runner login before checkout, so it clears the seal first. A failure is said, never
-# silent, and never fails the job (the checkout then reports the real cause). find does not follow a symlink (-P), so
-# nothing outside DIR is changed; each directory is opened before find reads it (-exec ... ;, not +), so one with no
+# silent, and never fails the job (the checkout then reports the real cause). find follows no symlink below DIR (-H:
+# only DIR itself, when it is one), so nothing outside DIR is changed; each directory is opened before find reads it (-exec ... ;, not +), so one with no
 # read or search bit is entered too.
 unseal() {
 	[ -n "${1:-}" ] && [ -d "$1" ] || return 0
-	find -P "$1" -type d ! -perm -u+rwx -exec chmod u+rwx {} \; || echo "::warning::CI rule: could not make every directory of $1 writable; actions/checkout may fail to empty it"
+	find -H "$1" -type d ! -perm -u+rwx -exec chmod u+rwx {} \; || echo "::warning::CI rule: could not make every directory of $1 writable; actions/checkout may fail to empty it"
 }
 
 started() {
