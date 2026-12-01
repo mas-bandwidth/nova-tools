@@ -4,11 +4,13 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -543,4 +545,64 @@ func TestFunctionalNexusNames(t *testing.T) {
 	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
 	require.NoError(t, cmd.Wait())
 	assert.Equal(t, int64(0), c.Exists(ctx, "bus:presence:nexus/alice").Val(), "released on a clean exit")
+}
+
+// The machine's identity is read here, and is not the host name.
+func TestMachineIdentityIsReadable(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "darwin" || (runtime.GOOS == "linux" && hasMachineID()) {
+		m, ok := machineIdentity()
+		require.True(t, ok, "the machine's identity is readable here")
+		host, _ := os.Hostname() // ignored: "" is in no identity
+		assert.False(t, host != "" && strings.Contains(m, host), "%s is not the host name", m)
+		assert.True(t, ownerField(m), m)
+		assert.Equal(t, map[string]int{"linux": 2, "darwin": 1}[runtime.GOOS], strings.Count(m, "/"), m)
+	}
+}
+
+// A hook's owner is this process and a process group its children join; the
+// group's leader ends when the hook stops, and a child left running keeps it.
+// Not parallel: the group is the process's own, and every child joins it.
+func TestHookOwnerStartsAGroupItsChildrenJoin(t *testing.T) {
+	needIdentity(t)
+	own, stop := hookOwner()
+	require.NotEmpty(t, own.machine)
+	require.Positive(t, own.group)
+	assert.Equal(t, os.Getpid(), own.pid)
+	assert.True(t, own.alive(os.Getpid()), "this process runs")
+	assert.True(t, own.alive(-own.group), "the group has its leader")
+	assert.False(t, own.dead("s\tt"+own.suffix()), "this process is never dead to itself")
+	var b bytes.Buffer
+	code, err := realShell(context.Background(), nil, "", "ps -o pgid= -p $$", &b)
+	require.NoError(t, err)
+	require.Equal(t, 0, code)
+	assert.Equal(t, strconv.Itoa(own.group), strings.TrimSpace(b.String()), "an --exec command runs in the group")
+	out, err := realExec(context.Background(), nil, "/bin/sh", "-c", "ps -o pgid= -p $$")
+	require.NoError(t, err)
+	assert.Equal(t, strconv.Itoa(own.group), strings.TrimSpace(string(out)), "a codex queue, an agentapi runs in the group")
+	b.Reset()
+	_, err = realShell(context.Background(), nil, "", "sleep 2 >/dev/null 2>&1 & echo $!", &b) // a child left running
+	require.NoError(t, err)
+	stop()
+	assert.True(t, own.alive(-own.group), "the left child keeps the group")
+	assert.Eventually(t, func() bool { return !own.alive(-own.group) }, 10*time.Second, 50*time.Millisecond, "the group ends with its last member")
+	out, err = realExec(context.Background(), nil, "/bin/sh", "-c", "ps -o pgid= -p $$")
+	require.NoError(t, err)
+	assert.NotEqual(t, strconv.Itoa(own.group), strings.TrimSpace(string(out)), "after stop, no child joins")
+}
+
+// hasMachineID is whether this Linux host has a machine id (a minimal
+// container image may have none).
+func hasMachineID() bool {
+	_, ok := machineID("/etc/machine-id", "/var/lib/dbus/machine-id")
+	return ok
+}
+
+// needIdentity skips a test of the take-over where no hook can name its
+// machine: there, every key is waited out.
+func needIdentity(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "linux" && !hasMachineID() || runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("no machine identity here: no hook is taken over")
+	}
 }
