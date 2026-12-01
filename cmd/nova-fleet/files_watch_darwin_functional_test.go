@@ -28,8 +28,8 @@ func TestFunctionalFilesWatchDarwin(t *testing.T) {
 		return string(out)
 	}
 	assert.Empty(t, run("FILES_WATCH_COUNT=49999", "FILES_WATCH_MAX=50000"), "under the threshold it writes nothing")
-	out := run("FILES_WATCH_COUNT=50000", "FILES_WATCH_MAX=50000", "FILES_WATCH_TOP=3")
-	assert.Regexp(t, regexp.MustCompile(`FILES \S+ open=50000 max=\d+ over=50000 top: \S.*:\d+=\d+`), out)
+	out := run("FILES_WATCH_COUNT=50000", "FILES_WATCH_MAX=50000", "FILES_WATCH_TOP=3", "FILES_WATCH_MACHINE=mac-1")
+	assert.Regexp(t, regexp.MustCompile(`FILES mac-1 open=50000 max=\d+ over=50000 top: \S.*:\d+=\d+`), out)
 	assert.LessOrEqual(t, len(regexp.MustCompile(`:\d+=\d+`).FindAllString(out, -1)), 3, "at most FILES_WATCH_TOP holders")
 	assert.Contains(t, run("FILES_WATCH_COUNT=nope"), `FILES-FAIL kern.num_files unreadable: "nope" (run: sysctl kern.num_files)`)
 }

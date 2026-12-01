@@ -4,7 +4,7 @@
 # kern.num_files reaches kern.maxfiles freezes, and the boot after leaves no trace of who held them; this leaves one.
 # Under FILES_WATCH_MAX open files it reads one sysctl and prints nothing. At or over it, one FILES line on stdout (the
 # daemon's log): the count, the limit and the FILES_WATCH_TOP processes holding the most descriptors, as
-# <command>:<pid>=<descriptors>. FILES_WATCH_COUNT stands in for the sysctl's answer (a test).
+# <command>:<pid>=<descriptors>, under FILES_WATCH_MACHINE (the inventory name). FILES_WATCH_COUNT stands in for the sysctl's answer (a test).
 set -u
 MAX=${FILES_WATCH_MAX:-50000}
 TOP=${FILES_WATCH_TOP:-10}
@@ -20,4 +20,4 @@ holders=$(lsof -n -P -w -F pcf 2>/dev/null | awk '
   /^f[0-9]+$/ {fds[pid]++}
   END {for (p in fds) printf "%d %s:%s\n", fds[p], cmd[p], p}' |
   sort -rn | head -n "$TOP" | awk '{split($0, a, " "); printf "%s%s=%s", (NR > 1 ? " " : ""), substr($0, length(a[1]) + 2), a[1]}')
-echo "$(date '+%Y-%m-%dT%H:%M:%S%z') FILES $(hostname -s) open=$n max=${limit:-?} over=$MAX top: ${holders:--}"
+echo "$(date '+%Y-%m-%dT%H:%M:%S%z') FILES ${FILES_WATCH_MACHINE:-$(hostname -s)} open=$n max=${limit:-?} over=$MAX top: ${holders:--}"

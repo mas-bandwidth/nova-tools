@@ -26,7 +26,8 @@ func TestHealthOnDarwinTrimsTheGoCacheAndWatchesOpenFiles(t *testing.T) {
 		"<key>StartInterval</key>", "launchctl bootstrap system", "nova-go-cache-clean",
 		"launchctl bootout \"$l\" || { echo \"bootout $l failed\" >&2; exit 1; }", "when: not health_gocache_on | bool", "health_gocache_dir is not match('/Volumes/')",
 		"/Library/LaunchDaemons/com.nova.files-watch.plist", "<key>StartInterval</key><integer>{{ nova_health_files_watch_interval }}</integer>",
-		"<key>FILES_WATCH_MAX</key><string>{{ nova_health_files_watch_max }}</string>", "/etc/newsyslog.d/nova-files-watch.conf",
+		"<key>FILES_WATCH_MAX</key><string>{{ nova_health_files_watch_max }}</string>",
+		"<key>FILES_WATCH_MACHINE</key><string>{{ inventory_hostname }}</string>", "path: /usr/local/sbin, state: directory", "/etc/newsyslog.d/nova-files-watch.conf",
 		"when: not nova_health_files_watch | bool"} {
 		assert.Contains(t, string(d), want)
 	}

@@ -1222,11 +1222,14 @@ three things there:
   file is changed. An `Include` of it inside a `Host` or `Match` block applies to that block only; the file is left
   alone and the run prints `SSH-NAMES <machine> INCLUDE LEFT ALONE` with the line: move it by hand.
 
-A key pair the fleet retired leaves every login's `~/.ssh`: `nova_ssh_retired_keys` (a host or group variable, or
-`-e`) lists SHA256 fingerprints, and a `~/.ssh/*.pub` with one of them goes together with its private half, provided
-that half derives the same public key (`ssh-keygen -y`). A private half that derives another key, or needs a
-passphrase, is left and reported. Each machine prints `SSH-NAMES <machine> RETIRED-KEYS <retired|would-retire|left>
-<path> <fingerprint>` per pair (`none here` when it holds none).
+A key pair the fleet retired leaves the login's `~/.ssh` for `~/.ssh/retired/` (undo: move it back):
+`nova_ssh_retired_keys` (a host or group variable, or `-e`) is a list of SHA256 fingerprints, each checked against
+`SHA256:` and 43 base64 characters before anything runs, and a `~/.ssh/*.pub` with one of them goes together with its
+private half, provided that half derives the same public key (`ssh-keygen -y`). A private half that derives another
+key, or needs a passphrase, is left and reported. The control node's own pairs are its way in to every machine and are
+never moved (`RETIRED-KEYS left: the control node's keys ...`); retire them by hand. `authorized_keys` is not touched:
+take a retired key out of it by hand. Each machine prints `SSH-NAMES <machine> RETIRED-KEYS
+<retired|would-retire|left> <path> <fingerprint>` per pair (`none here` when it holds none).
 
 ```
 nova-fleet ssh-names --check -- -e '{"nova_ssh_retired_keys": ["SHA256:..."]}'

@@ -95,6 +95,12 @@
 # The open-files watch: files/nova-files-watch every nova_health_files_watch_interval seconds from a LaunchDaemon run as
 # root (lsof counts every process's descriptors only as root). Under nova_health_files_watch_max it reads one sysctl
 # and writes nothing; at or over it, one FILES line naming the top holders, so a freeze leaves its cause behind.
+# /usr/local/sbin is not in a stock macOS: made when missing (root, 0755), and left as it is when there.
+- name: the open-files watch script's directory
+  ansible.builtin.file: { path: /usr/local/sbin, state: directory }
+  become: true
+  when: nova_health_files_watch | bool
+
 - name: the open-files watch script
   ansible.builtin.copy: { src: nova-files-watch, dest: /usr/local/sbin/nova-files-watch, mode: "0755", owner: root, group: wheel }
   become: true
@@ -119,6 +125,7 @@
         <dict>
           <key>FILES_WATCH_MAX</key><string>{{ nova_health_files_watch_max }}</string>
           <key>FILES_WATCH_TOP</key><string>{{ nova_health_files_watch_top }}</string>
+          <key>FILES_WATCH_MACHINE</key><string>{{ inventory_hostname }}</string>
         </dict>
         <key>StartInterval</key><integer>{{ nova_health_files_watch_interval }}</integer>
         <key>StandardOutPath</key><string>/Library/Logs/nova-files-watch.log</string>
