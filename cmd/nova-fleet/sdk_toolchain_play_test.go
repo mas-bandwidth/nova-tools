@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -32,6 +33,8 @@ type sdkPlatform struct {
 	Integrity string `yaml:"integrity"`
 	Build     string `yaml:"build"`
 	Linker    string `yaml:"linker"`
+	Home      string `yaml:"home"`
+	Links     []any  `yaml:"links"`
 	Extras    []struct {
 		URL    string `yaml:"url"`
 		SHA256 string `yaml:"sha256"`
@@ -64,6 +67,14 @@ func (tool sdkTool) platforms() map[string]*sdkPlatform {
 		out["darwin"] = tool.Darwin
 	}
 	return out
+}
+
+// links is what the role links into <sdk>/bin on a platform: the platform's own, else the tool's.
+func (tool sdkTool) links(p *sdkPlatform) []any {
+	if p.Links != nil {
+		return p.Links
+	}
+	return tool.Links
 }
 
 // build is the build the role runs on a platform: the platform's own, else the tool's.
@@ -206,7 +217,8 @@ func TestSDKToolchainEveryToolIsPinned(t *testing.T) {
 			t.Errorf("%s and %s share the directory %s: installing one would replace the other", prev, tool.Name, tool.Dir)
 		}
 		dirs[tool.Dir] = tool.Name
-		if tool.Kind != "script" {
+		// a directory of a fixed name that consumers read (tla) instead holds its content to the pin in its run probe
+		if tool.Kind != "script" && !runProbeHoldsDigest(tool) {
 			assert.Contains(t, tool.Dir, tool.Version, "%s: a version's directory names its version, so a bump installs beside it", tool.Name)
 		}
 		require.NotEmpty(t, tool.platforms(), "%s: a tool is on Linux, macOS or both", tool.Name)
@@ -214,7 +226,7 @@ func TestSDKToolchainEveryToolIsPinned(t *testing.T) {
 			if why := pinned(tool.Kind, p, tool.build(p)); why != "" {
 				t.Errorf("%s (%s) needs %s", tool.Name, platform, why)
 			}
-			for _, l := range tool.Links {
+			for _, l := range tool.links(p) {
 				name := ""
 				switch v := l.(type) {
 				case string:
@@ -605,7 +617,7 @@ func TestSDKToolchainPinsAreWhereAMakefileStagesThem(t *testing.T) {
 	b, err := os.ReadFile(sdkToolchainRole + "/defaults/main.yml")
 	require.NoError(t, err)
 	var files struct {
-		Env map[string]string `yaml:"nova_sdk_env_files"`
+		Env map[string]any `yaml:"nova_sdk_env_files"`
 	}
 	require.NoError(t, yaml.Unmarshal(b, &files))
 	assert.Equal(t, ".", files.Env["NOVA_SDK"], "NOVA_SDK names the SDK directory, exported where it is")
@@ -647,10 +659,10 @@ func TestSDKToolchainSQIsTheDoubleSquirrel(t *testing.T) {
 	b, err := os.ReadFile(sdkToolchainRole + "/defaults/main.yml")
 	require.NoError(t, err)
 	var files struct {
-		Env map[string]string `yaml:"nova_sdk_env_files"`
+		Env map[string]any `yaml:"nova_sdk_env_files"`
 	}
 	require.NoError(t, yaml.Unmarshal(b, &files))
-	sq := files.Env["SQ"]
+	sq, _ := files.Env["SQ"].(string)
 	dir, _, _ := strings.Cut(sq, "/")
 	var tool *sdkTool
 	d := readSDKDefaults(t)
@@ -665,7 +677,7 @@ func TestSDKToolchainSQIsTheDoubleSquirrel(t *testing.T) {
 	assert.Contains(t, tool.Build, "-DSQUSEDOUBLE")
 	env, err := os.ReadFile(sdkToolchainRole + "/templates/env.sh.j2")
 	require.NoError(t, err)
-	assert.Contains(t, string(env), `if [ -x "{{ sdk_dir }}/{{ v }}" ]; then export {{ k }}=`)
+	assert.Contains(t, string(env), `if [ -x "{{ sdk_dir }}/{{ f }}" ]; then export {{ k }}=`)
 }
 
 // Each make variable env.sh exports for a file under the SDK names a file the role installs there: a tool's probe or
@@ -675,7 +687,7 @@ func TestSDKToolchainEnvFilesNameInstalledFiles(t *testing.T) {
 	b, err := os.ReadFile(sdkToolchainRole + "/defaults/main.yml")
 	require.NoError(t, err)
 	var files struct {
-		Env map[string]string `yaml:"nova_sdk_env_files"`
+		Env map[string]any `yaml:"nova_sdk_env_files"`
 	}
 	require.NoError(t, yaml.Unmarshal(b, &files))
 	for _, k := range []string{"SQ", "LUA", "LUAU", "LUAU_ANALYZE", "MOO", "MOO_ANALYZE", "MOO_CHECKED", "GOOSE", "LOBSTER", "RUBY_FLOOR", "RUBY", "PYTHON_FLOOR", "PYTHON", "MYPY"} {
@@ -686,25 +698,136 @@ func TestSDKToolchainEnvFilesNameInstalledFiles(t *testing.T) {
 		if k == "NOVA_SDK" {
 			continue
 		}
-		dir, rest, _ := strings.Cut(v, "/")
-		var tool *sdkTool
-		for i := range d.Tools {
-			if d.Tools[i].Dir == dir {
-				tool = &d.Tools[i]
+		for platform, path := range envPerPlatform(t, k, v) {
+			dir, rest, _ := strings.Cut(path, "/")
+			var tool *sdkTool
+			for i := range d.Tools {
+				if d.Tools[i].Dir == dir {
+					tool = &d.Tools[i]
+				}
 			}
-		}
-		require.NotNil(t, tool, "%s=%s names a tool's directory", k, v)
-		installed := rest == tool.Probe
-		for _, l := range tool.Links {
-			switch p := l.(type) {
-			case string:
-				installed = installed || rest == p
-			case map[string]any:
-				installed = installed || rest == p["path"]
+			require.NotNil(t, tool, "%s=%s names a tool's directory", k, path)
+			var p *sdkPlatform
+			if platform == "" {
+				for _, q := range tool.platforms() {
+					p = q
+				}
+			} else {
+				p = tool.platforms()[platform]
+				require.NotNil(t, p, "%s (%s): %s has a %s pin", k, platform, tool.Name, platform)
 			}
+			home := ""
+			if p.Home != "" {
+				home = p.Home + "/"
+			}
+			installed := rest == home+tool.Probe
+			for _, l := range tool.links(p) {
+				switch q := l.(type) {
+				case string:
+					installed = installed || rest == home+q
+				case map[string]any:
+					installed = installed || rest == home+fmt.Sprint(q["path"])
+				}
+			}
+			assert.True(t, installed, "%s=%s is %s's probe or one of its links", k, path, tool.Name)
 		}
-		assert.True(t, installed, "%s=%s is %s's probe or one of its links", k, v, tool.Name)
 	}
+}
+
+// envPerPlatform is a nova_sdk_env_files value by platform: "" for one path on every platform, else each platform's.
+func envPerPlatform(t *testing.T, k string, v any) map[string]string {
+	t.Helper()
+	switch x := v.(type) {
+	case string:
+		return map[string]string{"": x}
+	case map[string]any:
+		out := map[string]string{}
+		for platform, path := range x {
+			require.Contains(t, []string{"linux", "darwin"}, platform, "%s: a value per platform names linux or darwin", k)
+			out[platform], _ = path.(string)
+			require.NotEmpty(t, out[platform], "%s (%s) is a path", k, platform)
+		}
+		return out
+	}
+	t.Fatalf("%s is a path or a path per platform, not %T", k, v)
+	return nil
+}
+
+// The toolchains of schema's newer language legs are pinned on Linux and on a Mac, each named by the make variable a
+// leg reads: a command in nova_sdk_env_files, a jar or directory in nova_sdk_env_paths, exported where that path exists.
+func TestSDKToolchainSchemaLegToolchains(t *testing.T) {
+	t.Parallel()
+	d := readSDKDefaults(t)
+	for _, name := range []string{"kotlin", "junit", "zig", "typescript-native", "godot", "odin", "haxe", "utest", "scala-cli"} {
+		tool := sdkToolNamed(t, d, name)
+		assert.NotNil(t, tool.Linux, "%s has a linux pin", name)
+		assert.NotNil(t, tool.Darwin, "%s has a darwin pin", name)
+	}
+	b, err := os.ReadFile(sdkToolchainRole + "/defaults/main.yml")
+	require.NoError(t, err)
+	var vars struct {
+		Files map[string]any    `yaml:"nova_sdk_env_files"`
+		Paths map[string]string `yaml:"nova_sdk_env_paths"`
+	}
+	require.NoError(t, yaml.Unmarshal(b, &vars))
+	for _, k := range []string{"KOTLINC", "ZIG", "TSC", "GODOT", "ODIN", "HAXE", "SCALA_CLI"} {
+		assert.Contains(t, vars.Files, k, "env.sh exports %s where its command is", k)
+	}
+	for _, k := range []string{"KOTLIN_HOME", "JUNIT_CONSOLE", "TS_TYPE_ROOTS", "HAXE_STD_PATH", "UTEST_CP"} {
+		require.Contains(t, vars.Paths, k, "env.sh exports %s where its path is", k)
+	}
+	for k, v := range vars.Paths {
+		dir, _, _ := strings.Cut(v, "/")
+		found := false
+		for _, tool := range d.Tools {
+			found = found || tool.Dir == dir
+		}
+		assert.True(t, found, "%s=%s is under a tool's directory", k, v)
+	}
+	env, err := os.ReadFile(sdkToolchainRole + "/templates/env.sh.j2")
+	require.NoError(t, err)
+	assert.Contains(t, string(env), `{% for k, v in (nova_sdk_env_paths | default({})).items() %}
+if [ -e "{{ sdk_dir }}/{{ v }}" ]; then export {{ k }}="{{ sdk_dir }}/{{ v }}"; fi`)
+}
+
+// TLC's jar is <sdk>/tla/tla2tools.jar on Linux and a Mac (nexus's nightly looks there first, a Mac's only there): the
+// same release and digest as the jar runner-packages keeps in /opt/tla, so a job finds one TLC whichever it reads.
+func TestSDKToolchainTLCJarIsRunnerPackagesJar(t *testing.T) {
+	t.Parallel()
+	tool := sdkToolNamed(t, readSDKDefaults(t), "tla")
+	assert.Equal(t, "tla", tool.Dir)
+	assert.Equal(t, "file", tool.Kind)
+	assert.Equal(t, "tla2tools.jar", tool.Probe)
+	assert.True(t, runProbeHoldsDigest(tool), "the run probe holds the jar to the pin: a bump replaces it")
+	b, err := os.ReadFile("group_vars/all.yml")
+	require.NoError(t, err)
+	var vars struct {
+		URL    string `yaml:"nova_runner_tla_jar_url"`
+		SHA256 string `yaml:"nova_runner_tla_jar_sha256"`
+	}
+	require.NoError(t, yaml.Unmarshal(b, &vars))
+	require.NotEmpty(t, vars.SHA256)
+	for name, p := range map[string]*sdkPlatform{"linux": tool.Linux, "darwin": tool.Darwin} {
+		require.NotNil(t, p, "tla has a %s pin", name)
+		assert.Equal(t, vars.URL, p.URL, "%s: runner-packages' release", name)
+		assert.Equal(t, vars.SHA256, p.SHA256, "%s: runner-packages' digest", name)
+		assert.Contains(t, p.URL, "/v"+tool.Version+"/", "%s: the version is the release's", name)
+	}
+}
+
+// runProbeHoldsDigest says the tool's run probe compares its content with every platform's pinned sha256, so a bump
+// fails the probe and the run installs the new version in place of the old (moved aside to <dir>.broken-<time>).
+func runProbeHoldsDigest(tool sdkTool) bool {
+	ps := tool.platforms()
+	if tool.Run == "" || len(ps) == 0 {
+		return false
+	}
+	for _, p := range ps {
+		if p.SHA256 == "" || !strings.Contains(tool.Run, p.SHA256) {
+			return false
+		}
+	}
+	return true
 }
 
 // sdkToolNamed is the defaults' tool by name.
@@ -905,4 +1028,47 @@ func mapsOrText(v any) []string {
 		return out
 	}
 	return []string{asText(v)}
+}
+
+// JAVA_HOME is the pinned JDK's home on every platform (the jdk entry's directory, and its Contents/Home on a Mac):
+// env.sh exports it where its java is, and java-home.sh, written on every platform, exports the same line alone, so a
+// gate that sources either has JDK 21. The name is the role's in the SDK, as env.sh is: never a tool's, never aside.
+func TestSDKToolchainEnvExportsTheJDKsJavaHome(t *testing.T) {
+	t.Parallel()
+	jdk := sdkToolNamed(t, readSDKDefaults(t), "jdk")
+	require.NotNil(t, jdk.Linux)
+	require.NotNil(t, jdk.Darwin)
+	assert.Empty(t, jdk.Linux.Home, "the Linux JDK's home is its directory")
+	assert.Equal(t, "Contents/Home", jdk.Darwin.Home)
+
+	b, err := os.ReadFile(sdkToolchainRole + "/defaults/main.yml")
+	require.NoError(t, err)
+	var d struct {
+		JavaHome string `yaml:"nova_sdk_java_home"`
+	}
+	require.NoError(t, yaml.Unmarshal(b, &d))
+	assert.Contains(t, d.JavaHome, "selectattr('name', 'equalto', 'jdk')", "derived from the jdk pin, not a second copy of its directory")
+	assert.Contains(t, d.JavaHome, "j[0][sdk_platform].home")
+
+	line := `if [ -x "{{ nova_sdk_java_home }}/bin/java" ]; then export JAVA_HOME="{{ nova_sdk_java_home }}"; fi`
+	for _, f := range []string{"env.sh.j2", "java-home.sh.j2"} {
+		b, err := os.ReadFile(sdkToolchainRole + "/templates/" + f)
+		require.NoError(t, err)
+		assert.Contains(t, string(b), line, f)
+		assert.Equal(t, 1, strings.Count(string(b), "export JAVA_HOME="), f)
+	}
+
+	tasks := sdkTasks(t)["main.yml"]
+	i := taskIndex(tasks, "java-home.sh")
+	require.GreaterOrEqual(t, i, 0, "the role writes java-home.sh")
+	tpl, ok := tasks[i]["ansible.builtin.template"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "java-home.sh.j2", tpl["src"])
+	assert.Equal(t, "{{ sdk_dir }}/java-home.sh", tpl["dest"])
+	assert.Equal(t, "nova_sdk_java_home | length > 0", tasks[i]["when"], "on every platform with a JDK pin, Linux as well as a Mac")
+
+	aside := taskText(t, runnerTask(t, sdkTasks(t)["aside.yml"], "the names the play keeps in the shared SDK"))
+	assert.Contains(t, aside, "'env.sh', 'java-home.sh'", "the shared SDK's java-home.sh is the play's, not a hand entry")
+	names := taskText(t, runnerTask(t, tasks, "every tool's directory and short name is one plain name inside the SDK"))
+	assert.Equal(t, 2, strings.Count(names, "'java-home.sh'"), "no tool's directory or alias is java-home.sh")
 }

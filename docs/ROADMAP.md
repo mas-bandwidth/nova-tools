@@ -54,3 +54,22 @@ Ideas and future work for nova-tools. Nothing here is scheduled; the owner decid
 [Source data](roadmap.sexp)
 
 <!-- nova-work:future:end -->
+
+## End state: nova-tools moves into Nexus
+
+Each nova-tools piece becomes a verb of the one [Nexus](https://github.com/robotgamedevelopers/nexus) application, tracked in Nexus's [meta-harness track](https://github.com/robotgamedevelopers/nexus/blob/main/docs/ROADMAP.md#meta-harness). Once parity is proven there and the public Nova seed docs point onward, nova-tools is frozen and archived.
+
+<!-- nova-work:inside-nexus:start -->
+
+| feature | done |
+|---|:---:|
+| 1. cairn, roadmap, reserve, config and secrets: already Nexus builds (nexus-cairn, nexus-roadmap, nexus-reserve, nexus-config, nexus-secrets); each becomes `nexus <verb>` in the one binary ([nexus Meta-harness 10](https://github.com/robotgamedevelopers/nexus/blob/main/docs/ROADMAP.md#meta-harness)) | ❌ |
+| 2. fleet and sandbox become `nexus fleet` and `nexus sandbox` ([nexus Meta-harness 10](https://github.com/robotgamedevelopers/nexus/blob/main/docs/ROADMAP.md#meta-harness)) | ❌ |
+| 3. nova-bus replaced by Nexus's bus and inbox for AIs living in Nexus ([nexus Meta-harness 3](https://github.com/robotgamedevelopers/nexus/blob/main/docs/ROADMAP.md#meta-harness)) | ❌ |
+| 4. The public Nova seed docs that reference nova-tools get an honest pointer to the Nexus replacement, before archiving | ❌ |
+| 5. Once parity is proven inside Nexus, nova-tools is frozen and archived: no further maintenance, a README pointing to Nexus, the repository read-only ([nexus Meta-harness 12](https://github.com/robotgamedevelopers/nexus/blob/main/docs/ROADMAP.md#meta-harness)) | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:inside-nexus:end -->

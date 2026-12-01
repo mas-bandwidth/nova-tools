@@ -80,7 +80,7 @@ type codexFault struct {
 }
 
 func codexDir(s sys, name, thread string) string {
-	return filepath.Join(s.home, ".local", "state", "nova-bus", name+"-codex-"+thread)
+	return filepath.Join(s.home, ".local", "state", "nova-bus", fileName(name)+"-codex-"+thread)
 }
 
 func readRecord(dir, name string) (codexRecord, bool) {
@@ -202,16 +202,16 @@ func (c *codexWake) recover(stderr io.Writer) error {
 	if err := privateDir("the codex events directory", c.dir, c.s.uid); err != nil {
 		return err
 	}
-	name := c.name
+	name, stem := c.name, fileName(c.name)
 	// Another thread's outstanding messages: kept, and named in one line.
-	others, _ := filepath.Glob(filepath.Join(filepath.Dir(c.dir), name+"-codex-*")) // ignored: the pattern is well formed
+	others, _ := filepath.Glob(filepath.Join(filepath.Dir(c.dir), stem+"-codex-*")) // ignored: the pattern is well formed
 	for _, d := range others {
 		if ids := outstanding(d); d != c.dir && len(ids) > 0 {
 			for i, id := range ids {
 				ids[i] = filepath.Join(d, id+".json")
 			}
-			other := strings.TrimPrefix(filepath.Base(d), name+"-codex-")
-			fmt.Fprintf(stderr, "HOOK WAKE FAULT harness=codex thread=%s result=thread-changed files=%s; run: nova-bus show codex-wake --as %s --codex-thread %s\n", other, escaper.Replace(strings.Join(ids, ",")), name, other)
+			other := strings.TrimPrefix(filepath.Base(d), stem+"-codex-")
+			fmt.Fprintf(stderr, "HOOK WAKE FAULT harness=codex thread=%s result=thread-changed files=%s; run: nova-bus show codex-wake --as %s --codex-thread %s\n", other, escaper.Replace(strings.Join(ids, ",")), asArg(name), other)
 		}
 	}
 	if w, ok := readRecord(c.dir, "woken"); ok {
@@ -442,7 +442,7 @@ func (c *codexWake) poll(ctx context.Context, out, stderr io.Writer) (string, er
 
 // show is the remedy a HOOK WAKE FAULT line ends in.
 func (c *codexWake) show() string {
-	return "run: nova-bus show codex-wake --as " + c.name + " --codex-thread " + c.thread
+	return "run: nova-bus show codex-wake --as " + asArg(c.name) + " --codex-thread " + c.thread
 }
 
 // queueOutcome classifies one codex queue run: "failed" when the program
@@ -542,7 +542,7 @@ func codexShow(s sys, name, thread string, stdout, stderr io.Writer) int {
 // one more try at the next idle poll.
 func codexResolve(s sys, name, thread, arg string, stdout, stderr io.Writer) int {
 	id, how, _ := strings.Cut(arg, "=")
-	again := "run: nova-bus show codex-wake --as " + name + " --codex-thread " + thread
+	again := "run: nova-bus show codex-wake --as " + asArg(name) + " --codex-thread " + thread
 	if !idShape(id) || (how != "woken" && how != "retry") {
 		return misuse(stderr, "hook", "--resolve wants <id>=woken or <id>=retry, not %q", arg)
 	}
@@ -592,7 +592,7 @@ func codexResolve(s sys, name, thread, arg string, stdout, stderr io.Writer) int
 // message itself stays in them. start is its opening, plain characters
 // only, as it stands in the rollout once the turn has started.
 func (c *codexWake) text(msgs []Msg) (text, start string) {
-	answer := "NOVA_BUS_REDIS=" + c.addr + " nova-bus send --as " + c.name + " --to <from> --re <id> <subject> <body>"
+	answer := "NOVA_BUS_REDIS=" + c.addr + " nova-bus send --as " + asArg(c.name) + " --to <from> --re <id> <subject> <body>"
 	m := msgs[0]
 	if len(msgs) == 1 && m.Fields != nil {
 		clip := func(v string, n int) string { return escaper.Replace(strings.ToValidUTF8(v[:min(len(v), n)], "")) }

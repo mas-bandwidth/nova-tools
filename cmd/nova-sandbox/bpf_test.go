@@ -1,6 +1,8 @@
 package main
 
 import (
+	"maps"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -141,7 +143,10 @@ func TestSeccompFilter(t *testing.T) {
 			{"accept4", data{arch: arch.audit, nr: arch.accept4}, [3]uint32{A, A, E}},
 
 			{"pair unix stream", pair(afUnix, sockStream|sockCloexec), [3]uint32{A, A, A}},
-			{"pair unix seqpacket", pair(afUnix, sockSeqpacket|sockNonblock), [3]uint32{E, E, E}},
+			{"pair unix seqpacket", pair(afUnix, sockSeqpacket|sockNonblock|sockCloexec), [3]uint32{A, A, A}},
+			{"pair unix seqpacket plain", pair(afUnix, sockSeqpacket), [3]uint32{A, A, A}},
+			{"pair unix raw", pair(afUnix, sockRaw), [3]uint32{E, E, E}},
+			{"pair unix stream flags", pair(afUnix, sockStream|sockNonblock), [3]uint32{A, A, A}},
 			{"pair unix dgram", pair(afUnix, sockDgram), [3]uint32{E, E, E}},
 			{"pair inet", pair(afInet, sockStream), [3]uint32{A, E, E}},
 		} {
@@ -158,12 +163,12 @@ func TestFilterNames(t *testing.T) {
 	_, open := buildFilter(archTable["amd64"], filterOpts{})
 	assert.Equal(t, []string{"kill: another architecture's syscall (i386, x32 compat)", "kill: an x32 syscall number",
 		"eperm: ptrace", "eperm: io_uring_setup, io_uring_enter, io_uring_register", "eperm: socket(AF_UNIX)",
-		"eperm: socketpair(AF_UNIX) unless SOCK_STREAM", "allow: everything else"}, open, "AF_UNIX is refused under every set of flags")
+		"eperm: socketpair(AF_UNIX) unless SOCK_STREAM or SOCK_SEQPACKET", "allow: everything else"}, open, "AF_UNIX is refused under every set of flags")
 	_, closed := buildFilter(archTable["amd64"], filterOpts{net: netClosed})
 	assert.Contains(t, closed, "eperm: socket(AF_UNIX)")
 	assert.Contains(t, closed, "eperm: socket of every family but AF_UNIX and AF_NETLINK (no TCP, UDP, raw or packet socket)")
 	assert.Contains(t, closed, "eperm: socketpair of any family but AF_UNIX")
-	assert.Contains(t, closed, "eperm: socketpair(AF_UNIX) unless SOCK_STREAM")
+	assert.Contains(t, closed, "eperm: socketpair(AF_UNIX) unless SOCK_STREAM or SOCK_SEQPACKET")
 	_, tcp := buildFilter(archTable["arm64"], filterOpts{net: netTCPOnly})
 	assert.Contains(t, tcp, "eperm: socket(AF_INET or AF_INET6) unless SOCK_STREAM with protocol 0 or IPPROTO_TCP (no UDP, raw, ICMP, SCTP or MPTCP)")
 }
@@ -173,6 +178,74 @@ func TestFilterOptsOf(t *testing.T) {
 	assert.Equal(t, filterOpts{}, filterOptsOf(&wall{}))
 	assert.Equal(t, filterOpts{net: netClosed}, filterOptsOf(&wall{netDeny: true}))
 	assert.Equal(t, filterOpts{net: netTCPOnly}, filterOptsOf(&wall{netDeny: true, netPorts: []uint16{8080}}))
+	assert.Equal(t, filterOpts{minimal: true}, filterOptsOf(&wall{minimalRoots: true}))
+	assert.Equal(t, filterOpts{net: netClosed, minimal: true}, filterOptsOf(&wall{netDeny: true, minimalRoots: true}))
+}
+
+// chmodModeArg is, per architecture, each chmod form's syscall number and the argument
+// its mode is in, written out from the kernel's syscall tables and prototypes rather
+// than read from archTable, so a form listed under the wrong argument fails here on
+// any host: chmod(path, mode) and fchmod(fd, mode) carry it in 1, fchmodat(dirfd,
+// path, mode) and fchmodat2(dirfd, path, mode, flags) in 2.
+var chmodModeArg = map[string]map[uint32]int{
+	"amd64": {90: 1, 91: 1, 268: 2, 452: 2}, // chmod, fchmod, fchmodat, fchmodat2
+	"arm64": {52: 1, 53: 2, 452: 2},         // fchmod, fchmodat, fchmodat2 (no chmod)
+}
+
+// Under minimal SysV IPC, POSIX message queues, the keyring calls and every file
+// metadata change are EPERM on both architectures and with every network flag; the
+// default allows them. A 32-bit caller of the multiplexed ipc(2) is another audit arch
+// and is killed either way.
+func TestSeccompFilterMinimal(t *testing.T) {
+	t.Parallel()
+	const auditI386, sysIPCi386 = 0x40000003, 117
+	for goarch, arch := range archTable {
+		require.Len(t, arch.ipc, 18, goarch)
+		require.Len(t, arch.keys, 3, goarch)
+		require.Len(t, arch.owner, map[string]int{"amd64": 12, "arm64": 10}[goarch], goarch)
+		require.Len(t, slices.Concat(arch.chmodArg1, arch.chmodArg2), map[string]int{"amd64": 4, "arm64": 3}[goarch], goarch)
+		for i, o := range allOpts {
+			open, _ := buildFilter(arch, o)
+			o.minimal = true
+			closed, names := buildFilter(arch, o)
+			assert.Contains(t, names, "eperm: SysV shmget, shmat, shmctl, shmdt, msgget, msgsnd, msgrcv, msgctl, semget, semop, semctl, semtimedop and POSIX mq_open, mq_unlink, mq_timedsend, mq_timedreceive, mq_notify, mq_getsetattr")
+			assert.Contains(t, names, "eperm: add_key, request_key, keyctl")
+			assert.Contains(t, names, "eperm: chmod, fchmod, fchmodat, fchmodat2 with setuid, setgid or sticky in the mode")
+			for _, nr := range slices.Concat(arch.ipc, arch.keys, arch.owner) {
+				d := data{arch: arch.audit, nr: nr}
+				assert.EqualValues(t, A, verdict(t, open, d), "%s nr %d under %s", goarch, nr, optsNames[i])
+				assert.EqualValues(t, E, verdict(t, closed, d), "%s nr %d under %s minimal", goarch, nr, optsNames[i])
+				assert.EqualValues(t, K, verdict(t, closed, data{arch: arch.audit, nr: x32Bit | nr}), "%s x32 nr %d", goarch, nr)
+			}
+			// chmod is allowed unless the mode carries setuid, setgid or sticky; the mode is
+			// read from its own argument for each form, and the other argument is ignored.
+			chmod := func(nr uint32, arg int, mode uint32) data {
+				d := data{arch: arch.audit, nr: nr, arg0: 0o7777, arg1: 0o7777, arg2: 0o7777}
+				if arg == 1 {
+					d.arg1 = mode
+				} else {
+					d.arg2 = mode
+				}
+				return d
+			}
+			assert.ElementsMatch(t, slices.Concat(arch.chmodArg1, arch.chmodArg2), slices.Collect(maps.Keys(chmodModeArg[goarch])),
+				"%s: the filter checks exactly the chmod forms", goarch)
+			for nr, arg := range chmodModeArg[goarch] {
+				{
+					for mode, want := range map[uint32]uint32{0o755: A, 0o644: A, 0o777: A, 0: A, 0o4755: E, 0o2755: E, 0o1777: E, 0o6777: E, 0o7000: E} {
+						assert.EqualValues(t, want, verdict(t, closed, chmod(nr, arg, mode)), "%s nr %d mode %o under %s minimal", goarch, nr, mode, optsNames[i])
+						assert.EqualValues(t, A, verdict(t, open, chmod(nr, arg, mode)), "%s nr %d mode %o by default", goarch, nr, mode)
+					}
+				}
+			}
+			assert.EqualValues(t, K, verdict(t, closed, data{arch: auditI386, nr: sysIPCi386}), "i386 ipc(2)")
+			assert.EqualValues(t, K, verdict(t, open, data{arch: auditI386, nr: sysIPCi386}), "i386 ipc(2)")
+			for _, nr := range []uint32{sysGetpid, arch.socketpair} {
+				assert.Equal(t, verdict(t, open, data{arch: arch.audit, nr: nr, arg0: afUnix, arg1: sockStream}),
+					verdict(t, closed, data{arch: arch.audit, nr: nr, arg0: afUnix, arg1: sockStream}), "minimal changes nothing else")
+			}
+		}
+	}
 }
 
 func TestAssembleRefusesABadJump(t *testing.T) {

@@ -1,0 +1,70 @@
+---
+# The health role's nova-reserve capacity (cmd/nova-fleet/health.yml): the slots nova_reserve_slots names for this
+# machine, stored with `nova-reserve set` in nova_reserve_dir, on Linux and macOS. A machine it does not name keeps
+# whatever capacity it has. The capacity changes only while no job holds a slot or the exclusive locks (nova-reserve
+# refuses otherwise); a held one is reported (RESERVE-CAPACITY SKIP) and the run goes on.
+- name: the reserve capacity named for this machine is a number of slots
+  ansible.builtin.assert:
+    quiet: true
+    that: (nova_reserve_slots[inventory_hostname] | string) is match('^[1-9][0-9]{0,3}$') and (nova_reserve_slots[inventory_hostname] | int) <= 1024
+    fail_msg: >-
+      health: nova_reserve_slots names {{ nova_reserve_slots[inventory_hostname] }} for {{ inventory_hostname }}; want 1 to 1024 slots
+      (-e '{"nova_reserve_slots": {"{{ inventory_hostname }}": <n>}}')
+
+- name: nova-reserve on this machine (a read)
+  ansible.builtin.stat: { path: "{{ nova_bin_dir }}/nova-reserve", get_checksum: false }
+  register: health_reserve_bin
+
+# a machine without nova-reserve keeps every other health guard: the capacity is skipped, named, and the run goes on
+- name: no nova-reserve leaves the capacity unset
+  ansible.builtin.debug:
+    msg: >-
+      RESERVE-CAPACITY SKIP host={{ inventory_hostname }} want={{ nova_reserve_slots[inventory_hostname] }}: no {{ nova_bin_dir }}/nova-reserve;
+      run: nova-fleet install -- -e nova_tools_version=<tag> -l {{ inventory_hostname }}
+  when: not health_reserve_bin.stat.exists
+
+- name: the capacity, with nova-reserve installed
+  when: health_reserve_bin.stat.exists
+  block:
+    - name: nova-reserve's state (a read)
+      ansible.builtin.command: { argv: ["{{ nova_bin_dir }}/nova-reserve", status, --dir, "{{ nova_reserve_dir }}"] }
+      register: health_reserve_status
+      changed_when: false
+      # a directory no reservation was ever taken in has no capacity and nothing held; set makes it
+      failed_when: health_reserve_status.rc != 0 and 'is not a reservation directory' not in health_reserve_status.stderr
+      check_mode: false
+
+    - name: the stored capacity and whether any slot or lock is held
+      ansible.builtin.set_fact:
+        health_reserve_want: "{{ nova_reserve_slots[inventory_hostname] | int | string }}"
+        health_reserve_have: "{{ health_reserve_status.stdout | regex_search('^capacity=([0-9]+)', '\\1', multiline=True) | default([''], true) | first }}"
+        health_reserve_held: "{{ health_reserve_status.stdout_lines | select('match', '^(slot[0-9]+|gate|all) held') | list }}"
+
+    - name: whether the capacity is to change
+      ansible.builtin.set_fact:
+        health_reserve_change: "{{ (health_reserve_have | string) != (health_reserve_want | string) }}"
+
+    - name: a held slot leaves the capacity as it is
+      ansible.builtin.debug:
+        msg: >-
+          RESERVE-CAPACITY SKIP host={{ inventory_hostname }} capacity={{ health_reserve_have or '-' }} want={{ health_reserve_want }}:
+          held {{ health_reserve_held | map('split') | map('first') | join(',') }}; run again once nova-reserve status shows them free
+      when: health_reserve_change | bool and health_reserve_held | length > 0
+
+    - name: the capacity, set while nothing is held
+      ansible.builtin.command:
+        argv: ["{{ nova_bin_dir }}/nova-reserve", set, --slots, "{{ health_reserve_want }}", --dir, "{{ nova_reserve_dir }}"]
+      register: health_reserve_set
+      changed_when: health_reserve_set.rc == 0 and 'note=unchanged' not in health_reserve_set.stdout
+      # a job that took a slot since the read: nova-reserve refuses (exit 1, capacity in use), reported as a skip
+      failed_when: health_reserve_set.rc != 0 and 'capacity in use' not in health_reserve_set.stderr
+      when: health_reserve_change | bool and health_reserve_held | length == 0
+
+    - name: the receipt
+      ansible.builtin.debug:
+        msg: >-
+          RESERVE-CAPACITY host={{ inventory_hostname }} slots={{ health_reserve_want }}
+          {{ 'unchanged' if not (health_reserve_change | bool) else
+             ('skipped (held)' if health_reserve_held | length > 0 or (health_reserve_set.rc | default(0)) != 0 else
+             ('would-set from ' ~ (health_reserve_have or '-') if ansible_check_mode else 'set from ' ~ (health_reserve_have or '-'))) }}
+      changed_when: false

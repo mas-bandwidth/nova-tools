@@ -1,0 +1,8 @@
+# managed by nova-fleet trial-users (nova-tools cmd/nova-fleet trial-users.yml): what one trial user's processes may
+# use, read by pam_limits when sudo starts a wall as it. nproc counts every process of the user, so a fork bomb stops
+# there; fsize is in KiB.
+{% for u in trial_users_names %}
+{{ u }} hard nproc {{ trial_users_nproc }}
+{{ u }} hard fsize {{ trial_users_fsize_kib }}
+{{ u }} hard nofile {{ trial_users_nofile }}
+{% endfor %}

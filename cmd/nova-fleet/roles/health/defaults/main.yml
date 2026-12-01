@@ -69,3 +69,9 @@ nova_health_files_watch: true
 nova_health_files_watch_interval: 10
 nova_health_files_watch_max: 50000
 nova_health_files_watch_top: 10
+# nova-reserve's capacity per machine (reserve.yml): {<machine>: <slots>}, each set with `nova-reserve set` while no job
+# holds a slot. A machine not named keeps its capacity. Given for a run with -e, e.g.
+# -e '{"nova_reserve_slots": {"bench-1": 12, "bench-2": 8}}'.
+nova_reserve_slots: {}
+# the directory nova-reserve keeps its state in: its default, which jobs on the machine use
+nova_reserve_dir: /var/tmp/nova-reserve

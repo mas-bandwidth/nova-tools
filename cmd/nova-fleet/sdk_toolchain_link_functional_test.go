@@ -3,6 +3,7 @@
 package main
 
 import (
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,6 +55,12 @@ func makeTree(t *testing.T, root string, dirs, files []string, links map[string]
 	}
 }
 
+// sdkKeptExpr is how link.yml quotes nova_sdk_kept's directories into its script, and sdkKept the default's value.
+const (
+	sdkKeptExpr = "{{ (' ' ~ (nova_sdk_kept.values() | join(' ')) ~ ' ') | quote }}"
+	sdkKept     = " gomodcache-schema coursier-schema "
+)
+
 func TestFunctionalSDKShareHeldNamesWhatOnlyTheOldSDKHolds(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
@@ -64,21 +71,25 @@ func TestFunctionalSDKShareHeldNamesWhatOnlyTheOldSDKHolds(t *testing.T) {
 		map[string]string{"go": "go-1.23", "lost": "nowhere"})
 	makeTree(t, own,
 		[]string{"go-1.22/bin", "go-1.23/bin", "rustup-1/toolchains/1.80", "rustup-1/toolchains/stable/lib", "rustup-1/cargo/bin",
-			"opam/default/lib/zarith", "opam/default/lib/extra", "opam/default/bin", "opam/sw2/lib/pkg", "dl/old", "handmade/sub", "lost/deeper"},
+			"opam/default/lib/zarith", "opam/default/lib/extra", "opam/default/bin", "opam/sw2/lib/pkg", "dl/old", "handmade/sub", "lost/deeper",
+			"gomodcache-schema/cache", "coursier-schema/https"},
 		[]string{"go-1.22/bin/go", "go-1.22/bin/gofmt", "go-1.23/bin/go", "go-1.23/vet", "rustup-1/cargo/bin/cargo",
-			"rustup-1/cargo/bin/cargo-nextest", "opam/default/bin/why3", ".hidden", "-old"},
+			"rustup-1/cargo/bin/cargo-nextest", "opam/default/bin/why3", ".hidden", "-old", ".gomodcache-schema.lock", ".other.lock"},
 		map[string]string{"go": "go-1.22"})
 	sh := sdkToolchainScript(t, "link.yml", "what the login's own SDK holds that the shared one lacks", map[string]string{
 		"{{ (nova_shared_dir ~ '/sdk') | quote }}": shared,
 		"{{ nova_sdk_dir | quote }}":               own,
+		sdkKeptExpr:                                sdkKept,
 	})
 	got := runScript(t, sh)
-	// each once, at its highest missing level (a switch missing its lib directory too, a name starting with a dash);
+	// each once, at its highest missing level (but what another play keeps in the SDK, nova_sdk_kept, which it makes
+	// again in the shared one) (a switch missing its lib directory too, a name starting with a dash);
 	// nothing of dl, even where the shared SDK has none; nothing again under the go link; a name the shared SDK holds
 	// only as a dangling link is climbed past, so what is below it is named
 	assert.ElementsMatch(t, []string{
 		"go-1.22", "go-1.23/vet", "handmade", ".hidden", "rustup-1/toolchains/stable",
 		"rustup-1/cargo/bin/cargo-nextest", "opam/default/lib/extra", "opam/default/bin/why3", "lost/deeper", "opam/sw2/lib", "-old",
+		".other.lock",
 	}, got)
 
 	// an old SDK the shared one covers whole names nothing, and the script ends well with every glob unmatched
@@ -87,6 +98,7 @@ func TestFunctionalSDKShareHeldNamesWhatOnlyTheOldSDKHolds(t *testing.T) {
 	sh = sdkToolchainScript(t, "link.yml", "what the login's own SDK holds that the shared one lacks", map[string]string{
 		"{{ (nova_shared_dir ~ '/sdk') | quote }}": shared,
 		"{{ nova_sdk_dir | quote }}":               empty,
+		sdkKeptExpr:                                sdkKept,
 	})
 	assert.Empty(t, runScript(t, sh))
 }
@@ -119,4 +131,33 @@ func TestFunctionalSDKInUseFindsAProcessRunningFromIt(t *testing.T) {
 	// a link in place of the directory is not the SDK: nothing to find
 	assert.Empty(t, runScript(t, sdkToolchainScript(t, "in-use.yml", "no process runs from {{ sdk_in_use_dir }}",
 		map[string]string{"{{ sdk_in_use_dir | quote }}": filepath.Join(tmp, "home")})))
+}
+
+// The readability check names what another login cannot read, and not NuGet's user config under dotnet-home/.nuget
+// (mode 0600 by design): main.yml removes it before the check, a runner whose DOTNET_CLI_HOME names the shared SDK's
+// dotnet-home writes it again, and under --check it is still there.
+func TestFunctionalSDKReadabilitySkipsNuGetUserConfig(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	sdk := filepath.Join(tmp, "sdk")
+	makeTree(t, sdk, []string{"dotnet-home/.nuget/NuGet", "go1.26.10/bin"}, []string{"dotnet-home/.nuget/NuGet/NuGet.Config", "go1.26.10/bin/go"}, nil)
+	// readable by others whatever the umask, as the role leaves the shared SDK
+	require.NoError(t, filepath.WalkDir(sdk, func(p string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if e.IsDir() {
+			return os.Chmod(p, 0o755)
+		}
+		return os.Chmod(p, 0o644)
+	}))
+	require.NoError(t, os.Chmod(filepath.Join(sdk, "dotnet-home/.nuget/NuGet/NuGet.Config"), 0o600))
+	check := func() []string {
+		return runScript(t, sdkToolchainScript(t, "link.yml", "everything in the shared SDK is readable by other logins",
+			map[string]string{"{{ (nova_shared_dir ~ '/sdk') | quote }}": sdk}))
+	}
+	assert.Empty(t, check(), "NuGet's user config is not read")
+
+	require.NoError(t, os.Chmod(filepath.Join(sdk, "go1.26.10/bin/go"), 0o600))
+	assert.Equal(t, []string{filepath.Join(sdk, "go1.26.10/bin/go")}, check(), "a tool's file another login cannot read is named")
 }

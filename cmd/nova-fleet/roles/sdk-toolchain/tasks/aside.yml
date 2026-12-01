@@ -1,7 +1,8 @@
 ---
 # nova_sdk_shared: the shared SDK holds what the play installs and nothing else, so every runner login runs the same
-# pinned tools. A top-level entry no pin names (a tool's directory or short name, bin, dl, env.sh, dotnet-home, the
-# rustup directory, a cargo tool's directory) was put there by hand: a tool installed beside the play, or a link into
+# pinned tools. A top-level entry no pin names (a tool's directory or short name, bin, dl, env.sh, java-home.sh,
+# dotnet-home, the rustup directory, a cargo tool's directory, what another play keeps there: nova_sdk_kept) was put
+# there by hand: a tool installed beside the play, or a link into
 # another login's home. The play's own leftovers (env.sh's dated backups, a <dir>.broken-<time>) are its own and stay.
 # Without nova_sdk_aside_dir the run fails naming the hand entries (SDK-TOOLCHAIN UNPINNED). With it (an absolute path
 # outside the SDK, such as /home/nova/sdk-aside-<date>), each hand entry and each leftover is moved there under its own
@@ -10,9 +11,11 @@
 - name: the names the play keeps in the shared SDK
   ansible.builtin.set_fact:
     sdk_managed: >-
-      {{ (['bin', 'dl', 'env.sh', 'dotnet-home']
+      {{ (['bin', 'dl', 'env.sh', 'java-home.sh', 'dotnet-home']
           + (sdk_specs | map(attribute='dest') | map('basename') | list)
           + (sdk_specs | map(attribute='alias') | reject('equalto', '') | list)
+          + (nova_sdk_kept.values() | list)
+          + (nova_sdk_kept.values() | map('regex_replace', '^', '.') | map('regex_replace', '$', '.lock') | list)
           + ((['rustup-' ~ nova_sdk_rustup.version]) if nova_sdk_rustup[sdk_platform] is defined else [])
           + ((nova_sdk_cargo_tools | map(attribute='name') | zip(nova_sdk_cargo_tools | map(attribute='version')) | map('join', '-') | list)
              if nova_sdk_rustup[sdk_platform] is defined else []))
@@ -33,12 +36,17 @@
   ansible.builtin.shell: |
     set -eu
     managed={{ (' ' ~ (sdk_managed | join(' ')) ~ ' ') | quote }}
+    kept={{ (' ' ~ (nova_sdk_kept.values() | join(' ')) ~ ' ') | quote }}
     cd {{ sdk_dir | quote }}
     for e in * .[!.]*; do
       [ -e "$e" ] || [ -L "$e" ] || continue
       case "$managed" in *" $e "*) continue ;; esac
+      # a stage or old copy another play's interrupted run left beside what it keeps (.<kept>.stage-*, .<kept>.old-*)
+      # is that play's own leftover, as env.sh's backups are this play's
+      k=${e#.}; k=${k%%.stage-*}; k=${k%%.old-*}
       case "$e" in
         env.sh.*~ | *.broken-[0-9]*) echo "OWN $e" ;;
+        .*.stage-* | .*.old-*) case "$kept" in *" $k "*) echo "OWN $e" ;; *) echo "HAND $e" ;; esac ;;
         *) echo "HAND $e" ;;
       esac
     done

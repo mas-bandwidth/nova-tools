@@ -47,7 +47,7 @@
             'dest': dest, 'home': home, 'probe': home ~ '/' ~ t.probe,
             'digest': ('sha512:' ~ p.sha512) if p.sha512 is defined else (('sha256:' ~ p.sha256) if p.sha256 is defined else ''),
             'archive': sdk_dir ~ '/dl/' ~ (p.file | default((p.url | default('')) | basename)),
-            'build': p.build | default(t.build | default('')), 'links': t.links | default([]), 'alias': t.alias | default(''),
+            'build': p.build | default(t.build | default('')), 'links': p.links | default(t.links | default([])), 'alias': t.alias | default(''),
             'wrapper': t.wrapper | default(''), 'run': t.run | default('')}) -%}
       {%- endfor -%}
       {{ out }}
@@ -74,11 +74,11 @@
     that:
       - item.dest | basename is match('^[A-Za-z0-9][A-Za-z0-9._+-]*$')
       - item.dest | dirname == sdk_dir
-      - item.dest | basename not in ['bin', 'dl', 'dotnet-home', 'env.sh']
-      - item.alias == '' or (item.alias is match('^[A-Za-z0-9][A-Za-z0-9._+-]*$') and item.alias not in ['bin', 'dl', 'dotnet-home', 'env.sh'])
+      - item.dest | basename not in ['bin', 'dl', 'dotnet-home', 'env.sh', 'java-home.sh']
+      - item.alias == '' or (item.alias is match('^[A-Za-z0-9][A-Za-z0-9._+-]*$') and item.alias not in ['bin', 'dl', 'dotnet-home', 'env.sh', 'java-home.sh'])
     fail_msg: >-
       sdk-toolchain: {{ item.name }}'s dir ({{ item.dest | basename }}) or alias ({{ item.alias }}) is not one plain name inside
-      {{ sdk_dir }} other than bin, dl, dotnet-home and env.sh
+      {{ sdk_dir }} other than bin, dl, dotnet-home, env.sh and java-home.sh
   loop: "{{ sdk_specs }}"
   loop_control: { label: "{{ item.name }}" }
 
@@ -244,6 +244,13 @@
 
 - name: env.sh, the SDK's environment
   ansible.builtin.template: { src: env.sh.j2, dest: "{{ sdk_dir }}/env.sh", mode: "0644", backup: true }
+
+# java-home.sh: JAVA_HOME alone, as env.sh sets it, for a gate that sources it rather than env.sh (a Mac's SDK had a
+# hand-made one; now every platform's is the role's). No backup: it is one generated line, and the shared SDK keeps no
+# file no pin names.
+- name: java-home.sh, the pinned JDK's JAVA_HOME
+  ansible.builtin.template: { src: java-home.sh.j2, dest: "{{ sdk_dir }}/java-home.sh", mode: "0644" }
+  when: nova_sdk_java_home | length > 0
 
 # env.sh names the login's own CLI home now, so nothing writes NuGet's user config into the shared SDK again: the one
 # a login's dotnet left there (mode 0600) goes, or the shared SDK's readability check (link.yml) fails on it.

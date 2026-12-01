@@ -169,7 +169,7 @@ func TestExitCodes(t *testing.T) {
 	assert.Contains(t, oneLine("nova-sandbox help", "help", "nope"), "nope")
 	errs = oneLine("nova-sandbox", "no-such-verb")
 	assert.Contains(t, errs, "unknown verb no-such-verb")
-	assert.Contains(t, errs, "check probe help (see nova-sandbox help)")
+	assert.Contains(t, errs, "check probe roots help (see nova-sandbox help)")
 	code, out, errs = exit()
 	assert.Equal(t, 0, code, "a bare nova-sandbox prints the help")
 	assert.Contains(t, out, "nova-sandbox check")
@@ -332,4 +332,90 @@ func TestWallCwdMkdirAndSignalText(t *testing.T) {
 	assert.Equal(t, 0, code)
 	assert.Empty(t, errs)
 	assert.Contains(t, help, "next: nova-sandbox probe")
+}
+
+func TestParseSystemRoots(t *testing.T) {
+	t.Parallel()
+	s, bad := parseArgs([]string{"--system-roots", "minimal", "--read", "/r", "--", "ls"})
+	require.Empty(t, bad)
+	assert.Equal(t, []string{"minimal"}, s.systemRoots)
+	assert.Equal(t, []string{"/r"}, s.reads, "the value is not a grant")
+
+	_, bad = parseArgs([]string{"--system-roots", "--", "ls"})
+	require.Equal(t, []string{"bad_value"}, reasons(bad))
+	assert.Contains(t, bad[0].text, "default or minimal")
+
+	for _, c := range []struct {
+		roots   []string
+		minimal bool
+	}{{nil, false}, {[]string{"default"}, false}, {[]string{"minimal"}, true}, {[]string{"minimal", "minimal"}, true}} {
+		w, bad := build(spec{systemRoots: c.roots, argv: []string{"/bin/sh"}}, "linux")
+		require.Empty(t, bad, c.roots)
+		assert.Equal(t, c.minimal, w.minimalRoots, c.roots)
+	}
+	for _, roots := range [][]string{{"none"}, {"minimal", "default"}, {"Minimal"}} {
+		_, bad = build(spec{systemRoots: roots, argv: []string{"/bin/sh"}}, "linux")
+		assert.Equal(t, []string{"bad_flag"}, reasons(bad), "two values are not resolved by order: %v", roots)
+	}
+}
+
+func TestSystemRootsMinimal(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, linuxReadRoots, systemRoots("linux", false), "the default is unchanged")
+	assert.Equal(t, darwinRoots, systemRoots("darwin", false), "the default is unchanged")
+	assert.Contains(t, systemRoots("linux", false), "/opt")
+
+	assert.Equal(t, []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/run/systemd/resolve", "/proc"},
+		systemRoots("linux", true), "/dev is granted device by device under minimal (rules.go)")
+	assert.Equal(t, []string{"/usr", "/bin", "/sbin", "/System", "/Library", "/private/etc", "/private/var/select", "/private/var/db/timezone", "/dev"},
+		systemRoots("darwin", true))
+	for _, goos := range []string{"linux", "darwin"} {
+		for _, r := range systemRoots(goos, true) {
+			assert.NotEqual(t, "/opt", r, goos)
+			assert.False(t, strings.HasPrefix(r, "/opt/"), "%s: %s", goos, r)
+		}
+	}
+	assert.Contains(t, linuxReadRoots, "/opt", "systemRoots(minimal) works on a copy")
+	assert.Contains(t, darwinRoots, "/opt/homebrew", "systemRoots(minimal) works on a copy")
+}
+
+// Under minimal a directory under /opt is inside the wall only where it is granted: a
+// grant reaches its subtree and nothing beside it.
+func TestMinimalReachIsTheGrant(t *testing.T) {
+	t.Parallel()
+	sdk := "/opt/nova/sdk"
+	w := &wall{minimalRoots: true, reads: []string{sdk + "/zig-0.17.1"}}
+	assert.True(t, underAny(sdk+"/zig-0.17.1/zig", w.reach("linux")))
+	assert.False(t, underAny(sdk+"/serialize-v2.1.1", w.reach("linux")))
+	assert.False(t, underAny(sdk, w.reach("linux")), "granting a subtree does not grant its parent")
+	assert.True(t, underAny(sdk+"/serialize-v2.1.1", (&wall{}).reach("linux")), "the default reaches all of /opt")
+
+	_, ok := outsideCwd(sdk+"/serialize-v2.1.1", w, "linux")
+	assert.True(t, ok, "a working directory beside the grant is outside the wall")
+	_, ok = outsideCwd("/opt/homebrew/lib", &wall{minimalRoots: true}, "darwin")
+	assert.True(t, ok)
+	_, ok = outsideCwd("/opt/homebrew/lib", &wall{}, "darwin")
+	assert.False(t, ok)
+	_, ok = outsideCwd("/usr/lib", &wall{minimalRoots: true}, "linux")
+	assert.False(t, ok, "the OS itself stays inside the wall")
+}
+
+func TestWallLineNamesMinimalRoots(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, "WALL grants=none net=denied roots=minimal", wallLine(&wall{netDeny: true, minimalRoots: true}))
+	assert.Equal(t, "WALL read=/opt/x write=/w net=open roots=minimal", wallLine(&wall{reads: []string{"/opt/x"}, writes: []string{"/w"}, minimalRoots: true}))
+}
+
+// The developer directory is skipped when a root already grants it, judged against the
+// wall's own roots: under minimal one under /opt/homebrew is granted by itself.
+func TestDeveloperDirJudgedAgainstTheWallsRoots(t *testing.T) {
+	t.Parallel()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	dev := filepath.Join(dir, "Xcode.app", "Contents", "Developer")
+	require.NoError(t, os.MkdirAll(dev, 0o755))
+	link := filepath.Join(dir, "xcode_select_link")
+	require.NoError(t, os.Symlink(dev, link))
+	assert.Equal(t, []string{filepath.Dir(dev)}, developerDir(link, systemRoots("darwin", true)))
+	assert.Empty(t, developerDir(link, []string{dir}), "under a root it needs no grant of its own")
 }

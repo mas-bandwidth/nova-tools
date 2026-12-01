@@ -302,7 +302,7 @@ func TestCodexSaveFailureKeepsTheMessageInTheBus(t *testing.T) {
 	_, err := f.Add(context.Background(), "bus:beta", map[string]string{"from": "alpha", "subject": "s", "body": "b"})
 	require.NoError(t, err)
 	var out, errOut bytes.Buffer
-	err = hook(context.Background(), f, "beta", testValue, f, &out, &errOut, func(int64) {}, c, nil)
+	err = hook(context.Background(), f, "beta", testValue, f, &out, &errOut, func(int64) {}, c, nil, owner{})
 	var wf wakeFailed
 	require.ErrorAs(t, err, &wf)
 	assert.Empty(t, out.String(), "not printed")
@@ -381,7 +381,7 @@ func TestCodexHookDeliversEveryLineAndWakesOnce(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	f.idle = cancel
 	var out bytes.Buffer
-	err := hook(ctx, f, "beta", testValue, f, &out, io.Discard, func(int64) {}, c, nil)
+	err := hook(ctx, f, "beta", testValue, f, &out, io.Discard, func(int64) {}, c, nil, owner{})
 	cancel()
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Equal(t, "1-0\talpha\t-\tone\tb\nHOOK WAKE OK harness=codex id=1-0\n2-0\talpha\t-\ttwo\tb\nHOOK WAKE LATER harness=codex id=2-0 reason=the last wake's turn has not started\n", out.String())
@@ -876,7 +876,7 @@ func TestCodexRecoveryWaitsForTheName(t *testing.T) {
 	require.NoError(t, err)
 	f.claim(t, "beta", "first\ttoken", time.Hour) // the first hook, refreshing throughout
 	var out, errOut bytes.Buffer
-	err = hook(context.Background(), f, "beta", testValue, f, &out, &errOut, func(int64) {}, second, nil)
+	err = hook(context.Background(), f, "beta", testValue, f, &out, &errOut, func(int64) {}, second, nil, owner{})
 	require.ErrorIs(t, err, errHooked)
 	assert.Equal(t, before, snapshot(t, c.dir), "no state written without the name")
 	assert.False(t, second.recovered)

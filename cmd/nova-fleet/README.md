@@ -263,11 +263,13 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `redis` | the Redis nova-bus talks to, on each machine of the services group | `nova_seal_*` to seal its password |
 | `runner-packages` | the packages a CI runner's tests need, from `nova_runner_packages` (a CI toolchain by default), on each machine of the bench and runner groups (a sprint card's gate needs what a CI job needs); packages only, nothing started. `join` runs it for a bench or runner | nothing; `-l` the machines |
 | `sdk-toolchain` | the pinned language toolchains in each bench and runner login's `~/sdk` (Go, Node, Dart, Erlang/Elixir, Java, .NET 10 and 8, linters, fuzzers, provers), Rust through a pinned rustup; as the login, only what is missing. `join` runs it for a bench or runner | nothing; `-l` the machines |
+| `trial-assets` | what schema's benchmark trial walls read on each bench: `~/schema-referee` (the private schema-referee repository at a commit, copied out from the control node, mode 0700) and, in the login's SDK, an offline Go module cache and coursier cache for schema (bench group) | `nova_schema_referee_ref` and `nova_schema_ref` (each a 40-hex commit; no default); `gh` on the control node logged in with read access to both repositories; `sdk-toolchain` run first |
 | `seat` | each machine's seat in the secrets store | `nova_seal_store` |
 | `secrets-refresh` | the control node's encrypted store pushed to every machine with `ansible.posix.synchronize` (`verify_host: true`, no `.git`, stale files deleted, 0700/0600); no machine runs a timer (pull mode is retired; one left is removed) | `nova_seal_store` (the control node's clone) to push |
 | `services` | one supervised unit per service record, on the machine the record names (bench, runner and services groups) | the inventory's `nova_services` |
 | `ssh-names` | `ssh <machine>` by its tailnet name: each login's ssh config and the fleet's host keys from the record, then every machine-to-machine login checked refused and the control node's checked open (all machines; one asleep or away is reported offline) | nothing |
 | `windows-runners` | a WSL machine held running from boot with its `SYSTEM` self-heal watchdog, unattended Windows settings, out-of-band Windows OpenSSH, and any Windows-side GitHub Actions runners | the record's `windows_runners` and `windows_admin_runners`; `gh` on the control node logged in with admin on each repository or organization; each admin runner's password in the machine's seat |
+| `trial-users` | one unprivileged trial user per nova-reserve slot on each Linux bench `trial_users_hosts` names (`trial1`..`trialN`, a scratch, input and output directory each, hard limits), root's `nova-sandbox` from the release, `nova-trial-reset` and the pinned opencode (`/opt/nova/trial/bin/opencode`, the trial's harness), and a sudoers rule that lets the login run that `nova-sandbox` as them, only with `--system-roots minimal --net-deny`, and `nova-trial-reset` as root (bench group; `-l` required) | `trial_users_hosts`, `nova_tools_version`, `nova_reserve_slots`, `trial_users_logins` |
 | `tailscale` | each machine on the tailnet, its address the MagicDNS name, its firewall closed to all but the tailnet | `TAILSCALE_AUTHKEY` in the environment for a machine not on the tailnet (`up` mints it) |
 
 ```
@@ -293,6 +295,9 @@ and `ANSIBLE_INVENTORY_UNPARSED_FAILED=true` is set so a failing script fails th
 empty fleet. nova-config (`cmd/nova-config/README.md`) keeps the machines and services as rows; `nova-config inventory`
 prints each machine as a host in the groups its roles name (`bench`, `runner`, `services`, so `-l bench` runs on
 every bench), with its service rows as the host variable `nova_services` (always present; empty means none).
+`NOVA_FLEET_DIR` names the private directory the plays were extracted to, which nova-fleet removes on every exit (it
+passes an interrupt, SIGTERM or hangup on to ansible-playbook and removes it after); a play keeps the control node's
+scratch there (trial-assets).
 
 To use your own inventory instead, name a file or script:
 
@@ -1437,7 +1442,15 @@ commit of the store: check it out in the clone and run again.
 ## health
 
 Guards that let a Linux machine get out of trouble by itself, and a disk report. Each is one file the play owns;
-applying it restarts only the daemon it configures, never the login's units. A darwin machine is skipped.
+applying it restarts only the daemon it configures, never the login's units. A darwin machine gets only the Go build
+cache trim and the reserve capacity below.
+
+- nova-reserve's capacity, on Linux and macOS, for each machine `nova_reserve_slots` names (`{<machine>: <slots>}`,
+  given with `-e`; a machine it does not name keeps its capacity): `nova-reserve set --slots <n>` in `nova_reserve_dir`,
+  only while `nova-reserve status` shows no slot, `gate` or `all` held. A held one leaves it as it is and the run goes
+  on: `RESERVE-CAPACITY SKIP host=<machine> capacity=<n> want=<n>: held <slots>; run again once nova-reserve status shows them free`.
+  The receipt is `RESERVE-CAPACITY host=<machine> slots=<n> unchanged`, `set from <n>`, `would-set from <n>` under `--check`, or `skipped (held)`.
+  A machine without `nova-reserve` in `nova_bin_dir` keeps the rest of the play: `RESERVE-CAPACITY SKIP host=<machine> want=<n>: no <bin>/nova-reserve; run: nova-fleet install -- -e nova_tools_version=<tag> -l <machine>`.
 
 - The journal kept on disk (`/etc/systemd/journald.conf.d/90-nova-journal.conf`), up to `nova_health_journal_max_use`,
   so the boots before a failure can be read.
@@ -1515,6 +1528,7 @@ tail /Library/Logs/nova-files-watch.log            # a Mac: who held the files
 |---|---|---|
 | `nova_health_journal`, `nova_health_journal_max_use` | `true`, `4G` | |
 | `nova_health_panic_reboot` | `10` | seconds; `0` is off |
+| `nova_reserve_slots`, `nova_reserve_dir` | `{}`, `/var/tmp/nova-reserve` | each named machine's nova-reserve capacity, e.g. `-e '{"nova_reserve_slots": {"bench-1": 12}}'` |
 | `nova_health_ssh_killable`, `nova_health_ssh_unit` | `true`, `ssh` | `sshd` on Red Hat |
 | `nova_health_log_maxsize`, `nova_health_log_trim`, `nova_health_log_files` | `1G`, 4 GiB, syslog and kern.log | `0` trim is off |
 | `nova_health_user_memory_max_pct` | `85` | `0` is no limit |
@@ -1784,7 +1798,10 @@ The language toolchains a bench's gates and a runner's CI jobs build and test wi
 (`nova_sdk_dir`, `~/sdk`), on each machine of the `bench` and `runner` groups. Every version is pinned in
 `roles/sdk-toolchain/defaults/main.yml`; an archive is checked against the publisher's own digest before it is unpacked. Each tool goes into
 `~/sdk/<tool>-<version>`, its commands are linked into `~/sdk/bin`, and `~/sdk/env.sh` puts `~/sdk/bin` first on PATH
-(on Linux, `~/.bashrc` sources it on its first line, before an early return for a non-interactive shell). It is the one
+(on Linux, `~/.bashrc` sources it on its first line, before an early return for a non-interactive shell) and sets
+`JAVA_HOME` to the pinned JDK's home (`~/sdk/jdk-<version>`, on a Mac its `Contents/Home`, the path a machine record's
+`runner_env` gives a runner), replacing one set before it; `~/sdk/java-home.sh`, written on Linux and macOS alike,
+exports that `JAVA_HOME` alone. It is the one
 PATH: on Linux the play removes the hand Go that came before it (the "fleet Go" block in `~/.bashrc`, and `~/go/bin/go`
 and `gofmt` linked to an SDK Go, unless `~/.local/bin/go` points at the link) and the hand `~/sdk/bin/gh` link to
 gh 2.102.0. The play runs
@@ -1808,10 +1825,16 @@ wheels (`python3.11`, `python3.15`, as `~/sdk/python-<version>`), CRuby 3.4 (the
 and psych against a pinned libyaml source, each with RuboCop, Steep and RBS from hash-locked source gems (`ruby3.4`, `ruby4.0`,
 as `~/sdk/ruby-<version>`, named by `RUBY_FLOOR` and `RUBY`), serialize v2.1.1's release tree, the family corpus, as
 `~/sdk/serialize-v2.1.1` (its commit in `PIN`, nothing built or linked), clang-format, LLVM (as `~/sdk/llvm`, not on PATH), cppcheck, AFL++, Frama-C with Alt-Ergo and Why3 in their own opam root (`~/sdk/opam`), MrDocs, FFmpeg (built from
-its release tarball), KataGo with its networks, a gtp config and `~/sdk/katago/katago.env`, and SharpFuzz's command line
-(a wrapper on the SDK's dotnet). A Mac gets the tools
+its release tarball), KataGo with its networks, a gtp config and `~/sdk/katago/katago.env`, SharpFuzz's command line
+(a wrapper on the SDK's dotnet), TLC's jar (TLA+ tools 1.7.4 as `~/sdk/tla/tla2tools.jar`, where nexus's nightly model
+checks look first: the same file as `runner-packages`' `/opt/tla/tla2tools.jar`, its run probe holding it to the pinned
+digest, so a bump replaces it), and the tools of schema's newer legs: Kotlin with JUnit's console launcher, Zig,
+TypeScript 7 (the native compiler, in `~/sdk/typescript-7.0.2` with `@types/node`, named by `TSC`; `tsc` stays
+TypeScript 5; a run probe holds the native package and `@types/node` to their pinned integrity), Godot (the editor binary, run with `--headless`), Odin (which links with
+`clang` from `runner-packages`), Haxe with utest (its tag's checkout) and scala-cli. A Mac gets the tools
 with a `darwin` pin: Go, Node, Dart, Erlang/OTP, Elixir, the JDK, .NET, Lua, StyLua, Luau, moo, Goose, Lobster, the
-double Squirrel, CPython 3.11 and 3.15 with mypy, CRuby 3.4 and 4.0 with their analyzers, the checked moo, serialize's tree, modernize, and Rust. Erlang/OTP there is built from the release's source (hex.pm
+double Squirrel, CPython 3.11 and 3.15 with mypy, CRuby 3.4 and 4.0 with their analyzers, the checked moo, serialize's tree, modernize, Rust, TLC's jar,
+and the tools of schema's newer legs below (there TypeScript 7 is also linked as `tsc`). Erlang/OTP there is built from the release's source (hex.pm
 publishes no macOS build), with crypto and ssl linked statically against Homebrew's `openssl@3` or `openssl@4`, one of which must be on the
 host (`postgresql@18` from `runner-packages` brings one), as must the Xcode command-line tools. Rust there is the
 release's standalone installer (`static.rust-lang.org`, held to its `.sha256`) with `clippy` and `rustfmt`, giving the
@@ -1861,14 +1884,16 @@ version bump installs the new directory beside the old and moves the links.
 | Variable | Default | |
 |---|---|---|
 | `nova_sdk_dir` | `<home>/sdk` | the SDK directory, used by its real path |
-| `nova_sdk_shared` | on for a Linux runner whose runners are another login's (`github_runner_user`) | Linux: the SDK in `/opt/nova/sdk` (`nova_shared_dir`, made by `github-runners` with a runner login of its own), the login's and readable by every login, with `nova_sdk_dir` a link to it, so a runner login of its own runs the same tools. The shared SDK is installed fresh (its files name their own path) while `~/sdk` stays in use; at the end of the run `~/sdk` becomes a link to it (`SDK-TOOLCHAIN SHARE`) and the old one is deleted. Nothing in it is left writable by other logins, and a run fails on anything in it they cannot read; an old `~/sdk` holding what the shared one lacks (an older version a link names, a directory put there by hand) stays in use and the run fails naming it (`SDK-TOOLCHAIN SHARE-HELD`; compared two levels down, and further into rustup's toolchains and cargo tools and each opam switch's packages and commands); and while any process runs from the old `~/sdk` (its executable, working directory, an open or mapped file) nothing is moved or deleted and the run fails naming the processes, which it never stops (`SDK-TOOLCHAIN SDK-IN-USE`) |
+| `nova_sdk_shared` | on for a Linux runner whose runners are another login's (`github_runner_user`) | Linux: the SDK in `/opt/nova/sdk` (`nova_shared_dir`, made by `github-runners` with a runner login of its own), the login's and readable by every login, with `nova_sdk_dir` a link to it, so a runner login of its own runs the same tools. The shared SDK is installed fresh (its files name their own path) while `~/sdk` stays in use; at the end of the run `~/sdk` becomes a link to it (`SDK-TOOLCHAIN SHARE`) and the old one is deleted. Nothing in it is left writable by other logins, and a run fails on anything in it they cannot read (but `dotnet-home/.nuget`, NuGet's user config, mode 0600 by design, which the run removes and a runner whose `DOTNET_CLI_HOME` still names that directory writes again); an old `~/sdk` holding what the shared one lacks (an older version a link names, a directory put there by hand) stays in use and the run fails naming it (`SDK-TOOLCHAIN SHARE-HELD`; compared two levels down, and further into rustup's toolchains and cargo tools and each opam switch's packages and commands); and while any process runs from the old `~/sdk` (its executable, working directory, an open or mapped file) nothing is moved or deleted and the run fails naming the processes, which it never stops (`SDK-TOOLCHAIN SDK-IN-USE`) |
 | `nova_sdk_aside_dir` | empty | `nova_sdk_shared`: a top-level entry of the shared SDK that no pin names (a tool or link put there by hand) fails the run (`SDK-TOOLCHAIN UNPINNED`); with this set to an absolute directory outside the SDK (`-e nova_sdk_aside_dir=/home/nova/sdk-aside-<date>`), each such entry, the play's own leftovers (`env.sh` backups, `<dir>.broken-<time>`) and what `SHARE-HELD` names in the old `~/sdk` are moved there under their own paths once no process of any login runs from them (`SDK-TOOLCHAIN ASIDE`, `SHARE-ASIDE`), never over anything there; undo: move them back |
-| `nova_sdk_tools` | the toolchain above | one entry per tool: `name`, `version`, `dir`, `probe`, `links`, `kind`, `build`, `alias`, `wrapper`, `run`, and a `linux` and/or `darwin` pin (a pin's own `build` replaces the tool's on that platform); a list given with `-e` replaces it whole |
+| `nova_sdk_tools` | the toolchain above | one entry per tool: `name`, `version`, `dir`, `probe`, `links`, `kind`, `build`, `alias`, `wrapper`, `run`, and a `linux` and/or `darwin` pin (a pin's own `build` or `links` replaces the tool's on that platform); a list given with `-e` replaces it whole |
 | `nova_sdk_dotnet_more` | the .NET 8.0 SDK | more SDKs in the dotnet directory, each a `version` and a `url` and `sha512` per platform |
 | `nova_sdk_rustup` | rustup 1.29.1; `1.98.1` with `clippy` and `rustfmt`, and `nightly-2026-10-01` | `version`, the `linux` rustup-init `url`, `sha256` and `host`, the `toolchains` (each `name`, `components`, `targets`; the first is on PATH) and the commands `links` puts in `~/sdk/bin` |
 | `nova_sdk_cargo_tools` | `cargo-fuzz` 0.13.1 | crates built with `cargo install --locked` |
 | `nova_sdk_env` | `DART`, `NODE`, `JAVA`, `JAVAC`, `ELIXIR`, `MIX` set to their commands | make variables `env.sh` exports |
-| `nova_sdk_env_files` | `SQ`: `squirrel-3.2-double/bin/sq`; `LUA`, `LUAU`, `LUAU_ANALYZE`, `MOO`, `MOO_ANALYZE`, `MOO_CHECKED`, `GOOSE`, `LOBSTER`, `RUBY_FLOOR`, `RUBY`, `PYTHON_FLOOR`, `PYTHON`, `MYPY`: each the interpreter or analyzer under its tool's directory; `NOVA_SDK`: `.` (the SDK directory, for a Makefile that stages a pinned toolchain from `~/sdk/<tool>-<version>` instead of downloading it) | make variables naming a file under the SDK; `env.sh` exports each only where that file is executable |
+| `nova_sdk_env_files` | `SQ`: `squirrel-3.2-double/bin/sq`; `LUA`, `LUAU`, `LUAU_ANALYZE`, `MOO`, `MOO_ANALYZE`, `MOO_CHECKED`, `GOOSE`, `LOBSTER`, `RUBY_FLOOR`, `RUBY`, `PYTHON_FLOOR`, `PYTHON`, `MYPY`, `KOTLINC`, `ZIG`, `TSC`, `GODOT`, `ODIN`, `HAXE`, `SCALA_CLI`: each the interpreter, compiler or analyzer under its tool's directory (`GODOT` per platform: a value may be `{linux: <path>, darwin: <path>}`); `NOVA_SDK`: `.` (the SDK directory, for a Makefile that stages a pinned toolchain from `~/sdk/<tool>-<version>` instead of downloading it) | make variables naming a file under the SDK; `env.sh` exports each only where that file is executable |
+| `nova_sdk_env_paths` | `KOTLIN_HOME`, `JUNIT_CONSOLE` (the console launcher's jar), `TS_TYPE_ROOTS` (`@types` of TypeScript 7's prefix), `HAXE_STD_PATH` (Haxe's `std`, which a `haxe` outside its install prefix finds only through it), `UTEST_CP` (utest's `src`) | make variables naming a path under the SDK that is not a command; `env.sh` exports each only where that path exists |
+| `nova_sdk_java_home` | the `jdk` pin's home on the platform | `JAVA_HOME` in `env.sh` and `java-home.sh`, each exported only where its `bin/java` is; empty (no `java-home.sh`) where no JDK is pinned |
 | `nova_sdk_shell_rc` | `true` | Linux: `~/.bashrc` sources `env.sh` on its first line, unless a line of it already names `sdk/env.sh` |
 
 **Check.** `SDK-TOOLCHAIN host=<machine> platform=<linux|darwin> tools=<n> present=<n> installed=<n> dotnet=<runtimes>`,
@@ -1876,6 +1901,109 @@ one line per machine (`would-install=<n>` under `--check`, counting the tools; t
 `WOULD-INSTALL` lines). Another platform is refused, naming `-l '!<machine>'`.
 **Rollback.** The play removes nothing: set the old version back in the defaults (with its URL and digest) and run it
 again, and the links name the old directory, which is still there.
+
+## trial-assets
+
+What schema's benchmark trial walls read, on each machine of the `bench` group (Linux and macOS), as its login and
+never root. Each commit is given at run time as its full hash; there is no default, so nothing floats to a branch's
+head. Run `sdk-toolchain` first: the caches are built with the SDK's `go`, `scala-cli` and JDK.
+
+```
+nova-fleet trial-assets --check -- -e nova_schema_referee_ref=<commit> -e nova_schema_ref=<commit> -l <machine>
+nova-fleet trial-assets -- -e nova_schema_referee_ref=<commit> -e nova_schema_ref=<commit> -l bench
+```
+
+**The control node** (once per run, delegated to localhost, so `-l` cannot leave it out; a failure there stops every
+bench). git runs with `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`, so no URL-scoped helper or `insteadOf`
+is consulted, and with one credential helper, `nova_trial_git_credential` (`!gh auth git-credential`), named alone. Each
+commit is fetched by its hash into a scratch bare repository. The referee is refused if its tree has a `.gitattributes`
+with `export-ignore` or `export-subst` (its archive would not be its tree) or a file name with a newline. Its `git
+archive` is unpacked by `roles/trial-assets/files/tree.py` to take the tree's digest (every path, file content,
+executable bit and link target); the repositories and the unpacked tree are deleted in the same shell, under a trap.
+Only the archive stays, until every bench has its copy, then it goes. The scratch directory is in nova-fleet's own
+(`NOVA_FLEET_DIR`), so it goes at the end of the run, under `--check` and after an interrupt or hangup too. No bench
+holds or receives a credential.
+
+**`~/schema-referee`**: mas-bandwidth/schema-referee at `nova_schema_referee_ref`, mode 0700. Its place is an
+allowlist: its directory must be the login's home by realpath (case-folded on macOS), and it must not be a link, not be
+in the SDK (by realpath), and, when it exists, be a directory the login owns (`TRIAL-ASSETS STOP` names which). A tree
+with the control node's digest is left as it is. Otherwise the archive is copied into the run's work directory (below),
+with that directory as ansible's remote temp for the copy, so the copy ansible stages first, which an interrupt leaves
+behind, is there and never in `~/.ansible/tmp`. It is checked against the control node's sha256, unpacked by the same
+`tree.py` into a stage beside the tree (it refuses `..`, absolute paths, newlines, members below a link, other member
+types, and any link whose realpath leaves the tree), checked against the digest, the allowlist judged again, and
+exchanged into place. A tree at another commit, or edited in place, is replaced. A trial wall reads it and works on a scratch copy (`run-referee.sh`
+copies the tree before it runs anything), so no run writes into it.
+
+**`<sdk>/gomodcache-schema`** (`GOMODCACHE_SCHEMA`): Go's module cache of exactly schema's module dependencies at
+`nova_schema_ref` (now `pgregory.net/rapid` v1.3.0), `files/gomodcache.sh`. Into an empty stage, `go mod download`
+with `GOPROXY=nova_trial_goproxy` (`https://proxy.golang.org`), `GOSUMDB=sum.golang.org`, `GOFLAGS`, `GONOSUMDB`,
+`GOPRIVATE`, `GONOPROXY` and `GOINSECURE` empty, `GOENV=off` and a scratch `HOME` (go checks every module against
+`go.sum`, and one it lacks against the checksum database), then `go mod verify` with `GOPROXY=off`. The copy of go.mod
+and go.sum go ran with must be byte for byte unchanged after: that comparison is the guard that go wrote nothing into
+them (a `GOFLAGS` `-mod` setting is not: download and verify do not read it). `.nova-schema/` keeps the commit
+and the control node's go.mod and go.sum as they came. Present means that commit's files, and an offline `go mod
+download` and `go mod verify` against it pass; a cache changed in place fails the verify and is repaired.
+
+**`<sdk>/coursier-schema`** (`COURSIER_CACHE_SCHEMA`): a coursier cache holding what `scala-cli test --server=false`
+needs to compile and run a munit test offline (`nova_trial_coursier`: scala-cli 1.19.0, the SDK's JDK 21, Scala
+3.10.1, munit 1.2.1), `files/coursier.sh`. One such run on a scratch test fills a stage (`COURSIER_CACHE` pointed at
+it); the stage is made read-only, its `tree.py` digest recorded in `.nova-schema/DIGEST`, and the same run repeated with
+`COURSIER_MODE=offline`. Every scala-cli run has a fresh project, `HOME`, `TMPDIR`, XDG directories, `SCALA_CLI_HOME`,
+`SCALA_CLI_CONFIG` and `COURSIER_CONFIG_DIR`, `-Duser.home=<that HOME>` for scala-cli (whose native launcher takes its
+caches from `user.home` and `SCALA_CLI_HOME`, not `HOME`) and for the test's JVM, and none of the login's
+`COURSIER_REPOSITORIES`, `COURSIER_MIRRORS`, `COURSIER_CREDENTIALS`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or
+`JAVA_OPTS` (its JVMs get `JAVA_TOOL_OPTIONS=-XX:-UsePerfData` alone, so no `/tmp/hsperfdata_<login>`), so nothing
+comes from or goes to `~/Library/Caches` or `~/.cache`. Present means the same pin (`.nova-schema/PIN`), the same
+digest (a jar changed, added or removed means replace), and the offline run passes. The digest catches accidents, not
+the login: the login owns the cache and could rewrite `DIGEST` with it. The offline run is the real check. A wall uses
+it with `COURSIER_CACHE` pointed here, `COURSIER_MODE=offline` and `--server=false` (no Bloop server).
+
+**The run's work directory.** On a bench a run's scratch is one 0700 directory beside the referee,
+`<home>/.schema-referee.work-*`, never system temp: the role's scripts, schema's go.mod and go.sum, the archive until it
+is unpacked, and every probe's and build's own scratch (`mktemp -d` under it). A detached `tree.py hold` holds a
+`flock` on its `.held` for the run's whole life: until the directory goes at the end of the run, or, for a run that was
+interrupted, `nova_trial_work_hold` seconds (4 hours) later.
+
+**Replacement.** Each destination is replaced only under its lock (`tree.py lock`, a `flock` on
+`<parent>/.<name>.lock`, opened `O_NOFOLLOW`): built in a stage beside it (`.<name>.stage-*`) and swapped in by one
+exchange rename (`renameat2(RENAME_EXCHANGE)` on Linux, `renamex_np(RENAME_SWAP)` on macOS; two renames where the
+filesystem has neither), then the old one deleted (a link is removed as a link; nothing is reached through one). Every
+run first sweeps what an interrupted run left beside each destination: `.<name>.stage-*`, `.old-*`, and each
+`.<name>.work-*` whose `.held` it can take (a live run's is left, `TRIAL-ASSETS HELD`); read-only trees are made
+writable first; `--check` only names them. A wall already reading the old tree or cache keeps the old inodes until it
+ends: trials grant these per run, so the next run reads the new one.
+
+Both caches are read-only (directories 0555, files 0444) and readable by every login (in a shared SDK a runner login
+reads them too). They and their locks are sdk-toolchain's `nova_sdk_kept` entries: its `UNPINNED` check keeps them, and
+counts a `.<name>.stage-*` or `.old-*` an interrupted run left as the play's own leftover (moved aside with
+`nova_sdk_aside_dir`, never failing the run), the old `~/sdk`'s `SHARE-HELD` check passes over them (trial-assets makes
+them again in the shared SDK), and `env.sh`
+exports `GOMODCACHE_SCHEMA` and `COURSIER_CACHE_SCHEMA` where each directory is, for reference: `GOMODCACHE` and
+`COURSIER_CACHE` are left as they are. The play's own python runs (`tree.py`, always `python3 -I`) have
+`PYTHONDONTWRITEBYTECODE=1`.
+
+| Variable | Default | |
+|---|---|---|
+| `nova_schema_referee_ref` | none | schema-referee's commit, 40 hex digits |
+| `nova_schema_ref` | none | schema's commit whose `go.mod` and `go.sum` the Go module cache is made from |
+| `nova_trial_git_base` | `https://github.com/mas-bandwidth` | the repositories are `<base>/<name>.git` (`nova_trial_referee_repo`, `nova_trial_schema_repo`) |
+| `nova_trial_git_credential` | `!gh auth git-credential` | the control node's git credential helper, the only one its fetch asks |
+| `nova_trial_home`, `nova_trial_login` | the login's home and name | where the referee's directory must be, and who must own it |
+| `nova_trial_referee_dir` | `<nova_trial_home>/schema-referee` | the referee's tree |
+| `nova_trial_goproxy` | `https://proxy.golang.org` | where a bench's go downloads schema's modules from |
+| `nova_trial_work_hold` | `14400` | seconds an interrupted run's work directory is held against the next run's sweep |
+| `nova_trial_coursier` | scala-cli `1.19.0`, java `21`, scala `3.10.1`, munit `1.2.1` | what the coursier cache is for; scala-cli and the JDK must be the SDK's |
+
+**Check.** One line per machine: `TRIAL-ASSETS host=<machine> referee=<state> (<commit>) gomodcache=<state> (<commit>)
+coursier=<state>`, each state `present`, `installed`, or under `--check` `would-install` (missing), `would-replace`
+(another commit or pin, a tree changed in place, a cache whose files changed) or `would-repair` (a cache that fails its
+offline check, named by `TRIAL-ASSETS BROKEN`). A second run at the same commits changes nothing. What `--check`
+writes: on the control node, the fetched commits, in its scratch in nova-fleet's directory (removed); on a bench, the
+run's work directory with the role's scripts, its `.held` and the probes' scratch under it (removed at the end; the
+holder goes with it), the coursier probe's offline run with its own fresh `HOME` there (no `hsperfdata`), and ansible's
+own module payloads in its remote temp. No lock file, tree, cache or stage is made, and nothing is swept.
+**Rollback.** Run it again with the old commits: the tree and the Go cache are replaced by theirs.
 
 ## prompt
 
@@ -1955,6 +2083,188 @@ machine (`would-change` under `--check`), with a `WARN` when the login's own `us
 AI-marked commits are refused until it commits as itself); `PUSH-GUARD host=<machine> SKIPPED` for a skipped one.
 **Rollback.** `git config --global --unset core.hooksPath`, then remove `~/.config/nova-fleet/git-hooks` and
 `~/.config/nova-fleet/commit-guard`; the repositories' own hooks run as before.
+
+## trial-users
+
+A wall (nova-sandbox) run as the login can change the mode and times of any file the login owns (Landlock does not
+mediate `chmod` or `utime`), signal the login's processes and read their `/proc/<pid>` files. This play gives each
+nova-reserve slot of a Linux bench a user of its own, `trialK`, that owns nothing but its own directories, and lets
+the login run root's nova-sandbox as it, with `--system-roots minimal --net-deny` first.
+
+It changes only the machines named twice: by `-l` and by `-e trial_users_hosts=<machine>,...`. A run without `-l`,
+without the list, or whose `-l` reaches a machine the list does not name is refused whole (`TRIAL-USERS-HOSTS`).
+Of those, a row whose `os` is not `linux`, and WSL (its interop gives any login root), are skipped, and a machine whose
+login is not one of `trial_users_logins` is refused (`TRIAL-USERS-LOGIN`: a person's own account never gets trial
+users). N is `nova_reserve_slots[<machine>]` from the inventory, never read from the machine (`TRIAL-USERS-NO-SLOTS`
+without it). For each K of 1..N:
+
+| Made | What |
+|---|---|
+| group `trialK` | a system group; its members are `trialK` and the login |
+| user `trialK` | a system user: password locked, shell `/usr/sbin/nologin`, primary group `trialK` and no other, home `<root>/home/trialK`, no skeleton copied in |
+| `<root>/home/trialK` | `trialK:trialK` `0700` |
+| `<root>/slotK` | the trial's scratch, `trialK:trialK` `0700` |
+| `<root>/out/slotK` | the trial's output, `trialK:trialK` `0750`: the login reads it through group `trialK` |
+| `<root>/in/slotK` | the trial's input, `<login>:trialK` `0750`: the trial reads it through group `trialK` and cannot write it |
+| the login in group `trialK` | `usermod -a -G`; a process of the login started before the run does not have it |
+| limits of `trialK` | hard `nproc` `trial_users_nproc` (512: every process of the user, so a fork bomb stops there), `fsize` `trial_users_fsize_kib` (8 GiB), `nofile` `trial_users_nofile` (8192), in `/etc/security/limits.d/90-nova-trial-users.conf`, applied by `pam_limits` when sudo starts the wall (`TRIAL-USERS-LIMITS-UNREAD` when `/etc/pam.d/sudo` has no `pam_limits` session line) |
+
+and once per machine `<root>` (`/var/lib/nova-trial`, or a directory under it), `<root>/home` and `<root>/out`
+(`root:root` `0755`), `<root>/in` (the login's, `0755`), `/opt/nova/trial/bin` with root's `nova-sandbox`,
+`nova-trial-reset` and the trial's opencode, `opencode` and `opencode.bin` (`root:root` `0755`), and `/etc/sudoers.d/90-nova-trial-users` (`root:root` `0440`, read by
+`visudo -c` before it is installed, and under `--check` too):
+
+```
+Runas_Alias NOVA_TRIAL_USERS = trial1, trial2, trial3
+Cmnd_Alias NOVA_TRIAL_SANDBOX = /opt/nova/trial/bin/nova-sandbox --system-roots minimal --net-deny *
+Cmnd_Alias NOVA_TRIAL_RESET = /opt/nova/trial/bin/nova-trial-reset
+Defaults>NOVA_TRIAL_USERS env_reset, !setenv
+Defaults>NOVA_TRIAL_USERS !env_keep
+alice ALL = (NOVA_TRIAL_USERS) NOPASSWD:NOSETENV: NOVA_TRIAL_SANDBOX
+alice ALL = (root) NOPASSWD:NOSETENV: NOVA_TRIAL_RESET
+```
+
+`/opt/nova/trial/bin`, the sudoers drop-in, the limits file and `<root>` are what removal deletes, so the run refuses
+any value of `trial_users_bin`, `trial_users_sudoers` or `trial_users_limits` but these, and a `trial_users_root` that
+is not `/var/lib/nova-trial` or under it, before it reads the machine.
+
+The `nova-sandbox` is the release's (`nova_tools_version`, required): downloaded into a directory of root's own
+(`0700`), checked there against the release's `SHA256SUMS`, its help read for `--system-roots`
+(`TRIAL-USERS-NO-MINIMAL` without it; under `--check` too), installed from there, and the installed file hashed again.
+`SHA256SUMS` comes from the same release, so this catches a download damaged on the way, not a release that was
+itself replaced. It is never copied from the login's `~/.local/bin`, and it is not `<nova_shared_dir>/bin`, which
+install refreshes from there.
+
+The trial's harness is the opencode the `opencode` role pins (`roles/opencode/defaults/main.yml`, read by the run
+itself, so a host variable cannot move it off the pin): the same `nova_opencode_version` from the same release archive,
+downloaded into a directory of root's own (`0700`, under `--check` too), checked against the same
+`nova_opencode_sha256`, unpacked there and its binary hashed, installed as `/opt/nova/trial/bin/opencode.bin` with the
+wrapper `/opt/nova/trial/bin/opencode` beside it (it sets `nova_opencode_env` and execs `opencode.bin`, as the login's
+`~/.local/bin` pair does), and the installed binary hashed again (`TRIAL-USERS-PINNED` when it differs). The run then
+asks the wrapper `--version` as the login and fails (`TRIAL-USERS-OPENCODE-VERSION`) unless it answers the pinned
+version; root never runs it. A platform the pin has no archive for is refused before anything is written
+(`TRIAL-USERS-NO-OPENCODE`). The login's own `~/.local/bin` copy, which install keeps, is left as it is: a trial user
+cannot enter the login's home, so it could not run that one.
+
+The run fails (`TRIAL-USERS-PINNED`) unless every program in `/opt/nova/trial/bin` (`nova-sandbox`, `nova-trial-reset`,
+`opencode`, `opencode.bin`) and every directory above it are root's, written by no one else and no symbolic link.
+
+Under sudo-rs a rule's listed arguments must be the command's first arguments, exactly, and `*` at the end allows any
+after them; sudo-rs allows no other wildcard in arguments. So the login can run, as `trialK`, only
+`nova-sandbox --system-roots minimal --net-deny <more flags> -- <command>`: a second `--system-roots` that differs is
+refused by nova-sandbox, `--net-deny` cannot be taken back, and the verbs (`check`, `probe`, `roots`, `help`) cannot be
+reached. `--net-allow` can follow, and it opens TCP connect to its port on every address, not only loopback (Landlock's
+network rule names a port, never an address): a trial could reach a server of its own listening on that port anywhere
+it can route to. The worker passes exactly one, `--net-allow 127.0.0.1:<port>` for its key proxy's port, chosen at
+random for each run, and nothing else. The environment is reset: a wall's `--env NAME` is refused unless
+`trial_users_env_keep` names it. PATH is sudo's and HOME the trial user's home: point HOME and TMPDIR inside a
+`--write`. While the login also holds a broader rule (`NOPASSWD: ALL`), that rule lets it run anything as `trialK` and
+as root, so these rules hold only once the broader one is gone; they are what the worker is held to.
+
+What a separate uid gives a trial, on top of its wall: it cannot change the mode, times or flags of any file of the
+login's (it owns none), signal or trace the login's processes, read their `environ`, `fd`, `maps` or `mem` under
+`/proc`, or reach another slot's directories. What it does not: `/proc` is mounted without `hidepid`, so every
+process's `cmdline`, `comm`, `stat` and `status` on the machine is readable (the worker's command lines among them;
+put nothing secret in an argument); every file other logins may read is readable wherever the wall grants a path (the
+login's umask decides what that is); the channels the wall leaves between walls that run at once (locks, timing, CPU,
+memory) stay open; and disk is not limited (no quota): a trial can fill the filesystem `<root>` is on, up to
+`fsize` per file. A trial's processes can outlive its wall: nova-sandbox's parent-death signal reaches only its own
+child, so a process the command started in the background keeps running after the wall returns.
+
+The login's home and its private paths are closed only because other logins cannot enter them: before anything is
+written the run reads each of `trial_users_private` and every directory above it and fails
+(`TRIAL-USERS-PRIVATE-OPEN`) where another login could enter or read it; once the users exist it asks as each
+(`runuser -u trialK -- test -r` and `-x`), checks sudo grants them nothing and they are in no other group, and fails
+(`TRIAL-USERS-REACH`) on anything reachable and on any check that could not be made. Under `--check`, before the users
+exist, that part is not asked: `TRIAL-USERS-REACH-UNVERIFIED` says so and the receipt says `reach=unverified`. The run
+names each toolchain of the SDK other logins cannot read or may write (`TRIAL-USERS-SDK host=<machine> UNREADABLE
+<toolchain> <count> <first path>`, or `READABLE <sdk>`) and changes none of it. An account that holds a name and is not
+a trial user fails the run (`TRIAL-USERS-TAKEN`) before anything is written. Accounts past N are named (`extra=`) and
+left in place, and the rule no longer names them.
+
+### The worker's contract
+
+No directory is written by both a trial and the login, and nothing a trial left is read while any of its processes
+runs. For each trial of slot K the worker (the login):
+
+1. Checks the free space of the filesystem `<root>` is on, and deals no trial when it is short.
+2. Runs `sudo -n /opt/nova/trial/bin/nova-trial-reset trialK`: it stops and kills every process of `trialK` (each
+   pass `pkill -STOP -u`, `SIGCONT` to a stopped parent of another user, then `pkill -KILL -u`, until `ps` shows none
+   but zombies; a parent that still has not reaped them is killed if it is the login's `sudo -u trialK` or root's
+   `nova-sandbox` writing `<root>/slotK`, and otherwise named on stderr and left), empties `<root>/home/trialK`,
+   `<root>/slotK` and `<root>/out/slotK`, and gives each back `trialK:trialK` and its mode (`0700`, `0700`, `0750`). It
+   refuses any argument but `[--kill] trial<K>`, and a user that is not one of this play's.
+3. Makes `<root>/in/slotK` afresh: removes it, then creates it `<login>:trialK` `0750` and writes the inputs there,
+   none of them writable by group `trialK` or others, and no set-group-id directory.
+4. Runs the wall: `sudo -n -u trialK /opt/nova/trial/bin/nova-sandbox --system-roots minimal --net-deny --net-allow
+   127.0.0.1:<proxy port> --read <root>/in/slotK --write <root>/slotK --write <root>/out/slotK [--read <toolchain>]...
+   -- <command>`, with exactly one `--net-allow`. Every grant lies outside the login's home. When the trial runs the
+   harness, the command is the absolute path `/opt/nova/trial/bin/opencode` (the `trial_users_opencode` default),
+   never the login's `~/.local/bin/opencode` and never a name looked up on a PATH, with `--read /opt/nova/trial/bin`
+   among the grants: `--system-roots minimal` drops `/opt`, and the wrapper execs `opencode.bin` beside it.
+5. The moment the wall returns, before reading anything: `sudo -n /opt/nova/trial/bin/nova-trial-reset --kill
+   trialK`, which stops and kills every process of `trialK` and touches no file. Its stdout, read while the wall ran,
+   is the one result taken before this.
+6. Reads `<root>/out/slotK` only through file descriptors, never by path, each file at most `<max bytes>` and at most
+   `<max files>` files (the worker's caps):
+
+   ```go
+   // dirfd: the output directory itself, no link followed, owned by the trial user
+   dirfd := open("<root>/out/slotK", O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC)
+   fstat(dirfd) // S_ISDIR, st_uid == trialK's uid, else refuse
+   for name := range getdents(dirfd) { // "." and ".." skipped
+       if files++; files > maxFiles { refuse("too many files") }
+       // RESOLVE_BENEATH: no .. out of dirfd; RESOLVE_NO_SYMLINKS: no link anywhere on the way;
+       // O_NONBLOCK: a FIFO cannot block the open; O_NOFOLLOW: the last component is not a link
+       fd := openat2(dirfd, name, open_how{
+           flags:   O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC,
+           resolve: RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV,
+       })
+       st := fstat(fd) // the file opened, not the name
+       if !S_ISREG(st.mode) || st.uid != trialUID || st.nlink != 1 || st.size > maxBytes {
+           close(fd); refuse(name) // a FIFO, device, directory, someone else's file, a hard link, too big
+       }
+       data := read(fd, maxBytes+1) // the processes are gone, so nothing grows it; more than maxBytes is refused
+       close(fd)
+       keep(name, data) // copied into the worker's own memory or files before it is used
+   }
+   ```
+
+   A file that fails any check is a failed trial, never skipped silently. A subdirectory is opened the same way
+   (`openat2` with `O_DIRECTORY`, then `fstat`), and counts against the same caps.
+7. Runs `nova-trial-reset trialK` again once the results are taken.
+
+```
+nova-fleet trial-users --check --diff -- -e trial_users_hosts=<machine> -e nova_tools_version=v2.0.92 -l <machine>
+nova-fleet trial-users -- -e trial_users_hosts=<machine> -e nova_tools_version=v2.0.92 -l <machine>
+nova-fleet trial-users -- -e trial_users_hosts=<machine> -e trial_users_remove=true -l <machine>
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `trial_users_hosts` | `""` (required) | the machines the run may change, comma-separated; `-l` must reach no other |
+| `trial_users_logins` | `[]` (required) | the fleet logins the play may give trial users to |
+| `nova_reserve_slots` | `{}` (required) | N for each machine, as health takes it |
+| `nova_tools_version` | none (required) | the release whose `nova-sandbox` the rule runs |
+| `trial_users_opencode` | `/opt/nova/trial/bin/opencode` | the trial's harness, root's copy of the pinned opencode; fixed |
+| `trial_users_root` | `/var/lib/nova-trial` | their directories; `/var/lib/nova-trial` or under it |
+| `trial_users_nproc`, `trial_users_fsize_kib`, `trial_users_nofile` | `512`, `8388608`, `8192` | each trial user's hard limits |
+| `trial_users_env_keep` | `[]` | names sudo keeps for the wall's `--env` |
+| `trial_users_private` | the login's home, `~/.ssh`, `nova_secrets_key_dir`, `nova_secrets_store` | paths no trial user may read or enter |
+| `trial_users_sdk` | `<nova_shared_dir>/sdk` | the SDK checked readable |
+| `trial_users_leftover_dirs` | `/tmp`, `/var/tmp`, `/dev/shm` | where a removed uid's files are looked for |
+| `trial_users_remove` | `false` | remove it all (below) |
+
+**Check.** `TRIAL-USERS host=<machine> slots=<N> created=<users|none> sudoers=<ok|written|would-write>
+reach=<ok|unverified> limits=<nproc=<n>,fsize=<n>k,nofile=<n>|unread> sandbox=<tag>[ (installed|would-install)]
+opencode=<version>[ (installed|would-install)] path=/opt/nova/trial/bin/opencode login=<login> [extra=<users>]`, one line per machine, `(check: nothing changed)` under `--check`. **Rollback.**
+`-e trial_users_remove=true`: refused while any trial user runs a process (`TRIAL-USERS-BUSY`, with the
+`nova-trial-reset` line); otherwise the sudoers drop-in goes first, then `/opt/nova/trial/bin`, the limits file, the
+login's membership in each group, each user and group whose home is under `<root>`, and `<root>`; files the removed
+uids still own in `trial_users_leftover_dirs` are named (`TRIAL-USERS-LEFTOVER host=<machine> <uid> <count> <first
+path>`), never removed: a later account given the same uid would own them. `TRIAL-USERS host=<machine>
+removed=<users|none> sudoers=<removed|absent> root=<removed|absent>`. A process of the login started before the
+removal still holds the removed groups' gids, which a later group may be given: restart the worker after a removal.
 
 ## Refusals
 
