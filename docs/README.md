@@ -758,7 +758,7 @@ nova-reserve status
 `nova-reserve: HELD mode=shared slot=<n>/2 ...` on stderr before its command
 runs, and `status` ends with `free=2/2` once both have finished.
 
-The refusal you will meet first is `no slot within <d>: ...` (exit 1): every
+The refusal you will meet first is `no slot within <d>: ...` (exit 75, never the command's own 1): every
 slot stayed taken for the whole `--wait`. Wait longer, or look at `status`. The
 others are in [cmd/nova-reserve/README.md](../cmd/nova-reserve/README.md#refusals-and-what-to-do-next).
 

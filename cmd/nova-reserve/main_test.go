@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -154,7 +155,7 @@ func TestFullSlotsTimeOutNamingTheHolder(t *testing.T) {
 	h := newHarness(t)
 	s := h.sibling(102933)
 	s.w.exec = func(_ string, _, _ []string) int {
-		assert.Equal(t, 1, run([]string{"--wait", "1s", "--", "make"}, h.w))
+		assert.Equal(t, exitNoSlot, run([]string{"--wait", "1s", "--", "make"}, h.w))
 		return 0
 	}
 	require.Equal(t, 0, run([]string{"--slots", "1", "--why", "bench x", "--", "sleep", "9"}, s.w))
@@ -173,7 +174,7 @@ func TestWaitIsABound(t *testing.T) {
 	_, err := acquire(h.w, h.opts(0, false, 100*time.Millisecond))
 	var e *exitError
 	require.ErrorAs(t, err, &e)
-	assert.Equal(t, 1, e.code)
+	assert.Equal(t, exitNoSlot, e.code)
 	assert.Equal(t, []time.Duration{100 * time.Millisecond}, h.c.slept)
 	assert.Equal(t, epoch.Add(100*time.Millisecond), h.c.now())
 	assert.Contains(t, e.msg, "no slot within 100ms: slot1 held pid=42")
@@ -237,7 +238,7 @@ func TestExclusiveTimeoutGivesBackTheGate(t *testing.T) {
 	_, err := acquire(h.w, h.opts(0, true, 3*time.Second))
 	var e *exitError
 	require.ErrorAs(t, err, &e)
-	assert.Equal(t, 1, e.code)
+	assert.Equal(t, exitNoSlot, e.code)
 	assert.True(t, strings.HasPrefix(e.msg, "no exclusive hold within 3s: slot1 held pid=42"), e.msg)
 	assert.NotContains(t, e.msg, "gate held", "the gate is given back before the holders are read")
 	assert.False(t, h.f.ex[filepath.Join(h.dir, "gate")])
@@ -729,6 +730,60 @@ func TestRunPassesTheStatusAndFrees(t *testing.T) {
 	}
 	assert.True(t, h.f.idle())
 	assert.NoFileExists(t, filepath.Join(h.dir, "slot1.holder"))
+}
+
+// TestNoSlotIsNotTheCommandsExit1: no slot within --wait exits 75, never 1,
+// and a held command's own exit 1 comes back as 1, so a caller tells "no slot"
+// from "the command failed" by the exit alone.
+func TestNoSlotIsNotTheCommandsExit1(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.code = 1
+	assert.Equal(t, 1, run([]string{"--slots", "1", "--", "false"}, h.w), "the command's own 1")
+	assert.Equal(t, []string{"false"}, h.ran)
+	s := h.sibling(7)
+	s.w.exec = func(_ string, _, _ []string) int {
+		assert.Equal(t, 75, run([]string{"--wait", "1s", "--", "false"}, h.w), "no slot")
+		return 0
+	}
+	h.ran = nil
+	require.Equal(t, 0, run([]string{"--", "sleep", "9"}, s.w))
+	assert.Nil(t, h.ran, "no slot: the command never ran")
+	assert.NotEqual(t, 1, exitNoSlot)
+	assert.Contains(t, banner, "75 no slot within --wait")
+	assert.Contains(t, verbHelp["run"], "exit 75")
+}
+
+// deny is a lock that fails as a wall denies the state directory: EPERM.
+func deny(path string, _ bool) (func(), bool, error) {
+	return nil, false, &fs.PathError{Op: "open", Path: path, Err: syscall.EPERM}
+}
+
+// TestWalledStateDirIsItsOwnRefusal: EPERM on the state directory (a sandbox
+// wall that leaves it out) is a refusal that says so, names the directory and
+// where it must be, and is not the no-slot exit; EACCES keeps its own.
+func TestWalledStateDirIsItsOwnRefusal(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.w.lock = deny
+	code := run([]string{"--wait", "1s", "--", "make"}, h.w)
+	assert.Equal(t, 2, code)
+	assert.Nil(t, h.ran)
+	gate := filepath.Join(h.dir, "gate")
+	assert.Equal(t, "nova-reserve: state directory "+h.dir+" (NOVA_RESERVE_DIR) is denied to this process: open "+gate+
+		": operation not permitted, by a sandbox or wall, not by file modes; nova-reserve keeps its locks there, one "+
+		"directory per machine on a local disk, shared by every taker: add "+h.dir+" to the wall's write set "+
+		"(nova-sandbox --write "+shellQuote(h.dir)+"), or run with --dir DIR (or NOVA_RESERVE_DIR=DIR) naming a "+
+		"directory inside it, which shares no slots with takers outside the wall\n", h.err.String())
+
+	o := options{dir: "/var/tmp/nova-reserve", dirFrom: "the default directory"}
+	assert.Nil(t, walled(o, &fs.PathError{Op: "open", Path: "/var/tmp/nova-reserve/gate", Err: syscall.EACCES}), "a file mode is not a wall")
+	assert.Nil(t, walled(o, nil))
+	assert.Nil(t, walled(o, syscall.EPERM), "no path, nothing to name")
+	e := walled(o, &fs.PathError{Op: "mkdir", Path: "/var/tmp/nova-reserve", Err: syscall.EPERM})
+	require.NotNil(t, e)
+	assert.Equal(t, 2, e.code)
+	assert.Contains(t, e.msg, "state directory /var/tmp/nova-reserve (the default directory) is denied to this process: mkdir /var/tmp/nova-reserve")
 }
 
 // --- helpers --------------------------------------------------------------------

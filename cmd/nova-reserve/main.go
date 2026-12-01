@@ -35,19 +35,21 @@ slot, or with --exclusive every slot, while a command runs.
   nova-reserve help [run|status|set]
 
 DIR: --dir, else $NOVA_RESERVE_DIR, else /var/tmp/nova-reserve; one per machine, on a
-local disk. Exit: 0 done; 1 refused (no slot within --wait, capacity in use); 2 could not
-run; 126 the command cannot be executed; 127 the command is not found; else the command's
-status. cmd/nova-reserve/README.md has the rest.
+local disk. Exit: 0 done; 75 no slot within --wait (run); 1 refused (set: capacity in use);
+2 could not run (a state-directory permission failure says so and names the fix); 126 the
+command cannot be executed; 127 the command is not found; else the command's own status,
+1 included. cmd/nova-reserve/README.md has the rest.
 `
 
 var verbHelp = map[string]string{
 	"run": `nova-reserve [run] [--slots N | --exclusive] [--wait D] [--why TEXT] [--dir DIR] -- <cmd> [args...]
 
-Wait for a slot, run the command, free the slot; exit with the command's status.
+Wait for a slot, run the command, free the slot; exit with the command's status (its own 1 is 1).
   --slots N    the capacity you expect, 1..1024; refused (exit 2) if the machine's differs.
                The first taker stores it (CAPACITY SET); with none, the stored one, else CPU/4
   --exclusive  take every slot: wait for every holder and keep new ones out
-  --wait D     give up after D (above 0: 90s, 15m), exit 1; default no bound
+  --wait D     give up after D (above 0: 90s, 15m), exit 75 (EX_TEMPFAIL), which no slot alone
+               exits, so a caller tells it from the command's own exit; default no bound
   --why TEXT   a label for status and refusals
 The command is found before a slot is taken (127, 126). It dies with nova-reserve, even on SIGKILL (a watchdog
 process kills its group within about a second).
@@ -86,14 +88,20 @@ var wants = map[string]string{
 	"dir":   "a directory",
 }
 
-// exitError is a refusal with its exit code: 1 the tool said no, 2 could not run,
-// 126 and 127 the command could not be started; an empty msg passes a code on.
+// exitError is a refusal with its exit code: 1 the tool said no, exitNoSlot no slot
+// within --wait, 2 could not run, 126 and 127 the command could not be started; an
+// empty msg passes a code on.
 type exitError struct {
 	code int
 	msg  string
 }
 
 func (e *exitError) Error() string { return e.msg }
+
+// exitNoSlot is run's exit when no slot (or exclusive hold) came within --wait:
+// EX_TEMPFAIL (sysexits.h), "try again later", so it is never the held command's
+// own exit 1 (an exit the command itself may give is passed on as it is).
+const exitNoSlot = 75
 
 func refuse(code int, format string, a ...any) *exitError {
 	return &exitError{code, fmt.Sprintf(format, a...)}
@@ -352,6 +360,9 @@ func do(o options, w world) error {
 			return refuse(2, "%s %s: parent %s does not exist; run: mkdir -p %s && %s", o.dirFrom, o.dir, parent,
 				shellQuote(parent), "nova-reserve "+quoteAll(o.args))
 		}
+		if e := walled(o, err); e != nil {
+			return e
+		}
 		if errors.Is(err, fs.ErrPermission) {
 			return refuse(2, "%s %s: parent %s is not writable by this user; run: ls -ld %s", o.dirFrom, o.dir, parent, shellQuote(parent))
 		}
@@ -382,15 +393,15 @@ func do(o options, w world) error {
 		return refuse(2, "%s %s is a file, not a directory; run: ls -ld %s", o.dirFrom, o.dir, shellQuote(o.dir))
 	}
 	if o.verb == "set" {
-		return setCapacity(o, w)
+		return orWalled(o, setCapacity(o, w))
 	}
 	t, err := acquire(w, o)
 	if err != nil {
-		return err
+		return orWalled(o, err)
 	}
 	defer t.release()
 	if err := t.mark(t.name()); err != nil {
-		return err
+		return orWalled(o, err)
 	}
 	if t.capSet > 0 {
 		fmt.Fprintf(w.stderr, "nova-reserve: CAPACITY SET slots=%d\n", t.capSet)
@@ -405,6 +416,33 @@ func do(o options, w world) error {
 		return &exitError{code: code}
 	}
 	return nil
+}
+
+// walled is the refusal for err when it is EPERM ("operation not permitted") on
+// the reservation directory or a file in it: a sandbox, wall or MAC policy
+// denies this process the directory, which no chmod, chown or sudo rm fixes
+// (EACCES, a file mode, keeps its own refusals). It names the state directory
+// and where it must be: in the wall's write set, or a directory inside it.
+// nil for any other error.
+func walled(o options, err error) *exitError {
+	var pe *fs.PathError
+	if err == nil || !errors.Is(err, syscall.EPERM) || !errors.As(err, &pe) {
+		return nil
+	}
+	return refuse(2, "state directory %s (%s) is denied to this process: %s %s: operation not permitted, "+
+		"by a sandbox or wall, not by file modes; nova-reserve keeps its locks there, one directory per machine "+
+		"on a local disk, shared by every taker: add %s to the wall's write set (nova-sandbox --write %s), "+
+		"or run with --dir DIR (or NOVA_RESERVE_DIR=DIR) naming a directory inside it, which shares no slots "+
+		"with takers outside the wall", o.dir, o.dirFrom, pe.Op, pe.Path, o.dir, shellQuote(o.dir))
+}
+
+// orWalled is err, or walled's refusal when err is EPERM on the state directory
+// (mark and setCapacity check before they wrap an error with a file-mode remedy).
+func orWalled(o options, err error) error {
+	if e := walled(o, err); e != nil {
+		return e
+	}
+	return err
 }
 
 // --- capacity --------------------------------------------------------------
@@ -530,6 +568,9 @@ func setCapacity(o options, w world) error {
 	}
 	defer free()
 	if err := writeCapacity(o.dir, o.slots, w.pid, w.now()); err != nil {
+		if e := walled(o, err); e != nil {
+			return e
+		}
 		if odd := (*exitError)(nil); errors.As(err, &odd) {
 			return err // openIn's refusal carries its own remedy
 		}
@@ -590,6 +631,9 @@ func (t *taker) mark(name string) error {
 	if line := strings.Join(f, " ") + "\n"; err == nil {
 		_, err = file.WriteAt([]byte(line), 0)
 		err = errors.Join(err, file.Truncate(int64(len(line))))
+	}
+	if e := walled(t.o, err); e != nil {
+		return e
 	}
 	if odd := (*exitError)(nil); err != nil && !errors.As(err, &odd) { // openIn's refusal carries its own remedy
 		err = refuse(2, "%v; status could not show this hold; run: sudo rm -f %s && nova-reserve %s", err, shellQuote(p), quoteAll(t.o.args))
@@ -728,7 +772,7 @@ func acquire(w world, o options) (*taker, error) {
 			t.release()
 			c, _, _ := readCapacity(o.dir)
 			what := map[bool]string{false: "slot", true: "exclusive hold"}[o.exclusive]
-			return nil, refuse(1, "no %s within %s: %s; run: %s", what, o.wait,
+			return nil, refuse(exitNoSlot, "no %s within %s: %s; run: %s", what, o.wait,
 				cmp.Or(strings.Join(holders(w, o.dir, c.n), ", "), "every slot busy"), o.remedy("status"))
 		}
 		if err != nil {

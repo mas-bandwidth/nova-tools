@@ -114,7 +114,7 @@ func TestExclusiveWaitsForSharedHolders(t *testing.T) {
 	err := x.Run()
 	var ee *exec.ExitError
 	require.ErrorAs(t, err, &ee)
-	assert.Equal(t, 1, ee.ExitCode(), "no exclusive hold beside a shared one")
+	assert.Equal(t, 75, ee.ExitCode(), "no exclusive hold beside a shared one")
 	require.NoError(t, a.Process.Kill())
 	err = slotCmd(t, bin, dir, "exit7", "--exclusive", "--wait", "20s").Run()
 	require.ErrorAs(t, err, &ee)
@@ -166,7 +166,7 @@ func TestWaitIsABoundOnRealLocks(t *testing.T) {
 	took := time.Since(began)
 	var ee *exec.ExitError
 	require.ErrorAs(t, err, &ee)
-	assert.Equal(t, 1, ee.ExitCode())
+	assert.Equal(t, 75, ee.ExitCode())
 	assert.Less(t, took, 700*time.Millisecond)
 	assert.Contains(t, stderr.String(), "nova-reserve: no slot within 100ms: slot1 held pid=")
 }

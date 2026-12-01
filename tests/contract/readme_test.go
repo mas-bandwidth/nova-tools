@@ -111,6 +111,8 @@ var docRefusals = map[string]refusalCase{
 	`... status could not show this hold; run: sudo rm -f FILE && ...`:                     {tool: "reserve", why: "a holder file another user owns"},
 	`nova-reserve: make ended by signal SIGKILL; exit 137`: {tool: "reserve", argv: []string{"--dir", "@tmp/r", "--", "/bin/sh", "-c", "kill -KILL $$"},
 		match: `^nova-reserve: /bin/sh ended by signal SIGKILL; exit 137$`},
+	"state directory DIR (...) is denied to this process: ...: operation not permitted, by a sandbox or wall, not by file modes; ...": {tool: "reserve",
+		why: "a sandbox wall that leaves the reservation directory out; cmd/nova-reserve's unit tests reach it"},
 	`... is not a reservation directory ...`: {tool: "reserve", argv: []string{"status", "--dir", "@tmp/a/b"}},
 	`capacity=? # corrupt: ...`:              {tool: "reserve", why: "a capacity file damaged on disk"},
 	`nova-sandbox: command killed by signal N (exit 128+N)`: {tool: "sandbox", argv: []string{"--read", "@tmp", "--", "/bin/sh", "-c", "kill -TERM $$"},
