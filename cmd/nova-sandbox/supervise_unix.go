@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -39,8 +40,8 @@ func supervise(args []string, env []string, stderr io.Writer) int {
 		for {
 			select {
 			case s := <-sigs:
-				// ESRCH is a command that exited before the signal reached it.
-				if err := syscall.Kill(cmd.Process.Pid, s.(syscall.Signal)); err != nil && err != syscall.ESRCH {
+				// Through the pidfd, so never to a reused pid; ErrProcessDone is a command already waited for.
+				if err := cmd.Process.Signal(s); err != nil && !errors.Is(err, os.ErrProcessDone) {
 					fmt.Fprintf(stderr, "nova-sandbox: %v could not be forwarded to the command: %v\n", s, err)
 				}
 			case <-done:
@@ -56,7 +57,7 @@ func supervise(args []string, env []string, stderr io.Writer) int {
 	left, clean := reapDescendants()
 	signal.Stop(sigs)
 	if !clean {
-		return report(stderr, "", []refusal{refuse("survivors", "%d processes the command started outlived it and could not be killed: %v", len(left), left)})
+		return report(stderr, "", []refusal{refuse("survivors", "processes the command started outlived it and could not be killed (%d named): %v", len(left), left)})
 	}
 	if ee, ok := err.(*exec.ExitError); ok {
 		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {

@@ -240,8 +240,9 @@ which cannot hit a later process given the same pid), reaps them, and repeats
 until none is left, so a process that keeps forking is outrun: SIGKILL stops
 each generation from forking again. Only then does it exit with the command's
 status. A process still there after 500 rounds is a refusal:
-`SANDBOX REFUSED reason=survivors: <n> processes the command started outlived
-it and could not be killed: [<pids>]`, exit 125. A daemon the command starts
+`SANDBOX REFUSED reason=survivors: processes the command started outlived it
+and could not be killed (<n> named): [<pids>]`, exit 125 (a child `/proc` never
+listed is refused with none named). A daemon the command starts
 therefore ends with the run; start it outside the wall if it must stay.
 The four signals stay caught until the reaping is over, so a second Ctrl-C or
 SIGTERM does not stop it halfway. The reaping ends when the waiter has no

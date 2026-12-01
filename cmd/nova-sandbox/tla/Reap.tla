@@ -6,8 +6,9 @@
 \*
 \* st[p]      "none" (not forked yet), "alive", "zombie" or "reaped"
 \* parent[p]  a process, Waiter, or Init (an orphan out of the waiter's reach)
-\* pending[p] a SIGKILL sent to p that has not landed: p may still fork once
-\*            more before it ends (a fork already in the kernel completes)
+\* pending[p] a SIGKILL sent to p. Recorded, not acted on: a process may fork
+\*            or exit whatever was sent, so a kill that lands late or never
+\*            is allowed, and NothingOutlives rests on the end condition alone
 \* pc         the waiter: "wait" for the command, then rounds of "list"
 \*            (/proc's children lists), "kill" (a SIGKILL to each listed),
 \*            "reap" (wait4 until no exited child is left); "done" when wait4
@@ -24,7 +25,8 @@
 \*   "nosignals"    the four signals stop being caught before the reaping:
 \*                  a second Ctrl-C kills the waiter halfway
 \*
-\* Not modelled: pid reuse (killKin's pidfd and parent check; every process
+\* Not checked: that the rounds converge (reapRounds bounds them; a run that
+\* hits the bound is a refusal, not a return). Not modelled: pid reuse (killKin's pidfd and parent check; every process
 \* here has its own id), the bound of reapRounds (a run that hits it is a
 \* refusal, not a return), SIGKILL of the waiter (the README's one gap), and
 \* the command's own Pdeathsig.
