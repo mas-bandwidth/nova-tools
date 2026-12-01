@@ -73,3 +73,25 @@
       ((ci_rules_applied.stdout_lines | default([])) + (ci_rules_windows.stdout_lines | default([]) | reject('equalto', 'NO-WSL') | list))
       | map('regex_replace', '^CI-RULES ', 'CI-RULES ' ~ inventory_hostname ~ ' ') | join('\n') or
       'CI-RULES ' ~ inventory_hostname ~ ' no runners' }}{% endif %}
+
+# A read-only (mode 555) tree a job left in a runner's _work stops actions/checkout emptying the workspace (exit 128, a
+# few seconds into every later job, so the runner drains the queue failing: amd-3 nexus-1, 2026-12-01 02:02 UTC, from
+# tests/server/tlc/tlc_placement_trace_reuse-tmp_rejected/.../builds/). The job-started hook now clears it before each
+# job's checkout (nova-ci-rules.sh unseal); this clears it at once, on every runner of a Linux machine, as the runner
+# login, with no job disturbed (chmod only, nothing removed). Prints what it fixed.
+- name: no runner's workspace holds a read-only directory (Linux)
+  ansible.builtin.shell: |
+    set -eu
+    n=0
+    for w in {{ github_runner_base_dir | quote }}/*/_work; do
+      [ -d "$w" ] || continue
+      c=$(find -P "$w" -type d ! -perm -u+rwx -print -exec chmod u+rwx {} \; | wc -l)
+      [ "$c" -eq 0 ] || echo "UNSEALED $w dirs=$c"
+    done
+  args: { executable: /bin/bash }
+  become: "{{ github_runner_user != ansible_facts['user_id'] }}"
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
+  register: ci_rules_unsealed
+  changed_when: "'UNSEALED' in ci_rules_unsealed.stdout"
+  when: ansible_facts['system'] == 'Linux' and not ansible_check_mode

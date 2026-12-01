@@ -259,6 +259,45 @@ func TestCIRulesStartedLeavesNightliesUnlimited(t *testing.T) {
 	}
 }
 
+// A read-only tree an earlier job left in the workspace (mode 555, and one with no bits at all below it) is made
+// writable by its owner before the job's checkout, and a symlink to a directory outside the workspace is not followed.
+func TestCIRulesStartedUnsealsTheWorkspace(t *testing.T) {
+	t.Parallel()
+	dir := ciCopy(t, "")
+	ws, outside := filepath.Join(t.TempDir(), "ws"), t.TempDir()
+	sealed := filepath.Join(ws, "tmp_rejected", "builds")
+	locked := filepath.Join(sealed, "locked")
+	require.NoError(t, os.MkdirAll(filepath.Join(locked, "deep"), 0o755))
+	require.NoError(t, os.Symlink(outside, filepath.Join(sealed, "out")))
+	for _, d := range []string{filepath.Join(locked, "deep"), locked, sealed, filepath.Dir(sealed)} {
+		require.NoError(t, os.Chmod(d, 0o555))
+	}
+	require.NoError(t, os.Chmod(locked, 0o000))
+	require.NoError(t, os.Chmod(outside, 0o555))
+	t.Cleanup(func() {
+		_ = filepath.WalkDir(ws, func(p string, _ os.DirEntry, _ error) error { return os.Chmod(p, 0o755) })
+	}) // ignored: best effort, so TempDir can remove it
+
+	code, out := ciRun(t, ciShells(t)[0], dir, "", []string{"GITHUB_EVENT_NAME=schedule", "GITHUB_REF=refs/heads/main", "NOVA_CI_CHAIN_JOB_STARTED=", "GITHUB_WORKSPACE=" + ws}, "started")
+	require.Equal(t, 0, code, out)
+	assert.NotContains(t, out, "::warning::")
+	for _, d := range []string{filepath.Dir(sealed), sealed, locked, filepath.Join(locked, "deep")} {
+		fi, err := os.Stat(d)
+		require.NoError(t, err)
+		want := os.FileMode(0o755) // u+rwx on 555
+		if d == locked {
+			want = 0o700 // u+rwx on 000: only the owner's bits change
+		}
+		assert.Equal(t, want, fi.Mode().Perm(), "%s is its owner's again", d)
+	}
+	fi, err := os.Stat(outside)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o555), fi.Mode().Perm(), "the directory a symlink names, outside the workspace, is untouched")
+
+	code, out = ciRun(t, ciShells(t)[0], dir, "", []string{"GITHUB_EVENT_NAME=schedule", "GITHUB_REF=refs/heads/main", "NOVA_CI_CHAIN_JOB_STARTED=", "GITHUB_WORKSPACE=" + filepath.Join(ws, "gone")}, "started")
+	assert.Equal(t, 0, code, "a workspace not there yet is no failure: %s", out)
+}
+
 func TestCIRulesChainedHookFailureFailsTheJob(t *testing.T) {
 	sh := ciShells(t)[0]
 	dir := ciCopy(t, "")

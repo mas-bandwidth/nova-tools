@@ -180,10 +180,23 @@ fail_started() {
 	exit 1
 }
 
+# unseal DIR: make every directory under DIR writable by its owner. A job that leaves a read-only (mode 555) tree in its
+# workspace (amd-3 nexus runners, 2026-12-01: tlc_placement_trace_reuse-tmp_rejected/.../builds/) stops actions/checkout
+# emptying the workspace, which exits 128 on every later job at checkout, a few seconds each, so the runner drains the
+# queue failing. The hook runs as the runner login before checkout, so it clears the seal first. A failure is said, never
+# silent, and never fails the job (the checkout then reports the real cause). find does not follow a symlink (-P), so
+# nothing outside DIR is changed; each directory is opened before find reads it (-exec ... ;, not +), so one with no
+# read or search bit is entered too.
+unseal() {
+	[ -n "${1:-}" ] && [ -d "$1" ] || return 0
+	find -P "$1" -type d ! -perm -u+rwx -exec chmod u+rwx {} \; || echo "::warning::CI rule: could not make every directory of $1 writable; actions/checkout may fail to empty it"
+}
+
 started() {
 	# whatever an earlier job left (a runner that died before its completed hook) never touches this one
 	disarm
 	rm -f "$state/fired"
+	unseal "${GITHUB_WORKSPACE:-}"
 	event=${GITHUB_EVENT_NAME:-} ref=${GITHUB_REF:-}
 	if [ "$event" = push ] && ! push_ok "$ref"; then
 		set -f
