@@ -106,7 +106,7 @@ SERVICE name=hello machine=bench-a argv=["/usr/bin/printf","hello\n"] seat=- key
 Config starts nothing; the rows are data for your own tooling. `--json` on
 `list`, `show` or `history` prints one JSON object (`result`, `facts`, `items`).
 A `list` line prints an `env` or `runner_env` that holds keys as its size
-(`runner_env="38 keys (show bench-a prints them)"`); `show` and `--json`
+(`runner_env="38 keys (run: nova-config machine show bench-a)"`); `show` and `--json`
 print every key. `history` prints a `set`'s change to an environment one key
 a line (`runner_env.TMPDIR: "/tmp" -> "/var/tmp"`, `null` for a key added or
 removed).

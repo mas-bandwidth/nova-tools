@@ -101,7 +101,7 @@ func rowLine(k *kind, r Row, cut bool) string {
 			v = string(rs[:60]) + "..."
 		}
 		if m, ok := envMap(f, v); cut && ok && len(m) > 0 { // a list names an env's size; show and --json print it
-			v = fmt.Sprintf("%d keys (show %s prints them)", len(m), r.Name)
+			v = fmt.Sprintf("%d keys (run: nova-config %s show %s)", len(m), k.name, r.Name)
 			line += " " + f.name + "=" + value(v)
 			continue
 		}
@@ -137,7 +137,7 @@ func envChangeLines(f field, old, cur string) ([]string, bool) {
 			out = append(out, "  "+f.name+"."+k+": "+side(a, k)+" -> "+side(b, k))
 		}
 	}
-	return out, true
+	return out, len(out) > 0 // no key changed ("" against {}): the whole values say what did
 }
 
 // printRows prints list (services nil) or show lines, or one JSON object with typed values.

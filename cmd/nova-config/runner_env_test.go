@@ -18,7 +18,7 @@ func TestRunnerEnvRoundTrip(t *testing.T) {
 	env := `{"ImageOS":"ubuntu24","PATH":"/home/alice/sdk/bin:/usr/bin:/bin"}`
 	h.ok(t, "machine", "set", "bench-b", "--runner_env", `{"PATH": "/home/alice/sdk/bin:/usr/bin:/bin", "ImageOS": "ubuntu24"}`, "--actor", "t")
 	assert.Contains(t, h.ok(t, "machine", "show", "bench-b"), " runner_env="+env+" ")
-	assert.Contains(t, h.ok(t, "machine", "list"), ` runner_env="2 keys (show bench-b prints them)" `, "a list names an environment's size")
+	assert.Contains(t, h.ok(t, "machine", "list"), ` runner_env="2 keys (run: nova-config machine show bench-b)" `, "a list names an environment's size")
 	assert.Contains(t, h.ok(t, "machine", "list", "--json"), `"runner_env":`+env)
 	assert.Contains(t, h.ok(t, "machine", "show", "bench-b", "--json"), `"runner_env":`+env)
 	assert.Contains(t, h.ok(t, "machine", "set", "bench-b", "--runner_env", env, "--actor", "t"), "changed=none")
