@@ -9,8 +9,8 @@ import (
 )
 
 // TestRunnerEnvRoundTrip: a machine's runner_env (the environment its GitHub Actions runners' services start with,
-// which the github-runners play reads from the inventory) is stored as one sorted JSON object, shows and lists as
-// that, writes nothing when set again, and reaches the inventory as nova_runner_env with every value unsafe; an empty
+// which the github-runners play reads from the inventory) is stored as one sorted JSON object, shows as that (a list
+// line names its size), writes nothing when set again, and reaches the inventory as nova_runner_env with every value unsafe; an empty
 // one is left out, as the service env is.
 func TestRunnerEnvRoundTrip(t *testing.T) {
 	t.Parallel()
@@ -18,7 +18,8 @@ func TestRunnerEnvRoundTrip(t *testing.T) {
 	env := `{"ImageOS":"ubuntu24","PATH":"/home/alice/sdk/bin:/usr/bin:/bin"}`
 	h.ok(t, "machine", "set", "bench-b", "--runner_env", `{"PATH": "/home/alice/sdk/bin:/usr/bin:/bin", "ImageOS": "ubuntu24"}`, "--actor", "t")
 	assert.Contains(t, h.ok(t, "machine", "show", "bench-b"), " runner_env="+env+" ")
-	assert.Contains(t, h.ok(t, "machine", "list"), " runner_env="+env+" ")
+	assert.Contains(t, h.ok(t, "machine", "list"), ` runner_env="2 keys (show bench-b prints them)" `, "a list names an environment's size")
+	assert.Contains(t, h.ok(t, "machine", "list", "--json"), `"runner_env":`+env)
 	assert.Contains(t, h.ok(t, "machine", "show", "bench-b", "--json"), `"runner_env":`+env)
 	assert.Contains(t, h.ok(t, "machine", "set", "bench-b", "--runner_env", env, "--actor", "t"), "changed=none")
 
