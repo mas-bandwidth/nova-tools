@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -211,4 +212,33 @@ func TestFunctionalAuditWslNamesWindowsReliabilityGaps(t *testing.T) {
 	} {
 		assert.Contains(t, out, want)
 	}
+}
+
+// TestFunctionalAuditJobLoaderTakesTheEnvironmentOnStdin runs the audit's loader (audit_job_loader in audit.yml) as the
+// play does, under env -i with the pairs on stdin: a value with blanks and a line break arrives whole, HOME, USER and
+// LANG are the play's over the runner's, the loader's own variable is gone and the probe's stdin is empty.
+func TestFunctionalAuditJobLoaderTakesTheEnvironmentOnStdin(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile("audit.yml")
+	require.NoError(t, err)
+	var docs []map[string]any
+	require.NoError(t, yaml.Unmarshal(b, &docs))
+	loader := ""
+	for _, task := range mapsOf(t, docs[0]["tasks"]) {
+		if vars, ok := task["vars"].(map[string]any); ok {
+			if l, ok := vars["audit_job_loader"].(string); ok {
+				loader = l
+			}
+		}
+	}
+	require.NotEmpty(t, loader, "audit.yml has the job loader")
+
+	probe := `printf 'token=[%s] home=%s user=%s lang=%s pair=%s stdin=[%s]\n' "$RUNNER_TOKEN" "$HOME" "$USER" "$LANG" "${audit_pair-unset}" "$(cat)"`
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/usr/bin/env", "-i", "LANG=C.UTF-8", "bash", "-c", loader, "audit-job", probe, "/home/runner-1", "runner-1")
+	cmd.Stdin = strings.NewReader("RUNNER_TOKEN=a b\nc\x00HOME=/elsewhere\x00USER=someone\x00LANG=C\x00PATH=/usr/bin:/bin\x00")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	assert.Equal(t, "token=[a b\nc] home=/home/runner-1 user=runner-1 lang=C.UTF-8 pair=unset stdin=[]\n", string(out))
 }

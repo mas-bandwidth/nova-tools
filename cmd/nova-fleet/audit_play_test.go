@@ -118,6 +118,14 @@ func TestAuditPlayOnlyReads(t *testing.T) {
 				assert.Contains(t, text, "the unit has no User=", "never as root")
 				assert.Contains(t, text, "sudo -n -u \"$login\"", "as that unit's login")
 				assert.Contains(t, text, "env -i", "and nothing of the audit's own")
+				assert.Contains(t, text, `printf '%s\0' "${kv[@]}" | "${run[@]}" /usr/bin/env -i`,
+					"the runner's environment reaches the probe on stdin")
+				for _, l := range strings.Split(text, "\n") {
+					if i := strings.Index(l, "env -i"); i >= 0 {
+						assert.NotContains(t, l[i:], "kv",
+							"a runner's environment (its tokens) is never an argument, readable by every user in ps: %s", l)
+					}
+				}
 				continue
 			}
 			if strings.Contains(text, "Runner") {
