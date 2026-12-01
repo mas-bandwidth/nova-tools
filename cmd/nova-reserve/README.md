@@ -102,7 +102,7 @@ Every refusal is one line on stderr.
 
 | You see | Exit | What to do |
 |---|---|---|
-| `no slot within 1s: ...` | 1 | Every slot was held for the whole wait. The line names the holders; run `nova-reserve status`, then retry or wait longer. |
+| `no slot within 1s: ...` | 75 | Every slot was held for the whole wait. The line names the holders; run `nova-reserve status`, then retry or wait longer. 75 is EX_TEMPFAIL, so it is never the command's own exit 1. |
 | `this machine's capacity is 8 (...); you asked 3; run: nova-reserve set --slots 3 ...` | 2 | Drop `--slots` to use the stored count, or run `set` while no job holds a slot. |
 | `capacity in use (...)` | 1 | `set` needs a free machine. Retry when the holders finish. |
 | `NAME: command not found on PATH=...` | 127 | Fix PATH or give the full path. A name with a slash prints `NAME: no such file`. No slot was taken. |
@@ -110,6 +110,7 @@ Every refusal is one line on stderr.
 | `--dir DIR: parent PARENT does not exist; run: mkdir -p PARENT && ...` | 2 | Run the printed `mkdir` and repeat the command. |
 | `--dir DIR is a file, not a directory; run: ls -ld DIR` | 2 | Give a directory, or a path that does not exist yet. |
 | `... status could not show this hold; run: sudo rm -f FILE && ...` | 2 | A holder file this user can neither remove nor write (another user's). Run the printed command. No slot is kept. |
+| `state directory DIR (...) is denied to this process: ...: operation not permitted, by a sandbox or wall, not by file modes; ...` | 2 | A sandbox or wall leaves the reservation directory out (EPERM, not a file mode). Add DIR to the wall's write set (`nova-sandbox --write DIR`), or give a directory inside the wall with `--dir` or `NOVA_RESERVE_DIR` (it shares no slots with takers outside). No slot is taken. |
 | `... is not a reservation directory ...` | 2 | `status` found no reservation there. Use the directory your jobs use. |
 | `capacity=? # corrupt: ...` | 0 | The capacity file is damaged. Run the printed `set` command while no job holds a slot. |
 
