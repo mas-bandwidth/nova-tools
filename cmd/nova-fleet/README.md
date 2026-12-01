@@ -478,8 +478,10 @@ them, and the run prints `RUNNER-HELD <machine> <dir>` for each, the restart owe
 `fleet` (`github_runner_base_labels`, which the Windows side carries too), its machine's inventory groups (the row's
 roles: `bench`, `runner`, `services`; `ungrouped` and `all` are left out), the host's own os (`linux`, `darwin`) and
 arch (`amd64`, `arm64`) as its facts report them (a machine row's `os` and `arch` fields say how it is reached, never
-what it is labelled), plus `github_runner_labels`; so a bench machine's runner is labelled
-`amd64,bench,fleet,linux,runner`, and a job selects it with `runs-on: [self-hosted, Linux, fleet]`.
+what it is labelled), plus `github_runner_labels`, plus the runner's own name (lower-cased), so a job can name one runner; so a bench
+machine's first runner is labelled `amd-1-1,amd64,bench,fleet,linux,runner`, a job selects any of them with
+`runs-on: [self-hosted, Linux, fleet]`, and that one alone with `runs-on: [self-hosted, amd-1-1]` (a workflow that
+keeps a build directory per runner warms each this way).
 Linux (amd64, arm64; WSL2 with systemd counts as Linux) and macOS. On macOS the runner is a LaunchDaemon dropped to the login, not a
 LaunchAgent: a LaunchAgent runs only inside a logged-in GUI session, and a CI machine comes back from a reboot with
 none. Only a run needs sudo for that file (`/Library/LaunchDaemons` is world-readable, so `--check` reads and diffs it
