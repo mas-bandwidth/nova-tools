@@ -4,8 +4,10 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -53,8 +55,10 @@ and every grant is refused (exit 125, not 2): cd <granted dir> or add --read <cw
 Before the command starts, and when that directory is refused, stderr gets one line:
 WALL grants=none net=open, or WALL with the read and write paths and net=open or net=denied.
 If a signal kills the command, nova-sandbox prints command killed by signal N and exits 128+N.
-Point HOME and TMPDIR inside a --write. Pass TMPDIR with --env; PATH, HOME, LANG and TERM
-are kept, and an unset --env name is refused.
+Point HOME inside a --write. TMPDIR, unless --env passes it, and GOTMPDIR, unless --env
+passes it or TMPDIR, name DIR/` + scratchName + ` under the first --write DIR (made 0700 if
+missing), since the wall grants no /tmp. PATH, HOME, LANG and TERM are kept, and an unset
+--env name is refused.
 
 check   says which backend this machine has and whether it works.
 probe   proves the wall on this machine by running it.
@@ -175,11 +179,61 @@ func launch(args []string, stderr io.Writer, env []string, wait bool) int {
 	if len(bad) > 0 {
 		return report(stderr, "", bad)
 	}
-	kept := passedEnv(env, pass)
+	kept, scratch := scratchEnv(w, passedEnv(env, pass), pass)
 	if !wait {
 		return report(stderr, "", execWall(w, kept))
 	}
+	if scratch != "" {
+		if r := makeScratch(scratch); r != nil {
+			return report(stderr, "", []refusal{*r})
+		}
+	}
 	return supervise(args, kept, stderr)
+}
+
+// scratchName is the directory under the first --write that TMPDIR (and
+// GOTMPDIR) name when the caller passes none: the wall grants no /tmp, so a
+// command left with the default temporary directory (a Go build's work dir,
+// mktemp) fails inside it.
+const scratchName = ".nova-sandbox-tmp"
+
+// scratchEnv is kept with TMPDIR, when --env does not pass it, and GOTMPDIR,
+// when --env passes neither (with TMPDIR passed Go follows it), pointed at
+// scratchName under the first --write, and that directory; kept as it is and
+// "" when the caller passes TMPDIR and GOTMPDIR or there is no --write. The
+// parent and the wall-apply child compute the same values.
+func scratchEnv(w *wall, kept, pass []string) ([]string, string) {
+	setTmp := !slices.Contains(pass, "TMPDIR")
+	setGo := setTmp && !slices.Contains(pass, "GOTMPDIR")
+	if len(w.writes) == 0 || !setTmp && !setGo {
+		return kept, ""
+	}
+	dir := filepath.Join(w.writes[0], scratchName)
+	out := slices.DeleteFunc(slices.Clone(kept), func(e string) bool {
+		n, _, _ := strings.Cut(e, "=")
+		return n == "TMPDIR" && setTmp || n == "GOTMPDIR" && setGo
+	})
+	if setTmp {
+		out = append(out, "TMPDIR="+dir)
+	}
+	if setGo {
+		out = append(out, "GOTMPDIR="+dir)
+	}
+	return out, dir
+}
+
+// makeScratch makes dir (0700) or finds it a directory already, never a link
+// or a file; the parent makes it before the wall, as it checks a --write.
+func makeScratch(dir string) *refusal {
+	err := os.Mkdir(dir, 0o700)
+	if err == nil {
+		return nil
+	}
+	if fi, lerr := os.Lstat(dir); errors.Is(err, fs.ErrExist) && lerr == nil && fi.IsDir() {
+		return nil
+	}
+	r := refuse("scratch", "the default TMPDIR %s could not be made a directory: %v; remove what is there, or pass --env TMPDIR naming a directory inside a --write; run: rm %s", dir, err, dir)
+	return &r
 }
 
 // cwdRefusal resolves the working directory and refuses one outside the wall.

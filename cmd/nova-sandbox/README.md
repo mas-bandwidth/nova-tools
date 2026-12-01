@@ -3,8 +3,9 @@
 Run one command inside a kernel-enforced wall. You name the directories the
 command may read and write, in addition to the system roots listed below, and
 you can close its network. Linux uses Landlock and seccomp. macOS uses `sandbox-exec`.
-Other systems are refused. Cd into a directory you grant, and set `TMPDIR`
-inside a `--write`, before you run; pass it with `--env TMPDIR`.
+Other systems are refused. Cd into a directory you grant before you run. The wall
+grants no `/tmp`: unless you pass `TMPDIR` with `--env`, the command gets `TMPDIR`
+(and `GOTMPDIR`) pointed at `.nova-sandbox-tmp` under the first `--write`.
 
 A denial is the kernel's EPERM in the command's own output. The command replaces
 the walled process. nova-sandbox waits until it exits, so a signal can be
@@ -55,8 +56,12 @@ named them. The environment kept is `PATH`, `HOME`, `LANG` and `TERM` (plus posi
 `NOVA_RESERVE_CPUS`, `GOMAXPROCS`, `CARGO_BUILD_JOBS`, `RAYON_NUM_THREADS` and `CMAKE_BUILD_PARALLEL_LEVEL`
 when set by `nova-reserve`).
 `--env <name>` passes another by name; the value stays in the environment and is
-never an argument. An unset name is refused. Point `HOME` and `TMPDIR` inside a
-`--write`, and pass `TMPDIR` with `--env`.
+never an argument. An unset name is refused. Point `HOME` inside a `--write`.
+`TMPDIR`, unless `--env` passes it, and `GOTMPDIR`, unless `--env` passes it or
+`TMPDIR`, name `DIR/.nova-sandbox-tmp` under the first `--write DIR`, made 0700
+if missing; with no `--write` they are left unset. The directory and what the
+command leaves in it stay after the run (add it to a checkout's `.gitignore`);
+a first `--write` the caller cannot write to is refused (`scratch`).
 
 ```sh
 work_dir=$(mktemp -d)
@@ -67,7 +72,8 @@ cat result.txt
 
 `cat` prints `hello`. The exit status is the command's own. A Go toolchain outside the system roots
 needs `--read "$(go env GOROOT)"`. A Go build also needs
-`--env TMPDIR --env GOCACHE --env GOMODCACHE --env GOPROXY`. Put `TMPDIR` and
+`--env GOCACHE --env GOMODCACHE --env GOPROXY` (its `TMPDIR` and `GOTMPDIR` default
+inside the first `--write`; pass `--env TMPDIR` to choose another). Put
 `GOCACHE` inside a `--write`, and a populated `GOMODCACHE` inside a `--read`.
 Set `GOPROXY=off` for a build from that cache with `--net-deny`; `GOPROXY` is
 a module-download setting, not a filesystem path. `HOME` is kept.
@@ -180,6 +186,7 @@ If the command is killed by signal N, stderr gains
 | `bad_env` | 2 | `--env` is not a name of letters, digits and underscores, or the name is unset on a run. Set it in the environment; the value is never an argument. |
 | `not_found` | 127 | Command is on no PATH entry. Fix PATH or the path. |
 | `not_executable` | 126 | Not an executable file. Fix its permissions. |
+| `scratch` | 125 | The default `TMPDIR`, `.nova-sandbox-tmp` under the first `--write`, is a file or link, or could not be made. Remove it (`run: rm <dir>`), or pass `--env TMPDIR` naming a directory inside a `--write`. |
 | `no_sandbox`, `no_seccomp`, `net_unenforceable`, `sandbox_failed` | 125 | The host cannot apply the wall. Run `check` and use a host that can. |
 | `survivors` | 125 | Linux: after the command exited, processes it started could not be killed in 500 rounds (for example stuck in uninterruptible sleep). Their pids are listed. |
 
@@ -204,8 +211,9 @@ If the command is killed by signal N, stderr gains
 `PATH`, `HOME`, `LANG` and `TERM` are kept. `--env <name>` passes another
 variable by name; the value is never an argument. A name that is not letters,
 digits and underscores, or that is unset, is `bad_env` (exit 2), and
-it is reported together with every other problem. A Go build passes `TMPDIR`, `GOCACHE`,
-`GOMODCACHE` and `GOPROXY` with `--env`. `TMPDIR` and `GOCACHE` point inside a
+it is reported together with every other problem. `TMPDIR` and `GOTMPDIR` default to
+`.nova-sandbox-tmp` under the first `--write` unless `--env` passes them. A Go build
+passes `GOCACHE`, `GOMODCACHE` and `GOPROXY` with `--env`. `GOCACHE` points inside a
 `--write`; a populated `GOMODCACHE` points inside a `--read`. `GOPROXY=off`
 prevents module downloads for a cache-only build under `--net-deny`. `HOME` is kept.
 
