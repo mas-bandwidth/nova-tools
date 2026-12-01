@@ -807,9 +807,10 @@ The refusal you will meet first is `nova-sandbox: bad_read: ...` (exit 2): a
 grant is relative or missing, or the command is outside every grant. A working
 directory outside every grant is `SANDBOX REFUSED reason=cwd` (exit 125, not 2):
 cd into a grant or `--read` that directory. For a Go
-toolchain outside `/usr`, add `--read "$(go env GOROOT)"`. A Go build also needs
-`--env TMPDIR --env GOCACHE --env GOMODCACHE --env GOPROXY`. Put `TMPDIR`
-and `GOCACHE` inside a `--write`, and a populated `GOMODCACHE` inside a
+toolchain outside `/usr`, add `--read "$(go env GOROOT)"`. The wall grants no
+`/tmp`, so unless `--env TMPDIR` passes one, `TMPDIR` and `GOTMPDIR` name
+`.nova-sandbox-tmp` under the first `--write`. A Go build also needs
+`--env GOCACHE --env GOMODCACHE --env GOPROXY`. Put `GOCACHE` inside a `--write`, and a populated `GOMODCACHE` inside a
 `--read`. Set `GOPROXY=off` for a build from that cache with `--net-deny`;
 `GOPROXY` is a module-download setting, not a filesystem path. `HOME` is kept. The others are in
 [cmd/nova-sandbox/README.md](../cmd/nova-sandbox/README.md#refusals).

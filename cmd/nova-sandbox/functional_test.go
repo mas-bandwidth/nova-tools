@@ -255,6 +255,21 @@ func TestEnvironmentAndDirectoryPassThrough(t *testing.T) {
 	assert.True(t, strings.HasPrefix(lines[3], job+"/"), "a temp file lands in the TMPDIR the caller pointed inside a --write: "+lines[3])
 }
 
+// TestDefaultTemporaryDirectoryIsWritable: with no --env TMPDIR, mktemp and a
+// Go-style work dir land under the first --write, in its scratch directory,
+// not in the /tmp the wall leaves out.
+func TestDefaultTemporaryDirectoryIsWritable(t *testing.T) {
+	t.Parallel()
+	job, _ := scratch(t)
+	code, out, errb := sandbox(t, job, "--write", job, "--", "/bin/sh", "-c", `printf '%s\n' "$TMPDIR" "$GOTMPDIR"; mktemp -d`)
+	require.Equal(t, 0, code, errb)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	require.Len(t, lines, 3)
+	dir := filepath.Join(job, scratchName)
+	assert.Equal(t, []string{dir, dir}, lines[:2])
+	assert.True(t, strings.HasPrefix(lines[2], dir+"/"), lines[2])
+}
+
 func TestArgv0IsVerbatim(t *testing.T) {
 	t.Parallel()
 	job, out := scratch(t)

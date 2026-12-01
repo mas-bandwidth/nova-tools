@@ -121,6 +121,7 @@ var docRefusals = map[string]refusalCase{
 	`bad_value`:      {tool: "sandbox", argv: []string{"--write", "--", "true"}},
 	`no_command`:     {tool: "sandbox", argv: []string{"--read", "/usr"}},
 	`bad_read`:       {tool: "sandbox", argv: []string{"--read", "relative", "--", "true"}},
+	`scratch`:        {tool: "sandbox", why: "a file where the first --write's .nova-sandbox-tmp goes; cmd/nova-sandbox's unit tests reach it"},
 	`cwd`:            {tool: "sandbox", why: "a working directory outside the system roots, which the test's own directory may not be"},
 	`bad_net`:        {tool: "sandbox", argv: []string{"--net-allow", "127.0.0.1:1", "--", "true"}},
 	`bad_gpu`:        {tool: "sandbox", argv: []string{"--gpu", "--", "true"}, goos: "linux"},
