@@ -1231,6 +1231,11 @@ three things there:
   record's address, `User` the record's login and `UserKnownHostsFile ~/.ssh/known_hosts
   ~/.ssh/nova-fleet.known_hosts`. The address is the machine's MagicDNS name (the `tailscale` play records it), so
   `ssh <name>` resolves through MagicDNS and travels over the tailnet whatever `/etc/hosts` maps the short name to.
+  Then one `Host *` block for every connection the login makes: `KexAlgorithms
+  mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256` and `Ciphers
+  aes256-gcm@openssh.com,chacha20-poly1305@openssh.com`. ssh reads the user's config before `/etc/ssh`, so this
+  wins over macOS's `/etc/ssh/crypto.conf`, which puts `ecdh-sha2-nistp256` and `aes128-gcm` first; `curve25519-sha256`
+  is the fallback for an sshd with no PQ kex.
 - `~/.ssh/nova-fleet.known_hosts`: each machine's ed25519 host key, as `<name>,<address> ssh-ed25519 ...`, read from
   the machine itself (`/etc/ssh/ssh_host_ed25519_key.pub`) over the play's own connection, whose host key the control
   node checks. Tailscale SSH presents the same key. A machine that does not answer this run keeps the line the file

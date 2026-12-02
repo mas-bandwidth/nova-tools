@@ -5,7 +5,11 @@
 #   ~/.ssh/config.d/nova-fleet      one Host block per machine of the inventory: `Host <name> <address>`, HostName the
 #                                   record's address (its MagicDNS name, so the name resolves through MagicDNS and the
 #                                   connection travels over the tailnet whatever /etc/hosts maps the short name to),
-#                                   User the record's login, and the fleet's known hosts file
+#                                   User the record's login, and the fleet's known hosts file; then one `Host *`
+#                                   block: KexAlgorithms mlkem768x25519-sha256 first (sntrup761, then curve25519 for an
+#                                   sshd with no PQ kex) and Ciphers aes256-gcm, chacha20-poly1305. A user config is
+#                                   read before /etc/ssh, so this wins over macOS's /etc/ssh/crypto.conf (nistp256,
+#                                   aes128-gcm first).
 #   ~/.ssh/nova-fleet.known_hosts   each machine's ed25519 host key, read from the machine itself over the play's own
 #                                   (host-key checked) connection; a machine offline in this run keeps the line the
 #                                   file held. Outside config.d, so a login that includes ~/.ssh/config.d/* never
