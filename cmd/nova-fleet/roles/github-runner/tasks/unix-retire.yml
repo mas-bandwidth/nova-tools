@@ -42,6 +42,37 @@
   register: github_runner_stopped
   changed_when: "'REMOVED' in github_runner_stopped.stdout"
 
+# config.sh remove refuses ("Uninstall service first") while the runner directory holds .service, the file the
+# runner's own svc.sh install writes there naming its service: on macOS a LaunchAgent plist of the login, on Linux a
+# systemd unit name. A LaunchAgent is booted out of the login's domain and its plist removed, then .service; any other
+# .service is removed only when the service it names is gone, and one still there is reported (LIVE) and left, so the
+# removal below fails naming it.
+- name: a service the runner's own svc.sh installed is uninstalled (its .service)
+  ansible.builtin.shell: |
+    set -eu
+    d={{ github_runner_dir | quote }}
+    s="$d/.service"
+    [ -f "$s" ] || { echo NONE; exit 0; }
+    f=$(head -n 1 "$s")
+    case "$f" in
+      "$HOME"/Library/LaunchAgents/actions.runner.*.plist)
+        label=$(basename "$f" .plist)
+        launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+        if launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then echo "LIVE $f"; exit 0; fi
+        rm -f -- "$f" ;;
+      /*) ;;
+      ?*) f=/etc/systemd/system/$f ;;
+    esac
+    if [ -n "$f" ] && [ -e "$f" ]; then echo "LIVE $f"; exit 0; fi
+    rm -f -- "$s"
+    echo "REMOVED $f"
+  args: { executable: /bin/sh }
+  vars: { ansible_pipelining: true }
+  become: "{{ github_runner_other }}"
+  become_user: "{{ github_runner_user }}"
+  register: github_runner_svc
+  changed_when: "'REMOVED' in github_runner_svc.stdout"
+
 # the token on stdin, as in unix-register.yml: never in an argument or an environment `ps` can show
 - name: remove the runner from GitHub (the token reaches the runner on its stdin)
   ansible.builtin.shell: |
@@ -61,12 +92,16 @@
   failed_when: false
   when: github_runner_deregister | bool and github_runner_stray_trusted | default(true) | bool and not ansible_check_mode
 
+# Fail-fast: the machine's runners after this one are not retired in this run, and the line says so.
 - name: a failed removal says why (the token, if it ever appeared, redacted)
   ansible.builtin.fail:
     msg: >-
-      GITHUB RUNNER REMOVE {{ inventory_hostname }} rc={{ github_runner_removal.rc }}:
+      GITHUB RUNNER REMOVE {{ inventory_hostname }} {{ github_runner_dir | basename }} rc={{ github_runner_removal.rc }}:
       {%- set s = (github_runner_removal.stderr | default('') ~ ' ' ~ github_runner_removal.stdout | default('')) | trim | truncate(600) %}
       {{ s | regex_replace(github_runner_token | regex_escape, 'REDACTED') if github_runner_token | default('') | length > 0 else s }}
+      {%- set live = github_runner_svc.stdout | default('') | regex_findall('(?m)^LIVE (.*)$') %}
+      {{- ('; its .service names a service still installed: ' ~ live | first ~ '; run: cd ' ~ (github_runner_dir | quote) ~ ' && ' ~ ('sudo ' if ansible_facts['system'] == 'Linux' else '') ~ './svc.sh uninstall') if live else '' }};
+      this machine's runners after it are not retired in this run
   when: github_runner_removal is not skipped and github_runner_removal.rc | default(0) != 0
 
 - name: delete the directory

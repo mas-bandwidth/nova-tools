@@ -455,7 +455,12 @@ it is offline (its machine side is gone) and left when online, each printing `GI
 default group; a registered runner keeps its group); an offline GitHub entry of a set is not deleted by this check, only
 with its directory. Each machine ends with `RUNNERS-RECORD <machine> scopes=<n> want=<n> retired=<names>`. A record with
 `runners` above 0 and no `runner_scopes` is refused, not read as none. A Linux unit is the whole of its service: a
-drop-in directory beside it (`<unit>.service.d`) is removed. Before a runner is stopped or restarted onto a changed
+drop-in directory beside it (`<unit>.service.d`) is removed. A runner directory holding
+`.service` (written by the runner's own `svc.sh install`; `config.sh remove` refuses while it is there) has that
+service uninstalled first: a LaunchAgent of the login is booted out and its plist removed, and any other `.service` is
+removed once the service it names is gone. A service still installed fails the run with a line naming the runner, the
+service and the svc.sh uninstall to run; a failed removal ends that machine's retires, and says so.
+Before a runner is stopped or restarted onto a changed
 unit, the job it is running ends and no new one is handed to it (`tasks/wait-idle.yml`). A listener takes the next
 job within a second of finishing one, so the host alone cannot say a runner is idle. A registered runner's custom
 labels are first taken off on GitHub, so no job naming one is dispatched to it, and kept in `<dir>/.nova-labels-off`.

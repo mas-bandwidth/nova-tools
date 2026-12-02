@@ -103,3 +103,22 @@ func TestRunnerHeldIsNeitherWaitedOnNorRestarted(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(d), "\ngithub_runner_hold: []\n")
 }
+
+// config.sh remove refuses while the runner directory holds .service (the runner's own svc.sh install), so a service
+// svc.sh installed is uninstalled before the removal, as the login whose directory it is; the functional run is
+// TestFunctionalRunnerRetireUninstallsTheSvcService.
+func TestRunnerRetireUninstallsTheSvcServiceFirst(t *testing.T) {
+	t.Parallel()
+	retire := roleTaskFile(t, "unix-retire.yml")
+	svc := "a service the runner's own svc.sh installed is uninstalled (its .service)"
+	assert.Less(t, taskIndex(retire, "stop and remove the service"), taskIndex(retire, svc))
+	assert.Less(t, taskIndex(retire, svc), taskIndex(retire, "remove the runner from GitHub"))
+	task := runnerTask(t, retire, svc)
+	assert.Equal(t, "{{ github_runner_other }}", task["become"])
+	assert.Equal(t, "{{ github_runner_user }}", task["become_user"])
+	sh := asText(task["ansible.builtin.shell"])
+	assert.Less(t, strings.Index(sh, `[ -e "$f" ]`), strings.Index(sh, `rm -f -- "$s"`), ".service goes only once its service is gone")
+	msg := asText(retire[taskIndex(retire, "a failed removal says why")]["ansible.builtin.fail"].(map[string]any)["msg"])
+	assert.Contains(t, msg, "github_runner_dir | basename")
+	assert.Contains(t, msg, "not retired in this run")
+}
