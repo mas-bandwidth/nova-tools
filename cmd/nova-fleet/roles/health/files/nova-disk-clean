@@ -182,4 +182,51 @@ if [ -n "$work_home" ] && [ -d "$work_home" ]; then
     fi
   done < <(find "$work_home" -xdev -mindepth 1 -maxdepth 1 -type d -user "$(id -u)" -print0 2>/dev/null)
 fi
+
+# CMake build trees in the login's home (DISK_CLEAN_BUILD_HOME, 2026-12-02): a directory named build, build-* or b-*, up to
+# DISK_CLEAN_BUILD_DEPTH under the home, that CMake made (a CMakeCache.txt and a CMakeFiles dir at its top) out of source
+# (no CMakeLists.txt or .git at its top, and the cache's CMAKE_HOME_DIRECTORY is another dir) is removed whole when nothing
+# under it changed (ctime) for DISK_CLEAN_BUILD_AGE_MIN and no process of the login works in it, runs from it, maps it or
+# holds a file under it open. A configure rebuilds it. A top-level directory DISK_CLEAN_WORK_NEVER names (a friend's work,
+# sdk, runners) and a hidden one are never entered.
+build_home=${DISK_CLEAN_BUILD_HOME:-}
+if [ -n "$build_home" ] && [ -z "${DISK_CLEAN_WORK_NEVER:-}" ]; then
+  say "CLEAN-REFUSED build $build_home: no DISK_CLEAN_WORK_NEVER (a friend's work would be entered)"
+elif [ -n "$build_home" ] && [ -d "$build_home" ]; then
+  bage=${DISK_CLEAN_BUILD_AGE_MIN:-1440}
+  bdepth=${DISK_CLEAN_BUILD_DEPTH:-4}
+  IFS=: read -r -a bnever <<< "${DISK_CLEAN_WORK_NEVER:-}"
+  bmatches() { local n=$1 p; shift; for p in "$@"; do [ -n "$p" ] && [[ $n == $p ]] && return 0; done; return 1; }
+  bkeeps() { [ -n "$(find "$1" -xdev \( -cmin "-$bage" -o -type s -o -type p \) -print -quit 2>/dev/null)" ]; }
+  is_build() { # $1: a CMake out-of-source build tree, and nothing else
+    [ -f "$1/CMakeCache.txt" ] && [ -d "$1/CMakeFiles" ] || return 1
+    [ -e "$1/CMakeLists.txt" ] || [ -e "$1/.git" ] && return 1
+    local src
+    src=$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$1/CMakeCache.txt" | head -1)
+    [ -n "$src" ] && [ "$(realpath -m "$src")" != "$(realpath -m "$1")" ]
+  }
+  snapshot
+  while IFS= read -r -d '' top; do
+    n=$(basename "$top")
+    case "$n" in .*) continue ;; esac
+    bmatches "$n" "${bnever[@]}" && continue
+    while IFS= read -r -d '' e; do
+      [ -L "$e" ] && continue
+      is_build "$e" || continue
+      real=$(realpath -e "$e" 2>/dev/null) || continue
+      mountpoint -q "$real" 2>/dev/null && continue
+      is_held "$real" && continue
+      bkeeps "$e" && continue
+      kb=$(du -sxk "$e" 2>/dev/null | cut -f1)
+      snapshot
+      { is_held "$real" || bkeeps "$e"; } && continue
+      if [ "$verb" = CLEAN ] && ! rm -rf --one-file-system -- "$e" 2>/dev/null; then
+        say "CLEAN-FAIL $e: rm -rf left part of it; $(find "$e" -xdev ! -user "$(id -u)" 2>/dev/null | wc -l) entries not owned by this login"
+        continue
+      fi
+      freed=$((freed + ${kb:-0}))
+      say "$verb $e ${kb:-0}KiB build unchanged ${bage}m"
+    done < <(find "$top" -xdev -mindepth 1 -maxdepth "$((bdepth - 1))" -type d \( -name build -o -name 'build-*' -o -name 'b-*' \) -user "$(id -u)" -print0 -prune 2>/dev/null)
+  done < <(find "$build_home" -xdev -mindepth 1 -maxdepth 1 -type d -user "$(id -u)" -print0 2>/dev/null)
+fi
 say "$verb-DONE $(hostname -s) ${freed}KiB"

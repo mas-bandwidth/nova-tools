@@ -48,6 +48,9 @@ nova_health_disk_clean_caches: ["{{ nova_home }}/.cache/go-build"]
 nova_health_disk_clean_age_min: 2880
 nova_health_disk_clean_pressed_min: 360
 nova_health_disk_clean_on_calendar: hourly
+# true (-e nova_health_disk_clean_now=true): the run also starts each clean once now and waits for it, the same unit and
+# guards the timer runs (a Mac: the trim's daemon is kicked), and says what it removed (CLEAN-NOW).
+nova_health_disk_clean_now: false
 
 # Old work clones in the login's home (files/nova-disk-clean, 2026-11-22, a bench filled to 99%): a top-level directory
 # matching a name here, unchanged (ctime, whole tree) for the age and held by no process, is removed whole each run; a
@@ -58,6 +61,11 @@ nova_health_disk_clean_work_age_min: 360
 nova_health_disk_clean_work_names: ["rowan-*", "bench-rowan*", "bench-*", "w", "w[0-9]*", "w-*", "wr-*", "work*", "fix*", "green-*", "fg*", "c-*", "sch*", "r[0-9]*", "rr", "scratch-*", "dead-bytes-*", "read-*", "rev[0-9]*", "specgap-*", "absent-rows", "silent-scripts-*", "svm*", "f[0-9]*"]
 nova_health_disk_clean_work_containers: [work, w, rowan-jobs, rowan-bench, rowan-work, rowan-scratch, bench, bench-rowan, scratch]
 nova_health_disk_clean_work_never: [sdk, "actions-runner*", "*runner*", "*service*", "services", "go", "cache", "bin", "tmp", "jobs", "nova-*", "emma-*", "johnny-*", "stella-*", "alex-*", "freddy-*", "zhi-*", "aurora-*", "cairn-*", "terra-*", "glenn-*", "rowan-new", "rowan-working", "rowan-tools", "serialize*"]
+# CMake build trees in the login's home (files/nova-disk-clean, 2026-12-02): a dir named build, build-* or b-* up to 4 deep
+# with a CMakeCache.txt and CMakeFiles at its top, out of source (no CMakeLists.txt or .git there), unchanged (ctime, whole
+# tree) for the age and held by no process, is removed whole each run; never inside a work_never top-level dir. Fleet login only.
+nova_health_disk_clean_build: true
+nova_health_disk_clean_build_age_min: 1440
 # The Go build cache cap (2026-11-24): oldest files first, never younger than nova_health_disk_clean_pressed_min (a
 # running build may use a younger one); still over it, CLEAN-OVER-CAP at priority warning and the cache stays.
 nova_health_disk_clean_gocache_max_gb: 20

@@ -81,3 +81,29 @@ func TestHealthReserveSkipsAMachineWithoutNovaReserve(t *testing.T) {
 	status := strings.Index(r, `"{{ nova_bin_dir }}/nova-reserve", status`)
 	require.True(t, stat > 0 && skip > stat && block > skip && status > block, "stat, then the skip line, then every nova-reserve command inside the block")
 }
+
+// The clean once now (-e nova_health_disk_clean_now=true, 2026-12-02): off by default; on Linux the timer's own unit is
+// started and waited for, never under --check; on a Mac the trim's daemon is kicked. The build clean runs as the fleet
+// login only, with the never list beside it.
+func TestHealthRunsTheCleanNowOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
+	defaults, err := os.ReadFile("roles/health/defaults/main.yml")
+	require.NoError(t, err)
+	for _, want := range []string{"nova_health_disk_clean_now: false", "nova_health_disk_clean_build: true", "nova_health_disk_clean_build_age_min: 1440"} {
+		assert.Contains(t, string(defaults), want)
+	}
+	main, err := os.ReadFile("roles/health/tasks/main.yml")
+	require.NoError(t, err)
+	m := string(main)
+	now := m[strings.Index(m, "- name: the cleans, run once now"):]
+	now = now[:strings.Index(now, "- name: what the clean removed now")]
+	for _, want := range []string{"systemctl start {{ item.unit }}.service", "nova_health_disk_clean_now | bool and not ansible_check_mode", "loop: \"{{ health_cleans | default([]) }}\""} {
+		assert.Contains(t, now, want)
+	}
+	assert.Contains(t, m, "item.0.unit == 'nova-disk-clean') else '# build clean: not for this login'")
+	assert.Contains(t, m, "DISK_CLEAN_BUILD_HOME=' ~ nova_home ~")
+	d, err := os.ReadFile("roles/health/tasks/darwin.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(d), "launchctl kickstart system/com.nova.go-cache-clean")
+	assert.Contains(t, string(d), "when: health_gocache_on | bool and nova_health_disk_clean_now | bool and not ansible_check_mode")
+}

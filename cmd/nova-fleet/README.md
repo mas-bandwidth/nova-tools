@@ -1517,7 +1517,7 @@ cache trim and the reserve capacity below.
   changed under it for 6 hours and no process in or holding it, never `sdk`, runners, services or a friend's (`emma-*`, ...). It also
   holds the Go build cache to `nova_health_disk_clean_gocache_max_gb` (20), oldest files first, the age stepping down from
   a day to `nova_health_disk_clean_pressed_min` and never below it: Go refreshes an entry it uses only past an hour, so a younger
-  file may belong to a running build. A cache still over the cap there stays and says `CLEAN-OVER-CAP` at priority warning. `DISK-WARN` is at 85% used (under 15% free).
+  file may belong to a running build. A cache still over the cap there stays and says `CLEAN-OVER-CAP` at priority warning. It also removes CMake build trees in the home (`nova_health_disk_clean_build`, `nova_health_disk_clean_build_age_min` 1440): a dir named `build`, `build-*` or `b-*` up to 4 deep with `CMakeCache.txt` and `CMakeFiles` at its top, out of source (no `CMakeLists.txt` or `.git` there), unchanged for a day and held by no process; never inside a friend's top-level dir. `-e nova_health_disk_clean_now=true` also runs each clean once now (the timer's own unit, waited for; a Mac's trim daemon is kicked) and says what it removed (`CLEAN-NOW`). `DISK-WARN` is at 85% used (under 15% free).
 
 ```
 nova-fleet health --check --diff

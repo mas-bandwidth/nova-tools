@@ -361,3 +361,62 @@ func TestFunctionalDiskCleanGoCacheCapKeepsTheFloor(t *testing.T) {
 		}
 	}
 }
+
+// CMake build trees (2026-12-02): an out-of-source tree CMake made goes whole once unchanged for the age; an in-source
+// tree (CMakeLists.txt or .git beside the cache), a dir that only looks like one, a held one and one under a friend's
+// top-level dir stay. Without the never list the build clean refuses to run.
+func TestFunctionalDiskCleanBuildTrees(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skip("nova-disk-clean reads /proc and uses GNU find: Linux only")
+	}
+	home := t.TempDir()
+	mk := func(dir, src string, extra ...string) {
+		t.Helper()
+		p := filepath.Join(home, dir)
+		if err := os.MkdirAll(filepath.Join(p, "CMakeFiles"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "CMakeCache.txt"), []byte("CMAKE_HOME_DIRECTORY:INTERNAL="+src+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range extra {
+			if err := os.WriteFile(filepath.Join(p, e), []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	mk("clone/build", filepath.Join(home, "clone"))
+	mk("clone/sub/build-asan", filepath.Join(home, "clone/sub"))
+	mk("insrc/build", filepath.Join(home, "insrc/build"))
+	mk("lists/build", filepath.Join(home, "lists"), "CMakeLists.txt")
+	mk("held/build", filepath.Join(home, "held"))
+	mk("stella-x/build", filepath.Join(home, "stella-x"))
+	if err := os.MkdirAll(filepath.Join(home, "notcmake/build/obj"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sleeper := exec.Command("sleep", "60")
+	sleeper.Dir = filepath.Join(home, "held/build")
+	if err := sleeper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sleeper.Process.Kill(); _ = sleeper.Wait() }) // ignored: the test is over
+	if out := runClean(t, "DISK_CLEAN_BUILD_HOME="+home, "DISK_CLEAN_BUILD_AGE_MIN=0"); !strings.Contains(out, "CLEAN-REFUSED build") {
+		t.Errorf("no never list, and the build clean did not refuse: %s", out)
+	}
+	env := []string{"DISK_CLEAN_BUILD_HOME=" + home, "DISK_CLEAN_BUILD_AGE_MIN=0", "DISK_CLEAN_WORK_NEVER=stella-*:sdk"}
+	if out := runClean(t, append(env, "DISK_CLEAN_DRY=1")...); !strings.Contains(out, "WOULD "+filepath.Join(home, "clone/build")+" ") {
+		t.Errorf("dry run does not name clone/build: %s", out)
+	}
+	out := runClean(t, env...)
+	for p, want := range map[string]bool{"clone/build": false, "clone/sub/build-asan": false, "clone": true, "insrc/build": true,
+		"lists/build": true, "held/build": true, "stella-x/build": true, "notcmake/build": true} {
+		if _, err := os.Stat(filepath.Join(home, p)); (err == nil) != want {
+			t.Errorf("%s present=%v, want %v: %s", p, err == nil, want, out)
+		}
+	}
+	fresh := runClean(t, "DISK_CLEAN_BUILD_HOME="+home, "DISK_CLEAN_BUILD_AGE_MIN=60", "DISK_CLEAN_WORK_NEVER=sdk")
+	if strings.Contains(fresh, "CLEAN /") {
+		t.Errorf("a tree changed just now went at a 60-minute age: %s", fresh)
+	}
+}

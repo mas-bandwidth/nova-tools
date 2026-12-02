@@ -83,6 +83,17 @@
   changed_when: "'REMOVED' in health_gocache_unload.stdout"
   when: not health_gocache_on | bool and not ansible_check_mode
 
+# The trim once now (-e nova_health_disk_clean_now=true): the daemon is kicked, its last DONE line read back.
+- name: the trim, run once now (nova_health_disk_clean_now)
+  ansible.builtin.shell: |
+    launchctl kickstart system/com.nova.go-cache-clean || exit 1
+    for n in $(seq 1 600); do launchctl print system/com.nova.go-cache-clean | grep -q 'state = running' || break; sleep 1; done
+    tail -n 1 "{{ nova_home }}/Library/Logs/nova-go-cache-clean.log"
+  become: true
+  register: health_gocache_now
+  changed_when: false
+  when: health_gocache_on | bool and nova_health_disk_clean_now | bool and not ansible_check_mode
+
 - name: the trim's receipt
   ansible.builtin.debug:
     msg: >-
@@ -90,6 +101,7 @@
       {%- if not nova_health_disk_clean | bool %} off (nova_health_disk_clean)
       {%- elif not health_gocache_on | bool %} skipped: go env GOCACHE gave "{{ health_gocache_dir }}" (rc={{ health_gocache.rc | default('-') }}), not a go-build dir outside /Volumes
       {%- else %} cache={{ health_gocache_dir }} hourly, log={{ nova_home }}/Library/Logs/nova-go-cache-clean.log{% endif %}
+      {%- if health_gocache_now.stdout is defined %} now: {{ health_gocache_now.stdout | trim }}{% endif %}
   changed_when: false
 
 # The open-files watch: files/nova-files-watch every nova_health_files_watch_interval seconds from a LaunchDaemon run as

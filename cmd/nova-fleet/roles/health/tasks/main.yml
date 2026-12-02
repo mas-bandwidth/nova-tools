@@ -388,6 +388,7 @@
   vars:
     clean_dirs: "{{ item.0.dirs | unique | join(':') }}"
     health_clean_work_env: "{{ ('Environment=\"DISK_CLEAN_WORK_HOME=' ~ nova_home ~ '\"\nEnvironment=DISK_CLEAN_WORK_AGE_MIN=' ~ nova_health_disk_clean_work_age_min ~ '\nEnvironment=\"DISK_CLEAN_WORK_NAMES=' ~ (nova_health_disk_clean_work_names | join(':')) ~ '\"\nEnvironment=\"DISK_CLEAN_WORK_CONTAINERS=' ~ (nova_health_disk_clean_work_containers | join(':')) ~ '\"\nEnvironment=\"DISK_CLEAN_WORK_NEVER=' ~ (nova_health_disk_clean_work_never | join(':')) ~ '\"') if (nova_health_disk_clean_work | bool and item.0.unit == 'nova-disk-clean') else '# work clean: not for this login' }}"
+    health_clean_build_env: "{{ ('Environment=\"DISK_CLEAN_BUILD_HOME=' ~ nova_home ~ '\"\nEnvironment=DISK_CLEAN_BUILD_AGE_MIN=' ~ nova_health_disk_clean_build_age_min ~ '\nEnvironment=\"DISK_CLEAN_WORK_NEVER=' ~ (nova_health_disk_clean_work_never | join(':')) ~ '\"') if (nova_health_disk_clean_build | bool and item.0.unit == 'nova-disk-clean') else '# build clean: not for this login' }}"
     health_clean_service: |
       # managed by Ansible (fleet/health.yml)
       [Unit]
@@ -404,6 +405,7 @@
       Environment="DISK_CLEAN_CACHES={{ item.0.caches | join(':') }}"
       Environment=DISK_CLEAN_GOCACHE_MAX_GB={{ nova_health_disk_clean_gocache_max_gb }}
       {{ health_clean_work_env }}
+      {{ health_clean_build_env }}
       ExecStart=/usr/local/sbin/nova-disk-clean
     health_clean_timer: |
       # managed by Ansible (fleet/health.yml)
@@ -438,6 +440,32 @@
   when: >-
     nova_health_disk_clean | bool and not (ansible_check_mode
     and health_clean_units.results | default([]) | selectattr('item.0.unit', 'equalto', item.unit) | select('changed') | list | length > 0)
+
+# The clean once now, not at the next hour (-e nova_health_disk_clean_now=true): the timer's own unit, started and waited
+# for (a oneshot; a run the timer already started is joined, not doubled), with the same ages and the same guards. Its
+# DONE, FAIL and OVER-CAP lines from this run are read back from the journal into the receipt.
+- name: the cleans, run once now (nova_health_disk_clean_now)
+  ansible.builtin.shell: |
+    set -u
+    since=$(date '+%Y-%m-%d %H:%M:%S')
+    systemctl start {{ item.unit }}.service
+    rc=$?
+    journalctl -q -u {{ item.unit }}.service --since "$since" -o cat | grep -E '^CLEAN(-DONE|-FAIL|-OVER-CAP|-REFUSED| )' | sort -u |
+      awk '/^CLEAN-DONE/ {d = $0; next} /^CLEAN-/ {print; next} {n++} END {print d " removed=" n + 0}'
+    exit $rc
+  args: { executable: /bin/bash }
+  loop: "{{ health_cleans | default([]) }}"
+  loop_control: { label: "{{ item.unit }}" }
+  become: true
+  register: health_clean_now
+  changed_when: "'removed=0' not in health_clean_now.stdout"
+  when: nova_health_disk_clean | bool and nova_health_disk_clean_now | bool and not ansible_check_mode
+
+- name: what the clean removed now
+  ansible.builtin.debug:
+    msg: "CLEAN-NOW {{ inventory_hostname }} {{ item.item.unit }}: {{ item.stdout_lines | default([]) | join(' | ') }}"
+  loop: "{{ health_clean_now.results | default([]) | selectattr('stdout', 'defined') | list }}"
+  loop_control: { label: "{{ item.item.unit }}" }
 
 - name: the changes, applied now
   ansible.builtin.meta: flush_handlers
