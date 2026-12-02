@@ -199,6 +199,13 @@ Host mac-1 mac-1.tail0test.ts.net
   HostName mac-1.tail0test.ts.net
   User bob
   UserKnownHostsFile ~/.ssh/known_hosts ~/.ssh/nova-fleet.known_hosts
+
+# Every host: post-quantum key exchange first, 256-bit ciphers. Read before /etc/ssh, so it wins over macOS's
+# /etc/ssh/crypto.conf (which puts ecdh-sha2-nistp256 and aes128-gcm first). curve25519-sha256 is the fallback for an
+# sshd with no PQ kex.
+Host *
+  KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256
+  Ciphers aes256-gcm@openssh.com,chacha20-poly1305@openssh.com
 `
 
 // Every machine that answers gets one block per machine of the inventory (the laptop asleep included) and the Include
