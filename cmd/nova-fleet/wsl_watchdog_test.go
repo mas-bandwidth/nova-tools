@@ -57,8 +57,8 @@ func TestWSLCIRulesProcessQueryIsBounded(t *testing.T) {
 }
 
 // TestWSLWatchdogAndHostReliability: every WSL machine gets the SYSTEM self-heal watchdog (PT5M ceiling, never PT0S),
-// unattended Windows power/crash/Tailscale settings, and out-of-band Windows OpenSSH on port 2222 restricted to the
-// tailnet.
+// unattended Windows power/crash/Tailscale settings, and out-of-band Windows OpenSSH (off by default; on a port, restricted
+// to the tailnet).
 func TestWSLWatchdogAndHostReliability(t *testing.T) {
 	t.Parallel()
 	playBytes, err := fs.ReadFile(tree, "windows-runners.yml")
@@ -139,23 +139,16 @@ func TestWSLWatchdogAndHostReliability(t *testing.T) {
 	}
 }
 
-// TestTailnetPolicyAllowsControlOutOfBandWindowsSSH: tag:control may reach tcp:2222 on tag:nova and tag:runner for
-// out-of-band Windows OpenSSH, while neither tag:nova nor tag:runner gets tcp:2222 to peers or to tag:control.
-func TestTailnetPolicyAllowsControlOutOfBandWindowsSSH(t *testing.T) {
+// TestTailnetPolicyClosesOutOfBandWindowsSSH: no grant opens tcp:2222 (out-of-band Windows OpenSSH is off by default:
+// Win32-OpenSSH has no ML-KEM key exchange, so Windows is reached through WSL sshd and interop).
+func TestTailnetPolicyClosesOutOfBandWindowsSSH(t *testing.T) {
 	t.Parallel()
 	has := func(list any, v string) bool { l, _ := list.([]any); return slices.Contains(l, any(v)) }
 	p := fleetPolicy()
-	controlToWin := false
 	for _, r := range p["grants"].([]any) {
 		g := r.(map[string]any)
-		if has(g["src"], "tag:control") && has(g["dst"], "tag:nova") && has(g["dst"], "tag:runner") && has(g["ip"], "tcp:2222") {
-			controlToWin = true
+		if has(g["ip"], "tcp:2222") {
+			t.Errorf("grant %s opens tcp:2222 (out-of-band Windows OpenSSH)", canon(g))
 		}
-		if (has(g["src"], "tag:nova") || has(g["src"], "tag:runner")) && has(g["ip"], "tcp:2222") {
-			t.Errorf("grant %s opens tcp:2222 to a worker machine tag", canon(g))
-		}
-	}
-	if !controlToWin {
-		t.Error("tailscale-acl.json does not grant tag:control tcp:2222 on tag:nova and tag:runner")
 	}
 }

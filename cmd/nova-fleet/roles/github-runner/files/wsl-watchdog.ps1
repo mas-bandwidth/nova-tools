@@ -9,12 +9,14 @@
 #            writes config.json, registers the NT AUTHORITY\SYSTEM scheduled task "WSL2 watchdog (<distro>)" repeating
 #            every minute with ExecutionTimeLimit PT5M, disables AC standby and hibernate, sets CrashControl AutoReboot=1
 #            and WER DontShowUI=1, sets Tailscale --unattended when Tailscale is installed, and configures Windows
-#            OpenSSH sshd on -WinSshPort (2222) with key-only auth, host private keys and administrators_authorized_keys
+#            OpenSSH sshd on -WinSshPort with key-only auth, host private keys and administrators_authorized_keys
 #            sealed to SYSTEM and Administrators, and a Windows Firewall rule scoped to the tailnet
-#            (100.64.0.0/10,fd7a:115c:a1e0::/48):
+#            (100.64.0.0/10,fd7a:115c:a1e0::/48); -WinSshPort 0 (the play default) instead stops and
+#            disables sshd and removes that rule; either way a DSA host key is deleted:
 #            WATCHDOG <distro> ok|set task=<name> limit=PT5M dir=<dir>
 #            UNATTENDED ok|set sleep=off crash_autoreboot=1 wer_noui=1 tailscale_unattended=yes|absent
 #            WINSSH ok|set port=<port> auth=key-only keys=<n> firewall=tailscale service=running admin=<win-user>
+#            WINSSH ok|set off service=disabled firewall=closed dsa=absent|deleted   (-WinSshPort 0)
 #   tick     [-WatchdogDir] [-Dry]
 #            one 1-minute tick of cmd/nova-fleet/tla/WslWatch.tla as NT AUTHORITY\SYSTEM: starts any stopped automatic
 #            actions.runner.* or sshd service, probes WSL2 (keepalive Running + wsl.exe --exec /bin/true under the WSL
@@ -898,7 +900,7 @@ switch ($Action) {
   'install' {
     Need-Admin
     if ($MachineId -notmatch '^[0-9a-f]{32}$' -or $User -notmatch '^[a-z_][a-z0-9_-]*$') { 'BAD-ARGS -MachineId -User'; exit 2 }
-    if ($WinSshPort -lt 1 -or $WinSshPort -gt 65535 -or $WinSshPort -eq $WslSshPort) { 'BAD-ARGS -WinSshPort'; exit 2 }
+    if ($WinSshPort -lt 0 -or $WinSshPort -gt 65535 -or $WinSshPort -eq $WslSshPort) { 'BAD-ARGS -WinSshPort'; exit 2 }
 
     $wslExe = Get-WslExe
     $list = Invoke-Bounded $wslExe '--list --running --quiet' 15000 ([Text.Encoding]::Unicode)
@@ -1052,6 +1054,32 @@ switch ($Action) {
       if ($k -notmatch $keyRe) { "BAD-SSH-KEY $($k.Substring(0, [Math]::Min(32, $k.Length)))"; exit 2 }
     }
     $sshDid = 'ok'
+    $sshProgramData = 'C:\ProgramData\ssh'
+    # DSA host keys are never kept, on or off
+    $dsa = 'absent'
+    foreach ($dk in @('ssh_host_dsa_key', 'ssh_host_dsa_key.pub')) {
+      $dkPath = Join-Path $sshProgramData $dk
+      if (Test-Path -LiteralPath $dkPath -PathType Leaf) { Remove-Item -LiteralPath $dkPath -Force; $dsa = 'deleted'; $sshDid = 'set' }
+    }
+    if ($WinSshPort -eq 0) {
+      # off: Win32-OpenSSH has no ML-KEM key exchange; Windows is reached through WSL sshd and interop instead
+      $sshdSvc = Get-CimInstance Win32_Service -Filter "Name = 'sshd'" -OperationTimeoutSec 10
+      if ($sshdSvc) {
+        if ($sshdSvc.State -ne 'Stopped') { Stop-Service -Name sshd -Force; $sshDid = 'set' }
+        if ($sshdSvc.StartMode -ne 'Disabled') {
+          $sc = Invoke-Bounded 'C:\Windows\System32\sc.exe' 'config sshd start= disabled' 10000
+          if ($sc.Rc -ne 0) { "WINSSH-DISABLE-FAILED rc=$($sc.Rc)"; exit 8 }
+          $sshDid = 'set'
+        }
+      }
+      foreach ($fwOff in @('nova-fleet-winssh-tailscale', 'OpenSSH-Server-In-TCP')) {
+        $r = Get-NetFirewallRule -Name $fwOff -ErrorAction SilentlyContinue
+        if ($r -and $fwOff -eq 'nova-fleet-winssh-tailscale') { Remove-NetFirewallRule -Name $fwOff; $sshDid = 'set' }
+        elseif ($r -and $r.Enabled -eq 'True') { Disable-NetFirewallRule -Name $fwOff | Out-Null; $sshDid = 'set' }
+      }
+      "WINSSH $sshDid off service=disabled firewall=closed dsa=$dsa"
+      exit 0
+    }
     $sshdExe = 'C:\Windows\System32\OpenSSH\sshd.exe'
     if (-not (Test-Path -LiteralPath $sshdExe -PathType Leaf)) {
       try {
@@ -1066,7 +1094,6 @@ switch ($Action) {
       }
       $sshDid = 'set'
     }
-    $sshProgramData = 'C:\ProgramData\ssh'
     if (-not (Test-Path -LiteralPath $sshProgramData)) { New-Item -ItemType Directory -Force -Path $sshProgramData | Out-Null }
     if (-not (Test-Path -LiteralPath (Join-Path $sshProgramData 'ssh_host_ed25519_key') -PathType Leaf)) {
       $kg = Invoke-Bounded 'C:\Windows\System32\OpenSSH\ssh-keygen.exe' '-A' 15000

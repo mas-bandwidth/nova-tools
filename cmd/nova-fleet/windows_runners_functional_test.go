@@ -78,6 +78,7 @@ case "$*" in
 	[ -f "$d/nodistro" ] && { printf 'NO-DISTRO machine-id=%s running=-\r\n' "$(arg -MachineId "$@")"; exit 6; }
 	printf 'WATCHDOG distro-a set task=WSL2 watchdog (distro-a) limit=PT5M dir=C:\\nova-watchdog\r\n'
 	printf 'UNATTENDED set sleep=off crash_autoreboot=1 wer_noui=1 tailscale_unattended=yes\r\n'
+	if [ "$(arg -WinSshPort "$@")" = 0 ]; then printf 'WINSSH set off service=disabled firewall=closed dsa=deleted\r\n'; exit 0; fi
 	printf 'WINSSH set port=%s auth=key-only keys=1 firewall=tailscale service=running admin=winadmin\r\n' "$(arg -WinSshPort "$@")"
 	exit 0 ;;
 *"-Action install"*) printf 'INSTALL %s account=%s path=%s workflow=%s tools=%s\n' "$(arg -Dir "$@")" "$(arg -Account "$@")" "$(arg -PathList "$@")" "$(arg -Workflow "$@")" "$(arg -ToolDirs "$@")" >>"$log"; printf 'OK\r\n'; exit 0 ;;
@@ -593,33 +594,48 @@ func TestFunctionalStageCheckGuardsEveryElevatedCall(t *testing.T) {
 	}
 }
 
-// TestFunctionalWSLWatchdogAndWinSSH: every WSL machine gets the SYSTEM watchdog, unattended Windows settings, and
-// out-of-band Windows OpenSSH on port 2222; --check prints WATCHDOG-PLAN and WINSSH-PLAN without calling Windows.
+// TestFunctionalWSLWatchdogAndWinSSH: every WSL machine gets the SYSTEM watchdog and unattended Windows settings;
+// out-of-band Windows OpenSSH is off by default (-WinSshPort 0: stopped, disabled, firewall rule removed) and on with
+// -e github_runner_win_sshd_port=<port>; --check prints WATCHDOG-PLAN and WINSSH-PLAN without calling Windows.
 func TestFunctionalWSLWatchdogAndWinSSH(t *testing.T) {
 	t.Parallel()
-	r := newWinRig(t, "", nil)
-	out, log, err := r.play(t, "--check")
-	if err != nil {
-		t.Fatalf("--check failed: %v\n%s", err, out)
-	}
-	if strings.Contains(log, "WATCHDOG") || !strings.Contains(out, "WATCHDOG-PLAN captain") || !strings.Contains(out, "WINSSH-PLAN captain port=2222") {
-		t.Errorf("--check must print WATCHDOG-PLAN and WINSSH-PLAN and call nothing:\nlog=%q\n%s", log, out)
-	}
-
-	out, log, err = r.play(t)
-	if err != nil {
-		t.Fatalf("apply failed: %v\n%s", err, out)
-	}
-	if !strings.Contains(log, "WATCHDOG machine=0123456789abcdef0123456789abcdef") || !strings.Contains(log, "port=2222") {
-		t.Errorf("watchdog install was not called with machine-id and port 2222:\n%s", log)
-	}
-	for _, want := range []string{
-		"WATCHDOG captain distro-a set task=WSL2 watchdog (distro-a) limit=PT5M",
-		"UNATTENDED captain set sleep=off crash_autoreboot=1 wer_noui=1",
-		"WINSSH captain set port=2222 auth=key-only keys=1 firewall=tailscale service=running",
+	for _, c := range []struct {
+		name, port, plan, receipt string
+		extra                     []string
+	}{
+		{"off by default", "0", "WINSSH-PLAN captain off service=disabled firewall=closed",
+			"WINSSH captain set off service=disabled firewall=closed dsa=deleted", nil},
+		{"on with a port", "2222", "WINSSH-PLAN captain port=2222",
+			"WINSSH captain set port=2222 auth=key-only keys=1 firewall=tailscale service=running",
+			[]string{"-e", "github_runner_win_sshd_port=2222"}},
 	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("output lacks %q:\n%s", want, out)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWinRig(t, "", nil)
+			out, log, err := r.play(t, append([]string{"--check"}, c.extra...)...)
+			if err != nil {
+				t.Fatalf("--check failed: %v\n%s", err, out)
+			}
+			if strings.Contains(log, "WATCHDOG") || !strings.Contains(out, "WATCHDOG-PLAN captain") || !strings.Contains(out, c.plan) {
+				t.Errorf("--check must print WATCHDOG-PLAN and %q and call nothing:\nlog=%q\n%s", c.plan, log, out)
+			}
+
+			out, log, err = r.play(t, c.extra...)
+			if err != nil {
+				t.Fatalf("apply failed: %v\n%s", err, out)
+			}
+			if !strings.Contains(log, "WATCHDOG machine=0123456789abcdef0123456789abcdef") || !strings.Contains(log, "port="+c.port+" ") {
+				t.Errorf("watchdog install was not called with machine-id and port %s:\n%s", c.port, log)
+			}
+			for _, want := range []string{
+				"WATCHDOG captain distro-a set task=WSL2 watchdog (distro-a) limit=PT5M",
+				"UNATTENDED captain set sleep=off crash_autoreboot=1 wer_noui=1",
+				c.receipt,
+			} {
+				if !strings.Contains(out, want) {
+					t.Errorf("output lacks %q:\n%s", want, out)
+				}
+			}
+		})
 	}
 }

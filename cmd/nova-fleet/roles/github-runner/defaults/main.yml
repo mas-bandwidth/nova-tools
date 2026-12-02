@@ -163,7 +163,11 @@ github_runner_wsl_script: '{{ github_runner_wsl_stage_dir }}\runner-windows.ps1'
 github_runner_wsl_ci_script: '{{ github_runner_wsl_stage_dir }}\nova-ci-rules.ps1'
 github_runner_wsl_watchdog_script: '{{ github_runner_wsl_stage_dir }}\wsl-watchdog.ps1'
 github_runner_wsl_watchdog_dir: 'C:\nova-watchdog'
-github_runner_win_sshd_port: 2222
+# Out-of-band Windows OpenSSH: 0 (the default) keeps it off: the Windows sshd service stopped and disabled, its
+# firewall rule removed, and its DSA host key deleted. Win32-OpenSSH (9.5p2) offers only curve25519 and nistp key
+# exchange, no ML-KEM, so Windows is reached through WSL sshd (mlkem768x25519) and interop (cmd.exe, powershell.exe).
+# A port (-e github_runner_win_sshd_port=2222) turns it back on, key-only and tailnet-only.
+github_runner_win_sshd_port: 0
 github_runner_wsl_sshd_port: 22
 github_runner_wsl_watchdog_threshold: 2
 github_runner_wsl_watchdog_backoff: 2
