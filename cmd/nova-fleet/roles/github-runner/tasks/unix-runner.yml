@@ -353,6 +353,17 @@
   vars: { ansible_pipelining: true }
   when: ansible_facts['system'] == 'Linux'
 
+- name: this runner's own /var/tmp (Linux)
+  ansible.builtin.file:
+    path: "{{ github_runner_var_tmp }}"
+    state: directory
+    owner: "{{ github_runner_user }}"
+    mode: "0700"
+  become: "{{ github_runner_other }}"
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
+  when: ansible_facts['system'] == 'Linux'
+
 - name: this runner's own ansible home and temp (Linux)
   ansible.builtin.file:
     path: "{{ github_runner_dir }}/_cache/ansible/tmp"

@@ -60,6 +60,9 @@ github_runner_env: "{{ nova_runner_env | default({}) }}"
 # directory for every runner of the login, so the play refuses it on Linux (tasks/unix.yml, "no shared TMPDIR").
 github_runner_job_temp: "{{ github_runner_dir }}/_work/_temp"
 github_runner_tmpdir: /srv/runner-tmp
+# The jobs' /var/tmp: a directory of the runner's own beside its job temp, never the job temp itself, so no sandbox a job starts
+# with TMPDIR writable can reach it. nexus keeps its drivers' sockets in /var/tmp so that no AI's sandbox reaches them.
+github_runner_var_tmp: "{{ github_runner_dir }}/_work/_var-tmp"
 
 # The Linux runner's write set (github_runner_sandbox, templates/runner.service.j2): the unit makes the whole file system
 # read-only (ProtectSystem=strict) and /tmp and /var/tmp inaccessible, then opens only these for writing, a job's own

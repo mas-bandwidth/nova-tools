@@ -45,7 +45,7 @@ LimitMEMLOCK=infinity
 ProtectSystem=strict
 ProtectHome=read-only
 BindPaths={{ github_runner_job_temp }}:{{ github_runner_tmpdir }}
-BindPaths={{ github_runner_job_temp }}:/var/tmp
+BindPaths={{ github_runner_var_tmp }}:/var/tmp
 {% for p in github_runner_write_paths %}
 ReadWritePaths={{ p }}
 {% endfor %}

@@ -35,10 +35,21 @@ func sandboxProblems(unit, home, dir, base string) []string {
 		return false
 	}
 	boundOwn := map[string]bool{} // destinations of a BindPaths whose source is the runner's own directory
+	source := map[string]string{}
 	for _, l := range lines {
 		if v, ok := strings.CutPrefix(l, "BindPaths="); ok {
-			if src, dst, _ := strings.Cut(v, ":"); strings.HasPrefix(src, dir+"/") || src == dir {
+			src, dst, _ := strings.Cut(v, ":")
+			source[dst] = src
+			if strings.HasPrefix(src, dir+"/") || src == dir {
 				boundOwn[dst] = true
+			}
+		}
+	}
+	// nexus keeps its drivers' sockets in /var/tmp so that no sandbox reaches them: it is never the directory TMPDIR is
+	if v, ok := source["/var/tmp"]; ok {
+		for dst, src := range source {
+			if dst != "/var/tmp" && src == v {
+				problems = append(problems, "/var/tmp is the same directory as "+dst+": a sandbox granted the job temp reaches the drivers' sockets")
 			}
 		}
 	}
@@ -170,7 +181,7 @@ func TestRunnerUnitSandboxWritesOnlyItsOwnWorkDir(t *testing.T) {
 // the good unit is clean. Plain text in, no ansible.
 func TestSandboxProblemsGoesRedForEveryOtherWrite(t *testing.T) {
 	t.Parallel()
-	good := "Environment=TMPDIR=/srv/runner-tmp\nProtectSystem=strict\nProtectHome=read-only\nBindPaths=/runners/o-r-1/_work/_temp:/srv/runner-tmp\nBindPaths=/runners/o-r-1/_work/_temp:/var/tmp\nReadWritePaths=/runners/o-r-1\nReadWritePaths=/srv/runner-tmp\nReadWritePaths=-/home/g/.cache/go-build\nInaccessiblePaths=/tmp\n"
+	good := "Environment=TMPDIR=/srv/runner-tmp\nProtectSystem=strict\nProtectHome=read-only\nBindPaths=/runners/o-r-1/_work/_temp:/srv/runner-tmp\nBindPaths=/runners/o-r-1/_work/_var-tmp:/var/tmp\nReadWritePaths=/runners/o-r-1\nReadWritePaths=/srv/runner-tmp\nReadWritePaths=-/home/g/.cache/go-build\nInaccessiblePaths=/tmp\n"
 	require.Empty(t, sandboxProblems(good, "/home/g", "/runners/o-r-1", "/runners"))
 	plant := func(old, new string) []string {
 		require.Contains(t, good, old)
@@ -186,6 +197,7 @@ func TestSandboxProblemsGoesRedForEveryOtherWrite(t *testing.T) {
 	assert.Contains(t, strings.Join(plant("ProtectSystem=strict\n", ""), "\n"), "ProtectSystem=strict is missing")
 	assert.Contains(t, strings.Join(plant("ProtectHome=read-only\n", ""), "\n"), "ProtectHome=read-only is missing", "the measured hole: /home writable under strict alone")
 	assert.Contains(t, strings.Join(plant("InaccessiblePaths=/tmp", "InaccessiblePaths=/var/tmp"), "\n"), "/tmp is not inaccessible")
+	assert.Contains(t, strings.Join(plant("BindPaths=/runners/o-r-1/_work/_var-tmp:", "BindPaths=/runners/o-r-1/_work/_temp:"), "\n"), "/var/tmp is the same directory as", "/var/tmp bound to the job temp is reachable from every sandbox that writes TMPDIR")
 	assert.Contains(t, strings.Join(plant("TMPDIR=/srv/runner-tmp", "TMPDIR=/tmp"), "\n"), "TMPDIR=/tmp is not under")
 	assert.Contains(t, strings.Join(plant("BindPaths=/runners/o-r-1/_work/_temp:", "BindPaths=/runners/o-r-2/_work/_temp:"), "\n"), "TMPDIR=/srv/runner-tmp is not under", "a bind of a sibling runner's temp is not this runner's")
 }
