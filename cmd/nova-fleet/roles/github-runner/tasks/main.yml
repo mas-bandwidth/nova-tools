@@ -71,6 +71,15 @@
   tags: [deploy-keys]
   when: github_runner_deploy_keys | length > 0
 
+# `ssh localhost` as the runner login on a Mac (ssh-localhost.yml), for jobs that reach their own machine over ssh.
+# --tags ssh-localhost runs it alone, leaving the runners as they are.
+- name: ssh localhost as the runner login (macOS)
+  ansible.builtin.include_tasks:
+    file: ssh-localhost.yml
+    apply: { tags: [ssh-localhost] }
+  tags: [ssh-localhost]
+  when: ansible_facts['system'] == 'Darwin' and github_runner_ssh_localhost | bool and not github_runner_other | bool
+
 # The CPUs each Linux unit names (github_runner_cpus): the online ones less the kernel's isolated ones. A kernel without
 # the isolated file isolates none. Read in --check too, so a plan shows the affinity it would write.
 - name: the online and isolated CPUs (Linux)

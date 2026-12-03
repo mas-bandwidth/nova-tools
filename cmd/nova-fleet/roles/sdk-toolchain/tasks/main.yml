@@ -252,6 +252,21 @@
   ansible.builtin.template: { src: java-home.sh.j2, dest: "{{ sdk_dir }}/java-home.sh", mode: "0644" }
   when: nova_sdk_java_home | length > 0
 
+# On a Mac, `/usr/libexec/java_home -v 21` (which a CI job asks for its JDK: nexus's nightly model-large) finds only a
+# JDK bundle in a JavaVirtualMachines folder. The login's own (~/Library/Java/JavaVirtualMachines, no root) gets a link
+# named nova-sdk-jdk.jdk to the pinned JDK's bundle, the directory above Contents/Home.
+- name: the login's JavaVirtualMachines folder (macOS)
+  ansible.builtin.file: { path: "{{ ansible_facts['user_dir'] }}/Library/Java/JavaVirtualMachines", state: directory, mode: "0755" }
+  when: sdk_platform == 'darwin' and nova_sdk_java_home | length > 0
+
+- name: the pinned JDK where java_home finds it (macOS)
+  ansible.builtin.file:
+    src: "{{ nova_sdk_java_home | regex_replace('/Contents/Home$', '') }}"
+    dest: "{{ ansible_facts['user_dir'] }}/Library/Java/JavaVirtualMachines/nova-sdk-jdk.jdk"
+    state: link
+    force: true
+  when: sdk_platform == 'darwin' and nova_sdk_java_home | length > 0
+
 # env.sh names the login's own CLI home now, so nothing writes NuGet's user config into the shared SDK again: the one
 # a login's dotnet left there (mode 0600) goes, or the shared SDK's readability check (link.yml) fails on it.
 - name: the shared SDK holds no NuGet user config (nova_sdk_shared)

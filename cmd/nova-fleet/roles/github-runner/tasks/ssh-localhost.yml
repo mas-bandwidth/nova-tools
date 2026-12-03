@@ -1,0 +1,99 @@
+---
+# `ssh localhost` as the runner login on a Mac (cmd/nova-fleet/README.md, "ssh localhost"). A Mac's runners run as the
+# fleet login, and CI jobs reach the machine they run on over `ssh localhost` (nexus's link tests). A key of its own,
+# ~/.ssh/nova-localhost, made here on the machine and never leaving it, authorized for loopback only
+# (from="127.0.0.1,::1"), so it lets nothing in from another machine: the fleet's refusal of machine-to-machine logins
+# (ssh-names) is unchanged. ssh offers it, with the machine's own host key, to localhost alone. Then a real
+# `ssh localhost true` as the login proves it.
+- name: the runner login's ~/.ssh (ssh localhost)
+  ansible.builtin.file: { path: "{{ github_runner_home }}/.ssh", state: directory, mode: "0700" }
+
+- name: the loopback key (ssh localhost)
+  ansible.builtin.command:
+    argv: [ssh-keygen, -q, -t, ed25519, -N, "", -C, "nova-localhost@{{ inventory_hostname }}", -f, "{{ github_runner_ssh_localhost_key }}"]
+    creates: "{{ github_runner_ssh_localhost_key }}"
+
+- name: the loopback key's public half and the machine's host key (ssh localhost)
+  ansible.builtin.slurp: { src: "{{ item }}" }
+  loop:
+    - "{{ github_runner_ssh_localhost_key }}.pub"
+    - /etc/ssh/ssh_host_ed25519_key.pub
+  register: github_runner_ssh_localhost_read
+  check_mode: false
+  failed_when: false
+
+- name: the keys are read (ssh localhost)
+  ansible.builtin.set_fact:
+    github_runner_ssh_localhost_pub: "{{ (github_runner_ssh_localhost_read.results[0].content | default('') | b64decode | trim).split(' ')[:2] | join(' ') }}"
+    github_runner_ssh_localhost_hostkey: "{{ (github_runner_ssh_localhost_read.results[1].content | default('') | b64decode | trim).split(' ')[:2] | join(' ') }}"
+
+- name: the loopback key, planned
+  ansible.builtin.debug:
+    msg: >-
+      SSH-LOCALHOST-PLAN {{ inventory_hostname }} {{ github_runner_user }}: the key is made and authorized for loopback on a
+      run (check: nothing changed)
+  when: ansible_check_mode and github_runner_ssh_localhost_pub | length == 0
+
+- name: the machine's ed25519 host key is there (ssh localhost)
+  ansible.builtin.assert:
+    quiet: true
+    that: github_runner_ssh_localhost_hostkey is match('^ssh-ed25519 AAAA[A-Za-z0-9+/=]+$')
+    fail_msg: >-
+      SSH-LOCALHOST {{ inventory_hostname }}: no ed25519 host key in /etc/ssh/ssh_host_ed25519_key.pub; is Remote Login
+      (sshd) on? run: ssh {{ inventory_hostname }} ls -l /etc/ssh/ssh_host_ed25519_key.pub
+
+- name: the loopback key, authorized from loopback only (ssh localhost)
+  ansible.builtin.lineinfile:
+    path: "{{ github_runner_home }}/.ssh/authorized_keys"
+    create: true
+    mode: "0600"
+    regexp: ' nova-localhost@'
+    line: 'from="127.0.0.1,::1" {{ github_runner_ssh_localhost_pub }} nova-localhost@{{ inventory_hostname }}'
+  when: github_runner_ssh_localhost_pub is match('^ssh-ed25519 AAAA[A-Za-z0-9+/=]+$')
+
+- name: the machine's own host key, for localhost (ssh localhost)
+  ansible.builtin.copy:
+    dest: "{{ github_runner_ssh_localhost_key }}.known_hosts"
+    content: "localhost,127.0.0.1,::1 {{ github_runner_ssh_localhost_hostkey }}\n"
+    mode: "0644"
+
+# First in the file, as deploy-keys.yml's block: ssh takes the first value it reads. Match all closes the Host block.
+- name: localhost offers the loopback key (ssh localhost)
+  ansible.builtin.blockinfile:
+    path: "{{ github_runner_home }}/.ssh/config"
+    create: true
+    mode: "0600"
+    insertbefore: BOF
+    marker: "# {mark} nova-fleet ssh localhost (github-runners)"
+    block: |
+      Host localhost 127.0.0.1 ::1
+        HostName localhost
+        IdentityFile {{ github_runner_ssh_localhost_key }}
+        IdentitiesOnly yes
+        UserKnownHostsFile {{ github_runner_ssh_localhost_key }}.known_hosts
+        StrictHostKeyChecking yes
+        BatchMode yes
+      Match all
+
+# The proof, never under --check.
+- name: ssh localhost as the runner login
+  ansible.builtin.command:
+    argv: [ssh, -o, ConnectTimeout=10, localhost, "true"]
+  register: github_runner_ssh_localhost_proof
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: the ssh localhost receipt
+  ansible.builtin.debug:
+    msg: >-
+      SSH-LOCALHOST {{ inventory_hostname }} {{ github_runner_user }}
+      {{ 'ok' if github_runner_ssh_localhost_proof.rc == 0 else 'failed rc=' ~ github_runner_ssh_localhost_proof.rc ~ ': ' ~ (github_runner_ssh_localhost_proof.stderr_lines | default([]) | last | default('')) }}
+  when: not ansible_check_mode
+
+- name: ssh localhost works as the runner login
+  ansible.builtin.assert:
+    quiet: true
+    that: github_runner_ssh_localhost_proof.rc == 0
+    fail_msg: "SSH-LOCALHOST {{ inventory_hostname }}: ssh localhost as {{ github_runner_user }} failed; its receipt is above"
+  when: not ansible_check_mode

@@ -544,6 +544,15 @@ the feature fails it, and the run fails with `CASEFOLD-MISSING` unless a directo
 `Probe` and `probe` to one entry. A host with no case-folding scratch sets `github_runner_casefold_dir: ''` in its
 `host_vars` file.
 
+**ssh localhost.** On a Mac, where the runners run as the fleet login, a job can reach its own machine over `ssh
+localhost` (nexus's link tests do). `github_runner_ssh_localhost` (default `true`) gives the login a key of its own,
+`~/.ssh/nova-localhost` (ed25519, made on the machine once, never leaving it), authorized in `~/.ssh/authorized_keys` from
+loopback only (`from="127.0.0.1,::1"`), so no other machine can use it and the fleet's refusal of machine-to-machine logins
+(ssh-names) holds; a `Host localhost 127.0.0.1 ::1` block first in `~/.ssh/config` (closed by `Match all`) offers that
+key alone and checks the machine's own ed25519 host key from `~/.ssh/nova-localhost.known_hosts`. A run ends with a real
+`ssh localhost true` as the login (`SSH-LOCALHOST <machine> <login> ok`) and fails without it. `--tags ssh-localhost`
+runs it alone. Not on Linux, where a runner login of its own is refused by the machine's sshd.
+
 **Deploy keys.** A job that fetches a private repository with the runner's own git (a submodule a workflow names
 by its https URL) needs the runner login to hold a way in, and no job token or workflow secret carries it.
 `github_runner_deploy_keys` lists read-only deploy keys, each `{url: https://<host>/<owner>/<repo>.git, secret: <NAME>}`:
@@ -1941,7 +1950,8 @@ The language toolchains a bench's gates and a runner's CI jobs build and test wi
 (on Linux, `~/.bashrc` sources it on its first line, before an early return for a non-interactive shell) and sets
 `JAVA_HOME` to the pinned JDK's home (`~/sdk/jdk-<version>`, on a Mac its `Contents/Home`, the path a machine record's
 `runner_env` gives a runner), replacing one set before it; `~/sdk/java-home.sh`, written on Linux and macOS alike,
-exports that `JAVA_HOME` alone. It is the one
+exports that `JAVA_HOME` alone. On a Mac the pinned JDK's bundle is also linked as `~/Library/Java/JavaVirtualMachines/nova-sdk-jdk.jdk`, where
+`/usr/libexec/java_home -v 21` finds it. It is the one
 PATH: on Linux the play removes the hand Go that came before it (the "fleet Go" block in `~/.bashrc`, and `~/go/bin/go`
 and `gofmt` linked to an SDK Go, unless `~/.local/bin/go` points at the link) and the hand `~/sdk/bin/gh` link to
 gh 2.102.0. The play runs
