@@ -1260,7 +1260,7 @@ control node's `nova_openssh_cache` holds none): the tarball from `cdn.openbsd.o
 notes (`nova_openssh_sha256`), its signature checked by `gpg --status-fd` for a `VALIDSIG` by the pinned release key
 (`nova_openssh_release_key_fpr`), configured with the distro's `dpkg-buildflags`, PAM (service `sshd`), systemd
 notify, privilege separation user `sshd` in `/run/sshd`, `/etc/ssh` as its config directory, and installed under
-`/opt/nova/openssh-<version>`. The tarball goes to the control node and on to each machine with its SHA256 checked.
+`/opt/nova/openssh-<version>`. The tarball goes to the control node and on to each machine with its checksum checked.
 
 Per machine, one at a time:
 

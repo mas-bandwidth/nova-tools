@@ -6,7 +6,7 @@
 # distro's files. Per Linux machine, one at a time (serial 1):
 #
 #   1. the build: on nova_openssh_build_host (default: the machine itself) when the control node holds no build yet;
-#      the tarball is fetched to the control node and copied to each machine with its SHA256 checked.
+#      the tarball is fetched to the control node and copied to each machine with its checksum checked.
 #   2. /etc/ssh/nova-sshd.conf: PubkeyAcceptedAlgorithms +<nova_sshd_pubkey_add>, then Include /etc/ssh/sshd_config,
 #      so the new sshd reads the same config plus that line; the distro's config never names a type its sshd lacks.
 #      Checked with the new sshd (-t, and -T must list the type and the post-quantum kex).
@@ -118,7 +118,7 @@
 
     # ---- 1. the build, once per OS and architecture, kept on the control node ----
     - name: the build the control node holds
-      ansible.builtin.stat: { path: "{{ openssh_artifact }}", get_checksum: true, checksum_algorithm: sha256 }
+      ansible.builtin.stat: { path: "{{ openssh_artifact }}", get_checksum: true, checksum_algorithm: sha1 }
       delegate_to: localhost
       register: openssh_art
 
@@ -190,7 +190,7 @@
             flat: true
 
         - name: the build the control node now holds
-          ansible.builtin.stat: { path: "{{ openssh_artifact }}", get_checksum: true, checksum_algorithm: sha256 }
+          ansible.builtin.stat: { path: "{{ openssh_artifact }}", get_checksum: true, checksum_algorithm: sha1 }
           delegate_to: localhost
           register: openssh_art
 
@@ -218,7 +218,9 @@
         fail_msg: "OPENSSH STOP {{ inventory_hostname }}: no tailnet IPv4 address (tailscale ip -4); nothing was changed"
         quiet: true
 
-    - name: the build on this machine, its SHA256 the control node's
+    # copy's checksum is SHA-1 (the transfer is checked against the control node's file); the build itself was checked
+    # by SHA256 and signature before it was built
+    - name: the build on this machine, its checksum the control node's
       ansible.builtin.copy:
         src: "{{ openssh_artifact }}"
         dest: "/var/tmp/{{ openssh_artifact_name }}"
