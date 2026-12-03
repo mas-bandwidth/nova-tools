@@ -1,6 +1,9 @@
 {% for h in ssh_names_hosts %}
 {%   if h in ssh_names_online %}
 {{ h }},{{ hostvars[h].ansible_host }} {{ hostvars[h].ssh_names_key }}
+{%     if hostvars[h].ssh_names_pq_key | default('') | length > 0 %}
+{{ h }},{{ hostvars[h].ansible_host }} {{ hostvars[h].ssh_names_pq_key }}
+{%     endif %}
 {%   elif h in ssh_names_kept %}
 {{ ssh_names_kept[h] }}
 {%   endif %}
