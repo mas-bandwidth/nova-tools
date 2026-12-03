@@ -449,6 +449,21 @@ nova_sdk_tools:
       sha256: 92ff0889e16324801bc072692974bb67f8161e62010fc90f96c62a17f81f32c7
       file: stylua-2.5.2-macos-aarch64.zip
 
+  # The Codex CLI, for the tests that drive the real one on a Mac (its Seatbelt sandbox, its app-server, its login's
+  # first screen: nexus's .github/python-vendor-tests.txt, the nightly python-native job). The release's own standalone
+  # package, unpacked whole (bin/codex finds codex-path and codex-resources beside it), held to the GitHub release
+  # asset's digest. No account, no sign-in and no key: nothing here starts a login; the run probe asks only its version.
+  - name: codex
+    version: "0.153.4"
+    dir: codex-0.153.4
+    probe: bin/codex
+    links: [bin/codex]
+    run: bin/codex --version
+    darwin:
+      url: https://github.com/openai/codex/releases/download/rust-v0.153.4/codex-package-aarch64-apple-darwin.tar.gz
+      sha256: 35438da1fbf7a6db7ddb3bcec84448fa6015ba188461472a97d9d1da7d9c4353
+      file: codex-0.153.4-package-aarch64-apple-darwin.tar.gz
+
   # Goose: the compiler with its stdlib/ and tcclib/ beside it, as the release unpacks.
   - name: goose
     version: "2026.2"
