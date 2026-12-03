@@ -36,8 +36,8 @@ Environment=RUNNER_MANUALLY_TRAP_SIG=1
 # lock its own memory and gives it no privilege.
 LimitMEMLOCK=infinity
 {% if github_runner_sandbox | bool %}
-# The jobs' sandbox: the whole file system read-only, /tmp inaccessible (a job that writes there is refused, loudly, with a
-# permission error), /var/tmp the runner's own job temp (nexus keeps its sockets in /var/tmp by design, and so does nova-reserve), and these paths, its own directory and the caches listed in the role's defaults
+# The jobs' sandbox: the whole file system read-only, /tmp and /var/tmp each a private directory inside the runner's own
+# (a job's write to /tmp lands in its own work dir and nowhere else; nexus keeps its sockets in /var/tmp by design), and these paths, its own directory and the caches listed in the role's defaults
 # (github_runner_write_*), the only ones a job can write. TMPDIR is this runner's own _work/_temp (above), which the runner
 # empties after each job. A job that hard-codes /tmp is fixed, not this unit.
 # the strict file system alone leaves /home writable once a ReadWritePaths entry lies under it (measured on intel and amd-2,
@@ -46,10 +46,10 @@ ProtectSystem=strict
 ProtectHome=read-only
 BindPaths={{ github_runner_job_temp }}:{{ github_runner_tmpdir }}
 BindPaths={{ github_runner_var_tmp }}:/var/tmp
+BindPaths={{ github_runner_tmp }}:/tmp
 {% for p in github_runner_write_paths %}
 ReadWritePaths={{ p }}
 {% endfor %}
-InaccessiblePaths=/tmp
 {% endif %}
 CPUWeight=10000
 IOWeight=10000

@@ -504,8 +504,10 @@ names one, so its jobs use `/tmp`, which macOS cleans.
 **The sandbox (Linux).** A Linux runner's jobs write only their own work dir (Glenn, 2026-12-03: "make it so they can
 only write to their own... work dir"). The unit sets `ProtectSystem=strict` (the whole file system read-only) and `ProtectHome=read-only` (without it a
 `ReadWritePaths=` entry under `/home` leaves all of `/home` writable: measured on intel and amd-2, a job wrote the login's home and a sibling
-runner's directory), makes
-`/tmp` and `/var/tmp` inaccessible (`InaccessiblePaths=`: a job that writes there gets a permission error, loudly), and
+runner's directory), binds
+over `/tmp` and `/var/tmp` a private directory of the runner's own each (`_work/_tmp`, `_work/_var-tmp`: a job's write to `/tmp` lands in its
+own work dir and nowhere else, so a tool that hard-codes `/tmp`, such as `systemd-analyze verify`, works; nexus keeps its drivers' sockets in
+`/var/tmp`, a different directory from `TMPDIR`), and
 opens for writing only `ReadWritePaths=`: the runner's own directory (`_work`, `_diag`, hooks), on a runner login of its
 own that runner's rustup and cargo homes, the cache and tool homes the record's `runner_env` names under the login's home
 (`github_runner_write_env_keys`: `CCACHE_DIR`, `DOTNET_CLI_HOME`, `HEX_HOME`, `MIX_HOME`, the NuGet paths, `GOCACHE`,
@@ -521,7 +523,7 @@ Mac or Windows runner is not this one:
 
 | Host type | What wraps a job | Where it can write |
 |---|---|---|
-| Linux runner (amd-1, amd-2, amd-3, hetzner1, hetzner2, hulk, intel, vision, and captain's WSL2 Linux runners) | the runner's systemd unit: `ProtectSystem=strict`, `InaccessiblePaths=/tmp /var/tmp`, `ReadWritePaths=` | its own runner directory (with `_work/_temp` as `TMPDIR`), the caches and tool homes listed above; nothing else |
+| Linux runner (amd-1, amd-2, amd-3, hetzner1, hetzner2, hulk, intel, vision, and captain's WSL2 Linux runners) | the runner's systemd unit: `ProtectSystem=strict`, `BindPaths=` of private `_work/_tmp` and `_work/_var-tmp` over `/tmp` and `/var/tmp`, `ReadWritePaths=` | its own runner directory (with `_work/_temp` as `TMPDIR`), the caches and tool homes listed above; nothing else |
 | mini-m5, macbook, studio (macOS) | none: a LaunchDaemon dropped to the login, `sandbox-exec` is not in its `ProgramArguments`; only a command run through `nova-sandbox` has a wall (Seatbelt, writes only the `--write` dirs) | the login's whole home and the system's temp (`/var/folders`, which macOS cleans; `/tmp` there is on disk, not memory) |
 | captain's Windows runners (WSL machine, Windows side) | none (Windows services run as the login; `windows-runners` play) | the login's whole profile and `C:\` as the login may |
 | a command run through `nova-sandbox` (any host) | Landlock and seccomp on Linux, Seatbelt on macOS | only its `--write` dirs; `TMPDIR` is `.nova-sandbox-tmp` under the first, and `/tmp` is not granted |

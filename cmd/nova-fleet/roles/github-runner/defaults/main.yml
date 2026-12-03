@@ -63,6 +63,9 @@ github_runner_tmpdir: /srv/runner-tmp
 # The jobs' /var/tmp: a directory of the runner's own beside its job temp, never the job temp itself, so no sandbox a job starts
 # with TMPDIR writable can reach it. nexus keeps its drivers' sockets in /var/tmp so that no AI's sandbox reaches them.
 github_runner_var_tmp: "{{ github_runner_dir }}/_work/_var-tmp"
+# The jobs' /tmp: also a directory of the runner's own, a name for part of its work dir (Glenn, 2026-12-03: jobs write only their
+# own work dir). Tools that hard-code /tmp (systemd-analyze verify) work, and nothing reaches the host's shared tmpfs.
+github_runner_tmp: "{{ github_runner_dir }}/_work/_tmp"
 
 # The Linux runner's write set (github_runner_sandbox, templates/runner.service.j2): the unit makes the whole file system
 # read-only (ProtectSystem=strict) and /tmp and /var/tmp inaccessible, then opens only these for writing, a job's own
@@ -92,7 +95,7 @@ github_runner_sandbox_env:
   ANSIBLE_REMOTE_TEMP: "{{ github_runner_dir }}/_cache/ansible/tmp"
 github_runner_write_extra: []
 github_runner_write_paths: >-
-  {{ ([github_runner_dir, github_runner_tmpdir, '/var/tmp']
+  {{ ([github_runner_dir, github_runner_tmpdir, '/var/tmp', '/tmp']
   + ([github_runner_rust_homes ~ '/' ~ (github_runner_dir | basename)] if github_runner_user != ansible_facts['user_id'] else [])
   + (github_runner_write_env_keys | select('in', github_runner_env) | map('extract', github_runner_env) | select('string')
      | select('match', github_runner_home ~ '/') | map('regex_replace', '^', '-') | list)
