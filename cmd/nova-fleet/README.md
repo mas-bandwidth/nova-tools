@@ -1616,12 +1616,14 @@ number of ticks after each rung:
 
 A tailnet miss with the LAN working never touches the card. A remote one never reboots: after rung 1 it raises the
 alert and does nothing more, so an outage of the coordination server does not reboot every machine at once; if the
-server comes back and the peers still do not answer, the miss is local and the machine reboots. Rungs 2 to 4 have no
-busy guard, because they run only while the LAN is down, when a job on the machine has lost its network anyway. The
-reboot never runs while a protected job runs: a process matching one of `nova_netwatch_busy_patterns` (by default,
-on a runner a GitHub Actions job, `Runner.Worker`; on a bench a held reservation, `nova-reserve ... run`), or any
-file in `/run/nova-netwatch/hold.d` (`touch /run/nova-netwatch/hold.d/<name>` to hold it, remove the file to
-release it).
+server comes back and the peers still do not answer, the miss is local and the machine reboots. While a protected
+job runs, every rung that drops a live connection (the tailscaled restart, the renegotiation, the link bounce, the
+driver reload and the reboot) is deferred and logged instead of run, and that rung stays owed. The watch keeps
+reading the LAN and the tailnet. The backoff after a rung that already ran still finishes if a job starts during
+it. Removing the hold runs the owed rung on the next tick. A protected job is a process matching one of
+`nova_netwatch_busy_patterns` (by default, on a runner a GitHub Actions job, `Runner.Worker`; on a bench a held
+reservation, `nova-reserve ... run`), or any file in `/run/nova-netwatch/hold.d` (`touch
+/run/nova-netwatch/hold.d/<name>` to hold it, remove the file to release it).
 
 The reboot budget is `nova_netwatch_max_reboots` reboots in `nova_netwatch_window` seconds and the same number in one
 outage. When the next reboot would pass either, the watch raises the alert and halts: no rung and no reboot until a
