@@ -213,7 +213,7 @@ esac`
 				extra = []string{"--check"}
 			}
 			out, err := runTasksLocally(t, tasks, map[string]any{
-				"github_runner_dir": dir, "github_runner_name": "r1", "github_runner_label_string": cmp.Or(c.want, "a,b"), "runner_index": 0, "github_runner_need": c.need,
+				"github_runner_dir": dir, "github_runner_name": "r1", "github_runner_labels_here": cmp.Or(c.want, "a,b"), "runner_index": 0, "github_runner_need": c.need,
 				"github_runner_gh": "gh", "github_runner_scope": "repo", "github_runner_path": "o/r",
 			}, map[string]string{"gh": gh}, extra...)
 			if c.fails {
