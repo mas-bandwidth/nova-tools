@@ -261,3 +261,35 @@ func TestOpenSSHProofAgentIsItsOwn(t *testing.T) {
 		assert.Equal(t, false, cmd["expand_argument_vars"], n)
 	}
 }
+
+// sshd announces portable's SSH_VERSION without the pN suffix (10.5p1 says OpenSSH_10.5): the banner check compares
+// the whole announced word with that, so the distro's OpenSSH_10.2p1 never passes (the canary's sixth run, 2026-12-03).
+func TestOpenSSHBannerIsTheVersionWithoutPortableSuffix(t *testing.T) {
+	t.Parallel()
+	vars := opensshPlay(t)["vars"].(map[string]any)
+	assert.Equal(t, "OpenSSH_{{ nova_openssh_version | regex_replace('p[0-9]+$', '') }}", vars["openssh_banner"])
+	b, err := os.ReadFile("openssh.yml")
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), "('remote software version OpenSSH_' ~ nova_openssh_version)")
+	assert.Equal(t, 2, strings.Count(string(b), "_banner == openssh_banner"))
+}
+
+// The reversed witness leaves the dead-man's switch armed and checks that it put the distro's sshd back with logins
+// working, and a plain run never skips the cancel.
+func TestOpenSSHDeadmanWitness(t *testing.T) {
+	t.Parallel()
+	names, byName, _ := opensshOrder(t)
+	assert.Equal(t, "not openssh_running | bool and not openssh_witness | bool", byName["the dead-man's switch, cancelled"]["when"])
+	fired := asText(byName["the dead-man's switch fires (witness)"]["ansible.builtin.shell"])
+	for _, want := range []string{"systemctl is-active -q nova-sshd.service || break", "sshd_not_to_be_run", "OPENSSH REVERTED"} {
+		assert.Contains(t, fired, want)
+	}
+	that := listText(byName["the distro's sshd answers again, nothing of the switch left (witness)"]["ansible.builtin.assert"].(map[string]any)["that"])
+	for _, want := range []string{"nova=inactive", "socket=active", "timer=inactive", "condition=none", "openssh_after.rc == 0", "openssh_after_banner != openssh_banner"} {
+		assert.Contains(t, that, want)
+	}
+	assert.Less(t, indexOf(t, names, "the dead-man's switch fires (witness)"), indexOf(t, names, "the receipt"))
+	assert.Less(t, indexOf(t, names, "the witness ends here"), indexOf(t, names, "the receipt"))
+	vars := opensshPlay(t)["vars"].(map[string]any)
+	assert.Equal(t, "{{ nova_openssh_witness_deadman | default(false) | bool }}", vars["openssh_witness"])
+}

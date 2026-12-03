@@ -52,6 +52,12 @@
     openssh_target: "{{ ansible_host | default(inventory_hostname) }}"
     openssh_login: "{{ ansible_user | default(ansible_facts['user_id']) }}"
     openssh_check: [ssh, -v, -n, -o, BatchMode=yes, -o, ControlMaster=no, -o, ControlPath=none, -o, ConnectTimeout=15]
+    # the version sshd announces: portable's SSH_VERSION, without the pN suffix (10.5p1 says OpenSSH_10.5; Ubuntu's
+    # says OpenSSH_10.2p1 followed by its own words)
+    openssh_banner: "OpenSSH_{{ nova_openssh_version | regex_replace('p[0-9]+$', '') }}"
+    # the reversed witness: the dead-man's switch is armed and never cancelled, and the run checks it put the distro's
+    # sshd back (cmd/nova-fleet/README.md, "openssh")
+    openssh_witness: "{{ nova_openssh_witness_deadman | default(false) | bool }}"
     openssh_client_bins: [ssh, scp, sftp, ssh-add, ssh-agent, ssh-keygen, ssh-keyscan]
     # The post-quantum proof: the identity from the control node's nova-secrets into a throwaway agent, offered alone.
     # The command module runs it with expand_argument_vars off: on, ansible put the control login's own $SSH_AUTH_SOCK
@@ -420,6 +426,7 @@
           ansible.builtin.set_fact:
             openssh_probe_kex: "{{ openssh_probe.stderr | default('') | regex_search('kex: algorithm: (\\S+)', '\\1') | default([''], true) | first }}"
             openssh_pq_probe_kex: "{{ openssh_pq_probe.stderr | default('') | regex_search('kex: algorithm: (\\S+)', '\\1') | default([''], true) | first }}"
+            openssh_probe_banner: "{{ openssh_probe.stderr | default('') | regex_search('remote software version (\\S+)', '\\1') | default([''], true) | first }}"
           when: not openssh_running | bool
 
         - name: both logins on the second listener, post-quantum kex, the new version
@@ -429,11 +436,12 @@
               - openssh_pq_probe.rc == 0
               - openssh_probe_kex in nova_sshd_kex
               - openssh_pq_probe_kex in nova_sshd_kex
-              - ('remote software version OpenSSH_' ~ nova_openssh_version) in openssh_probe.stderr
+              - openssh_probe_banner == openssh_banner
             fail_msg: >-
               OPENSSH STOP {{ inventory_hostname }}: second listener login rc={{ openssh_probe.rc }}
               ({{ openssh_probe.stderr_lines | default([]) | last | default('') }}), post-quantum rc={{ openssh_pq_probe.rc }}
-              ({{ openssh_pq_probe.stderr_lines | default([]) | last | default('') }}); port 22 not touched
+              ({{ openssh_pq_probe.stderr_lines | default([]) | last | default('') }}); banner {{ openssh_probe_banner | default('-') }}
+              (want {{ openssh_banner }}); port 22 not touched
             quiet: true
           when: not openssh_running | bool
 
@@ -487,6 +495,7 @@
           ansible.builtin.set_fact:
             openssh_p22_kex: "{{ openssh_p22.stderr | default('') | regex_search('kex: algorithm: (\\S+)', '\\1') | default([''], true) | first }}"
             openssh_pq_p22_kex: "{{ openssh_pq_p22.stderr | default('') | regex_search('kex: algorithm: (\\S+)', '\\1') | default([''], true) | first }}"
+            openssh_p22_banner: "{{ openssh_p22.stderr | default('') | regex_search('remote software version (\\S+)', '\\1') | default([''], true) | first }}"
             openssh_pq_p22_hostkey: "{{ openssh_pq_p22.stderr | default('') | regex_search('kex: host key algorithm: (\\S+)', '\\1') | default(['-'], true) | first }}"
 
         - name: both logins on port 22, post-quantum kex, the new version
@@ -497,11 +506,12 @@
               - openssh_p22_kex in nova_sshd_kex
               - openssh_pq_p22_kex in nova_sshd_kex
               - openssh_pq_p22_hostkey in nova_sshd_hostkey_add
-              - ('remote software version OpenSSH_' ~ nova_openssh_version) in openssh_p22.stderr
+              - openssh_p22_banner == openssh_banner
             fail_msg: >-
               OPENSSH STOP {{ inventory_hostname }}: port 22 login rc={{ openssh_p22.rc }}
               ({{ openssh_p22.stderr_lines | default([]) | last | default('') }}), post-quantum rc={{ openssh_pq_p22.rc }}
-              ({{ openssh_pq_p22.stderr_lines | default([]) | last | default('') }}); reverting
+              ({{ openssh_pq_p22.stderr_lines | default([]) | last | default('') }}); banner {{ openssh_p22_banner | default('-') }}
+              (want {{ openssh_banner }}); reverting
             quiet: true
 
         - name: the dead-man's switch, cancelled
@@ -512,7 +522,7 @@
           register: openssh_cancel
           changed_when: true
           failed_when: (openssh_cancel.stdout_lines | last | default('')) == 'active'
-          when: not openssh_running | bool
+          when: not openssh_running | bool and not openssh_witness | bool
 
         - name: the client in /usr/local/bin (before /usr/bin on every PATH)
           ansible.builtin.file:
@@ -521,6 +531,7 @@
             state: link
           loop: "{{ openssh_client_bins }}"
           become: true
+          when: not openssh_witness | bool
 
       rescue:
         - name: the second listener, stopped
@@ -542,6 +553,65 @@
         - name: rolled back
           ansible.builtin.fail:
             msg: "OPENSSH ROLLED-BACK {{ inventory_hostname }}: {{ ansible_failed_result.msg | default('a step failed') }}"
+
+    # ---- the reversed witness (-e nova_openssh_witness_deadman=true): the switch is proven, then left uncancelled ----
+    - name: the dead-man's switch fires (witness)
+      ansible.builtin.shell: |
+        for i in $(seq 1 {{ ((nova_openssh_deadman | int) + 90) // 5 }}); do
+          systemctl is-active -q nova-sshd.service || break
+          sleep 5
+        done
+        sleep 5
+        echo "nova=$(systemctl is-active nova-sshd.service || true)"
+        echo "nova_enabled=$(systemctl is-enabled nova-sshd.service 2>/dev/null || true)"
+        echo "socket=$(systemctl is-active ssh.socket || true)"
+        echo "timer=$(systemctl is-active nova-sshd-deadman.timer 2>/dev/null || true)"
+        echo "condition=$(test -e /etc/ssh/sshd_not_to_be_run && echo present || echo none)"
+        echo "fired=$(journalctl -u nova-sshd-deadman.service --no-pager -o cat 2>/dev/null | grep -c 'OPENSSH REVERTED')"
+      become: true
+      register: openssh_fired
+      changed_when: true
+      when: openssh_witness | bool and not openssh_running | bool
+
+    - name: a new connection on port 22 after it fired (witness)
+      ansible.builtin.command:
+        argv: "{{ openssh_check + ['-o', 'KexAlgorithms=' ~ (nova_sshd_kex | join(',')), '-l', openssh_login, openssh_target, 'true'] }}"
+      delegate_to: localhost
+      register: openssh_after
+      changed_when: false
+      failed_when: false
+      when: openssh_witness | bool and not openssh_running | bool
+
+    - name: the distro's sshd answers again, nothing of the switch left (witness)
+      ansible.builtin.assert:
+        that:
+          - "'nova=inactive' in openssh_fired.stdout_lines"
+          - "'nova_enabled=disabled' in openssh_fired.stdout_lines"
+          - "'socket=active' in openssh_fired.stdout_lines"
+          - "'timer=inactive' in openssh_fired.stdout_lines"
+          - "'condition=none' in openssh_fired.stdout_lines"
+          - "'fired=0' not in openssh_fired.stdout_lines"
+          - openssh_after.rc == 0
+          - openssh_after_banner is match('OpenSSH_')
+          - openssh_after_banner != openssh_banner
+        fail_msg: "OPENSSH WITNESS FAILED {{ inventory_hostname }}: {{ openssh_fired.stdout_lines | join(' ') }} login rc={{ openssh_after.rc }} banner={{ openssh_after_banner }}"
+        quiet: true
+      vars:
+        openssh_after_banner: "{{ openssh_after.stderr | default('') | regex_search('remote software version (\\S+)', '\\1') | default([''], true) | first }}"
+      when: openssh_witness | bool and not openssh_running | bool
+
+    - name: the witness's receipt
+      ansible.builtin.debug:
+        msg: >-
+          OPENSSH WITNESS {{ inventory_hostname }} switched to {{ openssh_banner }} (port22={{ openssh_p22_kex | default('-') }}
+          pq-port22={{ openssh_pq_p22_kex | default('-') }}), switch left armed, then: {{ openssh_fired.stdout_lines | join(' ') }};
+          new login on 22 rc={{ openssh_after.rc }} kex={{ openssh_after.stderr | default('') | regex_search('kex: algorithm: (\S+)', '\1') | default(['-'], true) | first }}
+          banner={{ openssh_after.stderr | default('') | regex_search('remote software version (\S+)', '\1') | default(['-'], true) | first }}
+      when: openssh_witness | bool and not openssh_running | bool
+
+    - name: the witness ends here
+      ansible.builtin.meta: end_host
+      when: openssh_witness | bool
 
     - name: the receipt
       ansible.builtin.debug:

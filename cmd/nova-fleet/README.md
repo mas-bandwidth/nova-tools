@@ -1287,6 +1287,12 @@ refused by the same condition). A machine already on nova-sshd gets its files re
 proofs. Left: the control node, Macs, and WSL unless `-e nova_openssh_wsl=true`. One line per machine:
 `OPENSSH <machine> <version> probe=<kex> pq-probe=<kex> port22=<kex> pq-port22=<kex> hostkey=<alg> <switched|as declared>`.
 
+The reversed witness, on a machine one can walk up to: `-e nova_openssh_witness_deadman=true` (with a short
+`-e nova_openssh_deadman=60`) does the whole switch and its proofs, then leaves the dead-man's switch armed: the run
+waits for it to fire and checks the distro's sshd is back (nova-sshd inactive and disabled, ssh.socket active, no timer,
+no condition file, the revert's own line in the journal) and that a new login on port 22 works with the distro's
+banner: `OPENSSH WITNESS <machine> ...`. A plain run afterwards switches it forward again.
+
 ```
 nova-fleet openssh -- -l <one machine>     # a canary first
 nova-fleet openssh
