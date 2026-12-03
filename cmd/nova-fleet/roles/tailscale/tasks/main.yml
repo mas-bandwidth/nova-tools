@@ -104,6 +104,7 @@
         body_format: json
         body: { tags: "{{ ts_tags }}" }
         status_code: 200
+      register: ts_retag_api
       delegate_to: localhost
       become: false
       no_log: true
@@ -123,7 +124,7 @@
 
     - name: the retag, reported (WOULD-RETAG under --check, which sends nothing)
       ansible.builtin.debug:
-        msg: "{{ 'WOULD-RETAG' if ansible_check_mode else 'TAILNET RETAG' }} {{ inventory_hostname }} {{ ts_self.Tags | default([], true) | join(',') or 'none' }} -> {{ ts_tags | join(',') }}"
+        msg: "{{ 'WOULD-RETAG' if ansible_check_mode else 'TAILNET RETAG' }} {{ inventory_hostname }} {{ ts_self.Tags | default([], true) | join(',') or 'none' }} -> {{ ts_tags | join(',') }} (API status {{ ts_retag_api.status | default('none sent') }})"
       changed_when: true
       when: ts_retag and (lookup('ansible.builtin.env', 'TAILSCALE_API_KEY') | length > 0)
 
