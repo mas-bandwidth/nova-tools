@@ -2045,7 +2045,7 @@ publishes no macOS build), with crypto and ssl linked statically against Homebre
 host (`postgresql@18` from `runner-packages` brings one), as must the Xcode command-line tools. Rust there is the
 release's standalone installer (`static.rust-lang.org`, held to its `.sha256`) with `clippy` and `rustfmt` and the std of `aarch64-apple-ios` and
 `aarch64-apple-ios-sim` (the release's `rust-std` tarballs, each held to its `.sha256`; a toolchain without them is installed again),
-giving the same commands in `~/sdk/bin` as the rustup below. Each tool has one of six kinds: an `archive` or a
+giving the same commands in `~/sdk/bin` as the rustup below. A Mac also gets the pinned `rustup-init` (held to its `.sha256`) as `~/sdk/bin/rustup`, for a CI job that installs its own toolchain into its own `RUSTUP_HOME`. Each tool has one of six kinds: an `archive` or a
 `file` (a URL and its sha256 or sha512), `git` (a tag, refused unless it is the pinned commit, then built), `go`
 (`go install` of a module version, which Go checks against its checksum database), `npm` (refused unless the lock file
 the install writes has the pinned integrity; the package's own dependencies resolve from the registry at install time)
