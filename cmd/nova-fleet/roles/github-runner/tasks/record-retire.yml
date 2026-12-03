@@ -63,6 +63,7 @@
   ansible.builtin.include_tasks: unix-retire.yml
   vars:
     runner_index: "{{ github_runner_stray_index }}"
+    github_runner_retire_name: "{{ github_runner_stray if github_runner_stray is not match('^.+-[0-9]+$') else '' }}"
 
 - name: the next retire is trusted again
   ansible.builtin.set_fact: { github_runner_stray_trusted: true }
