@@ -90,18 +90,54 @@
         ts_retag: "{{ ts_state == 'Running' and (ts_self.Tags | default([], true) | sort) != ts_tags }}"
         ts_ssh_flag: "{{ ['--ssh'] if (ts_root_daemon and nova_tailscale_ssh | bool) else [] }}"
 
-    # Changing a running node's tags needs `tailscale up --reset` with a new key: that drops the node's other
-    # preferences and can cut the connection this run comes in on. The play never does it; it names the command.
-    - name: a running node keeps its tags (retagging is done at its console)
+    # A running node's tags are set through the Tailscale API (what nova-fleet up does for a node already on the tailnet):
+    # no new key, no `tailscale up --reset`, so the node keeps its name, address, preferences and connections. The key is
+    # TAILSCALE_API_KEY in the control node's environment (nova-secrets exec --only TAILSCALE_API_KEY); the tags must
+    # be ones the policy's tagOwners lets the API token's owner set.
+    - name: a running node's tags set through the Tailscale API (WOULD-RETAG under --check)
+      vars:
+        ts_api_key: "{{ lookup('ansible.builtin.env', 'TAILSCALE_API_KEY') }}"
+      ansible.builtin.uri:
+        url: "https://api.tailscale.com/api/v2/device/{{ ts_self.ID }}/tags"
+        method: POST
+        headers: { Authorization: "Bearer {{ ts_api_key }}" }
+        body_format: json
+        body: { tags: "{{ ts_tags }}" }
+        status_code: 200
+      delegate_to: localhost
+      become: false
+      no_log: true
+      when: ts_retag and not ansible_check_mode and (lookup('ansible.builtin.env', 'TAILSCALE_API_KEY') | length > 0)
+
+    - name: the node's tags, read again once the API has set them
+      ansible.builtin.command: "{{ ts_bin }} status --json"
+      register: ts_status_after
+      changed_when: false
+      check_mode: false
+      become: false
+      until: >-
+        ((ts_status_after.stdout | from_json).Self.Tags | default([], true) | sort) == ts_tags
+      retries: 15
+      delay: 2
+      when: ts_retag and not ansible_check_mode and (lookup('ansible.builtin.env', 'TAILSCALE_API_KEY') | length > 0)
+
+    - name: the retag, reported (WOULD-RETAG under --check, which sends nothing)
+      ansible.builtin.debug:
+        msg: "{{ 'WOULD-RETAG' if ansible_check_mode else 'TAILNET RETAG' }} {{ inventory_hostname }} {{ ts_self.Tags | default([], true) | join(',') or 'none' }} -> {{ ts_tags | join(',') }}"
+      changed_when: true
+      when: ts_retag and (lookup('ansible.builtin.env', 'TAILSCALE_API_KEY') | length > 0)
+
+    - name: a running node keeps its tags (with no API key, retagging is done at its console)
       ansible.builtin.fail:
         msg: >-
           TAILNET STOP {{ inventory_hostname }}: it is Running with tags {{ ts_self.Tags | default([], true) | join(',') or 'none' }},
           and {{ ts_tags | join(',') }} is wanted. Retag it at the machine's own console (not over the tailnet: the command
-          drops the connection), with a key allowed those tags:
+          drops the connection), with a key allowed those tags (or run this play with TAILSCALE_API_KEY, which sets them
+          through the API and keeps the node's name, address and connections):
           printf %s "$TAILSCALE_AUTHKEY" | sudo tailscale up --reset --force-reauth --auth-key=file:/dev/stdin
           --hostname={{ inventory_hostname }} --advertise-tags={{ ts_tags | join(',') }} {{ ts_ssh_flag | join(' ') }}
           -- or set nova_tailscale_tags for this machine to the tags it has.
-      when: ts_retag
+      when: ts_retag and (lookup('ansible.builtin.env', 'TAILSCALE_API_KEY') | length == 0)
 
     - name: the join has its key (refused before anything runs when it has not)
       ansible.builtin.assert:
