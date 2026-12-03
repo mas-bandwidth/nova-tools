@@ -33,34 +33,42 @@
         fail_msg: "NEXUS-BWRAP FAIL {{ inventory_hostname }}: /etc/apparmor.d is not a folder owned by root with mode 0755 or stricter"
         quiet: true
 
+    - name: each runner's bwrap path and the profile name nexus's driver gives it
+      ansible.builtin.set_fact:
+        nbw_profiles: >-
+          {{ nbw_profiles | default([]) + [{'runner': item, 'path': nbw_path, 'name': 'nexus-bwrap-' ~ (nbw_path | hash('sha256') | truncate(16, True, ''))}] }}
+      loop: "{{ nova_nexus_bwrap_runners }}"
+      vars:
+        nbw_path: "{{ nova_nexus_bwrap_cache }}/{{ item }}/sandbox-build/sandbox/bwrap/bwrap"
+
     - name: one profile per runner, attached to that runner's bwrap path and no other
       ansible.builtin.template:
         src: nexus-bwrap.j2
-        dest: "/etc/apparmor.d/{{ nbw_name }}"
+        dest: "/etc/apparmor.d/{{ item.name }}"
         owner: root
         group: root
         mode: "0644"
       become: true
       register: nbw_files
-      loop: "{{ nova_nexus_bwrap_runners }}"
-      loop_control: { label: "{{ nbw_name }} {{ nbw_path }}" }
+      loop: "{{ nbw_profiles }}"
+      loop_control: { label: "{{ item.name }} {{ item.path }}" }
       vars:
-        nbw_path: "{{ nova_nexus_bwrap_cache }}/{{ item }}/sandbox-build/sandbox/bwrap/bwrap"
-        nbw_name: "nexus-bwrap-{{ nbw_path | hash('sha256') | truncate(16, True, '') }}"
+        nbw_name: "{{ item.name }}"
+        nbw_path: "{{ item.path }}"
 
     - name: load each written profile into the kernel
-      ansible.builtin.command: { argv: [/usr/sbin/apparmor_parser, -r, "/etc/apparmor.d/{{ item.invocation.module_args.dest | basename }}"] }
+      ansible.builtin.command: { argv: [/usr/sbin/apparmor_parser, -r, "/etc/apparmor.d/{{ item.item.name }}"] }
       become: true
       loop: "{{ nbw_files.results }}"
-      loop_control: { label: "{{ item.invocation.module_args.dest | basename }}" }
+      loop_control: { label: "{{ item.item.name }}" }
       when: not ansible_check_mode and item is changed
       changed_when: true
 
     - name: every profile is loaded in the kernel
-      ansible.builtin.command: { argv: [grep, -qF, "{{ item.invocation.module_args.dest | basename }} (", /sys/kernel/security/apparmor/profiles] }
+      ansible.builtin.command: { argv: [grep, -qF, "{{ item.name }} (", /sys/kernel/security/apparmor/profiles] }
       become: true
-      loop: "{{ nbw_files.results }}"
-      loop_control: { label: "{{ item.invocation.module_args.dest | basename }}" }
+      loop: "{{ nbw_profiles }}"
+      loop_control: { label: "{{ item.name }}" }
       when: not ansible_check_mode
       changed_when: false
 

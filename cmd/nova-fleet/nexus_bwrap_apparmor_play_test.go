@@ -65,7 +65,7 @@ func TestNexusBwrapRoleNeverTouchesTheSysctl(t *testing.T) {
 	for _, bad := range []string{"sysctl -w", "sysctl:", "ansible.posix.sysctl", "aa-disable", "aa-complain", "/etc/sysctl", "rm -"} {
 		assert.NotContains(t, s, bad)
 	}
-	assert.Contains(t, s, `dest: "/etc/apparmor.d/{{ nbw_name }}"`)
+	assert.Contains(t, s, `dest: "/etc/apparmor.d/{{ item.name }}"`)
 	assert.Contains(t, s, "^[A-Za-z0-9._-]+$")
 	d, err := os.ReadFile(nbwRole + "/defaults/main.yml")
 	require.NoError(t, err)
