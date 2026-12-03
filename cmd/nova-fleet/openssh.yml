@@ -347,6 +347,9 @@
         content: |
           # managed by nova-fleet (openssh.yml): read by nova-sshd.service (OpenSSH {{ nova_openssh_version }}) only.
           # sshd takes the first value it reads: these lines, then the distro's config, which is the same for both.
+          # The key exchanges are set here too: the distro's drop-in names only what the distro's sshd knows (on 24.04,
+          # 9.6, no mlkem768x25519), and this sshd knows them all.
+          KexAlgorithms {{ nova_sshd_kex | join(',') }}
           PubkeyAcceptedAlgorithms +{{ nova_sshd_pubkey_add | join(',') }}
           HostKeyAlgorithms ^{{ nova_sshd_hostkey_add | join(',') }}
           Include /etc/ssh/sshd_config
@@ -368,7 +371,7 @@
       ansible.builtin.assert:
         that:
           - nova_sshd_pubkey_add | difference(openssh_t.stdout_lines | select('match', '(?i)^pubkeyacceptedalgorithms ') | first | default('') | split(' ') | last | split(',')) | length == 0
-          - (openssh_t.stdout_lines | select('match', '(?i)^kexalgorithms ') | first | default('') | split(' ') | last | split(',')) | difference(nova_sshd_kex) | length == 0
+          - (openssh_t.stdout_lines | select('match', '(?i)^kexalgorithms ') | first | default('') | split(' ') | last | split(',')) == nova_sshd_kex
           - (openssh_t.stdout_lines | select('match', '(?i)^hostkeyalgorithms ') | first | default('') | split(' ') | last | split(','))[:nova_sshd_hostkey_add | length] == nova_sshd_hostkey_add
           - ('hostkey ' ~ openssh_hostkey) in (openssh_t.stdout_lines | map('lower') | list)   # 10.5 prints HostKey, 10.2 hostkey
         fail_msg: "OPENSSH STOP {{ inventory_hostname }}: the new sshd reads {{ openssh_t.stdout_lines | select('match', '(?i)^(kexalgorithms|pubkeyacceptedalgorithms|hostkeyalgorithms|hostkey) ') | join('; ') }}; nothing was switched"
