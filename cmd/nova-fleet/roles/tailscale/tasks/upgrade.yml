@@ -32,6 +32,12 @@
       - -c
       - |
         v=$("$1" version 2>/dev/null | head -n 1)
+        # On a Mac the formula's CLI is new as soon as brew upgrade ends, while tailscaled runs the old binary until its
+        # restart: the release installed is the daemon's when it is older (a restart left owed is then made).
+        if [ "$2" = brew ]; then
+          d=$("$1" status --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("Version","").split("-")[0])' 2>/dev/null)
+          if [ -n "$d" ] && [ -n "$v" ] && [ "$(printf '%s\n%s\n' "$d" "$v" | sort -V | head -n 1)" = "$d" ] && [ "$d" != "$v" ]; then v=$d; fi
+        fi
         case "$2" in
           debian) c=$(apt-cache policy tailscale | awk '/Candidate:/ {print $2}') ;;
           brew) "$3" update --quiet >/dev/null 2>&1 || true
