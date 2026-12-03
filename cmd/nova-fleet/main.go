@@ -101,10 +101,7 @@ var (
 	runCmd   = func(bin string, args, env []string) (int, error) {
 		cmd := exec.Command(bin, args...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.Env = os.Stdin, os.Stdout, os.Stderr, env
-		// the handler is in place before the child exists: a signal sent the moment the child is up (a loaded
-		// machine can run the child to its first line before this goroutine registers) would otherwise take
-		// its default action and end nova-fleet itself (TestHangupForwarded, CI run 47205658947: signal: hangup)
-		sig := make(chan os.Signal, 1)
+		sig := make(chan os.Signal, 1) // handlers before Start: a signal sent as the child comes up is not lost (TestHangupForwarded)
 		signal.Notify(sig, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 		defer signal.Stop(sig)
 		if err := cmd.Start(); err != nil {
