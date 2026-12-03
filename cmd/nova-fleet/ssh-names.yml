@@ -241,7 +241,7 @@
           {%- endfor -%}
           {{ ns.line }}
         ssh_names_include_first: >-
-          {{ (ssh_names_config_was.content | default('') | b64decode).split('\n')[0] | regex_replace('\r$', '') == ssh_names_include }}
+          {{ ((ssh_names_config_was.content | default('') | b64decode).splitlines() | first | default('')) == ssh_names_include }}
 
     # The control node's ~/.ssh/config is its login's own file (on the Studio, Glenn's): the play never writes it, and
     # says the one line to move when the Include is not first there.

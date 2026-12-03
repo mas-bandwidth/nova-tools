@@ -268,6 +268,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `secrets-refresh` | the control node's encrypted store pushed to every machine with `ansible.posix.synchronize` (`verify_host: true`, no `.git`, stale files deleted, 0700/0600); no machine runs a timer (pull mode is retired; one left is removed) | `nova_seal_store` (the control node's clone) to push |
 | `services` | one supervised unit per service record, on the machine the record names (bench, runner and services groups) | the inventory's `nova_services` |
 | `ssh-names` | `ssh <machine>` by its tailnet name: each login's ssh config and the fleet's host keys from the record, then every machine-to-machine login checked refused and the control node's checked open (all machines; one asleep or away is reported offline) | nothing |
+| `openssh` | a Linux machine's sshd and ssh client moved to a verified OpenSSH build (`nova_openssh_version`, under `/opt/nova`) that takes post-quantum user keys, beside the distro's (kept as the rollback): proven on a second listener, then switched on port 22 under a dead-man's switch and proven again (all Linux machines but WSL and the control node; Macs left) | Rowan's post-quantum identity in the control node's nova-secrets (`nova_openssh_proof_*`) |
 | `sshd` | sshd's key exchange post-quantum only (ML-KEM and sntrup761 hybrids) and 256-bit ciphers, each machine checked on a fresh connection from the control node and rolled back if it fails (all machines but the control node unless named) | nothing |
 | `windows-runners` | a WSL machine held running from boot with its `SYSTEM` self-heal watchdog, unattended Windows settings, out-of-band Windows OpenSSH, and any Windows-side GitHub Actions runners | the record's `windows_runners` and `windows_admin_runners`; `gh` on the control node logged in with admin on each repository or organization; each admin runner's password in the machine's seat |
 | `trial-users` | one unprivileged trial user per nova-reserve slot on each Linux bench `trial_users_hosts` names (`trial1`..`trialN`, a scratch, input and output directory each, hard limits), root's `nova-sandbox` from the release, `nova-trial-reset` and the pinned opencode (`/opt/nova/trial/bin/opencode`, the trial's harness), and a sudoers rule that lets the login run that `nova-sandbox` as them, only with `--system-roots minimal --net-deny`, and `nova-trial-reset` as root (bench group; `-l` required) | `trial_users_hosts`, `nova_tools_version`, `nova_reserve_slots`, `trial_users_logins` |
@@ -1246,6 +1247,51 @@ nova-secrets exec --only NOVA_PG_PASSWORD --store S --key K --as SEAT -- \
 declared`; `tailscale status` on the control node lists the machine. **Rollback.** On the machine `tailscale logout`
 and `ufw disable` (macOS: `socketfilterfw --setglobalstate off`); `nova-config machine set <name> --address <old
 address>`.
+
+## openssh
+
+Ubuntu 26.04's OpenSSH (10.2p1) knows no post-quantum signature key type. This play builds OpenSSH portable
+`nova_openssh_version` (10.5p1) from the official release and moves a Linux machine's sshd and client to it, leaving
+the distro's package installed and intact as the rollback. 10.5p1 and not 10.6: 10.6 renamed the type (no
+`@openssh.com`) and takes no key of the 10.5 type, which the fleet's keys and the Macs' OpenSSH are.
+
+The build, once per OS and architecture (on `nova_openssh_build_host`, default the machine being changed, when the
+control node's `nova_openssh_cache` holds none): the tarball from `cdn.openbsd.org` with the SHA256 of the release
+notes (`nova_openssh_sha256`), its signature checked by `gpg --status-fd` for a `VALIDSIG` by the pinned release key
+(`nova_openssh_release_key_fpr`), configured with the distro's `dpkg-buildflags`, PAM (service `sshd`), systemd
+notify, privilege separation user `sshd` in `/run/sshd`, `/etc/ssh` as its config directory, and installed under
+`/opt/nova/openssh-<version>`. The tarball goes to the control node and on to each machine with its SHA256 checked.
+
+Per machine, one at a time:
+
+1. `/etc/ssh/nova-sshd.conf`: `PubkeyAcceptedAlgorithms +ssh-mldsa44-ed25519@openssh.com`, then `Include
+   /etc/ssh/sshd_config` (so the distro config and its `sshd_config.d`, the `sshd` play's drop-in included). The
+   distro's config never names a type its own sshd lacks (the `sshd` play asks `/usr/bin/ssh -Q key` on Linux).
+   Checked with the new sshd (`-t`; `-T` must list the type and only the post-quantum kex).
+2. A second listener of the new sshd on the machine's tailnet address only, port `nova_openssh_probe_port`; from the
+   control node, a new connection logs in with the record's login and key, and one as root with only the post-quantum
+   identity (`nova_openssh_proof_secret` from nova-secrets, into a throwaway agent, `-F none`, `IdentitiesOnly`); both
+   must negotiate a post-quantum kex. The listener stops.
+3. `/usr/local/sbin/nova-sshd-revert` (written with the distro units' state as it is), and a dead-man's switch that runs
+   it in `nova_openssh_deadman` seconds (`systemd-run --on-active`). Then `ssh.socket` and `ssh.service` are stopped
+   and disabled (`KillMode=process`: open sessions stay), `/etc/ssh/sshd_not_to_be_run` is written (the distro units'
+   own `ConditionPathExists`, so a package upgrade cannot start them), and `nova-sshd.service` is enabled and started.
+4. From the control node, new connections on port 22 with both keys; the banner must be the new version. Then the
+   dead-man's switch is cancelled and the client (`ssh`, `scp`, `sftp`, `ssh-add`, `ssh-agent`, `ssh-keygen`,
+   `ssh-keyscan`) is linked into `/usr/local/bin`, ahead of `/usr/bin` on every PATH.
+
+A failure at any step runs the revert at once (`OPENSSH ROLLED-BACK <machine>`); a machine that stops answering is
+put back by the dead-man's switch. It survives a reboot (the unit is enabled; the distro's are disabled and held by
+their condition file) and a distro `openssh-server` upgrade (nothing of the package is touched; its postinst start is
+refused by the same condition). A machine already on nova-sshd gets its files refreshed, a reload, and the port 22
+proofs. Left: the control node, Macs, and WSL unless `-e nova_openssh_wsl=true`. One line per machine:
+`OPENSSH <machine> <version> probe=<kex> pq-probe=<kex> port22=<kex> pq-port22=<kex> hostkey=<alg> <switched|as declared>`.
+
+```
+nova-fleet openssh -- -l <one machine>     # a canary first
+nova-fleet openssh
+sudo /usr/local/sbin/nova-sshd-revert      # undo, on a machine
+```
 
 ## sshd
 

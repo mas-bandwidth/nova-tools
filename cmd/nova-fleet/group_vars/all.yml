@@ -280,6 +280,31 @@ nova_sshd_ciphers: [aes256-gcm@openssh.com, chacha20-poly1305@openssh.com]
 # (ssh-names.yml), added to OpenSSH's defaults (which leave them out) where that OpenSSH knows them; an OpenSSH that does
 # not is left without them, since naming an unknown type breaks its config.
 nova_sshd_pubkey_add: [ssh-mldsa44-ed25519@openssh.com]
+# Post-quantum host key algorithms sshd offers first (sshd.yml on a Mac, openssh.yml's nova-sshd on Linux), with a host
+# key of nova_openssh_hostkey_type made on each machine; the classical host keys stay.
+nova_sshd_hostkey_add: [ssh-mldsa44-ed25519@openssh.com]
+nova_openssh_hostkey_type: mldsa44-ed25519
+# openssh.yml (cmd/nova-fleet/README.md, "openssh"): the OpenSSH a Linux machine's sshd and client move to, built from
+# the official portable release. 10.5p1, not the newer 10.6: 10.6 renamed the post-quantum key type (no @openssh.com)
+# and no longer takes keys of the 10.5 type, which the fleet's keys and the Macs' OpenSSH (10.5p1) are. The SHA256 is
+# the release notes' (base64 1E0oqDnqna+WnMaRUP3lmRCys5Nh2tgaO9bL0ZIY2xE=), the fingerprint Damien Miller's release
+# signing key (RELEASE_KEY.asc on the OpenBSD mirrors). The build is installed under nova_openssh_prefix and kept on
+# the control node in nova_openssh_cache; nova_openssh_build_host builds it when the cache has none (default: the
+# machine being changed). The second listener's port, the dead-man's switch in seconds, and the post-quantum identity
+# the proofs log in with (a base64 private key in the control node's nova-secrets).
+nova_openssh_version: 10.5p1
+nova_openssh_url: "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-{{ nova_openssh_version }}.tar.gz"
+nova_openssh_sha256: d44d28a839ea9daf969cc69150fde59910b2b39361dad81a3bd6cbd19218db11
+nova_openssh_release_key_url: https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/RELEASE_KEY.asc
+nova_openssh_release_key_fpr: 7168B983815A5EEF59A4ADFD2A3F414E736060BA
+nova_openssh_prefix: "/opt/nova/openssh-{{ nova_openssh_version }}"
+nova_openssh_cache: "{{ lookup('ansible.builtin.env', 'HOME') }}/.cache/nova-fleet/openssh"
+nova_openssh_probe_port: 2222
+nova_openssh_deadman: 300
+nova_openssh_proof_secret: ID_ROWAN
+nova_openssh_proof_seat: ai-rowan
+nova_openssh_proof_store: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/share/nova/secrets"
+nova_openssh_proof_key: "{{ lookup('ansible.builtin.env', 'HOME') }}/.config/nova-secrets/ai-rowan.key"
 # sshd.yml's identities (cmd/nova-fleet/README.md, "sshd identities"): the directory of public keys, id_<name>.pub; the
 # names whose key root takes on a Linux machine (and the login on a Mac); and the names that get an unprivileged Linux
 # login of their own, logged in by their own key only (each an enabled friend row of nova-config). Empty: none placed.
