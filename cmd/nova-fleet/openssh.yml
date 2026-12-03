@@ -303,8 +303,8 @@
           - nova_sshd_pubkey_add | difference(openssh_t.stdout_lines | select('match', '(?i)^pubkeyacceptedalgorithms ') | first | default('') | split(' ') | last | split(',')) | length == 0
           - (openssh_t.stdout_lines | select('match', '(?i)^kexalgorithms ') | first | default('') | split(' ') | last | split(',')) | difference(nova_sshd_kex) | length == 0
           - (openssh_t.stdout_lines | select('match', '(?i)^hostkeyalgorithms ') | first | default('') | split(' ') | last | split(','))[:nova_sshd_hostkey_add | length] == nova_sshd_hostkey_add
-          - ('hostkey ' ~ openssh_hostkey) in openssh_t.stdout_lines
-        fail_msg: "OPENSSH STOP {{ inventory_hostname }}: the new sshd reads {{ openssh_t.stdout_lines | select('match', '(?i)^(kexalgorithms|pubkeyacceptedalgorithms) ') | join('; ') }}; nothing was switched"
+          - ('hostkey ' ~ openssh_hostkey) in (openssh_t.stdout_lines | map('lower') | list)   # 10.5 prints HostKey, 10.2 hostkey
+        fail_msg: "OPENSSH STOP {{ inventory_hostname }}: the new sshd reads {{ openssh_t.stdout_lines | select('match', '(?i)^(kexalgorithms|pubkeyacceptedalgorithms|hostkeyalgorithms|hostkey) ') | join('; ') }}; nothing was switched"
         quiet: true
 
     - name: the unit
