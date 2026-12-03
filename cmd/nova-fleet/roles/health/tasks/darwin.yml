@@ -1,7 +1,7 @@
 ---
-# The health role on a Mac (cmd/nova-fleet/health.yml): the Go build cache's trim, and the open-files watch below. The cache is the one
+# The health role on a Mac (cmd/nova-fleet/health.yml): the Go build cache's trim, the work clean on a named Mac, and the open-files watch below. The cache is the one
 # `go env GOCACHE` names for the login (its login shell's environment), and the runners' when runner_env names another; files/nova-go-cache-clean runs hourly from a
-# LaunchDaemon as the login, with the Linux clean's ages. No temp or working directory is touched.
+# LaunchDaemon as the login, with the Linux clean's ages. No temp directory is touched.
 - name: the login's Go build cache (go env GOCACHE, in its login shell)
   ansible.builtin.command: "{{ ansible_facts['user_shell'] | default('/bin/zsh') }} -lc 'go env GOCACHE'"
   register: health_gocache
@@ -101,6 +101,90 @@
       {%- if not nova_health_disk_clean | bool %} off (nova_health_disk_clean)
       {%- elif not health_gocache_on | bool %} skipped: go env GOCACHE gave "{{ health_gocache_dir }}" (rc={{ health_gocache.rc | default('-') }}), not a go-build dir outside /Volumes
       {%- else %} cache={{ health_gocache_dirs }} hourly, log={{ nova_home }}/Library/Logs/nova-go-cache-clean.log{% endif %}
+  changed_when: false
+
+# The work clean (files/nova-mac-clean): the work names, containers and never-list the Linux clean uses (defaults/main.yml),
+# Xcode's DerivedData and simulators whose runtime is gone, hourly from a LaunchDaemon as the login. Only on a Mac that
+# nova_health_mac_clean_hosts names: a Mac whose home is also Glenn's own is never cleaned by name.
+- name: the work clean applies here
+  ansible.builtin.set_fact:
+    health_mac_clean_on: "{{ nova_health_disk_clean | bool and nova_health_disk_clean_work | bool and inventory_hostname in nova_health_mac_clean_hosts }}"
+
+- name: the work clean script
+  ansible.builtin.copy: { src: nova-mac-clean, dest: "{{ nova_bin_dir }}/nova-mac-clean", mode: "0755" }
+  when: health_mac_clean_on | bool
+
+- name: the work clean's LaunchDaemon, run as the login
+  ansible.builtin.copy:
+    dest: /Library/LaunchDaemons/com.nova.mac-clean.plist
+    mode: "0644"
+    owner: root
+    group: wheel
+    content: |
+      <?xml version="1.0" encoding="UTF-8"?>
+      <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+      <!-- managed by Ansible (fleet/health.yml): old work clones in {{ nova_home }}, DerivedData and unavailable simulators, unchanged {{ nova_health_disk_clean_work_age_min }}m -->
+      <plist version="1.0">
+      <dict>
+        <key>Label</key><string>com.nova.mac-clean</string>
+        <key>UserName</key><string>{{ ansible_facts['user_id'] }}</string>
+        <key>ProgramArguments</key>
+        <array><string>/bin/bash</string><string>{{ nova_bin_dir }}/nova-mac-clean</string></array>
+        <key>EnvironmentVariables</key>
+        <dict>
+          <key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+          <key>DISK_CLEAN_WORK_HOME</key><string>{{ nova_home }}</string>
+          <key>DISK_CLEAN_WORK_AGE_MIN</key><string>{{ nova_health_disk_clean_work_age_min }}</string>
+          <key>DISK_CLEAN_WORK_NAMES</key><string>{{ nova_health_disk_clean_work_names | join(':') }}</string>
+          <key>DISK_CLEAN_WORK_CONTAINERS</key><string>{{ nova_health_disk_clean_work_containers | join(':') }}</string>
+          <key>DISK_CLEAN_WORK_NEVER</key><string>{{ nova_health_disk_clean_work_never | join(':') }}</string>
+          <key>DISK_CLEAN_DERIVED</key><string>{{ nova_home }}/Library/Developer/Xcode/DerivedData</string>
+          <key>DISK_CLEAN_SIMULATORS</key><string>1</string>
+        </dict>
+        <key>StartInterval</key><integer>3600</integer>
+        <key>RunAtLoad</key><true/>
+        <key>Nice</key><integer>19</integer>
+        <key>LowPriorityIO</key><true/>
+        <key>StandardOutPath</key><string>{{ nova_home }}/Library/Logs/nova-mac-clean.log</string>
+        <key>StandardErrorPath</key><string>{{ nova_home }}/Library/Logs/nova-mac-clean.log</string>
+      </dict>
+      </plist>
+  become: true
+  register: health_mac_clean_plist
+  when: health_mac_clean_on | bool
+
+- name: the work clean's daemon, loaded (again when its file changed)
+  ansible.builtin.shell: |
+    l=system/com.nova.mac-clean
+    if launchctl print "$l" >/dev/null 2>&1; then
+      [ "{{ health_mac_clean_plist is changed }}" = True ] || { echo LOADED; exit 0; }
+      launchctl bootout "$l"
+      for n in $(seq 1 50); do launchctl print "$l" >/dev/null 2>&1 || break; sleep 0.2; done
+    fi
+    launchctl bootstrap system /Library/LaunchDaemons/com.nova.mac-clean.plist && echo BOOTSTRAPPED
+  become: true
+  register: health_mac_clean_load
+  changed_when: "'BOOTSTRAPPED' in health_mac_clean_load.stdout"
+  when: health_mac_clean_on | bool and not ansible_check_mode
+
+- name: the work clean's daemon, gone where it does not apply
+  ansible.builtin.shell: |
+    l=system/com.nova.mac-clean
+    if launchctl print "$l" >/dev/null 2>&1; then launchctl bootout "$l" || { echo "bootout $l failed" >&2; exit 1; }; echo REMOVED; fi
+    for f in /Library/LaunchDaemons/com.nova.mac-clean.plist {{ nova_bin_dir }}/nova-mac-clean; do
+      if [ -e "$f" ]; then rm -f "$f" && echo REMOVED; fi
+    done
+  become: true
+  register: health_mac_clean_unload
+  changed_when: "'REMOVED' in health_mac_clean_unload.stdout"
+  when: not health_mac_clean_on | bool and not ansible_check_mode
+
+- name: the work clean's receipt
+  ansible.builtin.debug:
+    msg: >-
+      MAC-CLEAN {{ inventory_hostname }}
+      {%- if not health_mac_clean_on | bool %} off (not in nova_health_mac_clean_hosts, or the clean is switched off)
+      {%- else %} home={{ nova_home }} age={{ nova_health_disk_clean_work_age_min }}m hourly, log={{ nova_home }}/Library/Logs/nova-mac-clean.log{% endif %}
   changed_when: false
 
 # The open-files watch: files/nova-files-watch every nova_health_files_watch_interval seconds from a LaunchDaemon run as
