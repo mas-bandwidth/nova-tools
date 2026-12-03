@@ -1262,7 +1262,7 @@ control node's `nova_openssh_cache` holds none): the tarball from `cdn.openbsd.o
 notes (`nova_openssh_sha256`), its signature checked by `gpg --status-fd` for a `VALIDSIG` by the pinned release key
 (`nova_openssh_release_key_fpr`), configured with the distro's `dpkg-buildflags`, PAM (service `sshd`), systemd
 notify, privilege separation user `sshd` in `/run/sshd`, `/etc/ssh` as its config directory, and installed under
-`/opt/nova/openssh-<version>`. The tarball goes to the control node and on to each machine with its checksum checked.
+`/opt/nova/openssh-<version>`. The tarball goes to the control node and on to each machine with its checksum checked. The tree is root's alone: unpacked as root with no owner from the tarball, then on every run set root:root with no group or other write, and checked; the play stops before the new sshd runs if any path under it, or the directory above it, is writable by a user other than root (`OPENSSH <machine> TREE-WRITABLE`), since sshd runs as root from it.
 
 Per machine, one at a time:
 
