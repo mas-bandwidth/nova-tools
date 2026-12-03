@@ -41,6 +41,7 @@
     sshd_login: "{{ ansible_user | default(ansible_facts['user_id']) }}"
     sshd_hostkey: "/etc/ssh/ssh_host_{{ nova_openssh_hostkey_type | replace('-', '_') }}_key"
     sshd_known: "{{ nova_openssh_cache }}/known_hosts.{{ inventory_hostname }}"
+    sshd_reload: "{{ ['systemctl', 'try-reload-or-restart', 'ssh.service'] + (['nova-sshd.service'] if (sshd_nova_unit.stat | default({})).exists | default(false) else []) }}"
     sshd_check: [ssh, -v, -n, -o, BatchMode=yes, -o, ControlMaster=no, -o, ControlPath=none, -o, ConnectTimeout=15]
   tasks:
     # A machine asleep or away is reported offline, not failed: only this first contact ignores an unreachable
@@ -96,6 +97,12 @@
         sshd_ciphers: "{{ nova_sshd_ciphers }}"
         sshd_pubkey_add: "{{ nova_sshd_pubkey_add | select('in', sshd_q_key.stdout_lines) | list }}"
         sshd_hostkey_add: "{{ nova_sshd_hostkey_add | select('in', sshd_q_key.stdout_lines) | list }}"
+
+    # systemctl fails a reload naming a unit that does not exist, so nova-sshd is named only where openssh.yml made it
+    - name: openssh.yml's nova-sshd, where this machine has it (Linux)
+      ansible.builtin.stat: { path: /etc/systemd/system/nova-sshd.service }
+      register: sshd_nova_unit
+      when: ansible_facts['system'] == 'Linux'
 
     - name: the drop-in as it is now
       ansible.builtin.slurp: { src: "{{ sshd_dropin }}" }
@@ -182,7 +189,7 @@
           when: not (ansible_check_mode and sshd_file is changed)
 
         - name: sshd reads it (Linux, the distro's or openssh.yml's nova-sshd; open sessions stay)
-          ansible.builtin.command: systemctl try-reload-or-restart ssh.service nova-sshd.service
+          ansible.builtin.command: { argv: "{{ sshd_reload }}" }
           become: true
           when: sshd_file is changed and not ansible_check_mode and ansible_facts['system'] == 'Linux'
 
@@ -256,7 +263,7 @@
           when: sshd_was.content is not defined
 
         - name: sshd reads the old config (Linux)
-          ansible.builtin.command: systemctl try-reload-or-restart ssh.service nova-sshd.service
+          ansible.builtin.command: { argv: "{{ sshd_reload }}" }
           become: true
           when: ansible_facts['system'] == 'Linux'
 

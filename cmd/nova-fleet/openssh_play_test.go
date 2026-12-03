@@ -153,14 +153,31 @@ func TestOpenSSHProofOffersOnlyThePQIdentity(t *testing.T) {
 	assert.NotContains(t, script, "echo \"${{")
 }
 
-// The sshd play keeps its drop-in readable by the distro's sshd on Linux (the rollback), and reloads nova-sshd too.
+// The sshd play keeps its drop-in readable by the distro's sshd on Linux (the rollback), and reloads nova-sshd too,
+// but only where openssh.yml made it: systemctl fails a reload naming a unit that does not exist (hulk, 2026-12-03,
+// before its openssh run), so a machine without nova-sshd reloads ssh.service alone.
 func TestSSHDDropInStaysDistroReadable(t *testing.T) {
 	t.Parallel()
 	b, err := os.ReadFile("sshd.yml")
 	require.NoError(t, err)
 	s := string(b)
 	assert.Contains(t, s, "'/usr/bin/ssh' if ansible_facts['system'] == 'Linux' else 'ssh' }} -Q key")
-	assert.Equal(t, 2, strings.Count(s, "systemctl try-reload-or-restart ssh.service nova-sshd.service"))
+	assert.NotContains(t, s, "systemctl try-reload-or-restart ssh.service nova-sshd.service")
+	assert.Equal(t, 2, strings.Count(s, `ansible.builtin.command: { argv: "{{ sshd_reload }}" }`))
+	vars := sshdPlay(t)["vars"].(map[string]any)
+	assert.Equal(t, `{{ ['systemctl', 'try-reload-or-restart', 'ssh.service'] + (['nova-sshd.service'] if (sshd_nova_unit.stat | default({})).exists | default(false) else []) }}`, vars["sshd_reload"])
+	var stat map[string]any
+	for _, raw := range sshdPlay(t)["tasks"].([]any) {
+		task := raw.(map[string]any)
+		if task["register"] == "sshd_nova_unit" {
+			stat = task
+		}
+	}
+	require.NotNil(t, stat, "the nova-sshd unit is looked for")
+	assert.Equal(t, map[string]any{"path": "/etc/systemd/system/nova-sshd.service"}, stat["ansible.builtin.stat"])
+	o, err := os.ReadFile("openssh.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(o), "openssh_unit: /etc/systemd/system/nova-sshd.service", "the unit openssh.yml makes")
 }
 
 // The post-quantum host key is made on the machine (never copied in), offered first by nova-sshd, and the
