@@ -453,18 +453,67 @@ func TestSSHNamesRefusesWithoutTheTailnet(t *testing.T) {
 	f.wroteNothing(t)
 }
 
-// An Include of the fleet's file inside a Host or Match block applies to that block only; the file is left alone and
-// the run says so.
-func TestSSHNamesLeavesAnIncludeInsideABlock(t *testing.T) {
+// An Include of the fleet's file inside a Host or Match block applies to that block only, so it is moved to the first
+// line: once, the rest of the file byte for byte (a CRLF line and the lines after it included), the file as it was kept
+// beside it, and a second run changes nothing. --check moves nothing and says it would. After a Match all (what the
+// github-runners deploy-keys block ends with) it is moved too: the first line is where the fleet's file goes.
+func TestSSHNamesMovesAnIncludeOutOfABlock(t *testing.T) {
 	t.Parallel()
 	f := newSSHNamesFleet(t, nil)
-	hand := "Host old\n  User x\n  Include ~/.ssh/config.d/nova-fleet\n"
-	require.NoError(t, os.WriteFile(filepath.Join(f.home["bench-1"], ".ssh", "config"), []byte(hand), 0o600))
+	bench := "Host old\n  User x\n  Include ~/.ssh/config.d/nova-fleet\nHost mac-1\r\n  ServerAliveInterval 30\n"
+	mac := "Host deploy-key-a\n  HostName github.com\nMatch all\n\nInclude ~/.ssh/config.d/nova-fleet\n# kept\n"
+	require.NoError(t, os.WriteFile(filepath.Join(f.home["bench-1"], ".ssh", "config"), []byte(bench), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(f.home["mac-1"], ".ssh", "config"), []byte(mac), 0o600))
+	assert.NotEqual(t, "mac-1."+sshNamesTailnet, f.sshG(t, "bench-1", "mac-1")["hostname"], "planted: inside Host old the fleet's file applies to old only")
+
+	out, err := f.run(t, "", "--check")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "SSH-NAMES bench-1 INCLUDE WOULD MOVE: line 3 of ~/.ssh/config")
+	assert.Contains(t, out, "include=would-be-moved-out-of-a-block")
+	assert.Equal(t, bench, f.read(t, "bench-1", ".ssh/config"), "--check moves nothing")
+
+	out, err = f.run(t, "")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "SSH-NAMES bench-1 INCLUDE MOVED: line 3 of ~/.ssh/config")
+	assert.Contains(t, out, "SSH-NAMES mac-1 INCLUDE MOVED: line 5 of ~/.ssh/config")
+	assert.Contains(t, out, "SSH-NAMES bench-1 machines=3 online=2 config=written known_hosts=written include=moved-out-of-a-block")
+	assert.Equal(t, "Include ~/.ssh/config.d/nova-fleet\nHost old\n  User x\nHost mac-1\r\n  ServerAliveInterval 30\n", f.read(t, "bench-1", ".ssh/config"))
+	assert.Equal(t, "Include ~/.ssh/config.d/nova-fleet\nHost deploy-key-a\n  HostName github.com\nMatch all\n\n# kept\n", f.read(t, "mac-1", ".ssh/config"))
+	assert.Equal(t, "mac-1."+sshNamesTailnet, f.sshG(t, "bench-1", "mac-1")["hostname"], "the fleet's file now applies to every fleet name")
+	assert.Equal(t, "bob", f.sshG(t, "bench-1", "mac-1")["user"])
+	backups, err := filepath.Glob(filepath.Join(f.home["bench-1"], ".ssh", "config.*~"))
+	require.NoError(t, err)
+	require.Len(t, backups, 1, "the file as it was, kept beside it")
+	got, err := os.ReadFile(backups[0])
+	require.NoError(t, err)
+	assert.Equal(t, bench, string(got))
+
+	out, err = f.run(t, "")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "SSH-NAMES bench-1 machines=3 online=2 config=same known_hosts=same include=first")
+	assert.NotContains(t, out, "INCLUDE MOVED")
+	for _, m := range []string{"bench-1", "mac-1"} {
+		assert.Regexp(t, m+` +: ok=\d+ +changed=0 `, out, "a second run changed something")
+	}
+}
+
+// The control node's ~/.ssh/config is its login's own: the play never writes it, a misplaced Include there included,
+// and says the line to move by hand; another machine's is still set.
+func TestSSHNamesNeverWritesTheControlNodesConfig(t *testing.T) {
+	t.Parallel()
+	f := newSSHNamesFleet(t, nil)
+	f.tailnet(t, nil, map[string][]string{"bench-1": {"tag:control"}})
+	own := "Host old\n  User x\n  Include ~/.ssh/config.d/nova-fleet\n"
+	require.NoError(t, os.WriteFile(filepath.Join(f.home["bench-1"], ".ssh", "config"), []byte(own), 0o600))
 	out, err := f.run(t, "")
 	require.NoError(t, err, out)
-	assert.Equal(t, hand, f.read(t, "bench-1", ".ssh/config"))
-	assert.Contains(t, out, "SSH-NAMES bench-1 INCLUDE LEFT ALONE")
-	assert.Contains(t, out, "SSH-NAMES bench-1 machines=3 online=2 config=written known_hosts=written include=inside-a-block")
+	assert.Equal(t, own, f.read(t, "bench-1", ".ssh/config"))
+	backups, err := filepath.Glob(filepath.Join(f.home["bench-1"], ".ssh", "config.*~"))
+	require.NoError(t, err)
+	assert.Empty(t, backups)
+	assert.Contains(t, out, "SSH-NAMES bench-1 INCLUDE NOT WRITTEN: the control node's ~/.ssh/config is its login's own; move the line `Include ~/.ssh/config.d/nova-fleet` (line 3) to the first line of that file by hand")
+	assert.Contains(t, out, "SSH-NAMES bench-1 machines=3 online=2 config=written known_hosts=written include=not-first-left")
+	assert.Equal(t, "Include ~/.ssh/config.d/nova-fleet\n", f.read(t, "mac-1", ".ssh/config"))
 }
 
 // sshKeyPair makes an unencrypted ed25519 pair at dir/name and returns its SHA256 fingerprint.
