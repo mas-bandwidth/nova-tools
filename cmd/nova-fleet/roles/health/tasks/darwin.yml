@@ -1,6 +1,6 @@
 ---
 # The health role on a Mac (cmd/nova-fleet/health.yml): the Go build cache's trim, and the open-files watch below. The cache is the one
-# `go env GOCACHE` names for the login (its login shell's environment); files/nova-go-cache-clean runs hourly from a
+# `go env GOCACHE` names for the login (its login shell's environment), and the runners' when runner_env names another; files/nova-go-cache-clean runs hourly from a
 # LaunchDaemon as the login, with the Linux clean's ages. No temp or working directory is touched.
 - name: the login's Go build cache (go env GOCACHE, in its login shell)
   ansible.builtin.command: "{{ ansible_facts['user_shell'] | default('/bin/zsh') }} -lc 'go env GOCACHE'"
@@ -20,6 +20,17 @@
     # launchd jobs cannot read a removable volume without a privacy grant; Go trims its own cache daily after 5 days
     health_gocache_on: "{{ nova_health_disk_clean | bool and health_gocache.rc | default(1) == 0 and health_gocache_dir is match('/') and health_gocache_dir is not match('/Volumes/') and (health_gocache_dir | basename) == 'go-build' }}"
 
+# The runners' Go build cache: a Mac's runners take GOCACHE from the record's runner_env, which can name another
+# go-build dir than the login shell's (mini-m5: ~/.cache/go-build beside ~/Library/Caches/go-build), and nothing else
+# trims it. Trimmed by the same daemon when it is an absolute go-build dir outside /Volumes.
+- name: the runners' Go build cache, when the record's runner_env names another
+  ansible.builtin.set_fact:
+    health_gocache_dirs: >-
+      {{ ([health_gocache_dir] + ([health_gocache_runner] if health_gocache_runner is match('/') and health_gocache_runner is not match('/Volumes/')
+         and (health_gocache_runner | basename) == 'go-build' else [])) | unique | join(':') }}
+  vars:
+    health_gocache_runner: "{{ (nova_runner_env | default({})).GOCACHE | default('') | string | trim }}"
+
 - name: the trim script
   ansible.builtin.copy: { src: nova-go-cache-clean, dest: "{{ nova_bin_dir }}/nova-go-cache-clean", mode: "0755" }
   when: health_gocache_on | bool
@@ -33,7 +44,7 @@
     content: |
       <?xml version="1.0" encoding="UTF-8"?>
       <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-      <!-- managed by Ansible (fleet/health.yml): the Go build cache {{ health_gocache_dir }}, files unchanged {{ nova_health_disk_clean_age_min }}m ({{ nova_health_disk_clean_pressed_min }}m over {{ nova_health_disk_warn_pct }}%) -->
+      <!-- managed by Ansible (fleet/health.yml): the Go build caches {{ health_gocache_dirs }}, files unchanged {{ nova_health_disk_clean_age_min }}m ({{ nova_health_disk_clean_pressed_min }}m over {{ nova_health_disk_warn_pct }}%) -->
       <plist version="1.0">
       <dict>
         <key>Label</key><string>com.nova.go-cache-clean</string>
@@ -42,7 +53,7 @@
         <array><string>/bin/bash</string><string>{{ nova_bin_dir }}/nova-go-cache-clean</string></array>
         <key>EnvironmentVariables</key>
         <dict>
-          <key>DISK_CLEAN_CACHE</key><string>{{ health_gocache_dir }}</string>
+          <key>DISK_CLEAN_CACHE</key><string>{{ health_gocache_dirs }}</string>
           <key>DISK_CLEAN_AGE_MIN</key><string>{{ nova_health_disk_clean_age_min }}</string>
           <key>DISK_CLEAN_PRESSED_MIN</key><string>{{ nova_health_disk_clean_pressed_min }}</string>
           <key>DISK_WARN_PCT</key><string>{{ nova_health_disk_warn_pct }}</string>
@@ -89,7 +100,7 @@
       GO-CACHE-CLEAN {{ inventory_hostname }}
       {%- if not nova_health_disk_clean | bool %} off (nova_health_disk_clean)
       {%- elif not health_gocache_on | bool %} skipped: go env GOCACHE gave "{{ health_gocache_dir }}" (rc={{ health_gocache.rc | default('-') }}), not a go-build dir outside /Volumes
-      {%- else %} cache={{ health_gocache_dir }} hourly, log={{ nova_home }}/Library/Logs/nova-go-cache-clean.log{% endif %}
+      {%- else %} cache={{ health_gocache_dirs }} hourly, log={{ nova_home }}/Library/Logs/nova-go-cache-clean.log{% endif %}
   changed_when: false
 
 # The open-files watch: files/nova-files-watch every nova_health_files_watch_interval seconds from a LaunchDaemon run as
