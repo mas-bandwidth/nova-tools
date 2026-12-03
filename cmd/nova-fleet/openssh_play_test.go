@@ -201,3 +201,13 @@ func TestSSHDPostQuantumHostKeyWhereKnown(t *testing.T) {
 	assert.Contains(t, s, "sshd_hostkey_add | length == 0 or sshd_pq_hostkey.rc == 0")
 	assert.Contains(t, s, "creates: \"{{ sshd_hostkey }}\"")
 }
+
+// ansible's copy compares its checksum argument as SHA-1: the control node's stat must give SHA-1, or every copy
+// fails (the canary's first run, 2026-12-03).
+func TestOpenSSHCopyChecksumIsSHA1(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile("openssh.yml")
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), "checksum_algorithm: sha256")
+	assert.Equal(t, 2, strings.Count(string(b), "checksum_algorithm: sha1"))
+}
