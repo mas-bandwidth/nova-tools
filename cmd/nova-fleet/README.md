@@ -1422,6 +1422,32 @@ own on the machine with its own key and the recovery pin join.yml put there (`no
 --store S` shows `rule=yes`. **Rollback.** Before the push, `git -C S reset --hard HEAD~1`; after it, `git revert` the
 `seat <seat>` commit. The key file on the machine is left; delete it by hand if the machine leaves.
 
+**Post-quantum seat keys** (nexus `docs/post-quantum-migration.md`, 1.2 and 1.7; `nova-secrets rekey`). With
+`-e nova_seat_pq=<step>` the play does that one step on each machine and nothing else (no rule, no pin, no
+`nova_seal_store` needed):
+
+| Step | What it does | Again |
+|---|---|---|
+| `mint` | `<seat>.pq.key` made by `age-keygen -pq` (mode 0600) beside `<seat>.key` where missing; the old key is never touched. Prints `SEAT PQ PUB <seat> age1pq1...` (the public half; no private half is printed). With `-e nova_seat_pq_keys=<file>`, writes `<seat> <public half>` into that file on the control node (0600, one line per seat, the keys file `rekey --keys` reads); a line that names another key for the seat stops the run | `present`; `already-pq` when `<seat>.key` is post-quantum; `already-swapped` after a swap |
+| `swap` | after the store's rekey: `<seat>.key` moved to `<seat>.classic.key`, then `<seat>.pq.key` to `<seat>.key` | `already` |
+| `swap-back` | the rollback: `<seat>.key` back to `<seat>.pq.key`, then `<seat>.classic.key` back to `<seat>.key`, byte for byte | `already` |
+
+A swap or swap-back cut off between its two moves (no `<seat>.key`, both others there) is finished by running either
+step again (`resumed`), in that step's direction; the seat play proper refuses to make a new `<seat>.key` in that
+state. A step needs age 1.3 or later on the machine. Receipt per machine: `SEAT PQ <seat> host=<machine>
+step=<step> result=<minted|present|already-pq|already-swapped|swapped|already|swapped-back|resumed>`; under
+`--check`, `would-mint`, `would-swap`, `would-swap-back` or `would-resume` and nothing written. A refusal is
+`SEAT PQ STOP <seat>: <cause>`.
+
+```
+nova-fleet seat --check -- -e nova_seat_pq=mint
+nova-fleet seat -- -e nova_seat_pq=mint -e nova_seat_pq_keys=$HOME/pq-rekey/keys
+nova-fleet seat -- -l web-1 -e nova_seat_pq=swap        # after the rekey, then secrets-refresh for web-1
+nova-fleet seat -- -l web-1 -e nova_seat_pq=swap-back   # rollback
+```
+
+Deleting `<seat>.classic.key` after a working day (runbook 1.9) is not a step here yet.
+
 ## redis
 
 The Redis `nova-bus` talks to, on each machine of the `services` group: the distribution's `redis-server` (7.0 or newer)
