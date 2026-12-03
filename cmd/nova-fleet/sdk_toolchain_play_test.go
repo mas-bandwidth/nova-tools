@@ -1072,3 +1072,20 @@ func TestSDKToolchainEnvExportsTheJDKsJavaHome(t *testing.T) {
 	names := taskText(t, runnerTask(t, tasks, "every tool's directory and short name is one plain name inside the SDK"))
 	assert.Equal(t, 2, strings.Count(names, "'java-home.sh'"), "no tool's directory or alias is java-home.sh")
 }
+
+// On a Mac the pinned JDK is linked into the login's ~/Library/Java/JavaVirtualMachines, where `/usr/libexec/java_home
+// -v 21` finds it (a CI job asks java_home for its JDK): the link is the bundle above Contents/Home, named .jdk.
+func TestSDKToolchainMacJDKIsWhereJavaHomeFindsIt(t *testing.T) {
+	t.Parallel()
+	tasks := sdkTasks(t)["main.yml"]
+	link := runnerTask(t, tasks, "the pinned JDK where java_home finds it (macOS)")
+	f, ok := link["ansible.builtin.file"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "link", f["state"])
+	assert.Equal(t, "{{ nova_sdk_java_home | regex_replace('/Contents/Home$', '') }}", f["src"], "the bundle, not its Contents/Home")
+	assert.Equal(t, "{{ ansible_facts['user_dir'] }}/Library/Java/JavaVirtualMachines/nova-sdk-jdk.jdk", f["dest"])
+	assert.Equal(t, "sdk_platform == 'darwin' and nova_sdk_java_home | length > 0", link["when"], "a Mac only")
+	dir := runnerTask(t, tasks, "the login's JavaVirtualMachines folder (macOS)")
+	assert.Less(t, taskIndex(tasks, "the login's JavaVirtualMachines folder"), taskIndex(tasks, "the pinned JDK where java_home finds it"))
+	assert.Equal(t, link["when"], dir["when"])
+}

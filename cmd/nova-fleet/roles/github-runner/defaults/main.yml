@@ -148,6 +148,11 @@ github_runner_deploy_known_hosts: |
   github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=
   github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=
 
+# `ssh localhost` as the runner login on a Mac (tasks/ssh-localhost.yml): its own key, authorized from loopback only, and
+# offered to localhost alone, for jobs that reach their own machine over ssh (nexus's link tests). Every Mac by default.
+github_runner_ssh_localhost: true
+github_runner_ssh_localhost_key: "{{ github_runner_home }}/.ssh/nova-localhost"
+
 # ---- The Windows side of a WSL machine (tasks/wsl-windows.yml, the windows-runners play; cmd/nova-fleet/README.md, "Windows
 # runners of a WSL machine"). Its runners are the machine record's windows_runners and windows_admin_runners (the
 # inventory's nova_windows_runners and nova_windows_admin_runners); these are how they are reached and laid out.
