@@ -181,6 +181,9 @@ func TestPassThrough(t *testing.T) {
 	if !slices.Contains(f.env, "ANSIBLE_INVENTORY_UNPARSED_FAILED=true") {
 		t.Error("env lacks ANSIBLE_INVENTORY_UNPARSED_FAILED=true")
 	}
+	if _, set := os.LookupEnv("ANSIBLE_TIMEOUT"); !set && !slices.Contains(f.env, "ANSIBLE_TIMEOUT=60") {
+		t.Error("env lacks ANSIBLE_TIMEOUT=60: a loaded bench's slow sudo is reported as unreachable at ansible's 10 s")
+	}
 	if !slices.Contains(f.env, "NOVA_FLEET_DIR="+filepath.Dir(play)) {
 		t.Errorf("env lacks NOVA_FLEET_DIR=%s, the extracted directory", filepath.Dir(play))
 	}

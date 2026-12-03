@@ -508,6 +508,13 @@ func runPlay(play string, args []string, stdout, stderr io.Writer, refuse func(s
 	ansible, _ := lookPath("ansible-playbook")
 	argv := append([]string{"-i", inventory, filepath.Join(dir, play+".yml")}, pass...)
 	env := append(os.Environ(), "ANSIBLE_INVENTORY_UNPARSED_FAILED=true", "NOVA_FLEET_DIR="+dir) // a play's scratch, removed with dir
+	// ansible's connection timeout is 10 s, and it is also how long a become waits for sudo's prompt (the "12s" of "Timeout (12s)
+	// waiting for privilege escalation prompt"). A bench under a nightly (hetzner1, load 63, 2026-12-03) answers ssh but not sudo in
+	// 12 s, and the play called it UNREACHABLE: a slow machine reported as a down one. 60 s still ends a hung login; one the
+	// caller set (ANSIBLE_TIMEOUT) is kept.
+	if _, set := os.LookupEnv("ANSIBLE_TIMEOUT"); !set {
+		env = append(env, "ANSIBLE_TIMEOUT=60")
+	}
 	// ansible-playbook exits 0 on a play that matched no host; ask it first. A listing that fails
 	// is left to the run itself, which reports the same failure (a -l that matches nothing).
 	if !slices.ContainsFunc(pass, func(a string) bool { return a == "--syntax-check" || strings.HasPrefix(a, "--list-") }) {
