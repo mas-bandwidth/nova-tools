@@ -243,3 +243,21 @@ func TestOpenSSHReadsSSHDTInAnyCase(t *testing.T) {
 	assert.Contains(t, that, "in (openssh_t.stdout_lines | map('lower') | list)")
 	assert.NotContains(t, that, "in openssh_t.stdout_lines")
 }
+
+// The proof's script reaches sh as written (expand_argument_vars off: ansible's expansion put the control login's own
+// $SSH_AUTH_SOCK into it, the canary's fourth and fifth runs, 2026-12-03), the login's own agent is never inherited,
+// and the proof stops if the throwaway agent did not start.
+func TestOpenSSHProofAgentIsItsOwn(t *testing.T) {
+	t.Parallel()
+	script := asText(opensshPlay(t)["vars"].(map[string]any)["openssh_pq_script"])
+	assert.Contains(t, script, "unset SSH_AUTH_SOCK SSH_AGENT_PID")
+	assert.Contains(t, script, "mktemp -d /tmp/nova-pq.XXXXXX")
+	assert.Contains(t, script, `[ "${SSH_AUTH_SOCK:-}" = "$d/agent" ] && [ -n "${SSH_AGENT_PID:-}" ] || exit 97`)
+	assert.Less(t, strings.Index(script, "unset SSH_AUTH_SOCK"), strings.Index(script, "ssh-add"))
+	assert.Less(t, strings.Index(script, `[ "${SSH_AUTH_SOCK:-}" = "$d/agent" ]`), strings.Index(script, "ssh-add -q -"))
+	_, byName, _ := opensshOrder(t)
+	for _, n := range []string{"a new connection to it as root with only the post-quantum identity", "a new connection on port 22 as root with only the post-quantum identity"} {
+		cmd := byName[n]["ansible.builtin.command"].(map[string]any)
+		assert.Equal(t, false, cmd["expand_argument_vars"], n)
+	}
+}
