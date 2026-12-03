@@ -157,7 +157,7 @@ func TestSSHDAcceptsPostQuantumUserKeysWhereKnown(t *testing.T) {
 	require.NotNil(t, facts)
 	assert.Equal(t, "{{ nova_sshd_pubkey_add | select('in', sshd_q_key.stdout_lines) | list }}",
 		facts["ansible.builtin.set_fact"].(map[string]any)["sshd_pubkey_add"])
-	assert.Equal(t, "ssh -Q key", all["the key types this OpenSSH knows"]["ansible.builtin.command"])
+	assert.Equal(t, "{{ '/usr/bin/ssh' if ansible_facts['system'] == 'Linux' else 'ssh' }} -Q key", all["the key types this OpenSSH knows"]["ansible.builtin.command"])
 	content := asText(all["the drop-in (checked alone first)"]["ansible.builtin.copy"].(map[string]any)["content"])
 	assert.Contains(t, content, "'PubkeyAcceptedAlgorithms +' ~ (sshd_pubkey_add | join(','))")
 	that := listText(all["sshd takes exactly the post-quantum list"]["ansible.builtin.assert"].(map[string]any)["that"])
