@@ -22,6 +22,12 @@ line="$line swap=${swap_pct}%"
 host=$(hostname -s)
 if [ -n "$over" ]; then
   msg="DISK-WARN $host $line over ${WARN}%:$over"; pri=warning
+  # 95% and over is a machine whose next build dies (space, 2026-12-03: 71% to 100% in under 6 hours, nothing said): DISK-CRIT
+  # at journal priority crit, which every priority filter (journalctl -p err, a log shipper's alert rule) shows
+  CRIT=${DISK_CRIT_PCT:-95}
+  for pct in "${root_pct:-0}" "${home_pct:-0}"; do
+    [ "$pct" -ge "$CRIT" ] && { msg="DISK-CRIT $host $line at or over ${CRIT}%:$over"; pri=crit; }
+  done
 else
   msg="DISK $host $line"; pri=notice
 fi
