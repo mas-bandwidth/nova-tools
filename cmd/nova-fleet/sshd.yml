@@ -12,8 +12,9 @@
 # refused: a session recorded today cannot be opened later by breaking X25519 or P-256 alone. Host and user keys (still
 # ed25519) are not touched: that is authentication, not the key exchange.
 #
-# Per machine, in order, never all at once (serial 1): the machine's OpenSSH must offer mlkem768x25519-sha256 (`ssh -Q
-# kex`), else the run stops naming the version to upgrade; the drop-in is written (checked alone with sshd -t -f), the
+# Per machine, in order, never all at once (serial 1): the machine's OpenSSH (on Linux the distro's, whose sshd reads the
+# drop-in too) must offer a post-quantum kex of nova_sshd_kex (`ssh -Q kex`; the drop-in names those it knows: on Ubuntu
+# 24.04's 9.6 only sntrup761x25519), else the run stops naming the version to upgrade; the drop-in is written (checked alone with sshd -t -f), the
 # whole config is checked (sshd -t) and sshd's own answer must be exactly the list (sshd -T); sshd reloads (Linux:
 # systemctl try-reload-or-restart ssh.service, which keeps every open session; macOS starts sshd per connection, so the
 # next one reads it); then, from the control node, a NEW connection (ControlPath=none) must log in by key and negotiate a
@@ -68,18 +69,19 @@
       ansible.builtin.meta: end_host
       when: sshd_is_control | bool and not (nova_sshd_control | default(false) | bool)
 
+    # the distro's client on Linux, as for the key types below: its sshd reads the drop-in too
     - name: the key exchanges this OpenSSH offers
-      ansible.builtin.command: ssh -Q kex
+      ansible.builtin.command: "{{ '/usr/bin/ssh' if ansible_facts['system'] == 'Linux' else 'ssh' }} -Q kex"
       register: sshd_q_kex
       changed_when: false
       check_mode: false
 
     - name: this OpenSSH has the post-quantum kex
       ansible.builtin.assert:
-        that: "'mlkem768x25519-sha256' in sshd_q_kex.stdout_lines"
+        that: nova_sshd_kex | select('in', sshd_q_kex.stdout_lines) | list | length > 0
         fail_msg: >-
-          SSHD UPGRADE {{ inventory_hostname }}: its OpenSSH offers no mlkem768x25519-sha256 (OpenSSH 9.9 or later has
-          it); upgrade OpenSSH there, then run again. Nothing was changed.
+          SSHD UPGRADE {{ inventory_hostname }}: its OpenSSH offers none of {{ nova_sshd_kex | join(', ') }} (OpenSSH 9.0
+          has sntrup761x25519, 9.9 mlkem768x25519); upgrade OpenSSH there, then run again. Nothing was changed.
         quiet: true
 
     # On Linux the distro's client answers: the drop-in is read by the distro's sshd too (openssh.yml's nova-sshd

@@ -1262,7 +1262,7 @@ control node's `nova_openssh_cache` holds none): the tarball from `cdn.openbsd.o
 notes (`nova_openssh_sha256`), its signature checked by `gpg --status-fd` for a `VALIDSIG` by the pinned release key
 (`nova_openssh_release_key_fpr`), configured with the distro's `dpkg-buildflags`, PAM (service `sshd`), systemd
 notify, privilege separation user `sshd` in `/run/sshd`, `/etc/ssh` as its config directory, and installed under
-`/opt/nova/openssh-<version>`. The tarball goes to the control node and on to each machine with its checksum checked. The tree is root's alone: unpacked as root with no owner from the tarball, then on every run set root:root with no group or other write, and checked; the play stops before the new sshd runs if any path under it, or the directory above it, is writable by a user other than root (`OPENSSH <machine> TREE-WRITABLE`), since sshd runs as root from it.
+`/opt/nova/openssh-<version>`. The tarball goes to the control node and on to each machine with its checksum checked; the control node keeps one per distribution release and architecture (`openssh-<version>-<distribution>-<release>-<arch>.tar.gz`), so a machine on another release gets a build of its own (on itself unless `nova_openssh_build_host` names another of that release), compiled at the lowest CPU priority. The tree is root's alone: unpacked as root with no owner from the tarball, then on every run set root:root with no group or other write, and checked; the play stops before the new sshd runs if any path under it, or the directory above it, is writable by a user other than root (`OPENSSH <machine> TREE-WRITABLE`), since sshd runs as root from it.
 
 Per machine, one at a time:
 
@@ -1319,8 +1319,10 @@ from now on can be opened by breaking X25519 or P-256 alone. Host keys are not t
 which OpenSSH's defaults leave out; it is written only where the machine's `ssh -Q key` lists the type (an unknown
 type in the config stops sshd), else the line is a comment saying so, and `sshd -T` must list it.
 
-One machine at a time (`serial: 1`): the machine's OpenSSH must offer `mlkem768x25519-sha256` (OpenSSH 9.9 or later),
-else the run stops there naming the upgrade and changes nothing; the drop-in is checked alone (`sshd -t -f`), then the
+One machine at a time (`serial: 1`): the machine's OpenSSH (on Linux the distro's, `/usr/bin/ssh -Q kex`, since the
+distro's sshd reads the drop-in too) must offer a post-quantum kex of `nova_sshd_kex` (`sntrup761x25519` from 9.0,
+`mlkem768x25519` from 9.9; Ubuntu 24.04's 9.6 gets `sntrup761x25519-sha512@openssh.com` alone, and openssh.yml's
+nova-sshd sets the whole list itself), else the run stops there naming the upgrade and changes nothing; the drop-in is checked alone (`sshd -t -f`), then the
 whole config (`sshd -t`), and `sshd -T` must read exactly the lists; sshd reloads (`systemctl
 try-reload-or-restart ssh.service` on Linux, which keeps open sessions; macOS starts sshd per connection). Then, from
 the control node, a new connection (`ControlPath=none`) must log in by key and negotiate a post-quantum kex, and one
@@ -1717,6 +1719,13 @@ when the record's `runner_env` names another `GOCACHE` (an absolute `go-build` d
 No temp or working directory is touched; `nova_health_disk_clean: false` turns it off, and a cache under `/Volumes`
 gets no daemon (launchd cannot read a removable volume without a privacy grant; Go trims its own cache). `DISK_CLEAN_DRY=1` with the
 daemon's environment says `WOULD` and removes nothing.
+
+A Mac that `nova_health_mac_clean_hosts` names (mini-m5) also gets the work clean: `nova-mac-clean`, hourly and at load
+from the LaunchDaemon `com.nova.mac-clean` run as the login, applies the Linux clean's work rules
+(`nova_health_disk_clean_work_names`, `_containers`, `_never`, `_age_min`: an old clone unchanged for the age and held by
+no process of the login, by `lsof`) to the home, judges each build in `~/Library/Developer/Xcode/DerivedData` the same way,
+and runs `xcrun simctl delete unavailable`. Its log is `~/Library/Logs/nova-mac-clean.log`. The Studio and the MacBook are
+not named: their homes are Glenn's own too, and a work name there may be his.
 
 A Mac also gets the open-files watch: a Mac whose `kern.num_files` reaches `kern.maxfiles` freezes, and the boot after
 keeps no trace of who held them. `/usr/local/sbin/nova-files-watch` runs every `nova_health_files_watch_interval` (10)

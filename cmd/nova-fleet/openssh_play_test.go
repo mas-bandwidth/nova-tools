@@ -369,3 +369,36 @@ func TestOpenSSHTreeIsRootsAlone(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(b), "tar --owner=0 --group=0 --numeric-owner -C stage")
 }
+
+// A build links its release's own libc and libcrypto, so the control node keeps one per distribution release and
+// architecture (mail, Ubuntu 24.04, joined a fleet built on 26.04); the compile runs at the lowest priority so the
+// machine it builds on keeps serving (a build host may be the machine itself).
+func TestOpenSSHBuildIsPerDistributionRelease(t *testing.T) {
+	t.Parallel()
+	vars := opensshPlay(t)["vars"].(map[string]any)
+	assert.Equal(t, "openssh-{{ nova_openssh_version }}-{{ ansible_facts['distribution'] | lower }}-{{ ansible_facts['distribution_version'] }}-{{ ansible_facts['architecture'] }}.tar.gz", vars["openssh_artifact_name"])
+	b, err := os.ReadFile("openssh.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `nice -n 19 make -j"$(nproc)"`)
+}
+
+// The drop-in names only the key exchanges the distro's OpenSSH knows (Ubuntu 24.04's 9.6 has sntrup761x25519 but no
+// mlkem768x25519), since the distro's sshd reads it too; a machine with no post-quantum kex at all is refused; and
+// nova-sshd sets the fleet's whole list itself, ahead of the distro's config, and must read exactly that list.
+func TestKexIsWhatEachSSHDKnows(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile("sshd.yml")
+	require.NoError(t, err)
+	s := string(b)
+	assert.Contains(t, s, `ansible.builtin.command: "{{ '/usr/bin/ssh' if ansible_facts['system'] == 'Linux' else 'ssh' }} -Q kex"`)
+	assert.Contains(t, s, `that: nova_sshd_kex | select('in', sshd_q_kex.stdout_lines) | list | length > 0`)
+	assert.Contains(t, s, `sshd_kex: "{{ nova_sshd_kex | select('in', sshd_q_kex.stdout_lines) | list }}"`)
+	o, err := os.ReadFile("openssh.yml")
+	require.NoError(t, err)
+	conf := string(o)
+	assert.Contains(t, conf, "          KexAlgorithms {{ nova_sshd_kex | join(',') }}\n"+
+		"          PubkeyAcceptedAlgorithms +{{ nova_sshd_pubkey_add | join(',') }}\n"+
+		"          HostKeyAlgorithms ^{{ nova_sshd_hostkey_add | join(',') }}\n"+
+		"          Include /etc/ssh/sshd_config\n", "nova-sshd's list before the distro's config")
+	assert.Contains(t, conf, "| split(' ') | last | split(',')) == nova_sshd_kex")
+}

@@ -30,7 +30,10 @@ func TestHealthOnDarwinTrimsTheGoCacheAndWatchesOpenFiles(t *testing.T) {
 		"<key>FILES_WATCH_MACHINE</key><string>{{ inventory_hostname }}</string>", "path: /usr/local/sbin, state: directory", "/etc/newsyslog.d/nova-files-watch.conf",
 		"when: not nova_health_files_watch | bool",
 		"<key>DISK_CLEAN_CACHE</key><string>{{ health_gocache_dirs }}</string>", "(nova_runner_env | default({})).GOCACHE",
-		"health_gocache_runner is not match('/Volumes/')"} {
+		"health_gocache_runner is not match('/Volumes/')",
+		"inventory_hostname in nova_health_mac_clean_hosts", "/Library/LaunchDaemons/com.nova.mac-clean.plist", "nova-mac-clean",
+		"<key>DISK_CLEAN_WORK_NEVER</key><string>{{ nova_health_disk_clean_work_never | join(':') }}</string>",
+		"<key>DISK_CLEAN_SIMULATORS</key><string>1</string>", "when: not health_mac_clean_on | bool"} {
 		assert.Contains(t, string(d), want)
 	}
 	watch := string(d)[strings.Index(string(d), "- name: the open-files watch's LaunchDaemon"):]
@@ -41,6 +44,8 @@ func TestHealthOnDarwinTrimsTheGoCacheAndWatchesOpenFiles(t *testing.T) {
 	}
 	defaults, err := os.ReadFile("roles/health/defaults/main.yml")
 	require.NoError(t, err)
+	// the work clean by name runs only on a Mac named for it: never the Studio or the MacBook, whose homes are Glenn's own too
+	assert.Contains(t, string(defaults), "nova_health_mac_clean_hosts: [mini-m5]\n")
 	for _, want := range []string{"nova_health_files_watch: true", "nova_health_files_watch_interval: 10", "nova_health_files_watch_max: 50000"} {
 		assert.Contains(t, string(defaults), want)
 	}

@@ -100,12 +100,18 @@ func scratch(t *testing.T) (job, out string) {
 	return
 }
 
-// sockDir is a fresh short directory under /tmp for a unix socket, outside every
-// grant: sun_path holds 108 bytes, and t.TempDir under a long TMPDIR (a CI runner's)
-// with a long test name passes that, so bind fails with EINVAL.
+// sockDir is a fresh short directory for a unix socket, outside every grant (they are
+// job/ and out/ under t.TempDir): sun_path holds 108 bytes, and t.TempDir under a long
+// TMPDIR with a long test name passes that, so bind fails with EINVAL. It is made right
+// under TMPDIR when that is short (a fleet runner's sandbox gives /srv/runner-tmp and
+// walls off /tmp), else under /tmp (a Mac's TMPDIR is long).
 func sockDir(t *testing.T) string {
 	t.Helper()
-	d, err := os.MkdirTemp("/tmp", "nsq")
+	base := os.TempDir()
+	if len(base) > 32 {
+		base = "/tmp"
+	}
+	d, err := os.MkdirTemp(base, "nsq")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(d) }) // ignored: a leftover empty directory under /tmp is harmless
 	d, err = filepath.EvalSymlinks(d)

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -134,11 +135,16 @@ func TestFunctionalTrialUsersAccountsScript(t *testing.T) {
 	assert.Equal(t, "trial1 998 /var/lib/nova-trial/home/trial1 /usr/sbin/nologin trial1\nEXTRA trial2\nEXTRA trial9\n", out)
 }
 
-// A directory whose ancestors are all searchable by others: under /tmp, not the per-user temporary directory a Mac
+// A directory whose ancestors are all searchable by others: under TMPDIR on Linux (a fleet runner's sandbox gives
+// /srv/runner-tmp, 0755 under /srv, and walls off /tmp), under /tmp on a Mac, not the per-user temporary directory it
 // gives t.TempDir (0700).
 func openTempDir(t *testing.T) string {
 	t.Helper()
-	d, err := os.MkdirTemp("/tmp", "trial-users-test.")
+	base := os.TempDir()
+	if runtime.GOOS == "darwin" {
+		base = "/tmp"
+	}
+	d, err := os.MkdirTemp(base, "trial-users-test.")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(d) }) // ignored: a leftover temporary directory fails nothing
 	require.NoError(t, os.Chmod(d, 0o755))
