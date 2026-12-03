@@ -7,6 +7,12 @@
     github_runner_unit: "github-runner-{{ github_runner_slug }}-{{ runner_index }}"
     github_runner_label_id: "github-runner.{{ github_runner_slug }}-{{ runner_index }}"
 
+# Its labels: the machine's (scope.yml), and its own name, so a job can be sent to this one runner (a workflow that
+# keeps something per runner, such as a build directory to warm, names each runner in runs-on).
+- name: this runner's labels
+  ansible.builtin.set_fact:
+    github_runner_labels_here: "{{ (github_runner_label_list + [github_runner_name]) | map('lower') | unique | sort | join(',') }}"
+
 - name: nothing registered yet for this runner
   ansible.builtin.set_fact:
     github_runner_registration: { changed: false }
@@ -199,7 +205,7 @@
           ansible_failed_task.name | default('') }}: {{ ansible_failed_result.msg | default('') | truncate(400) }}
 
 - name: the labels it was registered with
-  ansible.builtin.shell: "[ -e .labels ] || { printf '%s\\n' {{ github_runner_label_string | quote }} >.labels && echo WROTE; }"
+  ansible.builtin.shell: "[ -e .labels ] || { printf '%s\\n' {{ github_runner_labels_here | quote }} >.labels && echo WROTE; }"
   args: { executable: /bin/sh, chdir: "{{ github_runner_dir }}" }
   become: "{{ github_runner_other }}"
   become_user: "{{ github_runner_user }}"
@@ -229,7 +235,7 @@
     github_runner_extra: >-
       {{ github_runner_recorded | difference(github_runner_wanted) if github_runner_held.rc == 0 else [] }}
   vars:
-    github_runner_wanted: "{{ github_runner_label_string | lower | split(',') | select | list }}"
+    github_runner_wanted: "{{ github_runner_labels_here | lower | split(',') | select | list }}"
     github_runner_recorded: "{{ github_runner_held.stdout | default('') | trim | lower | split(',') | select | list }}"
 
 - name: the labels it lacks, planned
@@ -298,7 +304,7 @@
       ansible.builtin.debug:
         msg: LABEL-ADD {{ github_runner_name }} added={{ github_runner_gh_adds | join(',') or '-' }} labels={{ github_runner_gh_holds | join(',') }}
   vars:
-    github_runner_wanted: "{{ github_runner_label_string | lower | split(',') | select | list }}"
+    github_runner_wanted: "{{ github_runner_labels_here | lower | split(',') | select | list }}"
     # every label GitHub gives it (its own self-hosted, Linux, X64 too), lower-cased; the record keeps the custom ones
     github_runner_gh_all: >-
       {{ github_runner_gh_entry[0].labels | default([]) | map(attribute='name') | map('lower') | list
@@ -313,7 +319,7 @@
   ansible.builtin.debug:
     msg: >-
       LABEL-EXTRA {{ github_runner_name }}: holds {{ github_runner_extra | join(',') }} beyond the wanted
-      {{ github_runner_label_string }}; kept (pass them in github_runner_labels, or retire it with
+      {{ github_runner_labels_here }}; kept (pass them in github_runner_labels, or retire it with
       -e github_runner_state=absent and converge again to drop them)
   when: github_runner_extra | length > 0
 
