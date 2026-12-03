@@ -507,12 +507,7 @@ func runPlay(play string, args []string, stdout, stderr io.Writer, refuse func(s
 	defer os.RemoveAll(dir)
 	ansible, _ := lookPath("ansible-playbook")
 	argv := append([]string{"-i", inventory, filepath.Join(dir, play+".yml")}, pass...)
-	env := append(os.Environ(), "ANSIBLE_INVENTORY_UNPARSED_FAILED=true", "NOVA_FLEET_DIR="+dir, "ANSIBLE_TIMEOUT="+func() string {
-		if v := os.Getenv("ANSIBLE_TIMEOUT"); v != "" {
-			return v
-		}
-		return "60"
-	}()) // dir: a play's scratch, removed with it; 10 s (ansible's, also its wait for sudo) called a loaded bench down
+	env := append(os.Environ(), "ANSIBLE_INVENTORY_UNPARSED_FAILED=true", "NOVA_FLEET_DIR="+dir, "ANSIBLE_CONFIG="+filepath.Join(dir, "ansible.cfg")) // a play's scratch, removed with dir
 	// ansible-playbook exits 0 on a play that matched no host; ask it first. A listing that fails
 	// is left to the run itself, which reports the same failure (a -l that matches nothing).
 	if !slices.ContainsFunc(pass, func(a string) bool { return a == "--syntax-check" || strings.HasPrefix(a, "--list-") }) {
