@@ -41,6 +41,31 @@
   ansible.builtin.include_tasks: upgrade.yml
   when: nova_tailscale_upgrade | bool
 
+# A WSL machine with interop whose Tailscale node is Windows's (mirrored networking: the distro shares the Windows node's
+# address, and its own tailscaled stays logged out): the Windows Tailscale is brought to the same release as the distro's
+# package (wsl.yml), and nothing else here applies to it: no join, tags, Tailscale SSH, address or firewall.
+- name: a WSL machine whose tailnet node is Windows's
+  ansible.builtin.stat: { path: "{{ github_runner_wsl_interop | default('/proc/sys/fs/binfmt_misc/WSLInterop') }}" }
+  register: ts_wsl_interop
+  when: ts_os == 'debian'
+
+- name: Windows's Tailscale beside it
+  ansible.builtin.stat: { path: "{{ nova_tailscale_windows_exe }}" }
+  register: ts_wsl_exe
+  when: ts_wsl_interop.stat.exists | default(false)
+
+- name: the node is Windows's
+  ansible.builtin.set_fact:
+    ts_wsl_win: "{{ (ts_wsl_exe.stat.exists | default(false)) and nova_tailscale_wsl_windows | bool }}"
+
+- name: Windows's Tailscale brought to the distro's release
+  ansible.builtin.include_tasks: wsl.yml
+  when: ts_wsl_win | bool
+
+- name: nothing else of the join applies to a WSL machine whose node is Windows's
+  ansible.builtin.meta: end_host
+  when: ts_wsl_win | bool
+
 - name: join (Linux, macOS)
   vars:
     # nova-fleet up's minted key, under its own name (nova-secrets exec drops inherited names its seat holds); else

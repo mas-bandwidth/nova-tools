@@ -76,3 +76,27 @@ func tailscaleDefault(t *testing.T, key string) any {
 	require.True(t, ok, "roles/tailscale/defaults/main.yml has no %s", key)
 	return v
 }
+
+// A WSL machine whose tailnet node is Windows's (captain) has its Windows Tailscale brought to the distro's release by
+// a detached job, and nothing else of the join, the address or the firewall applies to it: a join of the distro's own
+// logged-out tailscaled would register a second node under the machine's name.
+func TestTailscaleRoleUpdatesWindowsNodeOfWSLMachine(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, "true", yamlText(tailscaleDefault(t, "nova_tailscale_wsl_windows")))
+	inc := roleTask(t, "roles/tailscale/tasks/main.yml", "Windows's Tailscale brought to the distro's release")
+	assert.Equal(t, "wsl.yml", yamlText(inc["ansible.builtin.include_tasks"]))
+	assert.Equal(t, "ts_wsl_win | bool", yamlText(inc["when"]))
+	end := roleTask(t, "roles/tailscale/tasks/main.yml", "nothing else of the join applies to a WSL machine whose node is Windows's")
+	assert.Equal(t, "end_host", yamlText(end["ansible.builtin.meta"]))
+	assert.Equal(t, "ts_wsl_win | bool", yamlText(end["when"]))
+
+	job := roleTask(t, "roles/tailscale/tasks/wsl.yml", "Windows's Tailscale updated, detached (its service restarts under this run's connection)")
+	assert.Equal(t, "0", yamlText(job["poll"]))
+	assert.NotEmpty(t, yamlText(job["async"]))
+	assert.Contains(t, yamlText(job["when"]), "not ansible_check_mode")
+	assert.Contains(t, yamlText(job), "update --yes --version")
+	land := roleTask(t, "roles/tailscale/tasks/wsl.yml", "the update landed")
+	assert.Contains(t, yamlText(land), "version(ts_ver_want, '<')")
+	fw := roleTask(t, "roles/tailscale/tasks/firewall.yml", "the firewall is wanted")
+	assert.Contains(t, yamlText(fw["when"]), "ts_wsl_win")
+}
