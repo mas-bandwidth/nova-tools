@@ -44,6 +44,24 @@ func TestTailscaleRoleUpgradesDetachedByDefault(t *testing.T) {
 	assert.Contains(t, yamlText(auto["when"]), "ts_os == 'debian'")
 }
 
+// A Homebrew step that blocks must end the run loudly: Homebrew 7.0.19 on macOS 27.3 hung in its sandboxed bottle
+// extract with no output. The Mac's brew upgrade runs under a deadline (the limit is a variable with a default), in its
+// own process group that the deadline stops, and fails by name, never holds the run for ever.
+func TestTailscaleMacBrewUpgradeIsBounded(t *testing.T) {
+	t.Parallel()
+	task := roleTask(t, "roles/tailscale/tasks/upgrade.yml", "the new formula (macOS; the running daemon keeps the old binary until its restart below)")
+	text := yamlText(task)
+	assert.Contains(t, text, "nova_tailscale_brew_timeout", "the limit is a variable")
+	assert.Contains(t, text, "alarm $limit")
+	assert.Contains(t, text, "setpgrp(0, 0)", "brew runs in its own process group")
+	assert.Contains(t, text, "kill 'TERM', -$pid", "the deadline stops the group, so no orphan stays")
+	assert.Contains(t, text, "kill 'KILL', -$pid")
+	assert.Contains(t, text, "TAILNET STOP brew upgrade --formula tailscale", "the failure is named")
+	assert.Contains(t, text, "exit 124")
+	assert.Contains(t, text, "upgrade\n")
+	assert.Equal(t, "600", yamlText(tailscaleDefault(t, "nova_tailscale_brew_timeout")))
+}
+
 // The receipt names the machine, the version before and after, and the auto-update state, one line per machine.
 func TestTailscaleUpgradeReceipt(t *testing.T) {
 	t.Parallel()

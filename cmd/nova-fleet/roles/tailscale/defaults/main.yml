@@ -40,6 +40,8 @@ nova_tailscale_upgrade: true
 # The launchd label Homebrew gives the open-source tailscaled's root service (`sudo brew services start tailscale`);
 # the upgrade restarts it with launchctl kickstart, since brew refuses to run as root.
 nova_tailscale_brew_label: sh.brew.tailscale
+# Seconds the Mac's `brew upgrade --formula tailscale` may run before the play stops it (its process group) and fails by name.
+nova_tailscale_brew_timeout: 600
 
 # Debian and Ubuntu install from Tailscale's own apt repository.
 nova_tailscale_apt_url: https://pkgs.tailscale.com/stable
