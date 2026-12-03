@@ -77,6 +77,33 @@
         audit_login: "{{ github_runner_user if ansible_facts['getent_passwd'][github_runner_user] else ansible_facts['user_id'] }}"
         audit_home: "{{ ansible_facts['getent_passwd'][github_runner_user][4] if ansible_facts['getent_passwd'][github_runner_user] else ansible_facts['user_dir'] }}"
 
+    # Nexus keeps the logins, every session's state and the AIs' work under the fleet login's ~/.nexus: no other user
+    # enters it or ~/.nexus/server (hetzner2's were 0755, made under another umask, 2026-12-03). Only where Nexus is.
+    - name: the fleet login's ~/.nexus and ~/.nexus/server (nexus-private)
+      ansible.builtin.stat:
+        path: "{{ ansible_facts['user_dir'] }}/{{ item }}"
+        follow: false
+        get_checksum: false
+      loop: [.nexus, .nexus/server]
+      register: audit_nexus_dirs
+
+    - name: Nexus's folders another user could enter
+      ansible.builtin.set_fact:
+        audit_nexus_here: "{{ audit_nexus_dirs.results | selectattr('stat.exists') | list }}"
+        audit_nexus_open: >-
+          {{ audit_nexus_dirs.results | selectattr('stat.exists')
+             | rejectattr('stat.isdir', 'equalto', true) | list
+             + (audit_nexus_dirs.results | selectattr('stat.exists') | selectattr('stat.isdir', 'equalto', true)
+                | rejectattr('stat.mode', 'equalto', '0700') | list) }}
+
+    - name: each Nexus folder that is not 0700
+      ansible.builtin.debug:
+        msg: >-
+          FLEET-AUDIT MISSING host={{ inventory_hostname }} item=nexus-private path={{ item.stat.path }}
+          mode={{ item.stat.mode | default('-') }} install=health fix="nova-fleet health -- -l {{ inventory_hostname }}"
+      loop: "{{ audit_nexus_open }}"
+      loop_control: { label: "{{ item.item }}" }
+
     # the PATH a runner unit starts its jobs with (roles/github-runner): the machine record's own, or the bin directory
     # of that login's tools (the fleet login's, or root's shared copies for a login of its own) before the system's
     - name: the runner's PATH
@@ -452,10 +479,12 @@
       ansible.builtin.set_fact:
         audit_gaps: >-
           {{ audit_missing | map(attribute='name') | list + (['memlock'] if (audit_memlock is defined and audit_memlock.gap) else [])
+             + (['nexus-private'] if audit_nexus_open | length > 0 else [])
              + (audit_job_missing | default([]) | map('regex_replace', '^(\S+).*$', 'job-\1') | unique | list)
              + (audit_wsl_missing | default([]) | map('regex_replace', '^(\S+).*$', '\1') | unique | list) }}
         audit_ok_all: >-
           {{ (audit_ok | int) + (1 if (audit_memlock is defined and not audit_memlock.gap) else 0)
+             + (1 if (audit_nexus_here | length > 0 and audit_nexus_open | length == 0) else 0)
              + (audit_job_ok | default(0) | int) + (audit_wsl_ok | default(0) | int) }}
 
     - name: the machine's line

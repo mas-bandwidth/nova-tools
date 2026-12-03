@@ -92,7 +92,7 @@ func TestAuditPlayOnlyReads(t *testing.T) {
 	assert.Equal(t, "{{ ('bench:runner:&' ~ nova_join_host) if nova_join_host is defined else 'bench:runner' }}", docs[0]["hosts"])
 	assert.NotContains(t, docs[0], "become", "the checks run as the runner login, never as root")
 	readOnly := []string{"ansible.builtin.debug", "ansible.builtin.meta", "ansible.builtin.assert", "ansible.builtin.set_fact",
-		"ansible.builtin.getent", "ansible.builtin.command", "ansible.builtin.fail"}
+		"ansible.builtin.getent", "ansible.builtin.command", "ansible.builtin.fail", "ansible.builtin.stat"}
 	failed, memlock, job := false, false, false
 	for _, task := range mapsOf(t, docs[0]["tasks"]) {
 		name := asText(task["name"])
@@ -155,4 +155,49 @@ func TestAuditPlayOnlyReads(t *testing.T) {
 	}
 	assert.Contains(t, string(b), "FLEET-AUDIT MISSING host={{ inventory_hostname }} item={{ item.name }} install={{ item.install }} check={{ item.check }}")
 	assert.Contains(t, string(b), "FLEET-AUDIT NOT-APPLICABLE host=")
+}
+
+// Nexus's folders under the fleet login (~/.nexus and ~/.nexus/server) are the login's alone: the audit names one
+// another user could enter (nexus-private, a gap that fails the machine), never following a link, and health, the play
+// it names, makes each 0700 where it is a directory, making none and leaving a link for the audit to name.
+func TestAuditNexusFoldersArePrivate(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile("audit.yml")
+	require.NoError(t, err)
+	audit := string(b)
+	assert.Contains(t, audit, "item=nexus-private path={{ item.stat.path }}")
+	assert.Contains(t, audit, "install=health")
+	assert.Contains(t, audit, "(['nexus-private'] if audit_nexus_open | length > 0 else [])", "a folder open to others fails the machine")
+	assert.Contains(t, audit, "rejectattr('stat.mode', 'equalto', '0700')")
+	assert.Contains(t, audit, "rejectattr('stat.isdir', 'equalto', true)", "a link or a file there is a gap too")
+	var docs []map[string]any
+	require.NoError(t, yaml.Unmarshal(b, &docs))
+	stats := 0
+	for _, task := range mapsOf(t, docs[0]["tasks"]) {
+		if st, ok := task["ansible.builtin.stat"].(map[string]any); ok {
+			stats++
+			assert.Equal(t, false, st["follow"], "a link is judged as itself")
+			assert.Contains(t, asText(st["path"]), "ansible_facts['user_dir']", "the fleet login's home, not the runner login's")
+			assert.ElementsMatch(t, []any{".nexus", ".nexus/server"}, task["loop"])
+		}
+	}
+	assert.Equal(t, 1, stats)
+
+	h, err := os.ReadFile("roles/health/tasks/main.yml")
+	require.NoError(t, err)
+	var tasks []map[string]any
+	require.NoError(t, yaml.Unmarshal(h, &tasks))
+	fixed, darwin := -1, -1
+	for i, task := range tasks {
+		if f, ok := task["ansible.builtin.file"].(map[string]any); ok && f["mode"] == "0700" && strings.Contains(asText(f["path"]), "item.stat.path") {
+			fixed = i
+			assert.Equal(t, "directory", f["state"])
+			assert.Equal(t, "item.stat.exists and item.stat.isdir and not item.stat.islnk", task["when"], "makes none, leaves a link")
+		}
+		if strings.HasPrefix(asText(task["name"]), "a Mac trims") {
+			darwin = i
+		}
+	}
+	require.GreaterOrEqual(t, fixed, 0, "health makes the folders 0700")
+	assert.Less(t, fixed, darwin, "on Linux and macOS both")
 }
