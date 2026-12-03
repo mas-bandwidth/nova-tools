@@ -1,7 +1,7 @@
-//go:build !unix
+//go:build !linux && !darwin
 
 package main
 
-// processAlive cannot tell off unix, so every owner is taken to be running and
-// its key is waited out.
-func processAlive(int) bool { return true }
+// machineIdentity is unknown here: no hook names an owner, and none is taken
+// over.
+func machineIdentity() (string, bool) { return "", false }

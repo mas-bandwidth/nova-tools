@@ -108,9 +108,10 @@ var verbUsage = map[string]string{
       --service stop stops and removes the unit. Not for claude without
       --codex-thread: its wake is the Monitor of the session itself.
       One hook per name: a hook that finds the name held by a hook of this
-      machine whose process has ended takes it at once; one that finds it held
-      otherwise waits up to 40 s for it to lapse (a crash on another machine),
-      then claims it or, if it is still held, exits 1 "name already hooked".
+      machine whose process and children have ended takes it at once; one
+      that finds it held otherwise waits up to 40 s for it to lapse (a crash
+      on another machine), then claims it or, if it is still held, exits 1
+      "name already hooked".
       On stderr: HOOK HARNESS OK once the harness answered, HOOK TAKEOVER when
       it took a dead hook's name, HOOK WAIT while waiting, HOOK OK name=<name>
       waiting=<n> once claimed, then the line next: <the send line>. On stdout, where the
@@ -251,7 +252,7 @@ func main() {
 	home, _ := os.UserHomeDir() // ignored: "" when HOME is unset, refused where a path is built on it
 	exe, _ := os.Executable()   // ignored: "" when unknown, refused by --service
 	s := sys{uid: os.Getuid(), goos: runtime.GOOS, home: home, exe: exe, mark: serverMark, devOf: realDevOf, outGone: stdoutGone, environ: os.Environ,
-		exec: realExec, look: exec.LookPath, program: realProgram, shell: realShell, own: thisProcess()}
+		exec: realExec, look: exec.LookPath, program: realProgram, shell: realShell, own: hookOwner}
 	code := run(ctx, os.Args[1:], os.Getenv, os.Stdin, os.Stdout, os.Stderr, dialRedis, realClock{}, s)
 	stop()
 	os.Exit(code)
@@ -503,7 +504,12 @@ func run(ctx context.Context, args []string, env func(string) string, stdin io.R
 		if stdoutIsNull(s) { // no reader to lose; Darwin's poll(2) reports POLLNVAL for /dev/null
 			s.outGone = nil
 		}
-		return runHook(ctx, store, *as, addr, clk, stdout, stderr, w, again, s.outGone, s.own)
+		own, stop := owner{}, func() {}
+		if s.own != nil {
+			own, stop = s.own()
+		}
+		defer stop()
+		return runHook(ctx, store, *as, addr, clk, stdout, stderr, w, again, s.outGone, own)
 	case "who":
 		return who(ctx, store, addr, clk.Now(), stdout, stderr)
 	case "pending":
@@ -659,7 +665,8 @@ func runHook(ctx context.Context, store Store, name, addr string, clk Clock, std
 }
 
 // hook claims name's presence, taking it at once from a hook of this machine
-// whose process has ended (tla/Presence.tla TakeOver: DeadTakenInAPoll) and
+// whose process and children have ended (tla/Presence.tla TakeOver:
+// DeadTakenInAPoll, TakeOverOnlyWhenGroupEnded) and
 // otherwise waiting for another hook's key to lapse
 // (tla/Presence.tla Start, Poll, GiveUp: WaitClaims, WaitEnds), then delivers
 // and acks the pending entries, then the new ones, until an error. Each call
@@ -673,7 +680,7 @@ func runHook(ctx context.Context, store Store, name, addr string, clk Clock, std
 func hook(ctx context.Context, store Store, name, value string, clk Clock, out, stderr io.Writer, onClaim func(waiting int64), w waker, gone func() bool, own owner) error {
 	stream := "bus:" + name
 	// claim claims the name, or takes it over from a hook of this machine
-	// whose process has ended: its key would otherwise hold the name for up
+	// whose process and children have ended: its key would otherwise hold the name for up
 	// to presenceTTL (a hook killed, or one whose release found no Redis).
 	claim := func() (string, error) {
 		held, err := store.Claim(ctx, name, value, presenceTTL)
@@ -683,8 +690,8 @@ func hook(ctx context.Context, store Store, name, value string, clk Clock, out, 
 		dead := held
 		if held, err = store.TakeOver(ctx, name, dead, value, presenceTTL); err == nil && held == "" {
 			since, _, _ := strings.Cut(dead, "\t")
-			machine, pid, _ := heldBy(dead) // ignored: dead names its owner, or own.dead would not have said so
-			fmt.Fprintf(stderr, "HOOK TAKEOVER name=%s held_since=%s owner=%s:%d\n", name, since, machine, pid)
+			machine, pid, group, _ := heldBy(dead) // ignored: dead names its owner, or own.dead would not have said so
+			fmt.Fprintf(stderr, "HOOK TAKEOVER name=%s held_since=%s owner=%s:%d group=%d\n", name, since, machine, pid, group)
 		}
 		return held, err
 	}

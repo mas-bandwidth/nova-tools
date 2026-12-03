@@ -45,6 +45,7 @@ type agWake struct {
 // code; -1 when it did not run.
 func realShell(ctx context.Context, vars []string, stdin, command string, out io.Writer) (int, error) {
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
+	joinGroup(cmd)
 	cmd.Env = append(os.Environ(), vars...)
 	cmd.Stdin = strings.NewReader(stdin)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
@@ -64,6 +65,7 @@ func realShell(ctx context.Context, vars []string, stdin, command string, out io
 
 func realExec(ctx context.Context, env []string, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	joinGroup(cmd)
 	cmd.Env = append(os.Environ(), env...)
 	return cmd.CombinedOutput()
 }

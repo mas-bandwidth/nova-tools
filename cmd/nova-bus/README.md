@@ -70,8 +70,8 @@ Monitor: NOVA_BUS_REDIS=<host:port> nova-bus hook --as <name>
 ```
 
 Its first lines are the start, on stderr: `HOOK HARNESS OK ...` (another harness only), `HOOK TAKEOVER name=<name>
-held_since=... owner=<machine>:<pid>` when it takes the name from a hook of its own machine whose process has
-ended, `HOOK WAIT name=<name> held_since=... ttl=30s budget=40s` while another machine's dead hook's key lapses, then `HOOK OK name=<name> waiting=<n>` once it holds the name, then
+held_since=... owner=<machine>:<pid> group=<pgid>` when it takes the name from a hook of its own machine whose
+process and children have ended, `HOOK WAIT name=<name> held_since=... ttl=30s budget=40s` while another machine's dead hook's key lapses, then `HOOK OK name=<name> waiting=<n>` once it holds the name, then
 `next: NOVA_BUS_REDIS=<host:port> nova-bus send --as <name> --to <name> <subject> <body>`: the line that names how to
 answer. From then each message is one line on stdout, `<id><TAB><from><TAB><re or ->
 <TAB><subject><TAB><body>`, for example `1762400000000-0	alpha	-	hi	are you there?`, and each line becomes a
@@ -251,9 +251,9 @@ was killed, and not yet marked, is delivered again by the next hook; a marked me
 reconnects by itself when the connection drops; a plain kill at any moment is safe.
 
 While a hook runs it holds the key `bus:presence:<name>` (TTL 30 s, set again every 10 s, value its start time, a
-token of its own, its machine and its pid) and deletes it, only if it still holds its token, on SIGINT, SIGTERM or a failed stdout. One hook
+token of its own, its machine, its pid and its children's process group) and deletes it, only if it still holds its token, on SIGINT, SIGTERM or a failed stdout. One hook
 per name: a hook that finds another hook's token present takes the name at once if that hook ran on this machine
-and its process has ended (killed, or its release found Redis gone); otherwise it waits up to 40 s for the token to
+and its process and every child in its process group have ended (killed, or its release found Redis gone); otherwise it waits up to 40 s for the token to
 lapse (a crash on another machine), then claims the name, or exits 1 if the other hook is still refreshing it. **who** prints `WHO OK present=<n>`, then
 `<name><TAB><uptime><TAB><session>` for each running hook, sorted by name. The session is a 16-byte hex id,
 kept across reconnects and changed on restart; a crashed hook drops out within 30 s. **pending** prints
@@ -383,9 +383,16 @@ NOVA_BUS_REDIS=<addr> is the fleet's Redis and that it is up`.
   subject the same way.
 - Presence of `<name>` is the string key `bus:presence:<name>`, whose value is
   the hook's start time (RFC 3339 UTC, to the second), a tab, a random
-  token that process made at start, a tab, its machine (the host name, and on
-  Linux its pid namespace), a tab, and its pid. A value from an older hook has
-  only the first two.
+  token that process made at start, a tab, its machine, a tab, its pid, a tab,
+  and the process group its children run in. The machine is the machine's id
+  and this boot's id, never the host name, which two hosts may share: on Linux
+  `/etc/machine-id` (or `/var/lib/dbus/machine-id`), `/proc/sys/kernel/random/boot_id`
+  and the pid namespace (`/proc/self/ns/pid`, which tells containers apart); on
+  macOS the IOPlatformUUID (`ioreg`) and `kern.bootsessionuuid`. A hook that
+  cannot read them (a container image with no machine id, a Unix other than
+  Linux and macOS), or cannot start its process group, writes only the first
+  two, as an older hook does, and is never taken over: its key is waited out. A value of four fields
+  (nova-bus before the process group) is not taken over either.
 
 ## Delivery
 
@@ -440,13 +447,14 @@ Presence means one thing: a hook process is alive for this name.
 - **One hook per name.** On start the hook claims the key: one Lua script sets
   it with a 30 s TTL unless it holds another process's value. If that value
   names a hook of this machine whose process has ended (kill(2) with signal 0
-  finds no such pid), the hook takes the key at once: a second script sets it
+  finds no such pid) and whose process group has no member left (kill(2) of
+  the negative pgid finds none), the hook takes the key at once: a second script sets it
   only if it still holds that value, so a hook that claimed meanwhile keeps
   it, and the hook prints `HOOK TAKEOVER name=<name> held_since=<holder's start>
-  owner=<machine>:<pid>` to stderr. A hook of the same machine so never waits
+  owner=<machine>:<pid> group=<pgid>` to stderr. A hook of the same machine so never waits
   out a killed hook, or one whose release found Redis gone (a server that
   stopped its own Redis first). A value of another machine, of an older hook
-  that names no owner, or of a process still running is not taken: the hook
+  that names no owner, or of a process or a child still running is not taken: the hook
   prints `HOOK WAIT name=<name> held_since=<holder's start> ttl=30s
   budget=40s` to stderr and tries again every second for at most 40 s (the TTL
   plus one refresh), taking the key at the first poll after its holder's
@@ -456,6 +464,30 @@ Presence means one thing: a hook process is alive for this name.
   alive and refreshing it: the hook prints `nova-bus hook: name already
   hooked: <name> after 40s; run: nova-bus who` and exits 1, touching nothing.
   A signal while waiting exits 0.
+- **A hook's children.** Each command a hook runs (an `--exec` command, `codex
+  queue`, Antigravity's `agentapi`, `ps`, `lsof`) joins a process group the hook
+  started for them, whose leader is a shell (`nova-bus-group`) reading the
+  hook's pipe. When the hook stops, it writes the leader a line and the leader
+  ends, leaving alone anything a command left running. When the hook dies the
+  pipe closes with no line and the leader kills the whole group; on Linux the
+  kernel also kills each command the hook started directly
+  (`PR_SET_PDEATHSIG`). The name is not taken over while the group has a
+  member, so an unacked entry is never run a second time beside its first run.
+  What this covers is the group: a process that leaves it (`setsid`, a
+  daemon, GNU `timeout` without `--foreground`) is neither killed nor waited
+  for, so an `--exec` command that may run long should stay in its group. If
+  the leader itself was killed (it ignores HUP, INT and TERM), commands still
+  join the group, which lasts while the hook lives (the hook reaps the leader
+  only when it stops), but a child of a killed hook then runs on and holds
+  the name until it ends.
+  A key that lapses by its TTL is claimed whatever the group. The group is
+  not the terminal's foreground group: a command that reads the terminal
+  stops (SIGTTIN) until the wake's limit ends it.
+- **The owner check is assumed right.** tla/Presence.tla takes a hook's
+  judgement that another is of its machine and dead as true. That holds only
+  while the machine in the value names one kernel: a cloned machine id with a
+  shared boot id (never two booted hosts) would let a hook judge another
+  machine's pid by its own, and take a live hook's name.
 - It claims again whenever 10 s have passed. Each read waits at most 1 s, so a
   quiet or a busy hook refreshes on time, and a signal is acted on within a
   second. A refresh that finds another value (this hook lapsed and another
@@ -481,7 +513,8 @@ Presence means one thing: a hook process is alive for this name.
   by the next hook on that name.
 - **A hook crashes or its machine is lost.** Its presence lapses within 30 s;
   until then who lists it, and a new hook on that name waits for it, unless
-  it runs on the same machine: then it takes the name at once.
+  it runs on the same machine: then it takes the name at once, once no child
+  of the dead hook runs.
 - **stdout blocks** (the reader stopped reading). The hook cannot refresh, so
   its presence lapses within 30 s while the process lives.
 - **A Grok/Antigravity wake or exec fails.** `HOOK WAKE FAILED` or `HOOK EXEC FAILED` on
