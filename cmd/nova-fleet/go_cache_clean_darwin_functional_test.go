@@ -80,4 +80,28 @@ func TestFunctionalGoCacheCleanDarwin(t *testing.T) {
 	if out := run("DISK_CLEAN_CACHE="+cache, "DISK_CLEAN_AGE_MIN=2880", "DISK_CLEAN_PRESSED_MIN=0", "DISK_WARN_PCT=-1"); !strings.Contains(out, " age=0m") {
 		t.Errorf("over the warn percent the pressed age is not used: %s", out)
 	}
+
+	// Two caches joined by ':' (the login's and the runners' from runner_env): each trimmed, each said.
+	second := filepath.Join(t.TempDir(), "go-build")
+	for _, c := range []string{cache, second} {
+		f := filepath.Join(c, "ef", "old-d")
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(f, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out = run("DISK_CLEAN_CACHE="+cache+":"+second, "DISK_WARN_PCT=100", "DISK_CLEAN_AGE_MIN=60")
+	for _, c := range []string{cache, second} {
+		if _, err := os.Stat(filepath.Join(c, "ef", "old-d")); err == nil {
+			t.Errorf("%s/ef/old-d was not trimmed: %s", c, out)
+		}
+		if !strings.Contains(out, "CLEAN-DONE ") || !strings.Contains(out, " cache="+c) {
+			t.Errorf("no CLEAN-DONE line for %s: %s", c, out)
+		}
+	}
 }
