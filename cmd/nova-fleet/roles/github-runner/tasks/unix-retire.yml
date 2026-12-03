@@ -4,7 +4,7 @@
 # login's home, before a move to github_runner_user): the job there is waited on, and that directory is deleted too.
 - name: the retiring runner's names
   ansible.builtin.set_fact:
-    github_runner_dir: "{{ github_runner_base_dir }}/{{ github_runner_slug }}-{{ runner_index }}"
+    github_runner_dir: "{{ github_runner_base_dir }}/{{ github_runner_retire_name | default('') or (github_runner_slug ~ '-' ~ runner_index) }}"
     github_runner_unit: "github-runner-{{ github_runner_slug }}-{{ runner_index }}"
     github_runner_label_id: "github-runner.{{ github_runner_slug }}-{{ runner_index }}"
 
