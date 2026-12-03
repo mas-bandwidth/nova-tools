@@ -4,7 +4,7 @@ cmd/nova-config  2564
 cmd/nova-reserve  1469
 cmd/nova-sandbox  2256
 cmd/nova-secrets  2074
-cmd/nova-fleet  2629
+cmd/nova-fleet  2634
 cmd/nova-roadmap  1643
 tests/boundary  400
 tests/contract  50
