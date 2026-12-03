@@ -502,7 +502,9 @@ all CPUs. A host that isolates none gets no affinity line. A macOS daemon gets n
 names one, so its jobs use `/tmp`, which macOS cleans.
 
 **The sandbox (Linux).** A Linux runner's jobs write only their own work dir (Glenn, 2026-12-03: "make it so they can
-only write to their own... work dir"). The unit sets `ProtectSystem=strict` (the whole file system read-only), makes
+only write to their own... work dir"). The unit sets `ProtectSystem=strict` (the whole file system read-only) and `ProtectHome=read-only` (without it a
+`ReadWritePaths=` entry under `/home` leaves all of `/home` writable: measured on intel and amd-2, a job wrote the login's home and a sibling
+runner's directory), makes
 `/tmp` and `/var/tmp` inaccessible (`InaccessiblePaths=`: a job that writes there gets a permission error, loudly), and
 opens for writing only `ReadWritePaths=`: the runner's own directory (`_work`, `_diag`, hooks), on a runner login of its
 own that runner's rustup and cargo homes, the cache and tool homes the record's `runner_env` names under the login's home

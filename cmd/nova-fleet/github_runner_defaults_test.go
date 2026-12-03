@@ -132,7 +132,7 @@ func TestRunnerSandboxIsInTheTemplate(t *testing.T) {
 	b, err := os.ReadFile("roles/github-runner/templates/runner.service.j2")
 	require.NoError(t, err)
 	service := string(b)
-	for _, want := range []string{"ProtectSystem=strict\n", "ReadWritePaths={{ p }}\n", "InaccessiblePaths=/tmp /var/tmp\n", "{% for p in github_runner_write_paths %}"} {
+	for _, want := range []string{"ProtectSystem=strict\n", "ProtectHome=read-only\n", "ReadWritePaths={{ p }}\n", "InaccessiblePaths=/tmp /var/tmp\n", "{% for p in github_runner_write_paths %}"} {
 		assert.Contains(t, service, want)
 	}
 	assert.Equal(t, 1, strings.Count(service, "ProtectSystem="))

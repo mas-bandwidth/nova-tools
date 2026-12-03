@@ -35,7 +35,10 @@ LimitMEMLOCK=infinity
 # loudly, with a permission error), and these paths, its own directory and the caches listed in the role's defaults
 # (github_runner_write_*), the only ones a job can write. TMPDIR is this runner's own _work/_temp (above), which the runner
 # empties after each job. A job that hard-codes /tmp is fixed, not this unit.
+# the strict file system alone leaves /home writable once a ReadWritePaths entry lies under it (measured on intel and amd-2,
+# 2026-12-03: a job wrote the login's home and a sibling runner's directory); ProtectHome=read-only closes that.
 ProtectSystem=strict
+ProtectHome=read-only
 {% for p in github_runner_write_paths %}
 ReadWritePaths={{ p }}
 {% endfor %}

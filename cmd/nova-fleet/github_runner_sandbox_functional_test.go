@@ -37,6 +37,9 @@ func sandboxProblems(unit, home, dir, base string) []string {
 	if !has("ProtectSystem=strict") {
 		problems = append(problems, "ProtectSystem=strict is missing: the whole file system is writable to the login")
 	}
+	if !has("ProtectHome=read-only") {
+		problems = append(problems, "ProtectHome=read-only is missing: with ProtectSystem=strict alone a ReadWritePaths entry under /home leaves all of /home writable (the login's home and every sibling runner's directory)")
+	}
 	inaccessible := ""
 	for _, l := range lines {
 		if v, ok := strings.CutPrefix(l, "InaccessiblePaths="); ok {
@@ -108,7 +111,7 @@ func TestRunnerUnitSandboxWritesOnlyItsOwnWorkDir(t *testing.T) {
 	assert.Empty(t, sandboxProblems(service, home, dir, base), service)
 	assert.Contains(t, service, "\nReadWritePaths=/runners/o-r-1\n")
 	assert.Contains(t, service, "\nInaccessiblePaths=/tmp /var/tmp\n")
-	assert.Contains(t, service, "\nProtectSystem=strict\n")
+	assert.Contains(t, service, "\nProtectSystem=strict\nProtectHome=read-only\n")
 
 	// the record's cache dirs under the login's home are opened as the record names them, and nothing else of the home
 	rec := `{"nova_runner_env": {"CCACHE_DIR": "` + filepath.Join(home, ".cache/cc") + `", "HEX_HOME": "/opt/hex", "JAVA_HOME": "` + home + `/jdk"}}`
@@ -139,7 +142,7 @@ func TestRunnerUnitSandboxWritesOnlyItsOwnWorkDir(t *testing.T) {
 // the good unit is clean. Plain text in, no ansible.
 func TestSandboxProblemsGoesRedForEveryOtherWrite(t *testing.T) {
 	t.Parallel()
-	good := "Environment=TMPDIR=/runners/o-r-1/_work/_temp\nProtectSystem=strict\nReadWritePaths=/runners/o-r-1\nReadWritePaths=-/home/g/.cache/go-build\nInaccessiblePaths=/tmp /var/tmp\n"
+	good := "Environment=TMPDIR=/runners/o-r-1/_work/_temp\nProtectSystem=strict\nProtectHome=read-only\nReadWritePaths=/runners/o-r-1\nReadWritePaths=-/home/g/.cache/go-build\nInaccessiblePaths=/tmp /var/tmp\n"
 	require.Empty(t, sandboxProblems(good, "/home/g", "/runners/o-r-1", "/runners"))
 	plant := func(old, new string) []string {
 		require.Contains(t, good, old)
@@ -153,6 +156,7 @@ func TestSandboxProblemsGoesRedForEveryOtherWrite(t *testing.T) {
 	assert.Contains(t, strings.Join(plant("ReadWritePaths=-/home/g/.cache/go-build", "ReadWritePaths=/runners"), "\n"), "everything around it", "a write to the runners' parent")
 	assert.Contains(t, strings.Join(plant("ReadWritePaths=/runners/o-r-1\n", ""), "\n"), "own directory", "no write set at all")
 	assert.Contains(t, strings.Join(plant("ProtectSystem=strict\n", ""), "\n"), "ProtectSystem=strict is missing")
+	assert.Contains(t, strings.Join(plant("ProtectHome=read-only\n", ""), "\n"), "ProtectHome=read-only is missing", "the measured hole: /home writable under strict alone")
 	assert.Contains(t, strings.Join(plant("InaccessiblePaths=/tmp /var/tmp", "InaccessiblePaths=/var/tmp"), "\n"), "/tmp is not inaccessible")
 	assert.Contains(t, strings.Join(plant("TMPDIR=/runners/o-r-1/_work/_temp", "TMPDIR=/tmp"), "\n"), "TMPDIR=/tmp is not under")
 }
