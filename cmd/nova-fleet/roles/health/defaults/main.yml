@@ -79,3 +79,8 @@ nova_health_files_watch_top: 10
 nova_reserve_slots: {}
 # the directory nova-reserve keeps its state in: its default, which jobs on the machine use
 nova_reserve_dir: /var/tmp/nova-reserve
+
+# No unit stays failed for a reason the role can settle (tasks/failed-units.yml): openipmi masked where there is no IPMI,
+# systemd-networkd-wait-online masked where NetworkManager owns the links or given --any where networkd does, ghosts of
+# retired units reset; any unit still failed then makes the run red, named.
+nova_health_failed_units: true

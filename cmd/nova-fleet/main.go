@@ -101,12 +101,12 @@ var (
 	runCmd   = func(bin string, args, env []string) (int, error) {
 		cmd := exec.Command(bin, args...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.Env = os.Stdin, os.Stdout, os.Stderr, env
+		sig := make(chan os.Signal, 1) // handlers before Start: a signal sent as the child comes up is not lost (TestHangupForwarded)
+		signal.Notify(sig, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		defer signal.Stop(sig)
 		if err := cmd.Start(); err != nil {
 			return 0, err
 		}
-		sig := make(chan os.Signal, 1)
-		signal.Notify(sig, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-		defer signal.Stop(sig)
 		go func() {
 			for s := range sig {
 				_ = cmd.Process.Signal(s)

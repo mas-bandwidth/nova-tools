@@ -496,6 +496,12 @@
       {{- (' ' ~ health_trimmed | join(' ')) if health_trimmed else '' }}
       {{- ' (check: nothing changed)' if ansible_check_mode else '' }}
 
+# ---- no unit left failed for a reason this role can settle ----
+- name: failed units settled by the machine's own facts (failed-units.yml)
+  ansible.builtin.include_tasks: { file: failed-units.yml, apply: { tags: [failed-units] } }
+  tags: [failed-units]
+  when: nova_health_failed_units | bool
+
 # the receipt is read by people and by programs: a machine in a bad state makes the run red, naming each one. Under
 # --check only the disk counts (the guards are what a run would set).
 - name: what is wrong on the machine
@@ -508,7 +514,8 @@
            ((['journal not persistent'] if (nova_health_journal | bool and 'journal=persistent' not in hs) else [])
           + (['kernel.panic is not ' ~ nova_health_panic_reboot] if ((nova_health_panic_reboot | int) > 0 and ('panic=' ~ nova_health_panic_reboot ~ ' ') not in hs) else [])
           + (['ssh sessions not killable (OOMScoreAdjust is not 0)'] if (nova_health_ssh_killable | bool and health_ssh_unit.rc | default(1) == 0 and 'ssh_oom=0 ' not in hs) else [])
-          + (['the user slice has no MemoryMax'] if ((nova_health_user_memory_max_pct | int) > 0 and 'slice_max=infinity' in hs) else []))) }}
+          + (['the user slice has no MemoryMax'] if ((nova_health_user_memory_max_pct | int) > 0 and 'slice_max=infinity' in hs) else [])
+          + (['failed units: ' ~ (health_still_failed.stdout_lines | join(' '))] if (nova_health_failed_units | bool and health_still_failed.stdout_lines | default([]) | length > 0) else []))) }}
 
 - name: the machine is healthy
   ansible.builtin.assert:
