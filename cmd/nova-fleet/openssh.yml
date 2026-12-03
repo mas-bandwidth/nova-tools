@@ -189,10 +189,17 @@
             dest: "{{ openssh_artifact }}"
             flat: true
 
-        - name: the build the control node now holds
-          ansible.builtin.stat: { path: "{{ openssh_artifact }}", get_checksum: true, checksum_algorithm: sha1 }
-          delegate_to: localhost
-          register: openssh_art
+    # outside the build block: a register in a skipped task replaces the variable with the skip
+    - name: the build the control node holds now
+      ansible.builtin.stat: { path: "{{ openssh_artifact }}", get_checksum: true, checksum_algorithm: sha1 }
+      delegate_to: localhost
+      register: openssh_art
+
+    - name: the control node holds a build
+      ansible.builtin.assert:
+        that: openssh_art.stat.exists
+        fail_msg: "OPENSSH STOP {{ inventory_hostname }}: no build at {{ openssh_artifact }}; nothing was changed"
+        quiet: true
 
     # ---- 2. installed beside the distro's, and its config ----
     - name: the tailnet address and the distro units' state, as they are
