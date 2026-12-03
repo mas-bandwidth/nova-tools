@@ -1332,8 +1332,11 @@ three things there:
   held. It sits outside `config.d`, so a login that includes `~/.ssh/config.d/*` never reads it as config.
 - `Include ~/.ssh/config.d/nova-fleet` as the first line of `~/.ssh/config` (moved there from elsewhere at the top
   level, CRLF lines too; the file made if there is none; through a symlink, the file it names); nothing else in the
-  file is changed. An `Include` of it inside a `Host` or `Match` block applies to that block only; the file is left
-  alone and the run prints `SSH-NAMES <machine> INCLUDE LEFT ALONE` with the line: move it by hand.
+  file is changed, and the file as it was is kept beside it as `config.<n>.<time>~` (undo: move it back). An `Include`
+  of it inside a `Host` or `Match` block (a `Match all` included) is moved out to the first line too, and the run
+  prints `SSH-NAMES <machine> INCLUDE MOVED` with the line it was on. The control node's (`tag:control`)
+  `~/.ssh/config` is its login's own and never written: a misplaced `Include` there is reported as
+  `SSH-NAMES <machine> INCLUDE NOT WRITTEN` with the line to move by hand.
 
 A key pair the fleet retired leaves the login's `~/.ssh` for `~/.ssh/retired/` (undo: move it back):
 `nova_ssh_retired_keys` (a host or group variable, or `-e`) is a list of SHA256 fingerprints, each checked against
@@ -1394,7 +1397,7 @@ nova-fleet ssh-names
 ```
 
 **Check.** Per machine `SSH-NAMES <machine> machines=<n> online=<n> config=<written|same> known_hosts=<written|same>
-include=<set|first|inside-a-block> unchecked=<names>`, `SSH-NAMES MESH <machine> refused=<n> open=<pairs>
+include=<set|moved-out-of-a-block|first|not-first-left> unchecked=<names>`, `SSH-NAMES MESH <machine> refused=<n> open=<pairs>
 timeout=<names> unreached=<names> offline=<names>` (none for the control node), and once `SSH-NAMES CONTROL ok=<n>
 failed=<names> offline=<names>`; a machine that did not answer prints `SSH-NAMES <machine> OFFLINE`. Under `--check`
 nothing is written and no pair is tried. **Rollback.** Remove the `Include` line, `~/.ssh/config.d/nova-fleet` and
