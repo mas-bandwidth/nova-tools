@@ -345,7 +345,7 @@
 # runner empties it after each job (TMPDIR in the unit, the sandbox's only temp: /tmp and /var/tmp are inaccessible to jobs).
 - name: this runner's job temp (Linux)
   ansible.builtin.file:
-    path: "{{ github_runner_tmpdir }}"
+    path: "{{ github_runner_job_temp }}"
     state: directory
     owner: "{{ github_runner_user }}"
   become: "{{ github_runner_other }}"

@@ -52,6 +52,14 @@ func sandboxProblems(unit, home, dir, base string) []string {
 		}
 	}
 	under := func(p, root string) bool { return p == root || strings.HasPrefix(p, strings.TrimSuffix(root, "/")+"/") }
+	binds := map[string]bool{} // destinations of a BindPaths whose source is the runner's own directory
+	for _, l := range lines {
+		if v, ok := strings.CutPrefix(l, "BindPaths="); ok {
+			if src, dst, _ := strings.Cut(v, ":"); under(src, dir) {
+				binds[dst] = true
+			}
+		}
+	}
 	own := false
 	for _, l := range lines {
 		v, ok := strings.CutPrefix(l, "ReadWritePaths=")
@@ -62,7 +70,7 @@ func sandboxProblems(unit, home, dir, base string) []string {
 		switch {
 		case p == dir:
 			own = true
-		case under(p, dir):
+		case under(p, dir), binds[p]:
 		case p == "/" || under(dir, p) && p != dir:
 			problems = append(problems, "ReadWritePaths="+p+" holds the runner's directory and everything around it")
 		case under(p, "/tmp") || under(p, "/var/tmp"):
@@ -82,8 +90,16 @@ func sandboxProblems(unit, home, dir, base string) []string {
 			tmp = v
 		}
 	}
-	if !under(tmp, dir) {
-		problems = append(problems, "TMPDIR="+tmp+" is not under the runner's own directory")
+	// TMPDIR is the runner's own directory, or the short path the unit binds the runner's own _work/_temp at
+	okTmp := under(tmp, dir)
+	for _, l := range lines {
+		if v, ok := strings.CutPrefix(l, "BindPaths="); ok {
+			src, dst, _ := strings.Cut(v, ":")
+			okTmp = okTmp || tmp != "" && under(tmp, dst) && under(src, dir)
+		}
+	}
+	if !okTmp {
+		problems = append(problems, "TMPDIR="+tmp+" is not under the runner's own directory, nor a bind of its _work/_temp")
 	}
 	return problems
 }
@@ -142,7 +158,7 @@ func TestRunnerUnitSandboxWritesOnlyItsOwnWorkDir(t *testing.T) {
 // the good unit is clean. Plain text in, no ansible.
 func TestSandboxProblemsGoesRedForEveryOtherWrite(t *testing.T) {
 	t.Parallel()
-	good := "Environment=TMPDIR=/runners/o-r-1/_work/_temp\nProtectSystem=strict\nProtectHome=read-only\nReadWritePaths=/runners/o-r-1\nReadWritePaths=-/home/g/.cache/go-build\nInaccessiblePaths=/tmp /var/tmp\n"
+	good := "Environment=TMPDIR=/srv/runner-tmp\nProtectSystem=strict\nProtectHome=read-only\nBindPaths=/runners/o-r-1/_work/_temp:/srv/runner-tmp\nReadWritePaths=/runners/o-r-1\nReadWritePaths=/srv/runner-tmp\nReadWritePaths=-/home/g/.cache/go-build\nInaccessiblePaths=/tmp /var/tmp\n"
 	require.Empty(t, sandboxProblems(good, "/home/g", "/runners/o-r-1", "/runners"))
 	plant := func(old, new string) []string {
 		require.Contains(t, good, old)
@@ -158,5 +174,6 @@ func TestSandboxProblemsGoesRedForEveryOtherWrite(t *testing.T) {
 	assert.Contains(t, strings.Join(plant("ProtectSystem=strict\n", ""), "\n"), "ProtectSystem=strict is missing")
 	assert.Contains(t, strings.Join(plant("ProtectHome=read-only\n", ""), "\n"), "ProtectHome=read-only is missing", "the measured hole: /home writable under strict alone")
 	assert.Contains(t, strings.Join(plant("InaccessiblePaths=/tmp /var/tmp", "InaccessiblePaths=/var/tmp"), "\n"), "/tmp is not inaccessible")
-	assert.Contains(t, strings.Join(plant("TMPDIR=/runners/o-r-1/_work/_temp", "TMPDIR=/tmp"), "\n"), "TMPDIR=/tmp is not under")
+	assert.Contains(t, strings.Join(plant("TMPDIR=/srv/runner-tmp", "TMPDIR=/tmp"), "\n"), "TMPDIR=/tmp is not under")
+	assert.Contains(t, strings.Join(plant("BindPaths=/runners/o-r-1/_work/_temp:", "BindPaths=/runners/o-r-2/_work/_temp:"), "\n"), "TMPDIR=/srv/runner-tmp is not under", "a bind of a sibling runner's temp is not this runner's")
 }

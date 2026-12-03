@@ -50,16 +50,21 @@ github_runner_unit_dir: "{{ '/Library/LaunchDaemons' if ansible_facts['system'] 
 # it for one run.
 github_runner_env: "{{ nova_runner_env | default({}) }}"
 
-# A Linux runner's TMPDIR: its own job temp, <runner dir>/_work/_temp, the directory the runner empties after every job.
-# A test's leftovers are cleaned with the job and never reach /tmp (a 16G tmpfs on amd-2 and amd-3, filled to 84% and the
-# swap to 99%, 2026-12-03). It is always this one: a TMPDIR in the machine record's runner_env names one directory for
-# every runner of the login, so the play refuses it on Linux (tasks/unix.yml, "no shared TMPDIR").
-github_runner_tmpdir: "{{ github_runner_dir }}/_work/_temp"
+# A Linux runner's TMPDIR: its own job temp, <runner dir>/_work/_temp (github_runner_job_temp), the directory the runner
+# empties after every job. A test's leftovers are cleaned with the job and never reach /tmp (a 16G tmpfs on amd-2 and
+# amd-3, filled to 84% and the swap to 99%, 2026-12-03). The unit bind-mounts it at a short path of its own,
+# github_runner_tmpdir (/srv/runner-tmp, an empty directory the play makes), and TMPDIR names that one: a unix socket path
+# is at most 107 bytes, and <runner dir>/_work/_temp/TestFunctionalV1Aside2312732723/001/.s.PGSQL.39101 is 112 (nova-config's
+# functional tests, 2026-12-03, "could not create any Unix-domain sockets"). The bind is private to the unit: another
+# runner's /srv/runner-tmp is its own _temp. TMPDIR is always this one: a TMPDIR in the machine record's runner_env names one
+# directory for every runner of the login, so the play refuses it on Linux (tasks/unix.yml, "no shared TMPDIR").
+github_runner_job_temp: "{{ github_runner_dir }}/_work/_temp"
+github_runner_tmpdir: /srv/runner-tmp
 
 # The Linux runner's write set (github_runner_sandbox, templates/runner.service.j2): the unit makes the whole file system
 # read-only (ProtectSystem=strict) and /tmp and /var/tmp inaccessible, then opens only these for writing, a job's own
 # work dir and nothing else: not the runner login's home, not another runner's directory. Its own runner directory
-# (work tree, temp, diag) is always in it; a runner login of its own adds this runner's rustup and cargo homes, the fleet
+# (work tree, temp, diag) and its job temp's short path are always in it; a runner login of its own adds this runner's rustup and cargo homes, the fleet
 # login's runners its shared ~/.cargo and ~/.rustup. Then these, each named here and nowhere else, `-` meaning a path the
 # host lacks is skipped:
 #   github_runner_write_env_keys: the record's runner_env keys whose value, when it lies in the login's home, is a cache or
@@ -72,7 +77,7 @@ github_runner_write_env_keys: [CCACHE_DIR, DOTNET_CLI_HOME, HEX_HOME, MIX_HOME, 
 github_runner_write_tools: ["{{ github_runner_home }}/.cache/go-build", "{{ github_runner_home }}/go/pkg/mod", "{{ github_runner_home }}/.gradle", "{{ github_runner_home }}/.android", "{{ github_runner_home }}/.m2", "{{ github_runner_home }}/.npm", "{{ github_runner_home }}/.nuget"]
 github_runner_write_extra: []
 github_runner_write_paths: >-
-  {{ ([github_runner_dir]
+  {{ ([github_runner_dir, github_runner_tmpdir]
   + ([github_runner_rust_homes ~ '/' ~ (github_runner_dir | basename)] if github_runner_user != ansible_facts['user_id'] else [])
   + (github_runner_write_env_keys | select('in', github_runner_env) | map('extract', github_runner_env) | select('string')
      | select('match', github_runner_home ~ '/') | map('regex_replace', '^', '-') | list)

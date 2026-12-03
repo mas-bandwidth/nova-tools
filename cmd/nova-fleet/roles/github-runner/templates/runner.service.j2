@@ -13,7 +13,7 @@ After=nova-runner-login-net.service
 User={{ github_runner_user }}
 WorkingDirectory={{ github_runner_dir }}
 Environment=PATH={{ github_runner_env.get('PATH', github_runner_default_path_linux) }}
-Environment=TMPDIR={{ github_runner_tmpdir }}
+Environment=TMPDIR={{ github_runner_tmpdir if github_runner_sandbox | bool else github_runner_job_temp }}
 {% if github_runner_user != ansible_facts['user_id'] %}
 # this runner's own rustup and cargo homes, with the shared toolchains linked in (tasks/runner-rust.yml); never the
 # login's or the record's, so no two runners write one rustup home at once
@@ -39,6 +39,7 @@ LimitMEMLOCK=infinity
 # 2026-12-03: a job wrote the login's home and a sibling runner's directory); ProtectHome=read-only closes that.
 ProtectSystem=strict
 ProtectHome=read-only
+BindPaths={{ github_runner_job_temp }}:{{ github_runner_tmpdir }}
 {% for p in github_runner_write_paths %}
 ReadWritePaths={{ p }}
 {% endfor %}

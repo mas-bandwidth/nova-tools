@@ -126,6 +126,18 @@
       Remove it: nova-config machine set {{ inventory_hostname }} --runner_env '<the record's runner_env without TMPDIR>'
   when: github_runner_want | length > 0 and ansible_facts['system'] == 'Linux' and 'TMPDIR' in github_runner_env
 
+# The short path every Linux unit bind-mounts its runner's job temp at (github_runner_tmpdir): an empty directory of root's,
+# the mount point, made before any unit starts.
+- name: the mount point of the runners' job temp (Linux)
+  ansible.builtin.file:
+    path: "{{ github_runner_tmpdir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  become: "{{ not ansible_check_mode }}"
+  when: github_runner_want | length > 0 and ansible_facts['system'] == 'Linux' and github_runner_sandbox | bool
+
 # macOS: the TMPDIR the daemon names, made as the login before any daemon starts, only when github_runner_env names one
 # (the daemon otherwise has none and uses /tmp, which macOS cleans).
 - name: the runners' TMPDIR
