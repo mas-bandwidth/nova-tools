@@ -320,7 +320,7 @@
                 ssh_ids_bad_groups: >-
                   {%- set b = [] -%}
                   {%- for l in ssh_ids_priv.stdout_lines -%}
-                  {%-   for g in (l | regex_search('groups=(\S*)', '\1') | first).split(',') if g in nova_ssh_privileged_groups -%}{%- set _ = b.append(g) -%}{%- endfor -%}
+                  {%-   for g in (l | regex_findall('groups=(\S*)') | first | default('')).split(',') if g in nova_ssh_privileged_groups -%}{%- set _ = b.append(g) -%}{%- endfor -%}
                   {%- endfor -%}
                   {{ b }}
               when: not ansible_check_mode
@@ -343,7 +343,7 @@
             ssh_ids_classical: >-
               {%- set c = [] -%}
               {%- for l in (ssh_ids_root.content | default('') | b64decode).splitlines() if l | trim and not l is match('\s*#') -%}
-              {%-   set f = l | regex_search('((ssh|ecdsa|sk)-[A-Za-z0-9@.-]+) [A-Za-z0-9+/=]+ ?(.*)$', '\1', '\3') | default(['?', ''], true) -%}
+              {%-   set f = l | regex_findall('((?:ssh|ecdsa|sk)-[A-Za-z0-9@.-]+) [A-Za-z0-9+/=]+ ?(.*)$') | first | default(['?', ''], true) -%}
               {%-   if f[0] not in nova_sshd_pubkey_add -%}{%- set _ = c.append(f[0] ~ ' ' ~ (f[1] or '-')) -%}{%- endif -%}
               {%- endfor -%}
               {{ c }}
