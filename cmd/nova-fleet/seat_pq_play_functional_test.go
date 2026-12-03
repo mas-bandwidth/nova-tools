@@ -196,6 +196,69 @@ func TestFunctionalSeatPQMint(t *testing.T) {
 	})
 }
 
+// TestFunctionalSeatPQEverySeatOnTheMachine: with nova_seal_store, mint and swap also act on every other seat whose key
+// is in the key directory and whose rule is in the store (an AI's seat kept on the machine), and never on a key with no
+// rule (a local tool's key, the recovery key).
+func TestFunctionalSeatPQEverySeatOnTheMachine(t *testing.T) {
+	t.Parallel()
+	s := newPQSeat(t)
+	s.classic()
+	for _, name := range []string{"ai-x", "lead", "recovery"} {
+		require.NoError(t, exec.Command(s.keygen, "-pq=false", "-o", s.path(name+".key")).Run())
+	}
+	old := map[string][]byte{}
+	for _, name := range []string{"m1", "ai-x", "lead", "recovery"} {
+		old[name] = s.read(name + ".key")
+	}
+	store := t.TempDir()
+	rules := "creation_rules:\n" +
+		"  - path_regex: ^m1\\.yaml$\n    age: age1m1,age1rec\n" +
+		"  - path_regex: ^ai-x\\.yaml$\n    age: age1aix,age1rec\n" +
+		"  - path_regex: ^gone\\.yaml$\n    age: age1gone,age1rec\n"
+	require.NoError(t, os.WriteFile(filepath.Join(store, ".sops.yaml"), []byte(rules), 0o600))
+	keys := filepath.Join(t.TempDir(), "keys")
+	require.NoError(t, os.WriteFile(keys, []byte("recovery age1pq1glenn\n"), 0o600))
+
+	out, err := s.run("mint", map[string]any{"nova_seat_pq_keys": keys}, "--check", "-e", "nova_seal_store="+store)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "SEAT PQ m1 host=localhost step=mint result=would-mint (check: nothing changed)")
+	assert.Contains(t, out, "SEAT PQ ai-x host=localhost step=mint result=would-mint (check: nothing changed)")
+	assert.Equal(t, []string{"ai-x.key", "lead.key", "m1.key", "recovery.key"}, s.files())
+
+	out, err = s.run("mint", map[string]any{"nova_seat_pq_keys": keys, "nova_seal_store": store})
+	require.NoError(t, err, out)
+	noPrivate(t, out)
+	assert.Contains(t, out, "SEAT PQ m1 host=localhost step=mint result=minted")
+	assert.Contains(t, out, "SEAT PQ ai-x host=localhost step=mint result=minted")
+	assert.NotContains(t, out, "SEAT PQ lead ")
+	assert.NotContains(t, out, "SEAT PQ recovery ")
+	assert.Equal(t, []string{"ai-x.key", "ai-x.pq.key", "lead.key", "m1.key", "m1.pq.key", "recovery.key"}, s.files())
+	for name, b := range old {
+		assert.Equal(t, b, s.read(name+".key"), "%s.key is untouched", name)
+	}
+	fi, err := os.Stat(s.path("ai-x.pq.key"))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+	b, err := os.ReadFile(keys)
+	require.NoError(t, err)
+	assert.Equal(t, "recovery age1pq1glenn\nm1 "+s.pub("m1.pq.key")+"\nai-x "+s.pub("ai-x.pq.key")+"\n", string(b),
+		"one line per seat on the machine; the recovery line is kept")
+
+	out, err = s.run("swap", map[string]any{"nova_seal_store": store})
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "SEAT PQ ai-x host=localhost step=swap result=swapped")
+	assert.Equal(t, old["ai-x"], s.read("ai-x.classic.key"))
+	assert.Equal(t, old["lead"], s.read("lead.key"))
+
+	// Without the store the step is the machine's own seat's only.
+	s2 := newPQSeat(t)
+	s2.classic()
+	require.NoError(t, exec.Command(s2.keygen, "-pq=false", "-o", s2.path("ai-x.key")).Run())
+	out, err = s2.run("mint", nil)
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{"ai-x.key", "m1.key", "m1.pq.key"}, s2.files())
+}
+
 func TestFunctionalSeatPQSwapAndBack(t *testing.T) {
 	t.Parallel()
 

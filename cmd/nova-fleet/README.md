@@ -1399,8 +1399,10 @@ own on the machine with its own key and the recovery pin join.yml put there (`no
 `seat <seat>` commit. The key file on the machine is left; delete it by hand if the machine leaves.
 
 **Post-quantum seat keys** (nexus `docs/post-quantum-migration.md`, 1.2 and 1.7; `nova-secrets rekey`). With
-`-e nova_seat_pq=<step>` the play does that one step on each machine and nothing else (no rule, no pin, no
-`nova_seal_store` needed):
+`-e nova_seat_pq=<step>` the play does that one step on each machine and nothing else (no rule, no pin). The step is
+for the machine's own seat; with `-e nova_seal_store=S` it is also for every other seat kept on that machine: each
+`<name>.key` (or `.pq.key`, `.classic.key`) in the key directory whose `<name>` has a rule in `S/.sops.yaml`, such as
+an AI's or a person's seat. A key with no rule there (the recovery key, a local tool's key) is never touched:
 
 | Step | What it does | Again |
 |---|---|---|
@@ -1418,6 +1420,7 @@ step=<step> result=<minted|present|already-pq|already-swapped|swapped|already|sw
 ```
 nova-fleet seat --check -- -e nova_seat_pq=mint
 nova-fleet seat -- -e nova_seat_pq=mint -e nova_seat_pq_keys=$HOME/pq-rekey/keys
+nova-fleet seat -- -e nova_seat_pq=mint -e nova_seat_pq_keys=$HOME/pq-rekey/keys -e nova_seal_store=S   # every seat kept on each machine
 nova-fleet seat -- -l web-1 -e nova_seat_pq=swap        # after the rekey, then secrets-refresh for web-1
 nova-fleet seat -- -l web-1 -e nova_seat_pq=swap-back   # rollback
 ```
