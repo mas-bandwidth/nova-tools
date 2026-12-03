@@ -11,12 +11,18 @@
 #   DISK_CLEAN_GOCACHE_MAX_GB: a Go build cache over this many GB is trimmed oldest-first toward it (0: no cap), never
 #     below DISK_CLEAN_PRESSED_MIN: a cache still over the cap after that says CLEAN-OVER-CAP (priority warning) and stays.
 #   DISK_CLEAN_WORK_*: old work clones in the home, removed whole (see the section below).
+#   DISK_CLEAN_TEST_AGE_MIN (unset: off; 0: any age): on a tmpfs, a top-level entry a Go test made (Test<Name><digits>, os.MkdirTemp from
+#     a test that never reached its cleanup) goes when nothing under it changed (ctime) for this many minutes and nothing of the
+#     login holds it, WITHOUT the git, lock and pid keep rules above: a test's fixture repository is not unpushed work, and
+#     those rules kept every functional test's origin.git for ever (amd-2, amd-3, 2026-12-03: 4,000 dirs, 11 GB of a 16G /tmp,
+#     the swap at 99%). A tmpfs entry is memory, so a short age: a test runs minutes, a process using the dir holds it open.
 # The age is DISK_CLEAN_AGE_MIN minutes, or DISK_CLEAN_PRESSED_MIN on a filesystem over DISK_WARN_PCT used. One CLEAN
 # line per removal and a CLEAN-DONE line, in the journal (DISK_NO_LOG unset) and on stdout; DISK_CLEAN_DRY=1 removes
 # nothing and says WOULD.
 set -u
 [ "$(id -u)" != 0 ] || { echo "nova-disk-clean: refusing to run as root (the unit's User= is the login)" >&2; exit 1; }
 AGE=${DISK_CLEAN_AGE_MIN:-2880}
+TEST_AGE=${DISK_CLEAN_TEST_AGE_MIN:-}
 PRESSED=${DISK_CLEAN_PRESSED_MIN:-360}
 WARN=${DISK_WARN_PCT:-80}
 verb=CLEAN
@@ -61,12 +67,18 @@ for d in "${dirs[@]}"; do
   age=$(age_for "$d")
   while IFS= read -r -d '' e; do
     # a socket's listener holds it as socket:[inode], not by path, so an entry with one (tmux, an agent) stays
-    keeps "$e" "$age" && continue
+    # a Go test's temp dir on a tmpfs: only its age and a process holding it decide (DISK_CLEAN_TEST_AGE_MIN)
+    tage=
+    case "${e##*/}" in Test*[0-9]) [ -n "$TEST_AGE" ] && [ "$(stat -f -c %T "$d" 2>/dev/null)" = tmpfs ] && tage=$TEST_AGE ;; esac
+    keeps_e() { # $1 the entry, $2 the age
+      if [ -n "$tage" ]; then [ -n "$(find "$1" -xdev -cmin "-$tage" -print -quit 2>/dev/null)" ]; else keeps "$1" "$2"; fi
+    }
+    keeps_e "$e" "$age" && continue
     is_held "$e" && continue
     mountpoint -q "$e" 2>/dev/null && continue # a mount's contents are not this filesystem's leftovers
     kb=$(du -sxk "$e" 2>/dev/null | cut -f1)
     snapshot # again, just before the removal: a job may have come back to it
-    { is_held "$e" || keeps "$e" "$age"; } && continue
+    { is_held "$e" || keeps_e "$e" "$age"; } && continue
     if [ "$verb" = CLEAN ] && ! rm -rf --one-file-system -- "$e" 2>/dev/null; then
       say "CLEAN-FAIL $e: rm -rf left part of it (run: ls -la $e)"
       continue

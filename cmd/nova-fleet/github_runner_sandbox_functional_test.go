@@ -1,0 +1,158 @@
+//go:build functional
+
+package main
+
+import (
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// github_runner_sandbox_functional_test.go: a Linux runner's jobs write only their own work dir and the caches the role
+// lists (the unit's sandbox, roles/github-runner/templates/runner.service.j2): never /tmp or /var/tmp (a 16G tmpfs a test's
+// leftovers filled, 2026-12-03), never the runner login's home, never another runner's directory. The unit is rendered
+// through ansible's templar as the play reads it; sandboxProblems reads the rendered unit the way systemd does (the file
+// system read-only under ProtectSystem=strict, only the ReadWritePaths open, InaccessiblePaths refused) and names each
+// way a job could still write somewhere else. The planted tests prove it goes red for a write to /tmp, to $HOME and to a
+// sibling runner's directory, so a unit that opened any of them cannot pass. No clock, no network, nothing started.
+
+// sandboxProblems is every way the unit lets a job of runner dir (a sibling of the runners in base) write outside its own
+// work dir and the listed caches. Empty is a unit whose write set is only what the role lists.
+func sandboxProblems(unit, home, dir, base string) []string {
+	var problems []string
+	lines := strings.Split(unit, "\n")
+	has := func(prefix string) bool {
+		for _, l := range lines {
+			if strings.HasPrefix(l, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+	if !has("ProtectSystem=strict") {
+		problems = append(problems, "ProtectSystem=strict is missing: the whole file system is writable to the login")
+	}
+	inaccessible := ""
+	for _, l := range lines {
+		if v, ok := strings.CutPrefix(l, "InaccessiblePaths="); ok {
+			inaccessible += " " + v
+		}
+	}
+	for _, p := range []string{"/tmp", "/var/tmp"} {
+		if !slices_contains(strings.Fields(inaccessible), p) {
+			problems = append(problems, p+" is not inaccessible: a job writes there without a refusal")
+		}
+	}
+	under := func(p, root string) bool { return p == root || strings.HasPrefix(p, strings.TrimSuffix(root, "/")+"/") }
+	own := false
+	for _, l := range lines {
+		v, ok := strings.CutPrefix(l, "ReadWritePaths=")
+		if !ok {
+			continue
+		}
+		p := strings.TrimPrefix(v, "-")
+		switch {
+		case p == dir:
+			own = true
+		case under(p, dir):
+		case p == "/" || under(dir, p) && p != dir:
+			problems = append(problems, "ReadWritePaths="+p+" holds the runner's directory and everything around it")
+		case under(p, "/tmp") || under(p, "/var/tmp"):
+			problems = append(problems, "ReadWritePaths="+p+" is writable in /tmp or /var/tmp")
+		case p == home || under(home, p):
+			problems = append(problems, "ReadWritePaths="+p+" is the runner login's home, or above it")
+		case under(p, base) && !under(p, dir):
+			problems = append(problems, "ReadWritePaths="+p+" is another runner's directory")
+		}
+	}
+	if !own {
+		problems = append(problems, "ReadWritePaths does not name the runner's own directory "+dir)
+	}
+	tmp := ""
+	for _, l := range lines {
+		if v, ok := strings.CutPrefix(l, "Environment=TMPDIR="); ok {
+			tmp = v
+		}
+	}
+	if !under(tmp, dir) {
+		problems = append(problems, "TMPDIR="+tmp+" is not under the runner's own directory")
+	}
+	return problems
+}
+
+func slices_contains(s []string, v string) bool {
+	for _, x := range s {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRunnerUnitSandboxWritesOnlyItsOwnWorkDir(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("ansible-playbook"); err != nil {
+		t.Skip("ansible-core is not installed on this machine; TestRunnerSandboxIsInTheTemplate still runs")
+	}
+	service, _, _ := renderRunnerUnits(t)
+	me, err := user.Current()
+	require.NoError(t, err)
+	home := me.HomeDir // the login's own home: ansible's user_dir, github_runner_home
+	base := "/runners"
+	dir := "/runners/o-r-1"
+	assert.Empty(t, sandboxProblems(service, home, dir, base), service)
+	assert.Contains(t, service, "\nReadWritePaths=/runners/o-r-1\n")
+	assert.Contains(t, service, "\nInaccessiblePaths=/tmp /var/tmp\n")
+	assert.Contains(t, service, "\nProtectSystem=strict\n")
+
+	// the record's cache dirs under the login's home are opened as the record names them, and nothing else of the home
+	rec := `{"nova_runner_env": {"CCACHE_DIR": "` + filepath.Join(home, ".cache/cc") + `", "HEX_HOME": "/opt/hex", "JAVA_HOME": "` + home + `/jdk"}}`
+	service, _, _ = renderRunnerUnits(t, "-e", rec)
+	assert.Empty(t, sandboxProblems(service, home, dir, base), service)
+	assert.Contains(t, service, "\nReadWritePaths=-"+home+"/.cache/cc\n")
+	assert.NotContains(t, service, "ReadWritePaths=-/opt/hex", "a record path outside the login's home is not opened")
+	assert.NotContains(t, service, "ReadWritePaths=-"+home+"/jdk", "only the cache and tool-home keys open a path, not JAVA_HOME")
+
+	// a runner login of its own also writes its own rustup and cargo homes, and no other runner's
+	service, _, _ = renderRunnerUnits(t, "-e", "github_runner_user=ghrunner-t")
+	assert.Empty(t, sandboxProblems(service, "/home/ghrunner-t", dir, base), service)
+	assert.Contains(t, service, "\nReadWritePaths=/home/ghrunner-t/.rust-homes/o-r-1\n")
+
+	// the switch off is the one way out, and says so: no sandbox lines at all
+	service, _, _ = renderRunnerUnits(t, "-e", "github_runner_sandbox=false")
+	assert.NotContains(t, service, "ProtectSystem")
+	assert.NotEmpty(t, sandboxProblems(service, home, dir, base))
+
+	// planted at the role: an extra write path naming /tmp, the home, or a sibling runner each turns the unit red
+	for name, extra := range map[string]string{"/tmp": "/tmp", "/var/tmp scratch": "/var/tmp/x", "the home": home, "a sibling runner": "/runners/o-r-2"} {
+		service, _, _ = renderRunnerUnits(t, "-e", `{"github_runner_write_extra": ["`+extra+`"]}`)
+		assert.NotEmpty(t, sandboxProblems(service, home, dir, base), "planted: github_runner_write_extra names "+name)
+	}
+}
+
+// The checker itself, planted on a good unit: each way of opening a write outside the work dir is found, by name, and
+// the good unit is clean. Plain text in, no ansible.
+func TestSandboxProblemsGoesRedForEveryOtherWrite(t *testing.T) {
+	t.Parallel()
+	good := "Environment=TMPDIR=/runners/o-r-1/_work/_temp\nProtectSystem=strict\nReadWritePaths=/runners/o-r-1\nReadWritePaths=-/home/g/.cache/go-build\nInaccessiblePaths=/tmp /var/tmp\n"
+	require.Empty(t, sandboxProblems(good, "/home/g", "/runners/o-r-1", "/runners"))
+	plant := func(old, new string) []string {
+		require.Contains(t, good, old)
+		return sandboxProblems(strings.Replace(good, old, new, 1), "/home/g", "/runners/o-r-1", "/runners")
+	}
+	assert.Contains(t, strings.Join(plant("ReadWritePaths=-/home/g/.cache/go-build", "ReadWritePaths=/tmp"), "\n"), "/tmp or /var/tmp", "a write to /tmp")
+	assert.Contains(t, strings.Join(plant("ReadWritePaths=-/home/g/.cache/go-build", "ReadWritePaths=/var/tmp/nova-reserve"), "\n"), "/tmp or /var/tmp", "a write to /var/tmp")
+	assert.Contains(t, strings.Join(plant("ReadWritePaths=-/home/g/.cache/go-build", "ReadWritePaths=/home/g"), "\n"), "login's home", "a write to $HOME")
+	assert.Contains(t, strings.Join(plant("ReadWritePaths=-/home/g/.cache/go-build", "ReadWritePaths=/home"), "\n"), "login's home", "a write above $HOME")
+	assert.Contains(t, strings.Join(plant("ReadWritePaths=-/home/g/.cache/go-build", "ReadWritePaths=/runners/o-r-2"), "\n"), "another runner's directory", "a write to a sibling runner")
+	assert.Contains(t, strings.Join(plant("ReadWritePaths=-/home/g/.cache/go-build", "ReadWritePaths=/runners"), "\n"), "everything around it", "a write to the runners' parent")
+	assert.Contains(t, strings.Join(plant("ReadWritePaths=/runners/o-r-1\n", ""), "\n"), "own directory", "no write set at all")
+	assert.Contains(t, strings.Join(plant("ProtectSystem=strict\n", ""), "\n"), "ProtectSystem=strict is missing")
+	assert.Contains(t, strings.Join(plant("InaccessiblePaths=/tmp /var/tmp", "InaccessiblePaths=/var/tmp"), "\n"), "/tmp is not inaccessible")
+	assert.Contains(t, strings.Join(plant("TMPDIR=/runners/o-r-1/_work/_temp", "TMPDIR=/tmp"), "\n"), "TMPDIR=/tmp is not under")
+}

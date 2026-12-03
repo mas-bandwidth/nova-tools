@@ -115,18 +115,29 @@
   register: github_runner_cache
   when: github_runner_want | length > 0
 
-# The TMPDIR the units name, made as the login before any unit starts: a runner whose TMPDIR is missing fails its jobs'
-# first mktemp. On macOS only when github_runner_env names one (the daemon otherwise has none and uses /tmp).
+# A Linux runner's TMPDIR is its own job temp, <runner dir>/_work/_temp (defaults, github_runner_tmpdir; made per runner in
+# unix-runner.yml): a TMPDIR in the machine record's runner_env names one directory for every runner of the login, which a
+# test's leftovers filled to the swap on amd-2 and amd-3 (2026-12-03). The record's is refused, not ignored.
+- name: no shared TMPDIR (Linux)
+  ansible.builtin.fail:
+    msg: >-
+      RUNNER-TMPDIR {{ inventory_hostname }}: the record's runner_env sets TMPDIR={{ github_runner_env['TMPDIR'] }}; a Linux runner's
+      TMPDIR is its own job temp (<runner dir>/_work/_temp) and the unit's sandbox makes /tmp and /var/tmp unwritable.
+      Remove it: nova-config machine set {{ inventory_hostname }} --runner_env '<the record's runner_env without TMPDIR>'
+  when: github_runner_want | length > 0 and ansible_facts['system'] == 'Linux' and 'TMPDIR' in github_runner_env
+
+# macOS: the TMPDIR the daemon names, made as the login before any daemon starts, only when github_runner_env names one
+# (the daemon otherwise has none and uses /tmp, which macOS cleans).
 - name: the runners' TMPDIR
   ansible.builtin.file:
-    path: "{{ github_runner_env.get('TMPDIR', github_runner_tmpdir) }}"
+    path: "{{ github_runner_env['TMPDIR'] }}"
     state: directory
     owner: "{{ github_runner_user }}"
     mode: "0700"
   become: "{{ github_runner_other }}"
   become_user: "{{ github_runner_user }}"
   vars: { ansible_pipelining: true }
-  when: github_runner_want | length > 0 and (ansible_facts['system'] == 'Linux' or 'TMPDIR' in github_runner_env)
+  when: github_runner_want | length > 0 and ansible_facts['system'] != 'Linux' and 'TMPDIR' in github_runner_env
 
 - name: the pinned runner release, checked against its digest
   ansible.builtin.get_url:

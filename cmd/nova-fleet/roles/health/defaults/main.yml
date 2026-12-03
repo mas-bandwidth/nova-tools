@@ -51,6 +51,9 @@ nova_health_disk_clean_caches: ["{{ nova_home }}/.cache/go-build"]
 nova_health_disk_clean_cache_roots: [/var/tmp, "{{ nova_home }}"]
 nova_health_disk_clean_age_min: 2880
 nova_health_disk_clean_pressed_min: 360
+# A Go test's temp dir on a tmpfs /tmp (Test<Name><digits>) goes when unchanged this long and held by no process, whatever it
+# holds inside (a git fixture, a lock): memory, not disk, and 4,000 of them filled amd-2 and amd-3 in 4 hours. Empty turns it off.
+nova_health_disk_clean_test_age_min: 60
 nova_health_disk_clean_on_calendar: hourly
 
 # Old work clones in the login's home (files/nova-disk-clean, 2026-11-22, a bench filled to 99%): a top-level directory

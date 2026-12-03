@@ -13,7 +13,7 @@ After=nova-runner-login-net.service
 User={{ github_runner_user }}
 WorkingDirectory={{ github_runner_dir }}
 Environment=PATH={{ github_runner_env.get('PATH', github_runner_default_path_linux) }}
-Environment=TMPDIR={{ github_runner_env.get('TMPDIR', github_runner_tmpdir) }}
+Environment=TMPDIR={{ github_runner_tmpdir }}
 {% if github_runner_user != ansible_facts['user_id'] %}
 # this runner's own rustup and cargo homes, with the shared toolchains linked in (tasks/runner-rust.yml); never the
 # login's or the record's, so no two runners write one rustup home at once
@@ -30,6 +30,17 @@ Environment=RUNNER_MANUALLY_TRAP_SIG=1
 # one budget that grows with the runner count; systemd's default (8 MiB) refuses that. Only a limit: it lets the login
 # lock its own memory and gives it no privilege.
 LimitMEMLOCK=infinity
+{% if github_runner_sandbox | bool %}
+# The jobs' sandbox: the whole file system read-only, /tmp and /var/tmp inaccessible (a job that writes there is refused,
+# loudly, with a permission error), and these paths, its own directory and the caches listed in the role's defaults
+# (github_runner_write_*), the only ones a job can write. TMPDIR is this runner's own _work/_temp (above), which the runner
+# empties after each job. A job that hard-codes /tmp is fixed, not this unit.
+ProtectSystem=strict
+{% for p in github_runner_write_paths %}
+ReadWritePaths={{ p }}
+{% endfor %}
+InaccessiblePaths=/tmp /var/tmp
+{% endif %}
 CPUWeight=10000
 IOWeight=10000
 {% if github_runner_cpus | string | length > 0 %}

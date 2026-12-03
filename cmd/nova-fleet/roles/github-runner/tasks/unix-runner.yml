@@ -341,6 +341,19 @@
     ansible_facts['system'] == 'Linux' and github_runner_user != ansible_facts['user_id'] and not ansible_check_mode
     and github_runner_shared_sdk.stat.isdir | default(false)
 
+# Its job temp, made as the login before the unit starts: a runner whose TMPDIR is missing fails its jobs' first mktemp. The
+# runner empties it after each job (TMPDIR in the unit, the sandbox's only temp: /tmp and /var/tmp are inaccessible to jobs).
+- name: this runner's job temp (Linux)
+  ansible.builtin.file:
+    path: "{{ github_runner_tmpdir }}"
+    state: directory
+    owner: "{{ github_runner_user }}"
+    mode: "0700"
+  become: "{{ github_runner_other }}"
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
+  when: ansible_facts['system'] == 'Linux'
+
 - name: the unit (Linux)
   ansible.builtin.template:
     src: runner.service.j2
