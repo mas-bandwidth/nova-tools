@@ -1,0 +1,139 @@
+---
+# Tailscale kept current (main.yml includes this after the install, nova_tailscale_upgrade): the newest release of the
+# package source the machine installs from, then Tailscale's own auto-update on where the install supports it (apt).
+# Tailscale 1.106.3 (2026-12-02) adds ML-KEM-768 to WireGuard's handshake between peers that have it (Noise IKhfs), so a
+# tailnet is post-quantum only once every node runs it; an old node is the weak end of each of its tunnels.
+#
+# Upgrading restarts tailscaled, which carries this run's own connection on a machine reached over the tailnet, so the
+# upgrade runs as a detached root job (Ansible's async, poll 0: it outlives the connection, as ssh-off.yml's switch
+# does); the play then reconnects and reads the version. A package manager killed half way through is the failure this
+# avoids. On macOS the Homebrew formula (the open-source tailscaled) is upgraded as the login, then its root service
+# restarted the same detached way; the app (cask or App Store) updates itself and is left alone.
+- name: the package source's index (apt, Tailscale's list only)
+  ansible.builtin.command:
+    argv: [apt-get, update, -o, Dir::Etc::sourcelist=sources.list.d/tailscale.list, -o, Dir::Etc::sourceparts=-,
+           -o, APT::Get::List-Cleanup=0]
+  become: true
+  changed_when: false
+  check_mode: false
+  when: ts_os == 'debian'
+
+- name: Homebrew (macOS, the open-source tailscaled)
+  ansible.builtin.shell: "command -v brew || ls /opt/homebrew/bin/brew /usr/local/bin/brew 2>/dev/null | head -1"
+  register: ts_up_brew
+  changed_when: false
+  check_mode: false
+  when: ts_os == 'darwin' and ts_root_daemon
+
+- name: the release installed, and the newest the source has
+  ansible.builtin.command:
+    argv:
+      - sh
+      - -c
+      - |
+        v=$("$1" version 2>/dev/null | head -n 1)
+        case "$2" in
+          debian) c=$(apt-cache policy tailscale | awk '/Candidate:/ {print $2}') ;;
+          brew) "$3" update --quiet >/dev/null 2>&1 || true
+                c=$("$3" info --json=v2 --formula tailscale | python3 -c 'import json,sys; print(json.load(sys.stdin)["formulae"][0]["versions"]["stable"])') ;;
+          *) c=$v ;;
+        esac
+        echo "${v:-none} ${c:-none}"
+      - sh
+      - "{{ ts_bin }}"
+      - "{{ 'debian' if ts_os == 'debian' else ('brew' if ts_root_daemon else 'app') }}"
+      - "{{ ts_up_brew.stdout_lines | default(['brew']) | first }}"
+  register: ts_ver
+  changed_when: false
+  check_mode: false
+
+- name: the versions, parsed
+  ansible.builtin.set_fact:
+    ts_ver_have: "{{ ts_ver.stdout.split()[0] }}"
+    ts_ver_want: "{{ ts_ver.stdout.split()[1] }}"
+    ts_ver_stale: "{{ ts_ver.stdout.split()[1] != 'none' and ts_ver.stdout.split()[0] is version(ts_ver.stdout.split()[1], '<') }}"
+
+- name: the upgrade a run would make (--check)
+  ansible.builtin.debug:
+    msg: "TAILNET UPGRADE {{ inventory_hostname }} WOULD upgrade {{ ts_ver_have }} to {{ ts_ver_want }} (detached)"
+  changed_when: true
+  when: ansible_check_mode and ts_ver_stale | bool
+
+- name: the new formula (macOS; the running daemon keeps the old binary until its restart below)
+  ansible.builtin.command:
+    argv: ["{{ ts_up_brew.stdout_lines | first }}", upgrade, --formula, tailscale]
+  environment: { HOMEBREW_NO_AUTO_UPDATE: "1" }
+  become: false
+  when: ts_ver_stale | bool and not ansible_check_mode and ts_os == 'darwin' and ts_root_daemon
+
+- name: the upgrade, detached (tailscaled restarts under this run's connection)
+  ansible.builtin.command:
+    argv:
+      - sh
+      - -c
+      - |
+        sleep 2
+        if [ "$1" = debian ]; then
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confold tailscale
+        else
+          "$2" services restart tailscale
+        fi
+      - sh
+      - "{{ 'debian' if ts_os == 'debian' else 'brew' }}"
+      - "{{ ts_up_brew.stdout_lines | default(['brew']) | first }}"
+  become: true
+  async: 600
+  poll: 0
+  register: ts_up_job
+  when: ts_ver_stale | bool and not ansible_check_mode and (ts_os == 'debian' or ts_root_daemon)
+
+# The restart drops the tailnet for a few seconds; a connection that came in over it is gone, so the next task
+# connects anew, once the machine answers again.
+- name: the old connection dropped
+  ansible.builtin.meta: reset_connection
+  when: ts_up_job is changed
+
+- name: the machine answers again
+  ansible.builtin.wait_for_connection: { delay: 10, timeout: 300 }
+  when: ts_up_job is changed
+
+- name: the upgrade's job ended
+  ansible.builtin.async_status: { jid: "{{ ts_up_job.ansible_job_id }}" }
+  become: true
+  register: ts_up_done
+  until: ts_up_done.finished
+  retries: 60
+  delay: 5
+  when: ts_up_job is changed
+
+- name: the release running now
+  ansible.builtin.command: "{{ ts_bin }} version"
+  register: ts_ver_after
+  changed_when: false
+  check_mode: false
+  retries: 12
+  delay: 5
+  until: ts_ver_after.rc == 0
+
+- name: the upgrade landed
+  ansible.builtin.assert:
+    that: ansible_check_mode or not (ts_ver_stale | bool) or not (ts_ver_after.stdout_lines | first is version(ts_ver_want, '<'))
+    fail_msg: >-
+      TAILNET STOP {{ inventory_hostname }}: Tailscale {{ ts_ver_after.stdout_lines | first }} runs after the upgrade to
+      {{ ts_ver_want }}; the job said {{ (ts_up_done.stderr | default('') | trim) or 'nothing' }}
+    quiet: true
+
+# Tailscale's own auto-update, where the install supports it (the apt package; Homebrew and the app keep their own).
+- name: auto-update on (apt)
+  ansible.builtin.command:
+    argv: ["{{ ts_bin }}", set, --auto-update=true]
+  become: true
+  register: ts_autoupdate
+  changed_when: false
+  when: ts_os == 'debian' and not ansible_check_mode
+
+- name: the upgrade's receipt
+  ansible.builtin.debug:
+    msg: >-
+      TAILNET VERSION {{ inventory_hostname }} {{ ts_ver_have }}{{ (' -> ' ~ (ts_ver_after.stdout_lines | first)) if ts_up_job is changed else (' WOULD-UPGRADE ' ~ ts_ver_want if (ansible_check_mode and ts_ver_stale | bool) else ' current') }}
+      auto-update={{ 'on' if ts_os == 'debian' else ('homebrew' if ts_root_daemon else 'app') }}

@@ -32,6 +32,12 @@ nova_resolved_stub: /run/systemd/resolve/stub-resolv.conf
 # address in nova-config, so every later play and the bus reach it there.
 nova_tailscale_record_address: true
 
+# Every run upgrades Tailscale to the newest release its source has, detached so tailscaled's restart cannot cut the
+# run's own connection, and turns Tailscale's auto-update on where the install supports it (apt): a tailnet's
+# handshakes are post-quantum only between nodes on 1.106.3 or later (roles/tailscale/tasks/upgrade.yml). false keeps
+# what is installed.
+nova_tailscale_upgrade: true
+
 # Debian and Ubuntu install from Tailscale's own apt repository.
 nova_tailscale_apt_url: https://pkgs.tailscale.com/stable
 
