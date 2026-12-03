@@ -1,0 +1,46 @@
+---
+# macOS: the simulator runtimes of nova_xcode_platforms (default [iOS]), through Xcode's own `xcodebuild -downloadPlatform`
+# at background priority (the machine is also a runner). Xcode ships only the runtime of its own beta device family (an
+# iOS-27-2-iPhone19-4 runtime has iPhone Duo devices only, so `simctl create` refuses an iPhone 17 Pro or an iPad Pro); the
+# general runtime is the one whose identifier ends in <platform>-<major>-<minor> with no device-family suffix. A runtime
+# present is adopted as it is (changed=0). A Mac without a full Xcode is named and skipped, never failed.
+- name: the Xcode on the machine
+  ansible.builtin.command: /usr/bin/xcrun --find simctl
+  register: sdk_xcode
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: the simulator runtimes already installed
+  ansible.builtin.command: /usr/bin/xcrun simctl list runtimes -j
+  register: sdk_runtimes
+  changed_when: false
+  check_mode: false
+  when: sdk_xcode.rc == 0
+
+- name: the platforms with no general runtime
+  ansible.builtin.set_fact:
+    sdk_xcode_missing: >-
+      {{ nova_xcode_platforms | reject('in', (sdk_runtimes.stdout | from_json).runtimes
+         | map(attribute='identifier') | map('regex_search', 'SimRuntime\.([A-Za-z]+)-[0-9]+-[0-9]+$', '\1') | select | map('first') | list) | list }}
+  when: sdk_xcode.rc == 0
+
+- name: no full Xcode here
+  ansible.builtin.debug:
+    msg: "SDK-TOOLCHAIN host={{ inventory_hostname }} xcode-platforms skipped: no Xcode with simctl ({{ nova_xcode_platforms | join(', ') }})"
+  when: sdk_xcode.rc != 0
+
+- name: would download the missing runtimes
+  ansible.builtin.debug: { msg: "WOULD-INSTALL xcodebuild -downloadPlatform {{ item }}" }
+  loop: "{{ sdk_xcode_missing | default([]) }}"
+  changed_when: true
+  when: ansible_check_mode
+
+- name: xcodebuild -downloadPlatform for each missing runtime
+  ansible.builtin.command: "/usr/sbin/taskpolicy -b /usr/bin/xcodebuild -downloadPlatform {{ item }}"
+  loop: "{{ sdk_xcode_missing | default([]) }}"
+  async: 7200
+  poll: 30
+  changed_when: true
+  when: not ansible_check_mode
+
