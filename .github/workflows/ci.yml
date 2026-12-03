@@ -57,11 +57,11 @@ jobs:
       - name: vet
         run: go vet ./...
       - name: vet tagged test files
-        run: go vet -tags functional,slow ./...
+        run: go vet -tags functional,slow,fleetplay ./...
       - name: staticcheck
         run: go tool staticcheck ./...
       - name: staticcheck tagged test files
-        run: go tool staticcheck -tags functional,slow ./...
+        run: go tool staticcheck -tags functional,slow,fleetplay ./...
       - name: govulncheck
         # pinned; a vulnerability reachable from the tools' code fails the job, and the nightly run finds one published since
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
@@ -195,6 +195,14 @@ jobs:
         run: |
           export PATH="$RUNNER_TEMP/ansible/bin:$PATH"
           ansible-playbook -i cmd/nova-fleet/ci/inventory cmd/nova-fleet/services.yml --check --diff </dev/null
+      - *go
+      - name: the seat play's post-quantum steps, run on real age-keygen and the venv's ansible-playbook
+        # tag fleetplay: these tests need ansible-playbook, which only this job has; a missing tool fails them
+        shell: bash
+        run: |
+          [ -d "$HOME/.local/bin" ] && export PATH="$HOME/.local/bin:$PATH"
+          export PATH="$RUNNER_TEMP/ansible/bin:$PATH"
+          go test -count=1 -tags functional,fleetplay -run '^TestFunctionalSeat(PQ|StopsOnACutOffSwap)' ./cmd/nova-fleet
 
   ci-ok:
     if: always()
