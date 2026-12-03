@@ -353,6 +353,16 @@
   vars: { ansible_pipelining: true }
   when: ansible_facts['system'] == 'Linux'
 
+- name: this runner's own ansible home and temp (Linux)
+  ansible.builtin.file:
+    path: "{{ github_runner_dir }}/_cache/ansible/tmp"
+    state: directory
+    owner: "{{ github_runner_user }}"
+  become: "{{ github_runner_other }}"
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
+  when: ansible_facts['system'] == 'Linux' and github_runner_sandbox | bool
+
 - name: the unit (Linux)
   ansible.builtin.template:
     src: runner.service.j2

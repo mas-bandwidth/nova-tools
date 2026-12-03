@@ -23,6 +23,11 @@ Environment=CARGO_HOME={{ github_runner_cargo_home }}
 {% for k, v in github_runner_env.items() | sort if k not in ['PATH', 'TMPDIR'] and not (github_runner_user != ansible_facts['user_id'] and k in ['RUSTUP_HOME', 'CARGO_HOME']) %}
 Environment={{ k }}={{ v }}
 {% endfor %}
+{% if github_runner_sandbox | bool %}
+{% for k, v in github_runner_sandbox_env.items() | sort if k not in github_runner_env %}
+Environment={{ k }}={{ v }}
+{% endfor %}
+{% endif %}
 # A stop ends the whole runner: run.sh turns SIGTERM into SIGINT to run-helper.sh and the listener and waits for them
 # (RUNNER_MANUALLY_TRAP_SIG), and whatever is left once run.sh exits, or at TimeoutStopSec, is killed (KillMode=mixed).
 Environment=RUNNER_MANUALLY_TRAP_SIG=1

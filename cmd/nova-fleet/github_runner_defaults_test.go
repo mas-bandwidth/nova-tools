@@ -151,11 +151,16 @@ func TestRunnerSandboxIsInTheTemplate(t *testing.T) {
 	for _, bad := range []string{"'/tmp", "'/var/tmp", "/tmp'"} {
 		assert.NotContains(t, paths, bad)
 	}
-	tools, _ := d["github_runner_write_tools"].([]any)
-	require.NotEmpty(t, tools)
-	for _, v := range tools {
-		s := asText(v)
-		assert.True(t, strings.HasPrefix(s, "{{ github_runner_home }}/."+"") || strings.HasPrefix(s, "{{ github_runner_home }}/go/"), "%s: a tool cache under the login's home, never the home itself", s)
-		assert.NotContains(t, s, "/tmp")
+	tools := asText(d["github_runner_write_tools"])
+	for _, want := range []string{"'.cache/go-build'", "'.cache/staticcheck'", "'.cache/golangci-lint'", "'.cache/nexus-ci'"} {
+		assert.Contains(t, tools, want, "a tool cache jobs use, named one by one")
+	}
+	for _, bad := range []string{"'.cache'", "''", "'.'", "/tmp", "'.ansible'", "'.config'"} {
+		assert.NotContains(t, tools, bad, "never the whole ~/.cache, the home, or /tmp")
+	}
+	env, _ := d["github_runner_sandbox_env"].(map[string]any)
+	assert.Contains(t, env, "ANSIBLE_HOME", "ansible's home is per runner, in the runner directory")
+	for _, v := range env {
+		assert.Contains(t, asText(v), "{{ github_runner_dir }}/_cache/")
 	}
 }

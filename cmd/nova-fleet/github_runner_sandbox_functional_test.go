@@ -126,6 +126,9 @@ func TestRunnerUnitSandboxWritesOnlyItsOwnWorkDir(t *testing.T) {
 	dir := "/runners/o-r-1"
 	assert.Empty(t, sandboxProblems(service, home, dir, base), service)
 	assert.Contains(t, service, "\nReadWritePaths=/runners/o-r-1\n")
+	assert.Contains(t, service, "\nReadWritePaths=-"+home+"/.cache/staticcheck\n", "a lint cache jobs use is named, not all of ~/.cache")
+	assert.NotContains(t, service, "ReadWritePaths=-"+home+"/.cache\n")
+	assert.Contains(t, service, "\nEnvironment=ANSIBLE_LOCAL_TEMP=/runners/o-r-1/_cache/ansible/tmp\n", "ansible's temp is inside the runner directory")
 	assert.Contains(t, service, "\nInaccessiblePaths=/tmp /var/tmp\n")
 	assert.Contains(t, service, "\nProtectSystem=strict\nProtectHome=read-only\n")
 
