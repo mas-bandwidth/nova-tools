@@ -76,11 +76,12 @@
         if [ "$1" = debian ]; then
           DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confold tailscale
         else
-          "$2" services restart tailscale
+          launchctl kickstart -k "system/$3"
         fi
       - sh
       - "{{ 'debian' if ts_os == 'debian' else 'brew' }}"
       - "{{ ts_up_brew.stdout_lines | default(['brew']) | first }}"
+      - "{{ nova_tailscale_brew_label }}"
   become: true
   async: 600
   poll: 0
@@ -106,14 +107,21 @@
   delay: 5
   when: ts_up_job is changed
 
-- name: the release running now
-  ansible.builtin.command: "{{ ts_bin }} version"
-  register: ts_ver_after
+# The daemon's own version (status --json), not the CLI's: on macOS the formula's CLI is new as soon as brew upgrade
+# ends, while the daemon runs the old binary until its restart.
+- name: the release running now (the daemon's)
+  ansible.builtin.command: "{{ ts_bin }} status --json"
+  register: ts_ver_after_raw
   changed_when: false
   check_mode: false
+  failed_when: false
   retries: 12
   delay: 5
-  until: ts_ver_after.rc == 0
+  until: (ts_ver_after_raw.stdout | default('') | trim).startswith('{')
+
+- name: the running release, parsed
+  ansible.builtin.set_fact:
+    ts_ver_after: { stdout_lines: ["{{ ((ts_ver_after_raw.stdout | from_json).Version | default('0')).split('-') | first }}"] }
 
 - name: the upgrade landed
   ansible.builtin.assert:

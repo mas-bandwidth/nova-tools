@@ -29,6 +29,10 @@ func TestTailscaleRoleUpgradesDetachedByDefault(t *testing.T) {
 	assert.Contains(t, yamlText(job["when"]), "not ansible_check_mode")
 	assert.Contains(t, yamlText(job), "--only-upgrade")
 	assert.Contains(t, yamlText(job), "DPkg::Lock::Timeout")
+	assert.Contains(t, yamlText(job), "launchctl kickstart -k", "brew refuses to run as root, so the root service restarts through launchd")
+	assert.NotContains(t, yamlText(job), "services restart")
+	running := roleTask(t, file, "the release running now (the daemon's)")
+	assert.Contains(t, yamlText(running), "status --json", "the daemon's version, not the CLI's")
 
 	for _, name := range []string{"the old connection dropped", "the machine answers again", "the upgrade's job ended"} {
 		assert.Equal(t, "ts_up_job is changed", yamlText(roleTask(t, file, name)["when"]), name)
