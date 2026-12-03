@@ -96,8 +96,8 @@ func newSSHNamesFleet(t *testing.T, edit func(h *sshNamesHost)) *sshNamesFleet {
 		require.NoError(t, os.MkdirAll(filepath.Join(f.home[h.name], ".ssh"), 0o700))
 		keyFile := filepath.Join(f.dir, "key-"+h.name+".pub")
 		require.NoError(t, os.WriteFile(keyFile, []byte(f.key[h.name]+" root@"+h.name+"\n"), 0o644))
-		fmt.Fprintf(&inv, "    %s: {ansible_connection: local, ansible_python_interpreter: auto_silent, ansible_host: %q, ansible_user: %q, nova_home: %q, ssh_names_host_key: %q}\n",
-			h.name, h.address, h.user, f.home[h.name], keyFile)
+		fmt.Fprintf(&inv, "    %s: {ansible_connection: local, ansible_python_interpreter: auto_silent, ansible_host: %q, ansible_user: %q, nova_home: %q, ssh_names_host_key: %q, ssh_names_pq_host_key: %q}\n",
+			h.name, h.address, h.user, f.home[h.name], keyFile, filepath.Join(f.dir, "pqkey-"+h.name+".pub"))
 	}
 	f.inventory = filepath.Join(f.dir, "inventory.yml")
 	require.NoError(t, os.WriteFile(f.inventory, []byte(inv.String()), 0o644))
@@ -613,4 +613,28 @@ func TestSSHNamesOffersPostQuantumKeysAndTheControlNodesRootKey(t *testing.T) {
 	out, err = h.run(t, "", "-e", "nova_ssh_names_root_identity=x;rm")
 	require.Error(t, err)
 	assert.Contains(t, out, "SSH-NAMES REFUSED nova_ssh_names_root_identity")
+}
+
+// A machine with a post-quantum host key has it in every machine's known hosts beside its ed25519 key, a client that
+// knows the type offers it first to fleet machines, and an offline machine keeps both its lines.
+func TestSSHNamesPublishesPostQuantumHostKeys(t *testing.T) {
+	t.Parallel()
+	f := newSSHNamesFleet(t, nil)
+	pq := "ssh-mldsa44-ed25519@openssh.com AAAAH3NzaC1tbGRzYTQ0LWVkMjU1MTlAb3BlbnNzaC5jb20mac1"
+	require.NoError(t, os.WriteFile(filepath.Join(f.dir, "pqkey-mac-1.pub"), []byte(pq+" root@mac-1\n"), 0o644))
+	kept := "laptop-1,laptop-1.tail0test.ts.net " + f.key["laptop-1"] + "\nlaptop-1,laptop-1.tail0test.ts.net ssh-mldsa44-ed25519@openssh.com AAAAlaptop"
+	require.NoError(t, os.WriteFile(filepath.Join(f.home["bench-1"], ".ssh", "nova-fleet.known_hosts"), []byte(kept+"\n"), 0o600))
+	out, err := f.run(t, "FAKE_SSH_QKEY=ssh-ed25519 ssh-mldsa44-ed25519@openssh.com")
+	require.NoError(t, err, out)
+	assert.Equal(t, "bench-1,bench-1.tail0test.ts.net "+f.key["bench-1"]+"\n"+kept+"\nmac-1,mac-1.tail0test.ts.net "+f.key["mac-1"]+"\nmac-1,mac-1.tail0test.ts.net "+pq+"\n",
+		f.read(t, "bench-1", ".ssh/nova-fleet.known_hosts"))
+	assert.Equal(t, 3, strings.Count(f.read(t, "mac-1", ".ssh/config.d/nova-fleet"), "  HostKeyAlgorithms ^ssh-mldsa44-ed25519@openssh.com\n"))
+
+	g := newSSHNamesFleet(t, nil)
+	require.NoError(t, os.WriteFile(filepath.Join(g.dir, "pqkey-mac-1.pub"), []byte("ssh-rsa AAAAnotpq root@mac-1\n"), 0o644))
+	out, err = g.run(t, "")
+	require.Error(t, err)
+	assert.Contains(t, out, "machine mac-1 post-quantum host key in")
+	_, err = os.Stat(filepath.Join(g.home["mac-1"], ".ssh", "config.d", "nova-fleet"))
+	assert.True(t, os.IsNotExist(err), "nothing written")
 }

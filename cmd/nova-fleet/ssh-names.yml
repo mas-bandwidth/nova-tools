@@ -12,9 +12,12 @@
 #                                   sshd with no PQ kex) and Ciphers aes256-gcm, chacha20-poly1305. A user config is
 #                                   read before /etc/ssh, so this wins over macOS's /etc/ssh/crypto.conf (nistp256,
 #                                   aes128-gcm first).
-#   ~/.ssh/nova-fleet.known_hosts   each machine's ed25519 host key, read from the machine itself over the play's own
-#                                   (host-key checked) connection; a machine offline in this run keeps the line the
-#                                   file held. Outside config.d, so a login that includes ~/.ssh/config.d/* never
+#   ~/.ssh/nova-fleet.known_hosts   each machine's ed25519 host key, and its post-quantum (mldsa44-ed25519) host key
+#                                   where it has one, read from the machine itself over the play's own (host-key
+#                                   checked) connection; a machine offline in this run keeps the lines the file held.
+#                                   A client that knows the type offers it first to fleet machines (HostKeyAlgorithms
+#                                   ^...); OpenSSH still prefers a type this file holds for the host, so a machine
+#                                   without the key is verified by its ed25519 key as before. Outside config.d, so a login that includes ~/.ssh/config.d/* never
 #                                   reads it as config.
 #   ~/.ssh/config                   `Include ~/.ssh/config.d/nova-fleet` as its first line (moved there from anywhere
 #                                   else, a Host or Match block included, where it would apply to that block only;
@@ -63,6 +66,7 @@
     ssh_names_known_file: "{{ nova_home }}/.ssh/nova-fleet.known_hosts"
     ssh_names_include: "Include ~/.ssh/config.d/nova-fleet"
     ssh_names_host_key_default: /etc/ssh/ssh_host_ed25519_key.pub   # a machine's ssh_names_host_key overrides it
+    ssh_names_pq_host_key_default: "/etc/ssh/ssh_host_{{ nova_openssh_hostkey_type | replace('-', '_') }}_key.pub"   # a machine's ssh_names_pq_host_key overrides it
     # the machines of the inventory, those in this run, and those that answered this run's fact gathering
     ssh_names_hosts: "{{ groups['all'] | difference(groups['windows'] | default([])) | sort }}"   # not a plain Windows host (group windows)
     ssh_names_online: "{{ ansible_play_hosts_all | map('extract', hostvars) | selectattr('ansible_facts.env', 'defined') | map(attribute='inventory_hostname') | sort }}"
@@ -124,9 +128,15 @@
       register: ssh_names_key_read
       failed_when: false
 
+    - name: the post-quantum host key this machine presents, where it has one (sshd.yml, openssh.yml)
+      ansible.builtin.slurp: { src: "{{ ssh_names_pq_host_key | default(ssh_names_pq_host_key_default) }}" }
+      register: ssh_names_pq_key_read
+      failed_when: false
+
     - name: the tailnet's nodes by address, and this machine's key as a known hosts entry
       ansible.builtin.set_fact:
         ssh_names_key: "{{ (ssh_names_key_read.content | default('') | b64decode).split()[:2] | join(' ') }}"
+        ssh_names_pq_key: "{{ (ssh_names_pq_key_read.content | default('') | b64decode).split()[:2] | join(' ') }}"
         ssh_names_suffix: "{{ (ssh_names_status.stdout | from_json).MagicDNSSuffix }}"
         ssh_names_tailnet: >-
           {%- set st = ssh_names_status.stdout | from_json -%}
@@ -166,6 +176,10 @@
           {%-   if h in ssh_names_online -%}
           {%-     set key = hostvars[h].ssh_names_key | default('') -%}
           {%-     set node = ssh_names_tailnet[a] | default(none) -%}
+          {%-     set pq = hostvars[h].ssh_names_pq_key | default('') -%}
+          {%-     if pq and pq is not match('^(' ~ (nova_sshd_hostkey_add | map('regex_escape') | join('|')) ~ ') [A-Za-z0-9+/=]+\Z') -%}
+          {%-       set _ = bad.append('machine ' ~ h ~ ' post-quantum host key in ' ~ (hostvars[h].ssh_names_pq_host_key | default(ssh_names_pq_host_key_default)) ~ ': not one ' ~ (nova_sshd_hostkey_add | join('/')) ~ ' key line') -%}
+          {%-     endif -%}
           {%-     if key is not match('^ssh-ed25519 [A-Za-z0-9+/=]+\Z') -%}
           {%-       set _ = bad.append('machine ' ~ h ~ ' host key: none read from ' ~ (hostvars[h].ssh_names_host_key | default(ssh_names_host_key_default))) -%}
           {%-     elif node is none -%}
@@ -190,7 +204,8 @@
         ssh_names_kept: >-
           {%- set kept = {} -%}
           {%- for line in (ssh_names_known_was.content | default('') | b64decode).splitlines() if line | trim | length > 0 -%}
-          {%- set _ = kept.update({line.split(' ')[0].split(',')[0]: line}) -%}
+          {%- set n = line.split(' ')[0].split(',')[0] -%}
+          {%- set _ = kept.update({n: (kept[n] ~ '\n' ~ line) if n in kept else line}) -%}
           {%- endfor -%}
           {{ kept }}
 
@@ -205,6 +220,7 @@
     - name: the post-quantum user key types it offers to fleet machines, and the control node's key for root
       ansible.builtin.set_fact:
         ssh_names_pubkey_add: "{{ nova_sshd_pubkey_add | select('in', ssh_names_q_key.stdout_lines | default([])) | list }}"
+        ssh_names_hostkey_add: "{{ nova_sshd_hostkey_add | select('in', ssh_names_q_key.stdout_lines | default([])) | list }}"
         ssh_names_root_identity: "{{ (nova_ssh_names_root_identity | default('') | string) if inventory_hostname in ssh_names_control else '' }}"
 
     - name: nova_ssh_names_root_identity is a key file path under ~ or absolute

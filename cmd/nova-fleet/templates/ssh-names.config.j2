@@ -12,6 +12,9 @@ Host {{ h }}{{ (' ' ~ address) if address != h else '' }}
 {%   if ssh_names_pubkey_add | length > 0 %}
   PubkeyAcceptedAlgorithms +{{ ssh_names_pubkey_add | join(',') }}
 {%   endif %}
+{%   if ssh_names_hostkey_add | length > 0 %}
+  HostKeyAlgorithms ^{{ ssh_names_hostkey_add | join(',') }}
+{%   endif %}
 {% endfor %}
 {% if ssh_names_root_identity | length > 0 %}
 
