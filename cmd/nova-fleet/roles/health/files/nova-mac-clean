@@ -1,0 +1,89 @@
+#!/bin/bash
+# nova-mac-clean: a Mac's old work clones, Xcode build products and simulators nothing uses, run as the login from a
+# LaunchDaemon (fleet/health.yml, darwin.yml). The Mac form of nova-disk-clean's work section, with the same rules:
+#   DISK_CLEAN_WORK_HOME, _NAMES, _CONTAINERS, _NEVER, _AGE_MIN: a top-level directory of the home whose name matches a
+#     NAMES glob is removed whole when nothing under it changed (ctime, whole tree) for the age, it holds no socket or FIFO,
+#     it is not a mount point and no process of the login works in it, runs from it or holds a file under it open (lsof,
+#     checked again just before the removal). A CONTAINERS directory is never removed itself: each directory inside it is
+#     judged the same way. NEVER globs are never touched, at either level. Empty NAMES and CONTAINERS: no work clean.
+#   DISK_CLEAN_DERIVED (a path; Xcode's DerivedData): each directory inside it is judged as a container's child.
+#   DISK_CLEAN_SIMULATORS=1: `xcrun simctl delete unavailable` (simulators whose runtime is gone: never bootable again).
+# One CLEAN line per removal and a CLEAN-DONE line, in the system log (DISK_NO_LOG unset) and on stdout; DISK_CLEAN_DRY=1
+# removes nothing and says WOULD.
+set -u
+[ "$(id -u)" != 0 ] || { echo "nova-mac-clean: refusing to run as root (the daemon's UserName is the login)" >&2; exit 1; }
+verb=CLEAN
+[ -n "${DISK_CLEAN_DRY:-}" ] && verb=WOULD
+say() {
+  [ -n "${DISK_NO_LOG:-}" ] || logger -t nova-mac-clean "$1"
+  echo "$1"
+}
+real() { (cd -P -- "$1" 2>/dev/null && pwd -P); }
+held=$(mktemp) || exit 1
+trap 'rm -f "$held"' EXIT
+snapshot() { # every path the login's processes work in, run from or hold open (lsof's n field)
+  lsof -n -P -w -u "$(id -u)" -Fn 2>/dev/null | sed -n 's/^n\(\/.*\)$/\1/p' > "$held"
+}
+is_held() { E=$1 awk '$0 == ENVIRON["E"] || index($0, ENVIRON["E"] "/") == 1 {found = 1; exit} END {exit !found}' "$held"; }
+is_mount() { [ "$(stat -f %d "$1" 2>/dev/null)" != "$(stat -f %d "$1/.." 2>/dev/null)" ]; }
+wage=${DISK_CLEAN_WORK_AGE_MIN:-360}
+# BSD find rounds the change time up to a whole minute, so -cmin -0 matches what changed this minute: age 0 tests no time
+recent=(-cmin "-$wage")
+[ "$wage" -gt 0 ] || recent=(-false)
+wkeeps() { # changed within the age, or a socket or FIFO under it (tmux, an agent)
+  [ -n "$(find "$1" -xdev \( "${recent[@]}" -o -type s -o -type p \) -print -quit 2>/dev/null)" ]
+}
+freed=0
+work_one() {
+  local e=$1 kb r
+  [ -L "$e" ] && return 0
+  r=$(real "$e") || return 0
+  is_mount "$r" && return 0
+  is_held "$r" && return 0
+  wkeeps "$e" && return 0
+  kb=$(du -sxk "$e" 2>/dev/null | cut -f1)
+  snapshot
+  { is_held "$r" || wkeeps "$e"; } && return 0
+  [ "$verb" = CLEAN ] && chmod -R u+w -- "$e" 2>/dev/null # a Go module cache is read-only
+  if [ "$verb" = CLEAN ] && ! rm -rfx -- "$e" 2>/dev/null; then
+    say "CLEAN-FAIL $e: rm -rf left part of it; $(find "$e" -xdev ! -user "$(id -u)" 2>/dev/null | wc -l | tr -d ' ') entries not owned by this login"
+    return 0
+  fi
+  freed=$((freed + ${kb:-0}))
+  say "$verb $e ${kb:-0}KiB unchanged ${wage}m"
+}
+matches() { local n=$1 p; shift; for p in ${1+"$@"}; do [ -n "$p" ] && [[ $n == $p ]] && return 0; done; return 1; }
+children() { find "$1" -xdev -mindepth 1 -maxdepth 1 -type d -user "$(id -u)" -print0 2>/dev/null; }
+
+snapshot
+work_home=${DISK_CLEAN_WORK_HOME:-}
+if [ -n "$work_home" ] && [ -d "$work_home" ]; then
+  IFS=: read -r -a wnames <<< "${DISK_CLEAN_WORK_NAMES:-}"
+  IFS=: read -r -a wconts <<< "${DISK_CLEAN_WORK_CONTAINERS:-}"
+  IFS=: read -r -a wnever <<< "${DISK_CLEAN_WORK_NEVER:-}"
+  while IFS= read -r -d '' e; do
+    n=$(basename "$e")
+    matches "$n" ${wnever[@]+"${wnever[@]}"} && continue
+    if matches "$n" ${wconts[@]+"${wconts[@]}"}; then
+      while IFS= read -r -d '' ce; do
+        matches "$(basename "$ce")" ${wnever[@]+"${wnever[@]}"} && continue
+        work_one "$ce"
+      done < <(children "$e")
+    elif matches "$n" ${wnames[@]+"${wnames[@]}"}; then
+      work_one "$e"
+    fi
+  done < <(children "$work_home")
+fi
+derived=${DISK_CLEAN_DERIVED:-}
+if [ -n "$derived" ] && [ -d "$derived" ]; then
+  while IFS= read -r -d '' e; do work_one "$e"; done < <(children "$derived")
+fi
+if [ "${DISK_CLEAN_SIMULATORS:-}" = 1 ]; then
+  gone=$(xcrun simctl list devices unavailable 2>&1 | grep -c '(unavailable')
+  if [ "$verb" = WOULD ]; then
+    say "WOULD simctl delete unavailable: ${gone} simulators"
+  elif [ "$gone" -gt 0 ]; then
+    if out=$(xcrun simctl delete unavailable 2>&1); then say "CLEAN simctl delete unavailable: ${gone} simulators"; else say "CLEAN-FAIL simctl delete unavailable: $out"; fi
+  fi
+fi
+say "$verb-DONE $(hostname -s) ${freed}KiB"

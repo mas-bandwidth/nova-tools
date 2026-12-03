@@ -1718,6 +1718,13 @@ No temp or working directory is touched; `nova_health_disk_clean: false` turns i
 gets no daemon (launchd cannot read a removable volume without a privacy grant; Go trims its own cache). `DISK_CLEAN_DRY=1` with the
 daemon's environment says `WOULD` and removes nothing.
 
+A Mac that `nova_health_mac_clean_hosts` names (mini-m5) also gets the work clean: `nova-mac-clean`, hourly and at load
+from the LaunchDaemon `com.nova.mac-clean` run as the login, applies the Linux clean's work rules
+(`nova_health_disk_clean_work_names`, `_containers`, `_never`, `_age_min`: an old clone unchanged for the age and held by
+no process of the login, by `lsof`) to the home, judges each build in `~/Library/Developer/Xcode/DerivedData` the same way,
+and runs `xcrun simctl delete unavailable`. Its log is `~/Library/Logs/nova-mac-clean.log`. The Studio and the MacBook are
+not named: their homes are Glenn's own too, and a work name there may be his.
+
 A Mac also gets the open-files watch: a Mac whose `kern.num_files` reaches `kern.maxfiles` freezes, and the boot after
 keeps no trace of who held them. `/usr/local/sbin/nova-files-watch` runs every `nova_health_files_watch_interval` (10)
 seconds from the LaunchDaemon `com.nova.files-watch`, as root so `lsof` counts every process's descriptors. Under
