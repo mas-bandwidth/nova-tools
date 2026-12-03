@@ -1156,7 +1156,14 @@ one. On a Mac machine, open the Tailscale app once at its console and approve it
 1. Installs Tailscale: Tailscale's apt repository on Debian and Ubuntu (the same key and source line its own install
    script writes), Homebrew's cask on macOS. A Mac whose running daemon is the open-source `tailscaled` (Homebrew's
    formula, run as root) gets no cask: the play drives it as it drives Linux, with the `tailscale` beside the daemon
-   and sudo.
+   and sudo. Then Tailscale is upgraded to the newest release its source has (`nova_tailscale_upgrade`, true by
+   default; false keeps what is installed): Tailscale 1.106.3 is the first whose WireGuard handshake carries
+   ML-KEM-768 (Noise IKhfs), and only between two nodes that both have it, so one old node leaves each of its tunnels
+   classical. The upgrade restarts `tailscaled`, which carries the run's own connection, so it runs as a detached root
+   job (apt `--only-upgrade`, or on the open-source `tailscaled` `brew upgrade tailscale` then `launchctl kickstart -k
+   system/sh.brew.tailscale`); the play reconnects, reads the daemon's version, and fails if it did not move. On apt Tailscale's own
+   auto-update is turned on (`tailscale set --auto-update`); the macOS app updates itself. One line per machine:
+   `TAILNET VERSION <machine> <before> -> <after> auto-update=<on|homebrew|app>`.
 2. `tailscale up --reset --auth-key=file:/dev/stdin --hostname=<machine> --advertise-tags=tag:nova[,tag:runner]`, so
    Tailscale SSH is off (`--ssh` is added only with `nova_tailscale_ssh` true, on Linux and on the open-source
    `tailscaled`; the macOS app does not serve Tailscale SSH). `tag:runner` is added for a machine in
