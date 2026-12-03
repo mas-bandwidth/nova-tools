@@ -1,0 +1,20 @@
+# purpose: an AppArmor profile for each runner's own nexus bubblewrap, so the token wall's sandbox can make user namespaces on Ubuntu (runner group)
+#
+# nexus-bwrap-apparmor.yml (cmd/nova-fleet/README.md, "nexus-bwrap-apparmor"). Ubuntu 24.04 and later restrict
+# unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1), so the bubblewrap nexus builds for
+# its sandbox is refused ("setting up uid map: Permission denied") unless a profile attached to that one path allows
+# userns. nexus's driver loads such a profile itself through passwordless sudo; a CI runner's login (ghrunner) has no
+# sudo, so this play, as the fleet login, writes the same profile text the driver would, one per runner directory:
+# /etc/apparmor.d/nexus-bwrap-<first 16 hex of sha256 of the path>, attached to
+# <runner home>/.cache/nexus-ci/<runner>/sandbox-build/sandbox/bwrap/bwrap, "userns," and nothing else. It never
+# touches the sysctl: the restriction stays for every other program. One line per machine:
+# NEXUS-BWRAP host=<machine> profiles=<n> changed=<n>; --check --diff shows each missing or different one.
+#
+#   nova-fleet nexus-bwrap-apparmor --check --diff -- -l <machine>
+#   nova-fleet nexus-bwrap-apparmor -- -l <machine>
+- name: an AppArmor profile for each runner's own nexus bubblewrap
+  hosts: runner   # a machine whose kernel has no AppArmor userns restriction (WSL2, macOS) is reported and left alone
+  gather_facts: true
+  gather_subset: [min]
+  roles:
+    - nexus-bwrap-apparmor

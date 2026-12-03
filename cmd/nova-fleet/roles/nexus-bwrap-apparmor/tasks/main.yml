@@ -1,0 +1,72 @@
+---
+# See cmd/nova-fleet/nexus-bwrap-apparmor.yml. The profile text is nexus's own (drivers/claude/src/tools.ts
+# appArmorProfile), byte for byte, so the driver on a machine with sudo finds the file it would have written.
+- name: does this kernel restrict user namespaces with AppArmor
+  ansible.builtin.stat: { path: /proc/sys/kernel/apparmor_restrict_unprivileged_userns }
+  register: nbw_sysctl
+
+- name: nothing to do where it does not
+  ansible.builtin.debug:
+    msg: "NEXUS-BWRAP host={{ inventory_hostname }} restrict=none: this kernel has no AppArmor user namespace restriction, nothing written"
+  when: not nbw_sysctl.stat.exists
+
+- name: the profiles
+  when: nbw_sysctl.stat.exists
+  block:
+    - name: a runner name is one plain name, since it goes inside a quoted profile path
+      ansible.builtin.assert:
+        that: item is match('^[A-Za-z0-9._-]+$')
+        fail_msg: "NEXUS-BWRAP FAIL {{ inventory_hostname }}: runner name {{ item | to_json }} is not one plain name (letters, digits, . _ -)"
+        quiet: true
+      loop: "{{ nova_nexus_bwrap_runners }}"
+
+    - name: /etc/apparmor.d is root's own folder, not a link and not writable by anyone else
+      ansible.builtin.stat: { path: /etc/apparmor.d }
+      register: nbw_dir
+
+    - name: refuse otherwise
+      ansible.builtin.assert:
+        that:
+          - nbw_dir.stat.exists and nbw_dir.stat.isdir and not nbw_dir.stat.islnk
+          - nbw_dir.stat.pw_name == 'root'
+          - nbw_dir.stat.mode in ['0755', '0750', '0700', '0555']
+        fail_msg: "NEXUS-BWRAP FAIL {{ inventory_hostname }}: /etc/apparmor.d is not a folder owned by root with mode 0755 or stricter"
+        quiet: true
+
+    - name: one profile per runner, attached to that runner's bwrap path and no other
+      ansible.builtin.template:
+        src: nexus-bwrap.j2
+        dest: "/etc/apparmor.d/{{ nbw_name }}"
+        owner: root
+        group: root
+        mode: "0644"
+      become: true
+      register: nbw_files
+      loop: "{{ nova_nexus_bwrap_runners }}"
+      loop_control: { label: "{{ nbw_name }} {{ nbw_path }}" }
+      vars:
+        nbw_path: "{{ nova_nexus_bwrap_cache }}/{{ item }}/sandbox-build/sandbox/bwrap/bwrap"
+        nbw_name: "nexus-bwrap-{{ nbw_path | hash('sha256') | truncate(16, True, '') }}"
+
+    - name: load each written profile into the kernel
+      ansible.builtin.command: { argv: [/usr/sbin/apparmor_parser, -r, "/etc/apparmor.d/{{ item.invocation.module_args.dest | basename }}"] }
+      become: true
+      loop: "{{ nbw_files.results }}"
+      loop_control: { label: "{{ item.invocation.module_args.dest | basename }}" }
+      when: not ansible_check_mode and item is changed
+      changed_when: true
+
+    - name: every profile is loaded in the kernel
+      ansible.builtin.command: { argv: [grep, -qF, "{{ item.invocation.module_args.dest | basename }} (", /sys/kernel/security/apparmor/profiles] }
+      become: true
+      loop: "{{ nbw_files.results }}"
+      loop_control: { label: "{{ item.invocation.module_args.dest | basename }}" }
+      when: not ansible_check_mode
+      changed_when: false
+
+    - name: the receipt
+      ansible.builtin.debug:
+        msg: >-
+          NEXUS-BWRAP host={{ inventory_hostname }} profiles={{ nbw_files.results | length }}
+          changed={{ nbw_files.results | selectattr('changed') | list | length }}
+          {{ '(check: nothing changed)' if ansible_check_mode else '' }}
