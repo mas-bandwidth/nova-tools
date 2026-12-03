@@ -53,7 +53,10 @@
     openssh_login: "{{ ansible_user | default(ansible_facts['user_id']) }}"
     openssh_check: [ssh, -v, -n, -o, BatchMode=yes, -o, ControlMaster=no, -o, ControlPath=none, -o, ConnectTimeout=15]
     openssh_client_bins: [ssh, scp, sftp, ssh-add, ssh-agent, ssh-keygen, ssh-keyscan]
-    # The post-quantum proof: the identity from the control node's nova-secrets into a throwaway agent, offered alone
+    # The post-quantum proof: the identity from the control node's nova-secrets into a throwaway agent, offered alone.
+    # The command module runs it with expand_argument_vars off: on, ansible put the control login's own $SSH_AUTH_SOCK
+    # into the script as text before sh ran it, and ssh asked that agent instead of the throwaway one. The login's
+    # agent is never inherited (unset first), and the run stops unless the throwaway agent answers on its own socket.
     # (IdentitiesOnly, its public half as the IdentityFile, only its type accepted), with -F none so no other key or
     # config of the control node's login is used. $1 port, $2 address, $3 known-hosts alias, $4 the only known-hosts
     # file (the machine's post-quantum host key, read from it this run), $5 the host key algorithms offered (that type
@@ -61,9 +64,12 @@
     # ssh's.
     openssh_pq_script: |
       set -u
-      d=$(mktemp -d) || exit 97
+      unset SSH_AUTH_SOCK SSH_AGENT_PID
+      d=$(mktemp -d /tmp/nova-pq.XXXXXX) || exit 97
       trap 'ssh-agent -k >/dev/null 2>&1; rm -rf "$d"' EXIT
-      eval "$(ssh-agent -s -a "$d/agent")" >/dev/null || exit 97
+      a=$(ssh-agent -s -a "$d/agent") || exit 97
+      eval "$a" >/dev/null
+      [ "${SSH_AUTH_SOCK:-}" = "$d/agent" ] && [ -n "${SSH_AGENT_PID:-}" ] || exit 97
       printf '%s' "${{ nova_openssh_proof_secret }}" | base64 -d | ssh-add -q - 2>/dev/null || exit 97
       unset {{ nova_openssh_proof_secret }}
       ssh-add -L > "$d/id.pub" || exit 97
@@ -303,8 +309,8 @@
           - nova_sshd_pubkey_add | difference(openssh_t.stdout_lines | select('match', '(?i)^pubkeyacceptedalgorithms ') | first | default('') | split(' ') | last | split(',')) | length == 0
           - (openssh_t.stdout_lines | select('match', '(?i)^kexalgorithms ') | first | default('') | split(' ') | last | split(',')) | difference(nova_sshd_kex) | length == 0
           - (openssh_t.stdout_lines | select('match', '(?i)^hostkeyalgorithms ') | first | default('') | split(' ') | last | split(','))[:nova_sshd_hostkey_add | length] == nova_sshd_hostkey_add
-          - ('hostkey ' ~ openssh_hostkey) in openssh_t.stdout_lines
-        fail_msg: "OPENSSH STOP {{ inventory_hostname }}: the new sshd reads {{ openssh_t.stdout_lines | select('match', '(?i)^(kexalgorithms|pubkeyacceptedalgorithms) ') | join('; ') }}; nothing was switched"
+          - ('hostkey ' ~ openssh_hostkey) in (openssh_t.stdout_lines | map('lower') | list)   # 10.5 prints HostKey, 10.2 hostkey
+        fail_msg: "OPENSSH STOP {{ inventory_hostname }}: the new sshd reads {{ openssh_t.stdout_lines | select('match', '(?i)^(kexalgorithms|pubkeyacceptedalgorithms|hostkeyalgorithms|hostkey) ') | join('; ') }}; nothing was switched"
         quiet: true
 
     - name: the unit
@@ -395,6 +401,7 @@
 
         - name: a new connection to it as root with only the post-quantum identity
           ansible.builtin.command:
+            expand_argument_vars: false   # else ansible expands $SSH_AUTH_SOCK, $HOME, $1.. in the script before sh sees it
             argv: "{{ openssh_pq_cmd + [nova_openssh_probe_port | string, openssh_target, openssh_target, openssh_known, nova_sshd_hostkey_add | join(',')] }}"
           delegate_to: localhost
           register: openssh_pq_probe
@@ -469,6 +476,7 @@
 
         - name: a new connection on port 22 as root with only the post-quantum identity
           ansible.builtin.command:
+            expand_argument_vars: false   # else ansible expands $SSH_AUTH_SOCK, $HOME, $1.. in the script before sh sees it
             argv: "{{ openssh_pq_cmd + ['22', openssh_target, openssh_target, openssh_known, nova_sshd_hostkey_add | join(',')] }}"
           delegate_to: localhost
           register: openssh_pq_p22
