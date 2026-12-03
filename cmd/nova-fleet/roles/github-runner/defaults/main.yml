@@ -89,7 +89,7 @@ github_runner_sandbox_env:
   ANSIBLE_REMOTE_TEMP: "{{ github_runner_dir }}/_cache/ansible/tmp"
 github_runner_write_extra: []
 github_runner_write_paths: >-
-  {{ ([github_runner_dir, github_runner_tmpdir]
+  {{ ([github_runner_dir, github_runner_tmpdir, '/var/tmp']
   + ([github_runner_rust_homes ~ '/' ~ (github_runner_dir | basename)] if github_runner_user != ansible_facts['user_id'] else [])
   + (github_runner_write_env_keys | select('in', github_runner_env) | map('extract', github_runner_env) | select('string')
      | select('match', github_runner_home ~ '/') | map('regex_replace', '^', '-') | list)

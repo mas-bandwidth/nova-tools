@@ -139,7 +139,7 @@ func TestRunnerSandboxIsInTheTemplate(t *testing.T) {
 	b, err := os.ReadFile("roles/github-runner/templates/runner.service.j2")
 	require.NoError(t, err)
 	service := string(b)
-	for _, want := range []string{"ProtectSystem=strict\n", "ProtectHome=read-only\n", "ReadWritePaths={{ p }}\n", "InaccessiblePaths=/tmp /var/tmp\n", "{% for p in github_runner_write_paths %}"} {
+	for _, want := range []string{"ProtectSystem=strict\n", "ProtectHome=read-only\n", "ReadWritePaths={{ p }}\n", "InaccessiblePaths=/tmp\n", "{% for p in github_runner_write_paths %}"} {
 		assert.Contains(t, service, want)
 	}
 	assert.Equal(t, 1, strings.Count(service, "ProtectSystem="))
@@ -147,8 +147,8 @@ func TestRunnerSandboxIsInTheTemplate(t *testing.T) {
 	assert.Equal(t, true, d["github_runner_sandbox"], "every Linux runner is sandboxed by default")
 	assert.Equal(t, []any{}, d["github_runner_write_extra"])
 	paths := asText(d["github_runner_write_paths"])
-	assert.Contains(t, paths, "[github_runner_dir, github_runner_tmpdir]", "its own directory and its job temp's short path are always in the write set")
-	for _, bad := range []string{"'/tmp", "'/var/tmp", "/tmp'"} {
+	assert.Contains(t, paths, "[github_runner_dir, github_runner_tmpdir, '/var/tmp']", "its own directory and its job temp (at its short path and over /var/tmp) are always in the write set")
+	for _, bad := range []string{"'/tmp", "'/var/tmp/"} {
 		assert.NotContains(t, paths, bad)
 	}
 	tools := asText(d["github_runner_write_tools"])
