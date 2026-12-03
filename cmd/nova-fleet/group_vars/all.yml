@@ -267,3 +267,9 @@ nova_control_sops: sops
 # per machine, written by seat.yml from the key read on the machine; set and grant seal to these, whatever the
 # store says.
 nova_seal_pins: "{{ lookup('ansible.builtin.env', 'HOME') }}/.config/nova-secrets/pins"
+
+# sshd's key exchange and ciphers (sshd.yml) and the client's for fleet machines (ssh-names.yml): post-quantum hybrids
+# only (ML-KEM-768 + X25519 first, then sntrup761 + X25519 under both its names), and 256-bit ciphers. A session
+# recorded today cannot be opened by breaking X25519 or P-256 alone.
+nova_sshd_kex: [mlkem768x25519-sha256, sntrup761x25519-sha512, sntrup761x25519-sha512@openssh.com]
+nova_sshd_ciphers: [aes256-gcm@openssh.com, chacha20-poly1305@openssh.com]

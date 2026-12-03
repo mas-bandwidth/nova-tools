@@ -37,6 +37,7 @@ func TestPlaysTargetTheirGroups(t *testing.T) {
 		"tailscale":       {"{{ nova_join_host | default('all:!windows') }}"},
 		"secrets-refresh": {"all:!windows"},
 		"ssh-names":       {"all:!windows"},
+		"sshd":            {"all:!windows"},
 		"prompt":          {"all:!windows"},
 		"push-guard":      {workers},
 		"trial-assets":    {"bench"},              // the control node's fetch is delegated to localhost, once (-l would leave out a play of its own)

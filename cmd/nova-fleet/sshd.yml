@@ -1,0 +1,209 @@
+# purpose: sshd's key exchange post-quantum only (ML-KEM and sntrup761 hybrids) and 256-bit ciphers, each machine checked on a fresh connection from the control node and rolled back if it fails (all machines but the control node unless named)
+#
+# sshd.yml (cmd/nova-fleet/README.md, "sshd"). On each machine, as root, one drop-in that sshd reads before any other:
+#
+#   /etc/ssh/sshd_config.d/00-nova-crypto.conf
+#     KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
+#     Ciphers aes256-gcm@openssh.com,chacha20-poly1305@openssh.com
+#
+# sshd takes the first value it reads for each option, and both Ubuntu's sshd_config and macOS's include
+# sshd_config.d/* before their own lines (macOS's 100-macos.conf, which includes /etc/ssh/crypto.conf, sorts after
+# 00-), so the drop-in wins. A client offering only classical key exchange (curve25519, nistp, Diffie-Hellman) is
+# refused: a session recorded today cannot be opened later by breaking X25519 or P-256 alone. Host and user keys (still
+# ed25519) are not touched: that is authentication, not the key exchange.
+#
+# Per machine, in order, never all at once (serial 1): the machine's OpenSSH must offer mlkem768x25519-sha256 (`ssh -Q
+# kex`), else the run stops naming the version to upgrade; the drop-in is written (checked alone with sshd -t -f), the
+# whole config is checked (sshd -t) and sshd's own answer must be exactly the list (sshd -T); sshd reloads (Linux:
+# systemctl try-reload-or-restart ssh.service, which keeps every open session; macOS starts sshd per connection, so the
+# next one reads it); then, from the control node, a NEW connection (ControlPath=none) must log in by key and negotiate a
+# post-quantum kex, and one offering only curve25519 and nistp256 must be refused. If any of that fails, the file that
+# was there before (or none) is put back, sshd reloads, and the run stops for that machine. One line per machine:
+# SSHD <machine> kex=<negotiated> classical=refused file=<set|as declared>.
+#
+# The control node is left as it is unless -e nova_sshd_control=true: it is the machine a person's own devices reach
+# (a phone or tablet ssh client may have no post-quantum kex), and it is not reached over ssh by this run. A machine that
+# does not answer (asleep, away) is reported OFFLINE and skipped.
+#
+#   nova-fleet sshd --check --diff
+#   nova-fleet sshd -- -l <canary>
+#   nova-fleet sshd
+- name: sshd post-quantum key exchange
+  hosts: all:!windows   # a plain Windows host (group windows) runs only windows-runners
+  serial: 1
+  gather_facts: true
+  gather_subset: [min]
+  ignore_unreachable: true   # a machine asleep or away is reported offline, not failed
+  become: false
+  vars:
+    sshd_dropin: /etc/ssh/sshd_config.d/00-nova-crypto.conf
+    sshd_bin: /usr/sbin/sshd
+    sshd_is_control: "{{ (ansible_connection | default('ssh')) == 'local' }}"
+    sshd_target: "{{ ansible_host | default(inventory_hostname) }}"
+    sshd_login: "{{ ansible_user | default(ansible_facts['user_id']) }}"
+    sshd_check: [ssh, -v, -n, -o, BatchMode=yes, -o, ControlMaster=no, -o, ControlPath=none, -o, ConnectTimeout=15]
+  tasks:
+    - name: a machine that did not answer
+      ansible.builtin.debug: { msg: "SSHD {{ inventory_hostname }} OFFLINE" }
+      when: ansible_facts.env is not defined
+
+    - name: skipped when offline
+      ansible.builtin.meta: end_host
+      when: ansible_facts.env is not defined
+
+    - name: the control node, left as it is
+      ansible.builtin.debug:
+        msg: "SSHD {{ inventory_hostname }} LEFT control node (its own devices reach it); run with -e nova_sshd_control=true to set it"
+      when: sshd_is_control | bool and not (nova_sshd_control | default(false) | bool)
+
+    - name: the control node ends here
+      ansible.builtin.meta: end_host
+      when: sshd_is_control | bool and not (nova_sshd_control | default(false) | bool)
+
+    - name: the key exchanges this OpenSSH offers
+      ansible.builtin.command: ssh -Q kex
+      register: sshd_q_kex
+      changed_when: false
+      check_mode: false
+
+    - name: this OpenSSH has the post-quantum kex
+      ansible.builtin.assert:
+        that: "'mlkem768x25519-sha256' in sshd_q_kex.stdout_lines"
+        fail_msg: >-
+          SSHD UPGRADE {{ inventory_hostname }}: its OpenSSH offers no mlkem768x25519-sha256 (OpenSSH 9.9 or later has
+          it); upgrade OpenSSH there, then run again. Nothing was changed.
+        quiet: true
+
+    - name: the key exchanges and ciphers wanted, those this OpenSSH has
+      ansible.builtin.set_fact:
+        sshd_kex: "{{ nova_sshd_kex | select('in', sshd_q_kex.stdout_lines) | list }}"
+        sshd_ciphers: "{{ nova_sshd_ciphers }}"
+
+    - name: the drop-in as it is now
+      ansible.builtin.slurp: { src: "{{ sshd_dropin }}" }
+      become: true
+      register: sshd_was
+      failed_when: false
+
+    - name: set, checked, and kept only if a fresh connection gets in post-quantum
+      block:
+        - name: the drop-in (checked alone first)
+          ansible.builtin.copy:
+            dest: "{{ sshd_dropin }}"
+            content: |
+              # managed by nova-fleet (sshd.yml): post-quantum key exchange only, 256-bit ciphers. sshd takes the first
+              # value it reads, and this file is read first.
+              KexAlgorithms {{ sshd_kex | join(',') }}
+              Ciphers {{ sshd_ciphers | join(',') }}
+            owner: root
+            group: "{{ 'wheel' if ansible_facts['system'] == 'Darwin' else 'root' }}"
+            mode: "0644"
+            validate: "{{ sshd_bin }} -t -f %s"
+          become: true
+          register: sshd_file
+
+        - name: the whole config is valid
+          ansible.builtin.command: { argv: ["{{ sshd_bin }}", -t] }
+          become: true
+          changed_when: false
+          check_mode: false
+          when: not (ansible_check_mode and sshd_file is changed)
+
+        - name: sshd's own answer
+          ansible.builtin.command: { argv: ["{{ sshd_bin }}", -T] }
+          become: true
+          register: sshd_t
+          changed_when: false
+          check_mode: false
+          when: not (ansible_check_mode and sshd_file is changed)
+
+        - name: sshd takes exactly the post-quantum list
+          ansible.builtin.assert:
+            that:
+              - (sshd_t.stdout_lines | select('match', '(?i)^kexalgorithms ') | first | default('') | split(' ') | last) == (sshd_kex | join(','))
+              - (sshd_t.stdout_lines | select('match', '(?i)^ciphers ') | first | default('') | split(' ') | last) == (sshd_ciphers | join(','))
+            fail_msg: >-
+              SSHD STOP {{ inventory_hostname }}: sshd -T reads
+              {{ sshd_t.stdout_lines | select('match', '(?i)^(kexalgorithms|ciphers) ') | join('; ') }}, not the drop-in's
+              lists; another file sets them first
+            quiet: true
+          when: not (ansible_check_mode and sshd_file is changed)
+
+        - name: sshd reads it (Linux; open sessions stay)
+          ansible.builtin.command: systemctl try-reload-or-restart ssh.service
+          become: true
+          when: sshd_file is changed and not ansible_check_mode and ansible_facts['system'] == 'Linux'
+
+        - name: a new connection from the control node logs in by key, post-quantum
+          ansible.builtin.command:
+            argv: "{{ sshd_check + ['-o', 'KexAlgorithms=' ~ (sshd_kex | join(',')), '-l', sshd_login, sshd_target, 'true'] }}"
+          delegate_to: localhost
+          become: false
+          register: sshd_pq
+          changed_when: false
+          failed_when: false
+          check_mode: false
+          when: not ansible_check_mode
+
+        - name: a new connection offering only classical key exchange
+          ansible.builtin.command:
+            argv: "{{ sshd_check + ['-o', 'KexAlgorithms=curve25519-sha256,ecdh-sha2-nistp256', '-l', sshd_login, sshd_target, 'true'] }}"
+          delegate_to: localhost
+          become: false
+          register: sshd_classic
+          changed_when: false
+          failed_when: false
+          check_mode: false
+          when: not ansible_check_mode
+
+        - name: the key exchange the new connection negotiated
+          ansible.builtin.set_fact:
+            sshd_pq_kex: "{{ sshd_pq.stderr | default('') | regex_search('kex: algorithm: (\\S+)', '\\1') | default([''], true) | first }}"
+          when: not ansible_check_mode
+
+        - name: the post-quantum login worked and the classical one was refused
+          ansible.builtin.assert:
+            that:
+              - sshd_pq.rc == 0
+              - sshd_pq_kex in sshd_kex
+              - sshd_classic.rc != 0
+              - "'no matching key exchange method' in sshd_classic.stderr"
+            fail_msg: >-
+              SSHD STOP {{ inventory_hostname }}: post-quantum login rc={{ sshd_pq.rc }} kex={{ sshd_pq_kex or 'none' }}
+              ({{ sshd_pq.stderr_lines | default([]) | last | default('') }}); classical-only rc={{ sshd_classic.rc }}
+              ({{ sshd_classic.stderr_lines | default([]) | last | default('') }}); rolling back
+            quiet: true
+          when: not ansible_check_mode
+
+      rescue:
+        - name: the drop-in that was there before, back
+          ansible.builtin.copy:
+            dest: "{{ sshd_dropin }}"
+            content: "{{ sshd_was.content | b64decode }}"
+            owner: root
+            group: "{{ 'wheel' if ansible_facts['system'] == 'Darwin' else 'root' }}"
+            mode: "0644"
+          become: true
+          when: sshd_was.content is defined
+
+        - name: no drop-in, as before
+          ansible.builtin.file: { path: "{{ sshd_dropin }}", state: absent }
+          become: true
+          when: sshd_was.content is not defined
+
+        - name: sshd reads the old config (Linux)
+          ansible.builtin.command: systemctl try-reload-or-restart ssh.service
+          become: true
+          when: ansible_facts['system'] == 'Linux'
+
+        - name: rolled back
+          ansible.builtin.fail:
+            msg: "SSHD ROLLED-BACK {{ inventory_hostname }}: {{ ansible_failed_result.msg | default('a step failed') }}"
+
+    - name: the receipt
+      ansible.builtin.debug:
+        msg: "SSHD {{ inventory_hostname }} {{ sshd_outcome }}"
+      vars:
+        sshd_outcome: >-
+          {{ ('WOULD-SET ' ~ sshd_dropin) if (ansible_check_mode and sshd_file is changed) else
+             ('kex=' ~ (sshd_pq_kex | default('-', true)) ~ ' classical=refused file=' ~ ('set' if sshd_file is changed else 'as declared')) }}
