@@ -261,3 +261,15 @@ func TestOpenSSHProofAgentIsItsOwn(t *testing.T) {
 		assert.Equal(t, false, cmd["expand_argument_vars"], n)
 	}
 }
+
+// sshd announces portable's SSH_VERSION without the pN suffix (10.5p1 says OpenSSH_10.5): the banner check compares
+// the whole announced word with that, so the distro's OpenSSH_10.2p1 never passes (the canary's sixth run, 2026-12-03).
+func TestOpenSSHBannerIsTheVersionWithoutPortableSuffix(t *testing.T) {
+	t.Parallel()
+	vars := opensshPlay(t)["vars"].(map[string]any)
+	assert.Equal(t, "OpenSSH_{{ nova_openssh_version | regex_replace('p[0-9]+$', '') }}", vars["openssh_banner"])
+	b, err := os.ReadFile("openssh.yml")
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), "('remote software version OpenSSH_' ~ nova_openssh_version)")
+	assert.Equal(t, 2, strings.Count(string(b), "_banner == openssh_banner"))
+}
