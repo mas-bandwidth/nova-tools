@@ -92,12 +92,13 @@ jobs:
       - *clean
       - *checkout
       - *go
-      - name: redis-server, postgres, sops and age on PATH
+      - name: redis-server, postgres, sops, age and ansible-core on PATH
         shell: bash
         run: |
           [ -d "$HOME/.local/bin" ] && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           need=()
           command -v redis-server >/dev/null || need+=(redis-server)
+          command -v ansible-playbook >/dev/null || need+=(ansible-core)   # the plays' functional tests run ansible-playbook
           command -v postgres >/dev/null || ls /usr/lib/postgresql/*/bin/postgres >/dev/null 2>&1 || need+=(postgresql)
           [ ${#need[@]} -eq 0 ] || { sudo -n apt-get update -qq && sudo -n apt-get install -y -qq "${need[@]}"; }
           for d in /usr/lib/postgresql/*/bin; do [ -x "$d/postgres" ] && echo "$d" >> "$GITHUB_PATH"; done

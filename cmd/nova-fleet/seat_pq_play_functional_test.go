@@ -1,4 +1,4 @@
-//go:build functional
+//go:build functional && linux
 
 package main
 
@@ -17,7 +17,8 @@ import (
 // seat_pq_play_functional_test.go runs seat.yml's post-quantum play (-e nova_seat_pq=mint|swap|swap-back, nexus
 // docs/post-quantum-migration.md 1.2 and 1.7) as a localhost playbook, against key directories in the test's temp
 // dirs with the real age-keygen and ansible-playbook. No network, no clock: each case is the key files before and
-// after a run.
+// after a run. Linux only: the functional tier's Linux runners have ansible-core (ci.yml installs it) and mini-m5
+// has not, and a missing tool fails, never skips.
 
 // pqTools returns age-keygen's path; a machine without age-keygen or ansible-playbook fails the test (a skip is a
 // failure).
