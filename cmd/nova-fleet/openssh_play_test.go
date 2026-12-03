@@ -233,3 +233,13 @@ func TestOpenSSHStatReadByTheCopyIsNeverSkipped(t *testing.T) {
 	assert.Equal(t, 2, n)
 	assert.Less(t, indexOf(t, names, "the build the control node holds now"), indexOf(t, names, "the build on this machine"))
 }
+
+// sshd -T of 10.5 prints its keywords in their config case (HostKey), 10.2's in lower case: every check of its answer
+// ignores case (the canary's third run, 2026-12-03).
+func TestOpenSSHReadsSSHDTInAnyCase(t *testing.T) {
+	t.Parallel()
+	_, byName, _ := opensshOrder(t)
+	that := listText(byName["it takes the post-quantum key type and only the post-quantum kex"]["ansible.builtin.assert"].(map[string]any)["that"])
+	assert.Contains(t, that, "in (openssh_t.stdout_lines | map('lower') | list)")
+	assert.NotContains(t, that, "in openssh_t.stdout_lines")
+}
