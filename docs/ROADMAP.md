@@ -49,6 +49,7 @@ Ideas and future work for nova-tools. Nothing here is scheduled; the owner decid
 | nova-fleet tailscale: every Linux machine's hostname, /etc/hosts and cloud-init match its record name, and every machine gets the fleet's shell prompt (closed PR #6365, branch feature/hostnames) | ❌ |
 | nova-fleet github-runners: an opt-in probe finds runner workspace clones (shallow, promisor tree:0) that make git abort in actions/checkout's fetch (closed draft PR #6421, branch fleet/runner-workspace-git-probe) | ❌ |
 | nova-fleet github-runner: each Linux runner unit gets a MemoryMax bound, so a runaway job is killed inside its own runner (closed draft PR #6407, branch fleet/runner-memory-max) | ❌ |
+| nova-tools CI: the functional tier runs the same tests on every runner; nova-fleet's play tests that skip without ansible-playbook move to the fleet job (tag fleetplay), where a missing tool fails them | ❌ |
 | complete | 0% |
 
 [Source data](roadmap.sexp)

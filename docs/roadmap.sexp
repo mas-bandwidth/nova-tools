@@ -49,6 +49,7 @@
      ("fleet-hostnames-prompt" "nova-fleet tailscale: every Linux machine's hostname, /etc/hosts and cloud-init match its record name, and every machine gets the fleet's shell prompt (closed PR #6365, branch feature/hostnames)")
      ("runner-git-probe" "nova-fleet github-runners: an opt-in probe finds runner workspace clones (shallow, promisor tree:0) that make git abort in actions/checkout's fetch (closed draft PR #6421, branch fleet/runner-workspace-git-probe)")
      ("runner-memory-max" "nova-fleet github-runner: each Linux runner unit gets a MemoryMax bound, so a runaway job is killed inside its own runner (closed draft PR #6407, branch fleet/runner-memory-max)")
+     ("functional-tier-same-everywhere" "nova-tools CI: the functional tier runs the same tests on every runner; nova-fleet's play tests that skip without ansible-playbook move to the fleet job (tag fleetplay), where a missing tool fails them")
      )
    :columns (("done" "done"))
    :cells (
@@ -95,6 +96,7 @@
      ("fleet-hostnames-prompt" "done" "t-fleet-hostnames-prompt")
      ("runner-git-probe" "done" "t-runner-git-probe")
      ("runner-memory-max" "done" "t-runner-memory-max")
+     ("functional-tier-same-everywhere" "done" "t-functional-tier-same-everywhere")
      ))
   (:id "t-reserve-slots-are-cores" :type :task :title "nova-reserve slots bound CPU, so N one-slot jobs cannot saturate a bench" :state :todo)
   (:id "t-fleet-placement" :type :task :title "Place one heavy job on the quietest bench fleet-wide" :state :todo)
@@ -150,6 +152,8 @@
    :note "Draft in closed PR #6421, branch fleet/runner-workspace-git-probe (kept). A shallow promisor (tree:0) workspace clone made git abort in actions/checkout's fetch (BUG: builtin/pack-objects.c: should_include_obj, pack-objects died of signal 6). The draft adds tasks/git-probe.yml, off by default (-e nova_runner_git_probe=true), Linux only, printing GIT-PROBE receipts; finishing it means bringing it up to main and the owner agreeing to the new variable and receipts.")
   (:id "t-runner-memory-max" :type :task :title "nova-fleet github-runner bounds each Linux runner's memory with MemoryMax" :state :todo
    :note "Draft in closed PR #6407, branch fleet/runner-memory-max (kept). It adds github_runner_memory_max_pct (default 50, 0 for no bound) rendered as MemoryMax in the runner unit, beside main's OOMPolicy=continue. Evidence then: single CI processes at 25 GB to 127 GB caused global OOMs that killed other runners' jobs. Finishing it means bringing it up to main and the owner agreeing to cap every Linux runner by default.")
+  (:id "t-functional-tier-same-everywhere" :type :task :title "The functional tier runs the same tests on every runner: nova-fleet's ansible-playbook tests move under tag fleetplay into the fleet job" :state :todo
+   :note "About 20 functional tests in cmd/nova-fleet skip when exec.LookPath(\"ansible-playbook\") fails. The functional job has no ansible, so they skip on every runner but one that has its own: on a runner with a hand-installed ansible-core the package took 140 s instead of 9 s and the job crossed the 2m rule every time, while the skips hid that the tests never ran anywhere else. The seat PQ tests already run in the fleet job under fleetplay with the virtualenv's ansible-playbook; the rest follow, and their skip becomes a failure. Measure: go test -tags functional,slow ./cmd/nova-fleet prints no ansible skip; the fleet job runs every play test within 2m (split if needed). Until then runner-packages removes ansible and ansible-core from every Debian runner (nova_runner_packages_absent).")
   ; The end state (Glenn, 2026-11-29): every nova-tools piece becomes a nexus verb, then nova-tools is frozen and archived.
   (:id "inside-nexus" :type :roadmap :title "End state: nova-tools moves into Nexus"
    :rows (
