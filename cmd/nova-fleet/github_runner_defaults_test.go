@@ -75,7 +75,7 @@ func TestRunnerServiceFilesSetTmpdir(t *testing.T) {
 	file, _ := task["ansible.builtin.file"].(map[string]any)
 	assert.Equal(t, "{{ github_runner_tmpdir }}", file["path"])
 	assert.Equal(t, "directory", file["state"])
-	assert.Equal(t, "0700", file["mode"])
+	assert.NotContains(t, file, "mode", "the runner makes _work/_temp itself (0755): the play does not fight it")
 	assert.Equal(t, "{{ github_runner_user }}", file["owner"])
 	assert.Equal(t, "{{ github_runner_other }}", task["become"], "the login's own runners': made as the login; a runner login of its own: as root, owned by it")
 	assert.Less(t, taskIndex(per, "this runner's job temp (Linux)"), taskIndex(per, "the unit (Linux)"), "made before its unit starts")

@@ -348,7 +348,6 @@
     path: "{{ github_runner_tmpdir }}"
     state: directory
     owner: "{{ github_runner_user }}"
-    mode: "0700"
   become: "{{ github_runner_other }}"
   become_user: "{{ github_runner_user }}"
   vars: { ansible_pipelining: true }

@@ -38,10 +38,16 @@ age_for() { # the age in minutes for the filesystem holding $1
 }
 held=$(mktemp) || exit 1
 trap 'rm -f "$held"' EXIT
+snap_at=0
 snapshot() { # what the login's processes work in, run from, map and hold open (another user's are unreadable, not ours)
+  snap_at=$SECONDS
   { find /proc/[0-9]*/cwd /proc/[0-9]*/exe /proc/[0-9]*/fd -maxdepth 1 -type l -printf '%l\n'
     cat /proc/[0-9]*/maps | awk '$6 ~ /^\// {print substr($0, index($0, $6))}'; } 2>/dev/null > "$held"
 }
+# The look just before a removal is as fresh as 5 seconds: reading every process's maps costs seconds on a busy host (1,400
+# processes on amd-2), and one per entry made a sweep of 4,000 entries last hours. An entry a process reached in the last 5
+# seconds changed its ctime or is held by a process the snapshot saw, and neither is removed.
+fresh() { [ $((SECONDS - snap_at)) -lt 5 ] || snapshot; }
 is_held() { E=$1 awk '$0 == ENVIRON["E"] || index($0, ENVIRON["E"] "/") == 1 {found = 1; exit} END {exit !found}' "$held"; }
 keeps() { # an entry changed within the age, or holding what must never go. ctime, not mtime: tar, cp -a and rsync -a
   # restore an old mtime on what they write just now, and nothing can set a ctime back.
@@ -77,7 +83,7 @@ for d in "${dirs[@]}"; do
     is_held "$e" && continue
     mountpoint -q "$e" 2>/dev/null && continue # a mount's contents are not this filesystem's leftovers
     kb=$(du -sxk "$e" 2>/dev/null | cut -f1)
-    snapshot # again, just before the removal: a job may have come back to it
+    fresh # again, just before the removal: a job may have come back to it
     { is_held "$e" || keeps_e "$e" "$age"; } && continue
     if [ "$verb" = CLEAN ] && ! rm -rf --one-file-system -- "$e" 2>/dev/null; then
       say "CLEAN-FAIL $e: rm -rf left part of it (run: ls -la $e)"
@@ -196,7 +202,7 @@ if [ -n "$work_home" ] && [ -d "$work_home" ]; then
     is_held "$real" && return 0
     wkeeps "$e" && return 0
     kb=$(du -sxk "$e" 2>/dev/null | cut -f1)
-    snapshot
+    fresh
     { is_held "$real" || wkeeps "$e"; } && return 0
     [ "$verb" = CLEAN ] && chmod -R u+w -- "$e" 2>/dev/null # a Go module cache is read-only
     if [ "$verb" = CLEAN ] && ! rm -rf --one-file-system -- "$e" 2>/dev/null; then
