@@ -52,6 +52,9 @@
     openssh_target: "{{ ansible_host | default(inventory_hostname) }}"
     openssh_login: "{{ ansible_user | default(ansible_facts['user_id']) }}"
     openssh_check: [ssh, -v, -n, -o, BatchMode=yes, -o, ControlMaster=no, -o, ControlPath=none, -o, ConnectTimeout=15]
+    # the version sshd announces: portable's SSH_VERSION, without the pN suffix (10.5p1 says OpenSSH_10.5; Ubuntu's
+    # says OpenSSH_10.2p1 followed by its own words)
+    openssh_banner: "OpenSSH_{{ nova_openssh_version | regex_replace('p[0-9]+$', '') }}"
     openssh_client_bins: [ssh, scp, sftp, ssh-add, ssh-agent, ssh-keygen, ssh-keyscan]
     # The post-quantum proof: the identity from the control node's nova-secrets into a throwaway agent, offered alone.
     # The command module runs it with expand_argument_vars off: on, ansible put the control login's own $SSH_AUTH_SOCK
@@ -420,6 +423,7 @@
           ansible.builtin.set_fact:
             openssh_probe_kex: "{{ openssh_probe.stderr | default('') | regex_search('kex: algorithm: (\\S+)', '\\1') | default([''], true) | first }}"
             openssh_pq_probe_kex: "{{ openssh_pq_probe.stderr | default('') | regex_search('kex: algorithm: (\\S+)', '\\1') | default([''], true) | first }}"
+            openssh_probe_banner: "{{ openssh_probe.stderr | default('') | regex_search('remote software version (\\S+)', '\\1') | default([''], true) | first }}"
           when: not openssh_running | bool
 
         - name: both logins on the second listener, post-quantum kex, the new version
@@ -429,11 +433,12 @@
               - openssh_pq_probe.rc == 0
               - openssh_probe_kex in nova_sshd_kex
               - openssh_pq_probe_kex in nova_sshd_kex
-              - ('remote software version OpenSSH_' ~ nova_openssh_version) in openssh_probe.stderr
+              - openssh_probe_banner == openssh_banner
             fail_msg: >-
               OPENSSH STOP {{ inventory_hostname }}: second listener login rc={{ openssh_probe.rc }}
               ({{ openssh_probe.stderr_lines | default([]) | last | default('') }}), post-quantum rc={{ openssh_pq_probe.rc }}
-              ({{ openssh_pq_probe.stderr_lines | default([]) | last | default('') }}); port 22 not touched
+              ({{ openssh_pq_probe.stderr_lines | default([]) | last | default('') }}); banner {{ openssh_probe_banner | default('-') }}
+              (want {{ openssh_banner }}); port 22 not touched
             quiet: true
           when: not openssh_running | bool
 
@@ -487,6 +492,7 @@
           ansible.builtin.set_fact:
             openssh_p22_kex: "{{ openssh_p22.stderr | default('') | regex_search('kex: algorithm: (\\S+)', '\\1') | default([''], true) | first }}"
             openssh_pq_p22_kex: "{{ openssh_pq_p22.stderr | default('') | regex_search('kex: algorithm: (\\S+)', '\\1') | default([''], true) | first }}"
+            openssh_p22_banner: "{{ openssh_p22.stderr | default('') | regex_search('remote software version (\\S+)', '\\1') | default([''], true) | first }}"
             openssh_pq_p22_hostkey: "{{ openssh_pq_p22.stderr | default('') | regex_search('kex: host key algorithm: (\\S+)', '\\1') | default(['-'], true) | first }}"
 
         - name: both logins on port 22, post-quantum kex, the new version
@@ -497,11 +503,12 @@
               - openssh_p22_kex in nova_sshd_kex
               - openssh_pq_p22_kex in nova_sshd_kex
               - openssh_pq_p22_hostkey in nova_sshd_hostkey_add
-              - ('remote software version OpenSSH_' ~ nova_openssh_version) in openssh_p22.stderr
+              - openssh_p22_banner == openssh_banner
             fail_msg: >-
               OPENSSH STOP {{ inventory_hostname }}: port 22 login rc={{ openssh_p22.rc }}
               ({{ openssh_p22.stderr_lines | default([]) | last | default('') }}), post-quantum rc={{ openssh_pq_p22.rc }}
-              ({{ openssh_pq_p22.stderr_lines | default([]) | last | default('') }}); reverting
+              ({{ openssh_pq_p22.stderr_lines | default([]) | last | default('') }}); banner {{ openssh_p22_banner | default('-') }}
+              (want {{ openssh_banner }}); reverting
             quiet: true
 
         - name: the dead-man's switch, cancelled
