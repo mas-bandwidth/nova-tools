@@ -74,10 +74,17 @@
           it); upgrade OpenSSH there, then run again. Nothing was changed.
         quiet: true
 
-    - name: the key exchanges and ciphers wanted, those this OpenSSH has
+    - name: the key types this OpenSSH knows
+      ansible.builtin.command: ssh -Q key
+      register: sshd_q_key
+      changed_when: false
+      check_mode: false
+
+    - name: the key exchanges and ciphers wanted, and the post-quantum user key types this OpenSSH knows
       ansible.builtin.set_fact:
         sshd_kex: "{{ nova_sshd_kex | select('in', sshd_q_kex.stdout_lines) | list }}"
         sshd_ciphers: "{{ nova_sshd_ciphers }}"
+        sshd_pubkey_add: "{{ nova_sshd_pubkey_add | select('in', sshd_q_key.stdout_lines) | list }}"
 
     - name: the drop-in as it is now
       ansible.builtin.slurp: { src: "{{ sshd_dropin }}" }
@@ -95,6 +102,7 @@
               # value it reads, and this file is read first.
               KexAlgorithms {{ sshd_kex | join(',') }}
               Ciphers {{ sshd_ciphers | join(',') }}
+              {{ ('PubkeyAcceptedAlgorithms +' ~ (sshd_pubkey_add | join(','))) if sshd_pubkey_add | length > 0 else ('# this OpenSSH knows none of ' ~ (nova_sshd_pubkey_add | join(','))) }}
             owner: root
             group: "{{ 'wheel' if ansible_facts['system'] == 'Darwin' else 'root' }}"
             mode: "0644"
@@ -122,9 +130,10 @@
             that:
               - (sshd_t.stdout_lines | select('match', '(?i)^kexalgorithms ') | first | default('') | split(' ') | last) == (sshd_kex | join(','))
               - (sshd_t.stdout_lines | select('match', '(?i)^ciphers ') | first | default('') | split(' ') | last) == (sshd_ciphers | join(','))
+              - sshd_pubkey_add | difference(sshd_t.stdout_lines | select('match', '(?i)^pubkeyacceptedalgorithms ') | first | default('') | split(' ') | last | split(',')) | length == 0
             fail_msg: >-
               SSHD STOP {{ inventory_hostname }}: sshd -T reads
-              {{ sshd_t.stdout_lines | select('match', '(?i)^(kexalgorithms|ciphers) ') | join('; ') }}, not the drop-in's
+              {{ sshd_t.stdout_lines | select('match', '(?i)^(kexalgorithms|ciphers|pubkeyacceptedalgorithms) ') | join('; ') }}, not the drop-in's
               lists; another file sets them first
             quiet: true
           when: not (ansible_check_mode and sshd_file is changed)
@@ -199,6 +208,145 @@
         - name: rolled back
           ansible.builtin.fail:
             msg: "SSHD ROLLED-BACK {{ inventory_hostname }}: {{ ansible_failed_result.msg | default('a step failed') }}"
+
+    # ---- identities (nova_ssh_identity_dir): keys root takes, and an unprivileged login per named identity ----
+    - name: identities
+      when: nova_ssh_identity_dir | length > 0
+      block:
+        - name: the identities' public keys and the friend rows (control node)
+          ansible.builtin.set_fact:
+            ssh_ids: >-
+              {%- set k = {} -%}
+              {%- for n in (nova_ssh_root_identities + nova_ssh_user_identities) | unique -%}
+              {%-   set _ = k.update({n: lookup('ansible.builtin.file', nova_ssh_identity_dir ~ '/id_' ~ n ~ '.pub', errors='ignore') | default('', true) | trim}) -%}
+              {%- endfor -%}
+              {{ k }}
+            ssh_ids_friends: "{{ (lookup('ansible.builtin.pipe', nova_control_config ~ ' friend list --json') | from_json)['items'] | selectattr('fields.enabled') | map(attribute='fields.name') | list }}"
+          run_once: true
+          delegate_to: localhost
+          delegate_facts: false
+
+        - name: every identity is one public key line, and every login a name of its own
+          ansible.builtin.assert:
+            that: ssh_ids_refused | length == 0
+            fail_msg: "SSHD IDS REFUSED {{ ssh_ids_refused | join('; ') }}; nothing was changed"
+            quiet: true
+          vars:
+            ssh_ids_refused: >-
+              {%- set bad = [] -%}
+              {%- for n, key in ssh_ids.items() -%}
+              {%-   if n is not match('^[a-z][a-z0-9-]{0,30}\Z') -%}{%- set _ = bad.append('name ' ~ (n | to_json) ~ ': not [a-z][a-z0-9-]*') -%}{%- endif -%}
+              {%-   if key is not match('^[a-z0-9@.-]+ [A-Za-z0-9+/]+={0,2}( [ -~]*)?\Z') -%}{%- set _ = bad.append(n ~ ': ' ~ nova_ssh_identity_dir ~ '/id_' ~ n ~ '.pub is not one public key line') -%}{%- endif -%}
+              {%- endfor -%}
+              {%- for n in nova_ssh_user_identities -%}
+              {%-   if n not in ssh_ids_friends -%}{%- set _ = bad.append(n ~ ': no enabled friend row (run: nova-config friend list)') -%}{%- endif -%}
+              {%-   if n in ['root', sshd_login, github_runner_user] -%}{%- set _ = bad.append(n ~ ': a login the machine already has a use for') -%}{%- endif -%}
+              {%- endfor -%}
+              {{ bad }}
+
+        - name: root's keys (Linux)
+          ansible.builtin.lineinfile:
+            path: /root/.ssh/authorized_keys
+            line: "{{ ssh_ids[item] }}"
+            create: true
+            owner: root
+            group: root
+            mode: "0600"
+          loop: "{{ nova_ssh_root_identities }}"
+          become: true
+          when: ansible_facts['system'] == 'Linux'
+
+        - name: the login's keys (macOS, where root does not log in)
+          ansible.builtin.lineinfile:
+            path: "{{ ansible_facts['user_dir'] }}/.ssh/authorized_keys"
+            line: "{{ ssh_ids[item] }}"
+            create: true
+            mode: "0600"
+          loop: "{{ nova_ssh_root_identities }}"
+          when: ansible_facts['system'] == 'Darwin'
+
+        # WSL's interop runs wsl.exe -u root for any login, so a login there is root: none is made
+        - name: one login per identity (Linux, not WSL)
+          when: ansible_facts['system'] == 'Linux' and 'microsoft' not in (ansible_facts['kernel'] | lower) and nova_ssh_user_identities | length > 0
+          block:
+            - name: the login (own group only, password locked)
+              ansible.builtin.user:
+                name: "{{ item }}"
+                comment: nova-fleet identity
+                shell: /bin/bash
+                home: "/home/{{ item }}"
+                create_home: true
+                groups: ""
+                append: false
+                password_lock: true
+              loop: "{{ nova_ssh_user_identities }}"
+              become: true
+
+            - name: its home (0700) and ~/.ssh (0700)
+              ansible.builtin.file: { path: "/home/{{ item.0 }}{{ item.1 }}", state: directory, owner: "{{ item.0 }}", group: "{{ item.0 }}", mode: "0700" }
+              loop: "{{ nova_ssh_user_identities | product(['', '/.ssh']) | list }}"
+              become: true
+              when: not ansible_check_mode
+
+            - name: its own key, and no other
+              ansible.builtin.copy:
+                dest: "/home/{{ item }}/.ssh/authorized_keys"
+                content: "{{ ssh_ids[item] }}\n"
+                owner: "{{ item }}"
+                group: "{{ item }}"
+                mode: "0600"
+              loop: "{{ nova_ssh_user_identities }}"
+              become: true
+              when: not ansible_check_mode
+
+            - name: its groups and what sudo lets it do
+              ansible.builtin.shell: |
+                for u in {{ nova_ssh_user_identities | map('quote') | join(' ') }}; do
+                  echo "$u groups=$(id -nG "$u" | tr ' ' ',') sudo=$(sudo -n -l -U "$u" 2>&1 | grep -q 'is not allowed to run sudo' && echo none || echo ALLOWED)"
+                done
+              become: true
+              register: ssh_ids_priv
+              changed_when: false
+              check_mode: false
+
+            - name: no identity's login is privileged
+              ansible.builtin.assert:
+                that:
+                  - ssh_ids_priv.stdout_lines | select('search', 'sudo=ALLOWED') | list | length == 0
+                  - ssh_ids_bad_groups | length == 0
+                fail_msg: "SSHD IDS STOP {{ inventory_hostname }}: {{ ssh_ids_priv.stdout_lines | join('; ') }} (never sudo, never in {{ nova_ssh_privileged_groups | join(',') }})"
+                quiet: true
+              vars:
+                ssh_ids_bad_groups: >-
+                  {%- set b = [] -%}
+                  {%- for l in ssh_ids_priv.stdout_lines -%}
+                  {%-   for g in (l | regex_search('groups=(\S*)', '\1') | first).split(',') if g in nova_ssh_privileged_groups -%}{%- set _ = b.append(g) -%}{%- endfor -%}
+                  {%- endfor -%}
+                  {{ b }}
+              when: not ansible_check_mode
+
+        - name: root's keys as they are (Linux)
+          ansible.builtin.slurp: { src: /root/.ssh/authorized_keys }
+          become: true
+          register: ssh_ids_root
+          failed_when: false
+          when: ansible_facts['system'] == 'Linux'
+
+        - name: the identities' receipt
+          ansible.builtin.debug:
+            msg: >-
+              SSHD IDS {{ inventory_hostname }} accepts={{ sshd_pubkey_add | join(',') or ('no: OpenSSH knows none of ' ~ (nova_sshd_pubkey_add | join(','))) }}
+              {{ 'root' if ansible_facts['system'] == 'Linux' else 'login' }}={{ nova_ssh_root_identities | join(',') or '-' }}
+              users={{ (nova_ssh_user_identities | join(',') or '-') if ansible_facts['system'] == 'Linux' and 'microsoft' not in (ansible_facts['kernel'] | lower) else 'none (' ~ ('WSL: interop is root' if ansible_facts['system'] == 'Linux' else 'macOS') ~ ')' }}
+              {%- if ansible_facts['system'] == 'Linux' %} classical-on-root={{ ssh_ids_classical | length }}{{ (' (' ~ (ssh_ids_classical | join('; ')) ~ ')') if ssh_ids_classical else '' }}{% endif %}
+          vars:
+            ssh_ids_classical: >-
+              {%- set c = [] -%}
+              {%- for l in (ssh_ids_root.content | default('') | b64decode).splitlines() if l | trim and not l is match('\s*#') -%}
+              {%-   set f = l | regex_search('((ssh|ecdsa|sk)-[A-Za-z0-9@.-]+) [A-Za-z0-9+/=]+ ?(.*)$', '\1', '\3') | default(['?', ''], true) -%}
+              {%-   if f[0] not in nova_sshd_pubkey_add -%}{%- set _ = c.append(f[0] ~ ' ' ~ (f[1] or '-')) -%}{%- endif -%}
+              {%- endfor -%}
+              {{ c }}
 
     - name: the receipt
       ansible.builtin.debug:

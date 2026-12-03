@@ -26,8 +26,9 @@ import (
 // fakeSSH logs its arguments. A target named in $FAKE_SSH_OPEN lets the login in, one in $FAKE_SSH_TIMEOUT times out,
 // one in $FAKE_SSH_POLICY is refused by Tailscale SSH's policy, one in $FAKE_SSH_HOSTKEY presents another host key,
 // one in $FAKE_SSH_LOCAL fails on a local file with a "Permission denied" of its own (the lists are blank-separated
-// names or addresses). Otherwise the control node's login (-l) gets in, and a machine's login is refused by sshd.
+// names or addresses); `ssh -Q key` lists the types in $FAKE_SSH_QKEY. Otherwise the control node's login (-l) gets in, and a machine's login is refused by sshd.
 const fakeSSH = `#!/bin/sh
+if [ "$1" = "-Q" ]; then for k in $FAKE_SSH_QKEY; do echo "$k"; done; exit 0; fi
 echo "$*" >> "$FAKE_SSH_LOG"
 control=
 for a in "$@"; do
@@ -136,7 +137,7 @@ func (f *sshNamesFleet) run(t *testing.T, fake string, extra ...string) (string,
 	cmd := exec.CommandContext(ctx, "ansible-playbook", append([]string{"-i", f.inventory, play}, extra...)...)
 	cmd.Env = append(os.Environ(), "ANSIBLE_NOCOLOR=1", "HOME="+f.dir, "TMPDIR="+f.dir,
 		"ANSIBLE_LOCAL_TEMP="+filepath.Join(f.dir, "tmp"), "PATH="+f.bin+":"+os.Getenv("PATH"),
-		"FAKE_SSH_OPEN=", "FAKE_SSH_TIMEOUT=", "FAKE_SSH_POLICY=", "FAKE_SSH_HOSTKEY=", "FAKE_SSH_LOCAL=", "FAKE_SSH_LOG="+f.sshLog, "FAKE_TS_STATUS="+f.tsStatus)
+		"FAKE_SSH_QKEY=", "FAKE_SSH_OPEN=", "FAKE_SSH_TIMEOUT=", "FAKE_SSH_POLICY=", "FAKE_SSH_HOSTKEY=", "FAKE_SSH_LOCAL=", "FAKE_SSH_LOG="+f.sshLog, "FAKE_TS_STATUS="+f.tsStatus)
 	if fake != "" {
 		cmd.Env = append(cmd.Env, fake)
 	}
@@ -531,4 +532,33 @@ func TestSSHNamesRemovesRetiredKeyPairs(t *testing.T) {
 	got, err = f.run(t, "", "-e", `{"nova_ssh_retired_keys": ["`+retired+`"]}`)
 	require.NoError(t, err, got)
 	assert.Contains(t, got, "SSH-NAMES mac-1 RETIRED-KEYS none here")
+}
+
+// A client that knows a post-quantum user key type offers it to fleet machines (one that does not gets no such line: an
+// unknown type breaks every ssh there); the control node, and no other machine, offers nova_ssh_names_root_identity
+// for root@<machine> only, so the fleet's own logins keep their keys; a path that is not one is refused.
+func TestSSHNamesOffersPostQuantumKeysAndTheControlNodesRootKey(t *testing.T) {
+	t.Parallel()
+	f := newSSHNamesFleet(t, nil)
+	f.tailnet(t, nil, map[string][]string{"bench-1": {"tag:control"}})
+	out, err := f.run(t, "FAKE_SSH_QKEY=ssh-ed25519 ssh-mldsa44-ed25519@openssh.com", "-e", "nova_ssh_names_root_identity=~/.ssh/id_alice")
+	require.NoError(t, err, out)
+	for _, m := range []string{"bench-1", "mac-1"} {
+		got := f.read(t, m, ".ssh/config.d/nova-fleet")
+		assert.Equal(t, 3, strings.Count(got, "  KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com\n  PubkeyAcceptedAlgorithms +ssh-mldsa44-ed25519@openssh.com\n"), m)
+	}
+	assert.Contains(t, f.read(t, "bench-1", ".ssh/config.d/nova-fleet"),
+		"Match originalhost bench-1.tail0test.ts.net,laptop-1.tail0test.ts.net,mac-1.tail0test.ts.net,bench-1,laptop-1,mac-1 user root\n  IdentityFile ~/.ssh/id_alice\n\n")
+	assert.NotContains(t, f.read(t, "mac-1", ".ssh/config.d/nova-fleet"), "Match", "only the control node offers the root key")
+
+	g := newSSHNamesFleet(t, nil)
+	out, err = g.run(t, "")
+	require.NoError(t, err, out)
+	assert.Equal(t, wantSSHNamesConfig, g.read(t, "bench-1", ".ssh/config.d/nova-fleet"), "a client that knows no such type: no line")
+
+	h := newSSHNamesFleet(t, nil)
+	h.tailnet(t, nil, map[string][]string{"bench-1": {"tag:control"}})
+	out, err = h.run(t, "", "-e", "nova_ssh_names_root_identity=x;rm")
+	require.Error(t, err)
+	assert.Contains(t, out, "SSH-NAMES REFUSED nova_ssh_names_root_identity")
 }
