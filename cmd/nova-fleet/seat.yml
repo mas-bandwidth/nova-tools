@@ -25,7 +25,9 @@
 #              is also written, one "<seat> <public half>" line per seat, into that file on the control node.
 #   swap       <seat>.key moved to <seat>.classic.key and <seat>.pq.key into <seat>.key (after the store's rekey).
 #   swap-back  the reverse: <seat>.key back to <seat>.pq.key and <seat>.classic.key back to <seat>.key.
-# Each is idempotent: a step already done reports so and changes nothing, and a swap or swap-back cut off between
+# Each step is for the machine's own seat and, with -e nova_seal_store=<store clone>, also for every other seat whose
+# key is in the machine's key directory and whose rule is in that store's .sops.yaml (a person's or an AI's seat kept
+# there; a key with no rule, such as the recovery key, is never touched). Each is idempotent: a step already done reports so and changes nothing, and a swap or swap-back cut off between
 # its two moves is finished by running it again.
 #
 #   nova-fleet seat -- -e nova_seat_pq=mint -e nova_seat_pq_keys=<keys file>
@@ -63,10 +65,40 @@
           (nova_age_version; install.yml on Linux, brew upgrade age on macOS)
         quiet: true
 
-    # One script per run: it reads which of <seat>.key, <seat>.pq.key and <seat>.classic.key are there, does the step
+    # The seats the step is for: the machine's own, and, given nova_seal_store, every other seat whose key is in the key
+    # directory (<seat>.key, .pq.key or .classic.key) and has a rule in the store's .sops.yaml (a person's or an AI's
+    # seat kept on this machine). A key with no rule (a local tool's key, the recovery key) is never a seat here.
+    - name: the store's seat names (control node, only with nova_seal_store)
+      ansible.builtin.slurp: { src: "{{ nova_seal_store }}/.sops.yaml" }
+      delegate_to: localhost
+      become: false
+      register: seat_pq_rules
+      when: nova_seal_store | default('') | length > 0
+
+    - name: the key files on the machine (names only)
+      ansible.builtin.find: { paths: "{{ nova_secrets_key_dir }}", patterns: "*.key", file_type: file }
+      register: seat_pq_found
+      when: seat_pq_rules.content is defined
+
+    - name: the seats this step is for
+      ansible.builtin.set_fact:
+        seat_pq_seats: >-
+          {%- set ruled = [] -%}
+          {%- if seat_pq_rules.content is defined -%}
+          {%- for r in ((seat_pq_rules.content | b64decode | from_yaml) or {}).get('creation_rules') or [] -%}
+          {%- set p = r.path_regex | default('') | string -%}
+          {%- set s = p[1:-7] -%}
+          {%- if p.startswith('^') and p.endswith('.yaml$') and s is match('^[A-Za-z0-9_-]+$') -%}{%- set _ = ruled.append(s) -%}{%- endif -%}
+          {%- endfor -%}
+          {%- endif -%}
+          {%- set here = (seat_pq_found.files | default([])) | map(attribute='path') | map('basename')
+                         | map('regex_replace', '([.]pq|[.]classic)?[.]key$', '') | list -%}
+          {{ ([nova_seat] + (here | select('in', ruled) | reject('equalto', 'recovery') | sort)) | unique | list }}
+
+    # One script per seat: it reads which of <seat>.key, <seat>.pq.key and <seat>.classic.key are there, does the step
     # (or under --check only says what it would do) and prints "<result> [public half]". No private half is printed:
     # age-keygen -o writes it to the file, and only age-keygen -y (the public half) is read back.
-    - name: "the step {{ nova_seat_pq }} for the seat {{ nova_seat }} (the private halves never leave this machine)"
+    - name: "the step {{ nova_seat_pq }} for each seat on the machine (the private halves never leave this machine)"
       ansible.builtin.shell: |
         set -eu
         umask 077
@@ -115,40 +147,54 @@
       args: { executable: /bin/bash }
       environment:
         SEAT_DIR: "{{ nova_secrets_key_dir }}"
-        SEAT: "{{ nova_seat }}"
+        SEAT: "{{ item }}"
         KEYGEN: "{{ nova_age_keygen }}"
         STEP: "{{ nova_seat_pq }}"
         DRY: "{{ '1' if ansible_check_mode else '' }}"
+      loop: "{{ seat_pq_seats }}"
       register: seat_pq_run
       check_mode: false
       changed_when: (seat_pq_run.stdout | trim).split(' ') | first in ['minted', 'swapped', 'resumed', 'swapped-back']
       failed_when: seat_pq_run.rc != 0 or (seat_pq_run.stdout | trim | length == 0)
 
-    - name: what the step did, and the key's public half
+    - name: what the step did, and each key's public half
       ansible.builtin.set_fact:
-        seat_pq_result: "{{ (seat_pq_run.stdout | trim).split(' ') | first }}"
-        seat_pq_pub: "{{ ((seat_pq_run.stdout | trim).split(' ') + [''])[1] }}"
+        seat_pq_done: >-
+          {%- set out = [] -%}
+          {%- for r in seat_pq_run.results -%}
+          {%- set w = (r.stdout | trim).split(' ') + [''] -%}
+          {%- set _ = out.append({'seat': r.item, 'result': w[0], 'pub': w[1]}) -%}
+          {%- endfor -%}
+          {{ out }}
 
     - name: the step's receipt
       ansible.builtin.debug:
         msg: >-
-          SEAT PQ {{ nova_seat }} host={{ inventory_hostname }} step={{ nova_seat_pq }} result={{ seat_pq_result }}{{
+          SEAT PQ {{ item.seat }} host={{ inventory_hostname }} step={{ nova_seat_pq }} result={{ item.result }}{{
           ' (check: nothing changed)' if ansible_check_mode else '' }}
+      loop: "{{ seat_pq_done }}"
+      loop_control: { label: "{{ item.seat }}" }
 
     - name: the post-quantum public half
       ansible.builtin.debug:
-        msg: "SEAT PQ PUB {{ nova_seat }} {{ seat_pq_pub }}"
-      when: nova_seat_pq == 'mint' and seat_pq_pub is match('^age1pq1')
+        msg: "SEAT PQ PUB {{ item.seat }} {{ item.pub }}"
+      loop: "{{ seat_pq_done }}"
+      loop_control: { label: "{{ item.seat }}" }
+      when: nova_seat_pq == 'mint' and item.pub is match('^age1pq1')
 
     # ---- the keys file on the control node (nexus docs/post-quantum-migration.md, 1.2): public halves only ----
+    - name: the seats with a post-quantum public half to write
+      ansible.builtin.set_fact:
+        seat_pq_lines: "{{ seat_pq_done | selectattr('pub', 'match', '^age1pq1') | list if (nova_seat_pq == 'mint' and nova_seat_pq_keys is defined) else [] }}"
+
     - name: the keys file now (control node)
       ansible.builtin.stat: { path: "{{ nova_seat_pq_keys }}" }
       delegate_to: localhost
       become: false
       register: seat_pq_keys_file
-      when: nova_seat_pq == 'mint' and nova_seat_pq_keys is defined and seat_pq_pub is match('^age1pq1')
+      when: seat_pq_lines | length > 0
 
-    - name: this seat's line in the keys file (control node)
+    - name: this machine's seats' lines in the keys file (control node)
       ansible.builtin.slurp: { src: "{{ nova_seat_pq_keys }}" }
       delegate_to: localhost
       become: false
@@ -158,24 +204,27 @@
     - name: a line that names another key is a person's to replace
       ansible.builtin.fail:
         msg: >-
-          SEAT PQ STOP {{ inventory_hostname }}: {{ nova_seat_pq_keys }} has a line for {{ nova_seat }} with another key
-          (the machine's {{ nova_seat }}.pq.key was made again?); remove the line by hand and run again.
+          SEAT PQ STOP {{ inventory_hostname }}: {{ nova_seat_pq_keys }} has a line for {{ item.seat }} with another key
+          (the machine's {{ item.seat }}.pq.key was made again?); remove the line by hand and run again.
+      loop: "{{ seat_pq_lines }}"
+      loop_control: { label: "{{ item.seat }}" }
       when: >-
         seat_pq_keys_now.content is defined and
-        ((seat_pq_keys_now.content | b64decode).splitlines() | select('match', '^' ~ (nova_seat | regex_escape) ~ ' ')
-        | reject('equalto', nova_seat ~ ' ' ~ seat_pq_pub) | list | length > 0)
+        ((seat_pq_keys_now.content | b64decode).splitlines() | select('match', '^' ~ (item.seat | regex_escape) ~ ' ')
+        | reject('equalto', item.seat ~ ' ' ~ item.pub) | list | length > 0)
 
-    - name: the seat's public half in the keys file (control node, one machine at a time)
+    - name: the seats' public halves in the keys file (control node, one machine at a time)
       ansible.builtin.lineinfile:
         path: "{{ nova_seat_pq_keys }}"
-        line: "{{ nova_seat }} {{ seat_pq_pub }}"
-        regexp: "^{{ nova_seat | regex_escape }} "
+        line: "{{ item.seat }} {{ item.pub }}"
+        regexp: "^{{ item.seat | regex_escape }} "
         create: true
         mode: "0600"
       delegate_to: localhost
       become: false
       throttle: 1
-      when: nova_seat_pq == 'mint' and nova_seat_pq_keys is defined and seat_pq_pub is match('^age1pq1')
+      loop: "{{ seat_pq_lines }}"
+      loop_control: { label: "{{ item.seat }}" }
 
 - name: the seat key, made on the machine, and its rule in the store
   hosts: "{{ nova_join_host | default('all:!windows') }}"   # a plain Windows host (group windows) has no seat or tailnet here
