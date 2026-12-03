@@ -369,7 +369,8 @@ func TestFunctionalDiskCleanFindsRenamedGoCaches(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("nova-disk-clean reads /proc and uses GNU find: Linux only")
 	}
-	const now = 3_000_000_000
+	// the age clean judges mtime against the real clock (find -mmin), so each file is dated back from the real now
+	now := time.Now().Unix()
 	root := t.TempDir()
 	at := func(minutesAgo int) time.Time { return time.Unix(now-int64(minutesAgo)*60, 0) }
 	write := func(p, body string, ago int) {
@@ -395,7 +396,7 @@ func TestFunctionalDiskCleanFindsRenamedGoCaches(t *testing.T) {
 	write("job/lookalike/trim.txt", "1\n", 99999) // a trim.txt without Go's README
 	write("job/lookalike/ab/old-d", "x", 99999)
 	exists := func(p string) bool { _, err := os.Stat(filepath.Join(root, p)); return err == nil }
-	env := []string{"DISK_CLEAN_CACHE_ROOTS=" + root, "DISK_WARN_PCT=100", "DISK_CLEAN_AGE_MIN=360", "DISK_CLEAN_NOW=3000000000"}
+	env := []string{"DISK_CLEAN_CACHE_ROOTS=" + root, "DISK_WARN_PCT=100", "DISK_CLEAN_AGE_MIN=360"}
 
 	out := runClean(t, append(env, "DISK_CLEAN_DRY=1")...)
 	if !strings.Contains(out, "WOULD "+filepath.Join(root, "job/.gocache")) || !exists("job/.gocache/ab/old-d") {
