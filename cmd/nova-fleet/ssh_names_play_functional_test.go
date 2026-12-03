@@ -535,7 +535,7 @@ func TestSSHNamesRemovesRetiredKeyPairs(t *testing.T) {
 }
 
 // A client that knows a post-quantum user key type offers it to fleet machines (one that does not gets no such line: an
-// unknown type breaks every ssh there); the control node, and no other machine, offers nova_ssh_names_root_identity
+// unknown type breaks every ssh there: TestSSHNamesWritesEveryMachineAndSkipsTheOneAsleep's client knows none); the control node, and no other machine, offers nova_ssh_names_root_identity
 // for root@<machine> only, so the fleet's own logins keep their keys; a path that is not one is refused.
 func TestSSHNamesOffersPostQuantumKeysAndTheControlNodesRootKey(t *testing.T) {
 	t.Parallel()
@@ -550,11 +550,6 @@ func TestSSHNamesOffersPostQuantumKeysAndTheControlNodesRootKey(t *testing.T) {
 	assert.Contains(t, f.read(t, "bench-1", ".ssh/config.d/nova-fleet"),
 		"Match originalhost bench-1.tail0test.ts.net,laptop-1.tail0test.ts.net,mac-1.tail0test.ts.net,bench-1,laptop-1,mac-1 user root\n  IdentityFile ~/.ssh/id_alice\n\n")
 	assert.NotContains(t, f.read(t, "mac-1", ".ssh/config.d/nova-fleet"), "Match", "only the control node offers the root key")
-
-	g := newSSHNamesFleet(t, nil)
-	out, err = g.run(t, "")
-	require.NoError(t, err, out)
-	assert.Equal(t, wantSSHNamesConfig, g.read(t, "bench-1", ".ssh/config.d/nova-fleet"), "a client that knows no such type: no line")
 
 	h := newSSHNamesFleet(t, nil)
 	h.tailnet(t, nil, map[string][]string{"bench-1": {"tag:control"}})
