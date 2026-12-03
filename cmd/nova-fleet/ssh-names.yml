@@ -86,6 +86,7 @@
       {%-   set _ = c.append(h) -%}
       {%- endfor -%}
       {{ c }}
+    ssh_names_alias_script: 'for h do g=$(ssh -G "$h") || exit 1; a=$(printf ''%s\n'' "$g" | awk ''$1 == "hostkeyalias" { print $2 }''); [ -z "$a" ] || printf ''%s %s\n'' "$h" "$a"; done'
     ssh_names_targets: "{{ ssh_names_online | reject('equalto', inventory_hostname) | list }}"
   tasks:
     - name: a write runs on every machine (each machine's file holds every machine's key)
@@ -223,6 +224,29 @@
         ssh_names_pubkey_add: "{{ nova_sshd_pubkey_add | select('in', ssh_names_q_key.stdout_lines | default([])) | list }}"
         ssh_names_hostkey_add: "{{ nova_sshd_hostkey_add | select('in', ssh_names_q_key.stdout_lines | default([])) | list }}"
         ssh_names_root_identity: "{{ (nova_ssh_names_root_identity | default('') | string) if inventory_hostname in ssh_names_control else '' }}"
+
+    # A Host block of the login's own (on the control node, its ~/.ssh/config, only read) may give a fleet name a
+    # HostKeyAlias: its keys are then checked under the alias, in that login's own known hosts, never against this
+    # play's lines. The post-quantum type first there would fail the check, so such a name keeps OpenSSH's own choice.
+    # ssh -G reads the config only (no network); a config ssh cannot read fails the run.
+    - name: the fleet names this login's ssh config checks under a host key alias of its own
+      ansible.builtin.command:
+        argv: "{{ ['sh', '-c', ssh_names_alias_script, 'ssh-names-alias'] + ssh_names_hosts }}"
+        expand_argument_vars: false   # the script's $h, $g and $a are the shell's, never the environment's
+      register: ssh_names_alias_read
+      changed_when: false
+      check_mode: false
+      when: ssh_names_hostkey_add | length > 0
+
+    - name: those names
+      ansible.builtin.set_fact:
+        ssh_names_aliased: >-
+          {%- set out = [] -%}
+          {%- for line in ssh_names_alias_read.stdout_lines | default([]) -%}
+          {%-   set h, a = line.split(' ', 1) -%}
+          {%-   if a not in [h, hostvars[h].ansible_host] -%}{%- set _ = out.append(h) -%}{%- endif -%}
+          {%- endfor -%}
+          {{ out }}
 
     - name: nova_ssh_names_root_identity is a key file path under ~ or absolute
       ansible.builtin.assert:
