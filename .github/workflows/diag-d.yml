@@ -1,0 +1,104 @@
+
+name: diag-d
+on:
+  issue_comment:
+    types: [created]
+  pull_request_target:
+    types: [opened, synchronize]
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: write
+  statuses: write
+
+jobs:
+  caa:
+    runs-on: ubuntu-latest
+    steps:
+      # Pull requests only. `github.event.issue.pull_request` is present only
+      # when an issue_comment was posted on a PR; on a plain issue it is null
+      # and the action would abort (see LIMIT 1 above).
+      #
+      # `recheck` re-runs the check; it records nothing by itself, it just makes
+      # the action re-read this PR's commit authors and the ledger and restate
+      # the verdict. It has to be accepted here because the action advertises it
+      # unprompted -- `suggest-recheck` defaults to true, so every "please sign"
+      # comment it posts ends with "You can retrigger this bot by commenting
+      # recheck in this Pull Request". Without this clause that instruction is
+      # dead: the comment arrives, no `if` matches, the job never starts, and
+      # the contributor gets no run, no log and no error. It is also the only
+      # way to clear a red check after a signature is recorded by hand.
+      # Dependabot (Glenn, 2026-10-27): its PRs skip the CAA. The test is the
+      # PR's author LOGIN, which GitHub verifies, never a commit author name
+      # (see `allowlist` below for why a name entry would be a bypass).
+      # Dependabot branches live in this repository, so only accounts with
+      # write access can push further commits onto them.
+      - name: CAA check
+        if: >-
+          (github.event_name == 'pull_request_target' &&
+          github.event.pull_request.user.login != 'dependabot[bot]') ||
+          (github.event.issue.pull_request != null &&
+          github.event.issue.user.login != 'dependabot[bot]' &&
+          (github.event.comment.body == 'I have read the CAA and I hereby sign it, assigning copyright in my contributions to Más Bandwidth LLC.' ||
+          github.event.comment.body == 'recheck'))
+        run: echo x   # v2.6.1
+
+      # Fires when a comment reads like a CAA signature but will not be picked
+      # up by the step above -- either it is on an issue rather than a pull
+      # request (LIMIT 1), or it carries extra text and so fails the action's
+      # exact-equality test (LIMIT 2). This step records nothing anywhere. It
+      # only raises a warning, so that a signature is never lost silently.
+      # Bots are skipped because the action's own "please sign" comment quotes
+      # the signature sentence verbatim; the two accounts below are skipped for
+      # the same reason as in `allowlist` above -- they are ours, and they quote
+      # signatures back when replying by email.
+      - name: Flag a signature the automation cannot record
+        if: >-
+          github.event_name == 'issue_comment' &&
+          github.event.comment.user.type != 'Bot' &&
+          github.event.comment.user.login != 'gafferongames' &&
+          github.event.comment.user.login != 'rowan-claude' &&
+          contains(github.event.comment.body, 'I hereby sign it, assigning copyright') &&
+          !(github.event.issue.pull_request != null &&
+          github.event.comment.body == 'I have read the CAA and I hereby sign it, assigning copyright in my contributions to Más Bandwidth LLC.')
+        env:
+          # via env, never inlined into the script: comment bodies are untrusted
+          SIGNER: ${{ github.event.comment.user.login }}
+          SIGNER_ID: ${{ github.event.comment.user.id }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+          COMMENT_AT: ${{ github.event.comment.created_at }}
+          COMMENT_URL: ${{ github.event.comment.html_url }}
+          REPO_ID: ${{ github.event.repository.id }}
+          THREAD_NO: ${{ github.event.issue.number }}
+          IS_PR: ${{ github.event.issue.pull_request != null }}
+        run: |
+          set -euo pipefail
+          if [ "$IS_PR" = "true" ]; then
+            why="it carries text beyond the exact signature sentence"
+          else
+            why="it was posted on an issue rather than a pull request"
+          fi
+          printf '::warning title=CAA signature needs manual recording::%s appears to have signed the CAA, but it was NOT recorded automatically because %s. See %s\n' \
+            "$SIGNER" "$why" "$COMMENT_URL"
+          {
+            echo "### CAA signature needs manual recording"
+            echo
+            echo "\`$SIGNER\` appears to have signed the CAA, but the signature was **not** recorded automatically because $why."
+            echo
+            echo "Comment: $COMMENT_URL"
+            echo
+            echo "Review the comment. If it is a genuine signature, append this to"
+            echo "\`signatures/caa.json\` on the \`cla-signatures\` branch of \`mas-bandwidth/.github\`:"
+            echo
+            echo '```json'
+            echo "{"
+            echo "  \"name\": \"$SIGNER\","
+            echo "  \"id\": $SIGNER_ID,"
+            echo "  \"comment_id\": $COMMENT_ID,"
+            echo "  \"created_at\": \"$COMMENT_AT\","
+            echo "  \"repoId\": $REPO_ID,"
+            echo "  \"pullRequestNo\": $THREAD_NO"
+            echo "}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
