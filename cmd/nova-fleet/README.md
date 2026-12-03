@@ -2042,8 +2042,9 @@ double Squirrel, CPython 3.11 and 3.15 with mypy, CRuby 3.4 and 4.0 with their a
 and the tools of schema's newer legs below (there TypeScript 7 is also linked as `tsc`). Erlang/OTP there is built from the release's source (hex.pm
 publishes no macOS build), with crypto and ssl linked statically against Homebrew's `openssl@3` or `openssl@4`, one of which must be on the
 host (`postgresql@18` from `runner-packages` brings one), as must the Xcode command-line tools. Rust there is the
-release's standalone installer (`static.rust-lang.org`, held to its `.sha256`) with `clippy` and `rustfmt`, giving the
-same commands in `~/sdk/bin` as the rustup below. Each tool has one of six kinds: an `archive` or a
+release's standalone installer (`static.rust-lang.org`, held to its `.sha256`) with `clippy` and `rustfmt` and the std of `aarch64-apple-ios` and
+`aarch64-apple-ios-sim` (the release's `rust-std` tarballs, each held to its `.sha256`; a toolchain without them is installed again),
+giving the same commands in `~/sdk/bin` as the rustup below. Each tool has one of six kinds: an `archive` or a
 `file` (a URL and its sha256 or sha512), `git` (a tag, refused unless it is the pinned commit, then built), `go`
 (`go install` of a module version, which Go checks against its checksum database), `npm` (refused unless the lock file
 the install writes has the pinned integrity; the package's own dependencies resolve from the registry at install time)
