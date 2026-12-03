@@ -280,6 +280,10 @@ nova_sshd_ciphers: [aes256-gcm@openssh.com, chacha20-poly1305@openssh.com]
 # (ssh-names.yml), added to OpenSSH's defaults (which leave them out) where that OpenSSH knows them; an OpenSSH that does
 # not is left without them, since naming an unknown type breaks its config.
 nova_sshd_pubkey_add: [ssh-mldsa44-ed25519@openssh.com]
+# Post-quantum host key algorithms sshd offers first (sshd.yml on a Mac, openssh.yml's nova-sshd on Linux), with a host
+# key of nova_openssh_hostkey_type made on each machine; the classical host keys stay.
+nova_sshd_hostkey_add: [ssh-mldsa44-ed25519@openssh.com]
+nova_openssh_hostkey_type: mldsa44-ed25519
 # openssh.yml (cmd/nova-fleet/README.md, "openssh"): the OpenSSH a Linux machine's sshd and client move to, built from
 # the official portable release. 10.5p1, not the newer 10.6: 10.6 renamed the post-quantum key type (no @openssh.com)
 # and no longer takes keys of the 10.5 type, which the fleet's keys and the Macs' OpenSSH (10.5p1) are. The SHA256 is

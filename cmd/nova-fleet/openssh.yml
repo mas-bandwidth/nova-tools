@@ -42,6 +42,8 @@
     openssh_conf: /etc/ssh/nova-sshd.conf
     openssh_unit: /etc/systemd/system/nova-sshd.service
     openssh_revert: /usr/local/sbin/nova-sshd-revert
+    openssh_hostkey: "/etc/ssh/ssh_host_{{ nova_openssh_hostkey_type | replace('-', '_') }}_key"
+    openssh_known: "{{ nova_openssh_cache }}/known_hosts.{{ inventory_hostname }}"
     openssh_artifact_name: "openssh-{{ nova_openssh_version }}-linux-{{ ansible_facts['architecture'] | default('x86_64') }}.tar.gz"
     openssh_artifact: "{{ nova_openssh_cache }}/{{ openssh_artifact_name }}"
     openssh_build_host: "{{ nova_openssh_build_host | default(inventory_hostname, true) }}"
@@ -53,7 +55,10 @@
     openssh_client_bins: [ssh, scp, sftp, ssh-add, ssh-agent, ssh-keygen, ssh-keyscan]
     # The post-quantum proof: the identity from the control node's nova-secrets into a throwaway agent, offered alone
     # (IdentitiesOnly, its public half as the IdentityFile, only its type accepted), with -F none so no other key or
-    # config of the control node's login is used. $1 port, $2 address, $3 known-hosts alias. Exit status is ssh's.
+    # config of the control node's login is used. $1 port, $2 address, $3 known-hosts alias, $4 the only known-hosts
+    # file (the machine's post-quantum host key, read from it this run), $5 the host key algorithms offered (that type
+    # only), so the login proves the key exchange, the user key and the host key post-quantum at once. Exit status is
+    # ssh's.
     openssh_pq_script: |
       set -u
       d=$(mktemp -d) || exit 97
@@ -66,7 +71,7 @@
         -o IdentitiesOnly=yes -o IdentityFile="$d/id.pub" -o IdentityAgent="$SSH_AUTH_SOCK" \
         -o PubkeyAcceptedAlgorithms={{ nova_sshd_pubkey_add | join(',') }} \
         -o KexAlgorithms={{ nova_sshd_kex | join(',') }} \
-        -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts $HOME/.ssh/nova-fleet.known_hosts" \
+        -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$4" -o GlobalKnownHostsFile=none -o HostKeyAlgorithms="$5" \
         -o HostKeyAlias="$3" -p "$1" -l root "$2" true
     openssh_pq_cmd:
       - "{{ nova_control_secrets }}"
@@ -243,6 +248,23 @@
         openssh_qkey.rc != 0 or ('OpenSSH_' ~ nova_openssh_version) not in openssh_v.stderr or
         (nova_sshd_pubkey_add | difference(openssh_qkey.stdout_lines) | length) > 0
 
+    - name: the post-quantum host key (made on the machine; the private half never leaves it)
+      ansible.builtin.command:
+        argv: ["{{ openssh_prefix }}/bin/ssh-keygen", -q, -t, "{{ nova_openssh_hostkey_type }}", -N, "", -C, "root@{{ inventory_hostname }}", -f, "{{ openssh_hostkey }}"]
+        creates: "{{ openssh_hostkey }}"
+      become: true
+
+    - name: its public half
+      ansible.builtin.slurp: { src: "{{ openssh_hostkey }}.pub" }
+      register: openssh_hostkey_pub
+
+    - name: the known-hosts file the post-quantum proofs trust (that key only)
+      ansible.builtin.copy:
+        dest: "{{ openssh_known }}"
+        content: "{{ openssh_target }} {{ (openssh_hostkey_pub.content | b64decode).split()[:2] | join(' ') }}\n"
+        mode: "0600"
+      delegate_to: localhost
+
     - name: the new sshd's config (the distro's, plus the post-quantum key type)
       ansible.builtin.copy:
         dest: "{{ openssh_conf }}"
@@ -250,6 +272,7 @@
           # managed by nova-fleet (openssh.yml): read by nova-sshd.service (OpenSSH {{ nova_openssh_version }}) only.
           # sshd takes the first value it reads: these lines, then the distro's config, which is the same for both.
           PubkeyAcceptedAlgorithms +{{ nova_sshd_pubkey_add | join(',') }}
+          HostKeyAlgorithms ^{{ nova_sshd_hostkey_add | join(',') }}
           Include /etc/ssh/sshd_config
         owner: root
         group: root
@@ -270,6 +293,8 @@
         that:
           - nova_sshd_pubkey_add | difference(openssh_t.stdout_lines | select('match', '(?i)^pubkeyacceptedalgorithms ') | first | default('') | split(' ') | last | split(',')) | length == 0
           - (openssh_t.stdout_lines | select('match', '(?i)^kexalgorithms ') | first | default('') | split(' ') | last | split(',')) | difference(nova_sshd_kex) | length == 0
+          - (openssh_t.stdout_lines | select('match', '(?i)^hostkeyalgorithms ') | first | default('') | split(' ') | last | split(','))[:nova_sshd_hostkey_add | length] == nova_sshd_hostkey_add
+          - ('hostkey ' ~ openssh_hostkey) in openssh_t.stdout_lines
         fail_msg: "OPENSSH STOP {{ inventory_hostname }}: the new sshd reads {{ openssh_t.stdout_lines | select('match', '(?i)^(kexalgorithms|pubkeyacceptedalgorithms) ') | join('; ') }}; nothing was switched"
         quiet: true
 
@@ -361,7 +386,7 @@
 
         - name: a new connection to it as root with only the post-quantum identity
           ansible.builtin.command:
-            argv: "{{ openssh_pq_cmd + [nova_openssh_probe_port | string, openssh_target, openssh_target] }}"
+            argv: "{{ openssh_pq_cmd + [nova_openssh_probe_port | string, openssh_target, openssh_target, openssh_known, nova_sshd_hostkey_add | join(',')] }}"
           delegate_to: localhost
           register: openssh_pq_probe
           changed_when: false
@@ -435,7 +460,7 @@
 
         - name: a new connection on port 22 as root with only the post-quantum identity
           ansible.builtin.command:
-            argv: "{{ openssh_pq_cmd + ['22', openssh_target, openssh_target] }}"
+            argv: "{{ openssh_pq_cmd + ['22', openssh_target, openssh_target, openssh_known, nova_sshd_hostkey_add | join(',')] }}"
           delegate_to: localhost
           register: openssh_pq_p22
           changed_when: false
@@ -454,6 +479,7 @@
               - openssh_pq_p22.rc == 0
               - openssh_p22_kex in nova_sshd_kex
               - openssh_pq_p22_kex in nova_sshd_kex
+              - openssh_pq_p22_hostkey in nova_sshd_hostkey_add
               - ('remote software version OpenSSH_' ~ nova_openssh_version) in openssh_p22.stderr
             fail_msg: >-
               OPENSSH STOP {{ inventory_hostname }}: port 22 login rc={{ openssh_p22.rc }}

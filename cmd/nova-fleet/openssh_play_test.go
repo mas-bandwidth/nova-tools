@@ -162,3 +162,42 @@ func TestSSHDDropInStaysDistroReadable(t *testing.T) {
 	assert.Contains(t, s, "'/usr/bin/ssh' if ansible_facts['system'] == 'Linux' else 'ssh' }} -Q key")
 	assert.Equal(t, 2, strings.Count(s, "systemctl try-reload-or-restart ssh.service nova-sshd.service"))
 }
+
+// The post-quantum host key is made on the machine (never copied in), offered first by nova-sshd, and the
+// post-quantum proof trusts that key alone and offers only its type; the classical host keys are not touched.
+func TestOpenSSHPostQuantumHostKey(t *testing.T) {
+	t.Parallel()
+	d := opensshDefaults(t)
+	assert.Equal(t, []any{"ssh-mldsa44-ed25519@openssh.com"}, d["nova_sshd_hostkey_add"])
+	assert.Equal(t, "mldsa44-ed25519", d["nova_openssh_hostkey_type"])
+	names, byName, _ := opensshOrder(t)
+	gen := byName["the post-quantum host key (made on the machine; the private half never leaves it)"]
+	require.NotNil(t, gen)
+	cmd := gen["ansible.builtin.command"].(map[string]any)
+	assert.Equal(t, "{{ openssh_hostkey }}", cmd["creates"], "an existing key is never replaced")
+	assert.Contains(t, listText(cmd["argv"]), "-q")
+	assert.Less(t, indexOf(t, names, "the post-quantum host key"), indexOf(t, names, "the new sshd's config"))
+	conf := asText(byName["the new sshd's config (the distro's, plus the post-quantum key type)"]["ansible.builtin.copy"].(map[string]any)["content"])
+	assert.Contains(t, conf, "HostKeyAlgorithms ^{{ nova_sshd_hostkey_add | join(',') }}")
+	assert.NotContains(t, conf, "HostKey /", "no HostKey line: sshd's default list keeps every classical host key")
+	script := asText(opensshPlay(t)["vars"].(map[string]any)["openssh_pq_script"])
+	assert.Contains(t, script, `UserKnownHostsFile="$4"`)
+	assert.Contains(t, script, `HostKeyAlgorithms="$5"`)
+	b, err := os.ReadFile("openssh.yml")
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), "slurp: { src: \"{{ openssh_hostkey }}\" }", "the private half is never read")
+}
+
+// On a Mac the sshd play makes the host key and offers it first, and keeps the session only if a new connection that
+// takes nothing but that host key type verifies it; on Linux (the distro's OpenSSH) the drop-in gains nothing.
+func TestSSHDPostQuantumHostKeyWhereKnown(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile("sshd.yml")
+	require.NoError(t, err)
+	s := string(b)
+	assert.Contains(t, s, `sshd_hostkey_add: "{{ nova_sshd_hostkey_add | select('in', sshd_q_key.stdout_lines) | list }}"`)
+	assert.Contains(t, s, "HostKeyAlgorithms ^{{ sshd_hostkey_add | join(',') }}")
+	assert.Contains(t, s, "{% if sshd_hostkey_add | length > 0 %}")
+	assert.Contains(t, s, "sshd_hostkey_add | length == 0 or sshd_pq_hostkey.rc == 0")
+	assert.Contains(t, s, "creates: \"{{ sshd_hostkey }}\"")
+}

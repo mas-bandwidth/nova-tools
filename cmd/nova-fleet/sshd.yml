@@ -41,6 +41,8 @@
     sshd_is_control: "{{ (ansible_connection | default('ssh')) == 'local' }}"
     sshd_target: "{{ ansible_host | default(inventory_hostname) }}"
     sshd_login: "{{ ansible_user | default(ansible_facts['user_id']) }}"
+    sshd_hostkey: "/etc/ssh/ssh_host_{{ nova_openssh_hostkey_type | replace('-', '_') }}_key"
+    sshd_known: "{{ nova_openssh_cache }}/known_hosts.{{ inventory_hostname }}"
     sshd_check: [ssh, -v, -n, -o, BatchMode=yes, -o, ControlMaster=no, -o, ControlPath=none, -o, ConnectTimeout=15]
   tasks:
     - name: a machine that did not answer
@@ -88,12 +90,41 @@
         sshd_kex: "{{ nova_sshd_kex | select('in', sshd_q_kex.stdout_lines) | list }}"
         sshd_ciphers: "{{ nova_sshd_ciphers }}"
         sshd_pubkey_add: "{{ nova_sshd_pubkey_add | select('in', sshd_q_key.stdout_lines) | list }}"
+        sshd_hostkey_add: "{{ nova_sshd_hostkey_add | select('in', sshd_q_key.stdout_lines) | list }}"
 
     - name: the drop-in as it is now
       ansible.builtin.slurp: { src: "{{ sshd_dropin }}" }
       become: true
       register: sshd_was
       failed_when: false
+
+    # A post-quantum host key where this sshd knows the type (the Macs; on Linux openssh.yml makes nova-sshd's): made
+    # on the machine, the private half never leaves it; sshd loads it from its default list (no HostKey line names
+    # files), and the drop-in puts the type first among the host key algorithms it offers. Existing host keys stay.
+    - name: the post-quantum host key (made on the machine; the private half never leaves it)
+      ansible.builtin.command:
+        argv: [ssh-keygen, -q, -t, "{{ nova_openssh_hostkey_type }}", -N, "", -C, "root@{{ inventory_hostname }}", -f, "{{ sshd_hostkey }}"]
+        creates: "{{ sshd_hostkey }}"
+      become: true
+      when: sshd_hostkey_add | length > 0
+
+    - name: its public half
+      ansible.builtin.slurp: { src: "{{ sshd_hostkey }}.pub" }
+      register: sshd_hostkey_pub
+      when: sshd_hostkey_add | length > 0 and not ansible_check_mode
+
+    - name: the control node's directory for it
+      ansible.builtin.file: { path: "{{ nova_openssh_cache }}", state: directory, mode: "0700" }
+      delegate_to: localhost
+      when: sshd_hostkey_add | length > 0 and not ansible_check_mode
+
+    - name: the known-hosts file the host key check trusts (that key only)
+      ansible.builtin.copy:
+        dest: "{{ sshd_known }}"
+        content: "{{ sshd_target }} {{ (sshd_hostkey_pub.content | b64decode).split()[:2] | join(' ') }}\n"
+        mode: "0600"
+      delegate_to: localhost
+      when: sshd_hostkey_add | length > 0 and not ansible_check_mode
 
     - name: set, checked, and kept only if a fresh connection gets in post-quantum
       block:
@@ -106,6 +137,9 @@
               KexAlgorithms {{ sshd_kex | join(',') }}
               Ciphers {{ sshd_ciphers | join(',') }}
               {{ ('PubkeyAcceptedAlgorithms +' ~ (sshd_pubkey_add | join(','))) if sshd_pubkey_add | length > 0 else ('# this OpenSSH knows none of ' ~ (nova_sshd_pubkey_add | join(','))) }}
+              {% if sshd_hostkey_add | length > 0 %}
+              HostKeyAlgorithms ^{{ sshd_hostkey_add | join(',') }}
+              {% endif %}
             owner: root
             group: "{{ 'wheel' if ansible_facts['system'] == 'Darwin' else 'root' }}"
             mode: "0644"
@@ -134,6 +168,7 @@
               - (sshd_t.stdout_lines | select('match', '(?i)^kexalgorithms ') | first | default('') | split(' ') | last) == (sshd_kex | join(','))
               - (sshd_t.stdout_lines | select('match', '(?i)^ciphers ') | first | default('') | split(' ') | last) == (sshd_ciphers | join(','))
               - sshd_pubkey_add | difference(sshd_t.stdout_lines | select('match', '(?i)^pubkeyacceptedalgorithms ') | first | default('') | split(' ') | last | split(',')) | length == 0
+              - (sshd_t.stdout_lines | select('match', '(?i)^hostkeyalgorithms ') | first | default('') | split(' ') | last | split(','))[:sshd_hostkey_add | length] == sshd_hostkey_add
             fail_msg: >-
               SSHD STOP {{ inventory_hostname }}: sshd -T reads
               {{ sshd_t.stdout_lines | select('match', '(?i)^(kexalgorithms|ciphers|pubkeyacceptedalgorithms) ') | join('; ') }}, not the drop-in's
@@ -168,6 +203,17 @@
           check_mode: false
           when: not ansible_check_mode
 
+        - name: a new connection that takes only the post-quantum host key, checked against it
+          ansible.builtin.command:
+            argv: "{{ sshd_check + ['-o', 'KexAlgorithms=' ~ (sshd_kex | join(',')), '-o', 'HostKeyAlgorithms=' ~ (sshd_hostkey_add | join(',')), '-o', 'UserKnownHostsFile=' ~ sshd_known, '-o', 'GlobalKnownHostsFile=none', '-o', 'StrictHostKeyChecking=yes', '-o', 'HostKeyAlias=' ~ sshd_target, '-l', sshd_login, sshd_target, 'true'] }}"
+          delegate_to: localhost
+          become: false
+          register: sshd_pq_hostkey
+          changed_when: false
+          failed_when: false
+          check_mode: false
+          when: not ansible_check_mode and sshd_hostkey_add | length > 0
+
         - name: the key exchange the new connection negotiated
           ansible.builtin.set_fact:
             sshd_pq_kex: "{{ sshd_pq.stderr | default('') | regex_search('kex: algorithm: (\\S+)', '\\1') | default([''], true) | first }}"
@@ -180,10 +226,11 @@
               - sshd_pq_kex in sshd_kex
               - sshd_classic.rc != 0
               - "'no matching key exchange method' in sshd_classic.stderr"
+              - sshd_hostkey_add | length == 0 or sshd_pq_hostkey.rc == 0
             fail_msg: >-
               SSHD STOP {{ inventory_hostname }}: post-quantum login rc={{ sshd_pq.rc }} kex={{ sshd_pq_kex or 'none' }}
               ({{ sshd_pq.stderr_lines | default([]) | last | default('') }}); classical-only rc={{ sshd_classic.rc }}
-              ({{ sshd_classic.stderr_lines | default([]) | last | default('') }}); rolling back
+              ({{ sshd_classic.stderr_lines | default([]) | last | default('') }}); post-quantum host key rc={{ sshd_pq_hostkey.rc | default('-') }}; rolling back
             quiet: true
           when: not ansible_check_mode
 
