@@ -40,6 +40,8 @@ nova_tailscale_upgrade: true
 # The launchd label Homebrew gives the open-source tailscaled's root service (`sudo brew services start tailscale`);
 # the upgrade restarts it with launchctl kickstart, since brew refuses to run as root.
 nova_tailscale_brew_label: sh.brew.tailscale
+# Seconds the Mac's `brew upgrade --formula tailscale` may run before the play stops it (its process group) and fails by name.
+nova_tailscale_brew_timeout: 600
 
 # Debian and Ubuntu install from Tailscale's own apt repository.
 nova_tailscale_apt_url: https://pkgs.tailscale.com/stable
@@ -59,3 +61,10 @@ nova_firewall_remove_in: []
 # The CLI per platform; on a Mac running the open-source tailscaled, the tailscale beside the daemon instead.
 nova_tailscale_bin: >-
   {{ '/Applications/Tailscale.app/Contents/MacOS/Tailscale' if (nova_system | default(ansible_facts['system'] | default(''))) == 'Darwin' else 'tailscale' }}
+
+# A WSL machine with interop whose Windows has Tailscale (mirrored networking: the Windows node is the machine's node
+# on the tailnet, the distro's own tailscaled stays logged out): the play upgrades Windows's Tailscale to the release
+# the distro's package has (tasks/wsl.yml) and joins nothing, sets no tags and Tailscale SSH, records no address and
+# leaves the firewall. false treats such a machine as any Linux one (a join of the distro).
+nova_tailscale_wsl_windows: true
+nova_tailscale_windows_exe: /mnt/c/Program Files/Tailscale/tailscale.exe

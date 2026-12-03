@@ -91,6 +91,9 @@ func TestRunnerPackagesDefaults(t *testing.T) {
 	for _, want := range []string{"build-essential", "cmake", "clang", "golang-go", "valgrind", "podman", "postgresql-client-18", "gh"} {
 		assert.Contains(t, debian, want)
 	}
+	for _, want := range []string{"libwayland-dev", "wayland-protocols", "libxkbcommon-dev", "libdecor-0-dev", "libfontconfig-dev", "pkg-config", "fonts-dejavu-core"} {
+		assert.Contains(t, debian, want, "a Linux desktop window's build and its headless screenshots")
+	}
 	assert.Len(t, slices.Compact(slices.Sorted(slices.Values(debian))), len(debian), "a package is listed once")
 	require.NotNil(t, vars.Foreign, "nova_runner_foreign_architectures has a default")
 	assert.Equal(t, []string{"s390x"}, vars.Foreign, "s390x, for the big-endian build")

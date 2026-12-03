@@ -32,9 +32,7 @@
 - name: OpenSSH with post-quantum user keys
   hosts: all:!windows   # a plain Windows host (group windows) runs only windows-runners
   serial: 1
-  gather_facts: true
-  gather_subset: [min]
-  ignore_unreachable: true   # a machine asleep or away is reported offline, not failed
+  gather_facts: false   # gathered by the first task: only there is a machine that does not answer let off
   become: false
   vars:
     openssh_prefix: "{{ nova_openssh_prefix }}"
@@ -57,6 +55,9 @@
     openssh_banner: "OpenSSH_{{ nova_openssh_version | regex_replace('p[0-9]+$', '') }}"
     # the reversed witness: the dead-man's switch is armed and never cancelled, and the run checks it put the distro's
     # sshd back (cmd/nova-fleet/README.md, "openssh")
+    # find's test for a path a user other than root could write: not root's, not root's group, or group- or
+    # other-writable (a symlink's own mode means nothing, so only its owner counts)
+    openssh_writable_test: ["(", "!", "-user", "root", "-o", "!", "-group", "root", "-o", "(", "!", "-type", "l", "-perm", "/022", ")", ")"]
     openssh_witness: "{{ nova_openssh_witness_deadman | default(false) | bool }}"
     openssh_client_bins: [ssh, scp, sftp, ssh-add, ssh-agent, ssh-keygen, ssh-keyscan]
     # The post-quantum proof: the identity from the control node's nova-secrets into a throwaway agent, offered alone.
@@ -104,6 +105,13 @@
       - "{{ openssh_pq_script }}"
       - openssh-pq-proof
   tasks:
+    # A machine asleep or away is reported offline, not failed: only this first contact ignores an unreachable
+    # machine. Any later task that cannot reach it (a loaded machine whose sudo outlasts the timeout) stops the run
+    # for it, so no step that guards sshd (the checks, the dead-man's switch) is ever passed over as ignored.
+    - name: the machine's facts
+      ansible.builtin.setup: { gather_subset: [min] }
+      ignore_unreachable: true
+
     - name: a machine that did not answer
       ansible.builtin.debug: { msg: "OPENSSH {{ inventory_hostname }} OFFLINE" }
       when: ansible_facts.env is not defined
@@ -192,7 +200,7 @@
             make -j"$(nproc)" > ../make.log 2>&1
             make install-nokeys DESTDIR="{{ openssh_build_dir }}/stage" > ../install.log 2>&1
             cd ..
-            tar -C stage -czf {{ openssh_artifact_name }} {{ openssh_prefix | regex_replace('^/', '') }}
+            tar --owner=0 --group=0 --numeric-owner -C stage -czf {{ openssh_artifact_name }} {{ openssh_prefix | regex_replace('^/', '') }}
           args: { chdir: "{{ openssh_build_dir }}", executable: /bin/bash }
 
         - name: the build, to the control node
@@ -244,7 +252,10 @@
         src: "{{ openssh_artifact }}"
         dest: "/var/tmp/{{ openssh_artifact_name }}"
         checksum: "{{ openssh_art.stat.checksum }}"
+        owner: root
+        group: root
         mode: "0644"
+      become: true
 
     - name: unpacked under {{ openssh_prefix }}
       ansible.builtin.unarchive:
@@ -252,7 +263,50 @@
         remote_src: true
         dest: /
         creates: "{{ openssh_sshd }}"
+        owner: root
+        group: root
+        extra_opts: [--no-same-owner]
       become: true
+
+    # sshd runs as root from this tree, so no one but root may write any of it: a build tarball carries its builder's
+    # uid, which on another machine may be the CI runner's login (vision, 2026-12-03). Set on every run, so a tree
+    # unpacked before is put right too, then checked: the play stops before the new sshd is run if any path under the
+    # tree, or the directory above it, is writable by anyone but root.
+    - name: the tree owned by root, written by no one else
+      ansible.builtin.file:
+        path: "{{ openssh_prefix }}"
+        state: directory
+        recurse: true
+        follow: false
+        owner: root
+        group: root
+        mode: go-w
+      become: true
+
+    - name: any path of the tree a user other than root could write
+      ansible.builtin.command:
+        argv: "{{ ['find', openssh_prefix] + openssh_writable_test + ['-print'] }}"
+      register: openssh_tree_writable
+      changed_when: false
+      check_mode: false
+      become: true
+
+    - name: the directories above the tree, the same
+      ansible.builtin.command:
+        argv: "{{ ['find', openssh_prefix | dirname, openssh_prefix | dirname | dirname, '-maxdepth', '0'] + openssh_writable_test + ['-print'] }}"
+      register: openssh_above_writable
+      changed_when: false
+      check_mode: false
+      become: true
+
+    - name: the tree is root's alone
+      ansible.builtin.assert:
+        that:
+          - openssh_tree_writable.stdout | length == 0
+          - openssh_above_writable.stdout | length == 0
+        fail_msg: >-
+          OPENSSH {{ inventory_hostname }} TREE-WRITABLE by a user other than root:
+          {{ (openssh_tree_writable.stdout_lines + openssh_above_writable.stdout_lines) | join(' ') }}
 
     - name: the new sshd's version
       ansible.builtin.command: { argv: ["{{ openssh_prefix }}/bin/ssh", -V] }

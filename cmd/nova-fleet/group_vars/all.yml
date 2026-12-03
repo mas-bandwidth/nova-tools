@@ -144,6 +144,15 @@ nova_runner_packages:
     - zlib1g-dev
     - libopengl0
     - libglx0
+    # the Linux desktop window's build (nexus -DNEXUS_WINDOW=ON: Prax's Wayland and fontconfig backends, found through
+    # pkg-config, wayland-scanner from libwayland-dev's libwayland-bin), and a font fontconfig resolves for the text its
+    # headless screenshot tests set
+    - libwayland-dev
+    - wayland-protocols
+    - libxkbcommon-dev
+    - libdecor-0-dev
+    - libfontconfig-dev
+    - fonts-dejavu-core
     # the same libraries built for s390x, for the big-endian build (nova_runner_foreign_architectures)
     - "libsodium-dev:s390x"
     - "libbpf-dev:s390x"
@@ -211,6 +220,9 @@ nova_runner_vm_kernel_dir: "{{ ansible_facts['user_dir'] }}/vm-kernels"
 # Debian/Ubuntu: the hosts whose login (the fleet login, as for kvm) joins render, the group a GPU's render node
 # (/dev/dri/renderD*) is open to, so Vulkan finds the GPU and not only lavapipe (debian-gpu.yml). None by default.
 nova_runner_gpu_hosts: []
+# macOS: the Xcode simulator platforms whose general runtime sdk-toolchain downloads (xcodebuild -downloadPlatform <name>),
+# for the nexus iOS build's iPhone and iPad simulators; an empty list skips it.
+nova_xcode_platforms: [iOS]
 # Packages removed where dpkg has them (apt remove, no purge, no autoremove), per OS as nova_runner_packages: one that
 # came on outside the list and must not stay. Debian: ansible and ansible-core, because the functional tier's play tests
 # run where ansible-playbook is on PATH and skip where it is not, so a runner with its own ansible runs a slower tier

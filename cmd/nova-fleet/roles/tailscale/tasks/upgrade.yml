@@ -65,9 +65,32 @@
   changed_when: true
   when: ansible_check_mode and ts_ver_stale | bool
 
+# Bounded: a Homebrew step that blocks must end the run loudly, never hold it for ever (Homebrew 7.0.19 on macOS 27.3 hung
+# in its sandboxed extract of the bottle and left its processes behind). perl is the clock (macOS has no timeout(1)); the
+# brew runs in its own process group, which the deadline TERMs, then KILLs, so no orphan stays on the machine.
 - name: the new formula (macOS; the running daemon keeps the old binary until its restart below)
   ansible.builtin.command:
-    argv: ["{{ ts_up_brew.stdout_lines | first }}", upgrade, --formula, tailscale]
+    argv:
+      - perl
+      - -e
+      - |
+        my $limit = shift;
+        my $pid = fork();
+        die "fork: $!" unless defined $pid;
+        if (!$pid) { setpgrp(0, 0); exec @ARGV or exit 127; }
+        $SIG{ALRM} = sub {
+          kill 'TERM', -$pid; select(undef, undef, undef, 3); kill 'KILL', -$pid; waitpid($pid, 0);
+          print STDERR "TAILNET STOP brew upgrade --formula tailscale (pid $pid) did not end in ${limit}s; its process group was stopped\n";
+          exit 124;
+        };
+        alarm $limit;
+        waitpid($pid, 0);
+        exit($? >> 8);
+      - "{{ nova_tailscale_brew_timeout }}"
+      - "{{ ts_up_brew.stdout_lines | first }}"
+      - upgrade
+      - --formula
+      - tailscale
   environment: { HOMEBREW_NO_AUTO_UPDATE: "1" }
   become: false
   when: ts_ver_stale | bool and not ansible_check_mode and ts_os == 'darwin' and ts_root_daemon

@@ -5,7 +5,7 @@
 # macOS: the application firewall on. Windows is left as it is.
 - name: the firewall is wanted
   ansible.builtin.meta: end_host
-  when: not (nova_firewall | bool) or ansible_facts['os_family'] == 'Windows'
+  when: not (nova_firewall | bool) or ansible_facts['os_family'] == 'Windows' or (ts_wsl_win | default(false) | bool)
 
 - name: ufw (Linux)
   when: (nova_system | default(ansible_facts['system'])) == 'Linux'

@@ -44,6 +44,24 @@ func TestTailscaleRoleUpgradesDetachedByDefault(t *testing.T) {
 	assert.Contains(t, yamlText(auto["when"]), "ts_os == 'debian'")
 }
 
+// A Homebrew step that blocks must end the run loudly: Homebrew 7.0.19 on macOS 27.3 hung in its sandboxed bottle
+// extract with no output. The Mac's brew upgrade runs under a deadline (the limit is a variable with a default), in its
+// own process group that the deadline stops, and fails by name, never holds the run for ever.
+func TestTailscaleMacBrewUpgradeIsBounded(t *testing.T) {
+	t.Parallel()
+	task := roleTask(t, "roles/tailscale/tasks/upgrade.yml", "the new formula (macOS; the running daemon keeps the old binary until its restart below)")
+	text := yamlText(task)
+	assert.Contains(t, text, "nova_tailscale_brew_timeout", "the limit is a variable")
+	assert.Contains(t, text, "alarm $limit")
+	assert.Contains(t, text, "setpgrp(0, 0)", "brew runs in its own process group")
+	assert.Contains(t, text, "kill 'TERM', -$pid", "the deadline stops the group, so no orphan stays")
+	assert.Contains(t, text, "kill 'KILL', -$pid")
+	assert.Contains(t, text, "TAILNET STOP brew upgrade --formula tailscale", "the failure is named")
+	assert.Contains(t, text, "exit 124")
+	assert.Contains(t, text, "upgrade\n")
+	assert.Equal(t, "600", yamlText(tailscaleDefault(t, "nova_tailscale_brew_timeout")))
+}
+
 // The receipt names the machine, the version before and after, and the auto-update state, one line per machine.
 func TestTailscaleUpgradeReceipt(t *testing.T) {
 	t.Parallel()
@@ -75,4 +93,28 @@ func tailscaleDefault(t *testing.T, key string) any {
 	v, ok := d[key]
 	require.True(t, ok, "roles/tailscale/defaults/main.yml has no %s", key)
 	return v
+}
+
+// A WSL machine whose tailnet node is Windows's (captain) has its Windows Tailscale brought to the distro's release by
+// a detached job, and nothing else of the join, the address or the firewall applies to it: a join of the distro's own
+// logged-out tailscaled would register a second node under the machine's name.
+func TestTailscaleRoleUpdatesWindowsNodeOfWSLMachine(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, "true", yamlText(tailscaleDefault(t, "nova_tailscale_wsl_windows")))
+	inc := roleTask(t, "roles/tailscale/tasks/main.yml", "Windows's Tailscale brought to the distro's release")
+	assert.Equal(t, "wsl.yml", yamlText(inc["ansible.builtin.include_tasks"]))
+	assert.Equal(t, "ts_wsl_win | bool", yamlText(inc["when"]))
+	end := roleTask(t, "roles/tailscale/tasks/main.yml", "nothing else of the join applies to a WSL machine whose node is Windows's")
+	assert.Equal(t, "end_host", yamlText(end["ansible.builtin.meta"]))
+	assert.Equal(t, "ts_wsl_win | bool", yamlText(end["when"]))
+
+	job := roleTask(t, "roles/tailscale/tasks/wsl.yml", "Windows's Tailscale updated, detached (its service restarts under this run's connection)")
+	assert.Equal(t, "0", yamlText(job["poll"]))
+	assert.NotEmpty(t, yamlText(job["async"]))
+	assert.Contains(t, yamlText(job["when"]), "not ansible_check_mode")
+	assert.Contains(t, yamlText(job), "update --yes --version")
+	land := roleTask(t, "roles/tailscale/tasks/wsl.yml", "the update landed")
+	assert.Contains(t, yamlText(land), "version(ts_ver_want, '<')")
+	fw := roleTask(t, "roles/tailscale/tasks/firewall.yml", "the firewall is wanted")
+	assert.Contains(t, yamlText(fw["when"]), "ts_wsl_win")
 }
