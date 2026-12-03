@@ -369,3 +369,15 @@ func TestOpenSSHTreeIsRootsAlone(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(b), "tar --owner=0 --group=0 --numeric-owner -C stage")
 }
+
+// A build links its release's own libc and libcrypto, so the control node keeps one per distribution release and
+// architecture (mail, Ubuntu 24.04, joined a fleet built on 26.04); the compile runs at the lowest priority so the
+// machine it builds on keeps serving (a build host may be the machine itself).
+func TestOpenSSHBuildIsPerDistributionRelease(t *testing.T) {
+	t.Parallel()
+	vars := opensshPlay(t)["vars"].(map[string]any)
+	assert.Equal(t, "openssh-{{ nova_openssh_version }}-{{ ansible_facts['distribution'] | lower }}-{{ ansible_facts['distribution_version'] }}-{{ ansible_facts['architecture'] }}.tar.gz", vars["openssh_artifact_name"])
+	b, err := os.ReadFile("openssh.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `nice -n 19 make -j"$(nproc)"`)
+}

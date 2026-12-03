@@ -42,7 +42,8 @@
     openssh_revert: /usr/local/sbin/nova-sshd-revert
     openssh_hostkey: "/etc/ssh/ssh_host_{{ nova_openssh_hostkey_type | replace('-', '_') }}_key"
     openssh_known: "{{ nova_openssh_cache }}/known_hosts.{{ inventory_hostname }}"
-    openssh_artifact_name: "openssh-{{ nova_openssh_version }}-linux-{{ ansible_facts['architecture'] | default('x86_64') }}.tar.gz"
+    # one build per distribution release and architecture: a build links the release's own libc and libcrypto
+    openssh_artifact_name: "openssh-{{ nova_openssh_version }}-{{ ansible_facts['distribution'] | lower }}-{{ ansible_facts['distribution_version'] }}-{{ ansible_facts['architecture'] }}.tar.gz"
     openssh_artifact: "{{ nova_openssh_cache }}/{{ openssh_artifact_name }}"
     openssh_build_host: "{{ nova_openssh_build_host | default(inventory_hostname, true) }}"
     openssh_build_dir: "/var/tmp/nova-openssh-build-{{ nova_openssh_version }}"
@@ -197,7 +198,7 @@
               --with-mantype=man > ../configure.log 2>&1
             grep -q '^#define SYSTEMD_NOTIFY 1' config.h
             grep -q '^#define USE_PAM 1' config.h
-            make -j"$(nproc)" > ../make.log 2>&1
+            nice -n 19 make -j"$(nproc)" > ../make.log 2>&1
             make install-nokeys DESTDIR="{{ openssh_build_dir }}/stage" > ../install.log 2>&1
             cd ..
             tar --owner=0 --group=0 --numeric-owner -C stage -czf {{ openssh_artifact_name }} {{ openssh_prefix | regex_replace('^/', '') }}
