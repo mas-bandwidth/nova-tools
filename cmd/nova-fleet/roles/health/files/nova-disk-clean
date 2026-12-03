@@ -7,6 +7,7 @@
 #     A root that is /, the home or above it, or under a runner's _work or actions-runner* directory is refused whole.
 #   DISK_CLEAN_CACHES (colon-separated; Go's build cache): a cache file unchanged for the age is removed. Go refreshes
 #     an entry's mtime when it uses one more than an hour old and rebuilds a missing one, so a build loses nothing.
+#   DISK_CLEAN_CACHE_ROOTS (colon-separated; /var/tmp and the home): Go build caches under them, whatever their name (see below).
 #   DISK_CLEAN_GOCACHE_MAX_GB: a Go build cache over this many GB is trimmed oldest-first toward it (0: no cap), never
 #     below DISK_CLEAN_PRESSED_MIN: a cache still over the cap after that says CLEAN-OVER-CAP (priority warning) and stays.
 #   DISK_CLEAN_WORK_*: old work clones in the home, removed whole (see the section below).
@@ -86,6 +87,33 @@ for c in "${caches[@]}"; do
   [ "$n" -gt 0 ] || continue
   freed=$((freed + kb))
   say "$verb $c ${n} files ${kb}KiB unchanged ${age}m"
+done
+
+# Go build caches a job made elsewhere (DISK_CLEAN_CACHE_ROOTS, colon-separated: /var/tmp and the home): a directory at most
+# 4 levels under a root that holds Go's own trim.txt and a README naming the Go build system is a Go build cache whatever its
+# name (.gocache, gocache, gobuildcache: AIs and children point GOCACHE at a folder of their own, and a finished job leaves
+# it, 29 GB in one on space, 2026-12-03, 99% full). Its files unchanged for the age go, exactly as in the caches above and
+# for the same reason (Go rebuilds a missing entry); the directory, its README and trim.txt, and everything that is not a
+# cache file stay. Only files the login owns. A cache already named in DISK_CLEAN_CACHES is skipped here.
+IFS=: read -r -a croots <<< "${DISK_CLEAN_CACHE_ROOTS:-}"
+for r in "${croots[@]}"; do
+  [ -n "$r" ] && [ -d "$r" ] || continue
+  r=$(realpath -e "$r") || continue
+  while IFS= read -r -d '' t; do
+    c=$(dirname "$t")
+    grep -q 'Go build system' "$c/README" 2>/dev/null || continue
+    skip=
+    for k in "${caches[@]}"; do [ -n "$k" ] && [ "$(realpath -m "$k")" = "$c" ] && skip=1; done
+    [ -z "$skip" ] || continue
+    age=$(age_for "$c")
+    del=-delete
+    [ "$verb" = CLEAN ] || del=-true
+    read -r n kb < <(find "$c" -xdev -mindepth 2 -maxdepth 2 -path "$c/??/*" -type f -user "$(id -u)" -mmin "+$age" -printf '%k\n' "$del" 2>/dev/null |
+      awk '{n++; s += $1} END {print n + 0, s + 0}')
+    [ "$n" -gt 0 ] || continue
+    freed=$((freed + kb))
+    say "$verb $c ${n} files ${kb}KiB unchanged ${age}m (a Go build cache found under $r)"
+  done < <(find "$r" -xdev -maxdepth 4 -type f -name trim.txt -print0 2>/dev/null)
 done
 
 # Go build cache size cap: over DISK_CLEAN_GOCACHE_MAX_GB the files unchanged longest go first, the age stepping down from a

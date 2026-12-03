@@ -361,3 +361,81 @@ func TestFunctionalDiskCleanGoCacheCapKeepsTheFloor(t *testing.T) {
 		}
 	}
 }
+
+// A Go build cache a job pointed GOCACHE at (any name, under a root) is found by Go's own trim.txt and README and trimmed by
+// the age; a directory that merely looks like one, and every non-cache file, stays (space, 2026-12-03: 29 GB in .gocache).
+func TestFunctionalDiskCleanFindsRenamedGoCaches(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skip("nova-disk-clean reads /proc and uses GNU find: Linux only")
+	}
+	// the age clean judges mtime against the real clock (find -mmin), so each file is dated back from the real now
+	now := time.Now().Unix()
+	root := t.TempDir()
+	at := func(minutesAgo int) time.Time { return time.Unix(now-int64(minutesAgo)*60, 0) }
+	write := func(p, body string, ago int) {
+		f := filepath.Join(root, p)
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(f, at(ago), at(ago)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readme := "This directory holds cached build artifacts from the Go build system.\n"
+	for _, c := range []string{"job/.gocache", "job/deep/gobuildcache"} {
+		write(c+"/README", readme, 99999)
+		write(c+"/trim.txt", "1\n", 99999)
+		write(c+"/ab/old-d", "x", 99999)
+		write(c+"/ab/fresh-d", "x", 0)
+		write(c+"/loose-file", "x", 99999) // not under a two-letter directory: not a cache entry
+	}
+	write("job/lookalike/trim.txt", "1\n", 99999) // a trim.txt without Go's README
+	write("job/lookalike/ab/old-d", "x", 99999)
+	exists := func(p string) bool { _, err := os.Stat(filepath.Join(root, p)); return err == nil }
+	env := []string{"DISK_CLEAN_CACHE_ROOTS=" + root, "DISK_WARN_PCT=100", "DISK_CLEAN_AGE_MIN=360"}
+
+	out := runClean(t, append(env, "DISK_CLEAN_DRY=1")...)
+	if !strings.Contains(out, "WOULD "+filepath.Join(root, "job/.gocache")) || !exists("job/.gocache/ab/old-d") {
+		t.Errorf("a dry run must say WOULD and remove nothing: %s", out)
+	}
+	out = runClean(t, env...)
+	for p, want := range map[string]bool{
+		"job/.gocache/ab/old-d": false, "job/deep/gobuildcache/ab/old-d": false,
+		"job/.gocache/ab/fresh-d": true, "job/.gocache/README": true, "job/.gocache/trim.txt": true, "job/.gocache/loose-file": true,
+		"job/lookalike/ab/old-d": true,
+	} {
+		if exists(p) != want {
+			t.Errorf("%s present=%v, want %v: %s", p, exists(p), want, out)
+		}
+	}
+}
+
+// 95% and over is DISK-CRIT at journal priority crit; under it the report stays DISK or DISK-WARN.
+func TestFunctionalDiskReportSaysCritAtNinetyFive(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skip("nova-disk-report reads /proc/meminfo: Linux only")
+	}
+	run := func(warn, crit string) string {
+		cmd := exec.Command("bash", "roles/health/files/nova-disk-report", t.TempDir())
+		cmd.Env = append(os.Environ(), "DISK_NO_LOG=1", "DISK_WARN_PCT="+warn, "DISK_CRIT_PCT="+crit)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("nova-disk-report: %v: %s", err, out)
+		}
+		return string(out)
+	}
+	if out := run("0", "0"); !strings.HasPrefix(out, "DISK-CRIT ") {
+		t.Errorf("with the crit line at 0%%: %s", out)
+	}
+	if out := run("0", "101"); !strings.HasPrefix(out, "DISK-WARN ") {
+		t.Errorf("over warn, under crit: %s", out)
+	}
+	if out := run("101", "101"); !strings.HasPrefix(out, "DISK ") {
+		t.Errorf("under both: %s", out)
+	}
+}
