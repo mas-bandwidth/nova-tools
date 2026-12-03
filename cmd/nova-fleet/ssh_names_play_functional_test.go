@@ -189,18 +189,22 @@ Host bench-1 bench-1.tail0test.ts.net
   HostName bench-1.tail0test.ts.net
   User alice
   UserKnownHostsFile ~/.ssh/known_hosts ~/.ssh/nova-fleet.known_hosts
+  KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com
 
 Host laptop-1 laptop-1.tail0test.ts.net
   HostName laptop-1.tail0test.ts.net
   User carol
   UserKnownHostsFile ~/.ssh/known_hosts ~/.ssh/nova-fleet.known_hosts
+  KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com
 
 Host mac-1 mac-1.tail0test.ts.net
   HostName mac-1.tail0test.ts.net
   User bob
   UserKnownHostsFile ~/.ssh/known_hosts ~/.ssh/nova-fleet.known_hosts
+  KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com
 
-# Every host: post-quantum key exchange first, 256-bit ciphers. Read before /etc/ssh, so it wins over macOS's
+# A fleet machine: post-quantum key exchange only (above; its sshd refuses classical, sshd.yml). Every other host:
+# post-quantum key exchange first, 256-bit ciphers. Read before /etc/ssh, so it wins over macOS's
 # /etc/ssh/crypto.conf (which puts ecdh-sha2-nistp256 and aes128-gcm first). curve25519-sha256 is the fallback for an
 # sshd with no PQ kex.
 Host *

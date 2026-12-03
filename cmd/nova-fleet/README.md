@@ -268,6 +268,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `secrets-refresh` | the control node's encrypted store pushed to every machine with `ansible.posix.synchronize` (`verify_host: true`, no `.git`, stale files deleted, 0700/0600); no machine runs a timer (pull mode is retired; one left is removed) | `nova_seal_store` (the control node's clone) to push |
 | `services` | one supervised unit per service record, on the machine the record names (bench, runner and services groups) | the inventory's `nova_services` |
 | `ssh-names` | `ssh <machine>` by its tailnet name: each login's ssh config and the fleet's host keys from the record, then every machine-to-machine login checked refused and the control node's checked open (all machines; one asleep or away is reported offline) | nothing |
+| `sshd` | sshd's key exchange post-quantum only (ML-KEM and sntrup761 hybrids) and 256-bit ciphers, each machine checked on a fresh connection from the control node and rolled back if it fails (all machines but the control node unless named) | nothing |
 | `windows-runners` | a WSL machine held running from boot with its `SYSTEM` self-heal watchdog, unattended Windows settings, out-of-band Windows OpenSSH, and any Windows-side GitHub Actions runners | the record's `windows_runners` and `windows_admin_runners`; `gh` on the control node logged in with admin on each repository or organization; each admin runner's password in the machine's seat |
 | `trial-users` | one unprivileged trial user per nova-reserve slot on each Linux bench `trial_users_hosts` names (`trial1`..`trialN`, a scratch, input and output directory each, hard limits), root's `nova-sandbox` from the release, `nova-trial-reset` and the pinned opencode (`/opt/nova/trial/bin/opencode`, the trial's harness), and a sudoers rule that lets the login run that `nova-sandbox` as them, only with `--system-roots minimal --net-deny`, and `nova-trial-reset` as root (bench group; `-l` required) | `trial_users_hosts`, `nova_tools_version`, `nova_reserve_slots`, `trial_users_logins` |
 | `tailscale` | each machine on the tailnet, its address the MagicDNS name, its firewall closed to all but the tailnet | `TAILSCALE_AUTHKEY` in the environment for a machine not on the tailnet (`up` mints it) |
@@ -1235,6 +1236,40 @@ declared`; `tailscale status` on the control node lists the machine. **Rollback.
 and `ufw disable` (macOS: `socketfilterfw --setglobalstate off`); `nova-config machine set <name> --address <old
 address>`.
 
+## sshd
+
+sshd's key exchange post-quantum only, on every machine but the control node: one drop-in,
+`/etc/ssh/sshd_config.d/00-nova-crypto.conf`, read before any other file there (sshd takes the first value it reads
+for each option, and both Ubuntu's `sshd_config` and macOS's include `sshd_config.d/*` before their own lines):
+
+```
+KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
+Ciphers aes256-gcm@openssh.com,chacha20-poly1305@openssh.com
+```
+
+(`nova_sshd_kex` and `nova_sshd_ciphers` in `group_vars/all.yml`; a name the machine's OpenSSH lacks is left out). A
+client offering only classical key exchange (curve25519, nistp, Diffie-Hellman) is refused, so no session recorded
+from now on can be opened by breaking X25519 or P-256 alone. Host and user keys are not touched.
+
+One machine at a time (`serial: 1`): the machine's OpenSSH must offer `mlkem768x25519-sha256` (OpenSSH 9.9 or later),
+else the run stops there naming the upgrade and changes nothing; the drop-in is checked alone (`sshd -t -f`), then the
+whole config (`sshd -t`), and `sshd -T` must read exactly the lists; sshd reloads (`systemctl
+try-reload-or-restart ssh.service` on Linux, which keeps open sessions; macOS starts sshd per connection). Then, from
+the control node, a new connection (`ControlPath=none`) must log in by key and negotiate a post-quantum kex, and one
+offering only `curve25519-sha256,ecdh-sha2-nistp256` must be refused (`no matching key exchange method`). If any step
+fails the drop-in that was there before (or none) is put back, sshd reloads, and the run stops at that machine
+(`SSHD ROLLED-BACK <machine>`). A machine that does not answer is `SSHD <machine> OFFLINE`.
+
+The control node is left as it is (`SSHD <machine> LEFT`) unless `-e nova_sshd_control=true`: a person's own devices
+reach it, and a phone or tablet ssh client (libssh2, for one) may have no post-quantum kex. One line per machine:
+`SSHD <machine> kex=<negotiated> classical=refused file=<set|as declared>`.
+
+```
+nova-fleet sshd --check --diff
+nova-fleet sshd -- -l <one machine>     # a canary first
+nova-fleet sshd
+```
+
 ## ssh-names
 
 `ssh <machine>` by its tailnet name, from every machine of the fleet, over the tailnet: the name resolves everywhere,
@@ -1242,10 +1277,11 @@ and only the control node's login gets in. The play runs on every machine of the
 three things there:
 
 - `~/.ssh/config.d/nova-fleet`: one block per machine of the inventory, `Host <name> <address>` with `HostName` the
-  record's address, `User` the record's login and `UserKnownHostsFile ~/.ssh/known_hosts
-  ~/.ssh/nova-fleet.known_hosts`. The address is the machine's MagicDNS name (the `tailscale` play records it), so
+  record's address, `User` the record's login, `UserKnownHostsFile ~/.ssh/known_hosts
+  ~/.ssh/nova-fleet.known_hosts` and `KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com`: to a
+  fleet machine the client offers post-quantum key exchange only, as its sshd takes only that (`sshd`). The address is the machine's MagicDNS name (the `tailscale` play records it), so
   `ssh <name>` resolves through MagicDNS and travels over the tailnet whatever `/etc/hosts` maps the short name to.
-  Then one `Host *` block for every connection the login makes: `KexAlgorithms
+  Then one `Host *` block for every other connection the login makes: `KexAlgorithms
   mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256` and `Ciphers
   aes256-gcm@openssh.com,chacha20-poly1305@openssh.com`. ssh reads the user's config before `/etc/ssh`, so this
   wins over macOS's `/etc/ssh/crypto.conf`, which puts `ecdh-sha2-nistp256` and `aes128-gcm` first; `curve25519-sha256`
