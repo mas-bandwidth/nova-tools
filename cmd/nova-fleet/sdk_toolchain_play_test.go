@@ -370,6 +370,28 @@ func TestSDKToolchainMacPins(t *testing.T) {
 	assert.Contains(t, otp.Darwin.Build, "--disable-dynamic-ssl-lib", "otp: crypto reaches no library outside the SDK")
 }
 
+// A Mac bench or runner has the Codex CLI on PATH (nexus's nightly python-native job drives the real one): the
+// release's whole standalone package from openai/codex, held to the asset's digest, linked as codex, and probed by its
+// version alone, so nothing starts a login or needs an account.
+func TestSDKToolchainCodexOnTheMac(t *testing.T) {
+	t.Parallel()
+	d := readSDKDefaults(t)
+	var codex *sdkTool
+	for i := range d.Tools {
+		if d.Tools[i].Name == "codex" {
+			codex = &d.Tools[i]
+		}
+	}
+	require.NotNil(t, codex, "codex is in the defaults")
+	require.NotNil(t, codex.Darwin, "codex has a darwin pin")
+	assert.Equal(t, "https://github.com/openai/codex/releases/download/rust-v"+codex.Version+"/codex-package-aarch64-apple-darwin.tar.gz", codex.Darwin.URL)
+	assert.Regexp(t, hex64, codex.Darwin.SHA256, "the release asset's digest")
+	assert.Equal(t, []any{"bin/codex"}, codex.Links)
+	assert.Equal(t, "bin/codex", codex.Probe)
+	assert.Equal(t, "bin/codex --version", codex.Run, "the probe asks its version and nothing else")
+	assert.Empty(t, codex.Build, "the package is used as it is unpacked: no login, no config written")
+}
+
 // modernize runs in the lints of every bench, the Macs among them (a Mac bench without it ran a stand-in), so it is
 // installed on both platforms, from the same package at the same version.
 func TestSDKToolchainModernizeOnEveryPlatform(t *testing.T) {
