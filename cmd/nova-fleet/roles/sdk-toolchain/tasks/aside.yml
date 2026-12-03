@@ -89,8 +89,10 @@
     sdk_in_use_script: |
       set -eu
       root=$(cd "$1" && pwd -P); shift
+      anc=" $$ "; q=$$
+      while [ "$q" -gt 1 ]; do q=$(awk '/^PPid:/ {print $2}' "/proc/$q/status" 2>/dev/null) || break; [ -n "$q" ] || break; anc="$anc$q "; done
       for p in /proc/[0-9]*; do
-        [ "${p#/proc/}" = "$$" ] && continue
+        case "$anc" in *" ${p#/proc/} "*) continue ;; esac
         hit=
         for e in "$@"; do
           d="$root/$e"
