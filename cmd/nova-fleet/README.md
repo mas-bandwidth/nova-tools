@@ -1262,7 +1262,7 @@ control node's `nova_openssh_cache` holds none): the tarball from `cdn.openbsd.o
 notes (`nova_openssh_sha256`), its signature checked by `gpg --status-fd` for a `VALIDSIG` by the pinned release key
 (`nova_openssh_release_key_fpr`), configured with the distro's `dpkg-buildflags`, PAM (service `sshd`), systemd
 notify, privilege separation user `sshd` in `/run/sshd`, `/etc/ssh` as its config directory, and installed under
-`/opt/nova/openssh-<version>`. The tarball goes to the control node and on to each machine with its checksum checked. The tree is root's alone: unpacked as root with no owner from the tarball, then on every run set root:root with no group or other write, and checked; the play stops before the new sshd runs if any path under it, or the directory above it, is writable by a user other than root (`OPENSSH <machine> TREE-WRITABLE`), since sshd runs as root from it.
+`/opt/nova/openssh-<version>`. The tarball goes to the control node and on to each machine with its checksum checked; the control node keeps one per distribution release and architecture (`openssh-<version>-<distribution>-<release>-<arch>.tar.gz`), so a machine on another release gets a build of its own (on itself unless `nova_openssh_build_host` names another of that release), compiled at the lowest CPU priority. The tree is root's alone: unpacked as root with no owner from the tarball, then on every run set root:root with no group or other write, and checked; the play stops before the new sshd runs if any path under it, or the directory above it, is writable by a user other than root (`OPENSSH <machine> TREE-WRITABLE`), since sshd runs as root from it.
 
 Per machine, one at a time:
 
@@ -1319,8 +1319,10 @@ from now on can be opened by breaking X25519 or P-256 alone. Host keys are not t
 which OpenSSH's defaults leave out; it is written only where the machine's `ssh -Q key` lists the type (an unknown
 type in the config stops sshd), else the line is a comment saying so, and `sshd -T` must list it.
 
-One machine at a time (`serial: 1`): the machine's OpenSSH must offer `mlkem768x25519-sha256` (OpenSSH 9.9 or later),
-else the run stops there naming the upgrade and changes nothing; the drop-in is checked alone (`sshd -t -f`), then the
+One machine at a time (`serial: 1`): the machine's OpenSSH (on Linux the distro's, `/usr/bin/ssh -Q kex`, since the
+distro's sshd reads the drop-in too) must offer a post-quantum kex of `nova_sshd_kex` (`sntrup761x25519` from 9.0,
+`mlkem768x25519` from 9.9; Ubuntu 24.04's 9.6 gets `sntrup761x25519-sha512@openssh.com` alone, and openssh.yml's
+nova-sshd sets the whole list itself), else the run stops there naming the upgrade and changes nothing; the drop-in is checked alone (`sshd -t -f`), then the
 whole config (`sshd -t`), and `sshd -T` must read exactly the lists; sshd reloads (`systemctl
 try-reload-or-restart ssh.service` on Linux, which keeps open sessions; macOS starts sshd per connection). Then, from
 the control node, a new connection (`ControlPath=none`) must log in by key and negotiate a post-quantum kex, and one
