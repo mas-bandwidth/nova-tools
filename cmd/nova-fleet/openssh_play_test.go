@@ -2,7 +2,10 @@ package main
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -317,4 +320,95 @@ func TestSSHDPlaysStopOnAnUnreachableTaskAfterFirstContact(t *testing.T) {
 		assert.Equal(t, true, first["ignore_unreachable"], f)
 		assert.Equal(t, 1, strings.Count(string(b), "ignore_unreachable:"), "%s: ignore_unreachable only on the first contact", f)
 	}
+}
+
+// sshd runs as root from the installed tree, so the play makes it root's alone and stops before the new sshd runs if
+// any path under it, or above it, is writable by another user (vision 2026-12-03: the tree was the CI login's).
+func TestOpenSSHTreeIsRootsAlone(t *testing.T) {
+	t.Parallel()
+	names, byName, _ := opensshOrder(t)
+	unpack := indexOf(t, names, "unpacked under {{ openssh_prefix }}")
+	fix := indexOf(t, names, "the tree owned by root, written by no one else")
+	check := indexOf(t, names, "any path of the tree a user other than root could write")
+	above := indexOf(t, names, "the directories above the tree, the same")
+	gate := indexOf(t, names, "the tree is root's alone")
+	firstRun := indexOf(t, names, "the new sshd's version")
+	assert.True(t, unpack < fix && fix < check && check < above && above < gate && gate < firstRun, "order")
+
+	u := byName["unpacked under {{ openssh_prefix }}"]["ansible.builtin.unarchive"].(map[string]any)
+	assert.Equal(t, "root", u["owner"])
+	assert.Equal(t, "root", u["group"])
+	assert.Contains(t, anyList(u["extra_opts"]), "--no-same-owner")
+	f := byName["the tree owned by root, written by no one else"]
+	ff := f["ansible.builtin.file"].(map[string]any)
+	assert.Equal(t, true, ff["recurse"])
+	assert.Equal(t, false, ff["follow"])
+	assert.Equal(t, "root", ff["owner"])
+	assert.Equal(t, "root", ff["group"])
+	assert.Equal(t, "go-w", ff["mode"])
+	assert.Equal(t, true, f["become"])
+	for _, n := range []string{"the tree owned by root, written by no one else", "any path of the tree a user other than root could write", "the directories above the tree, the same"} {
+		_, skip := byName[n]["when"]
+		assert.False(t, skip, "%s runs on every run", n)
+	}
+	b, err := os.ReadFile("openssh.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(b), "tar --owner=0 --group=0 --numeric-owner -C stage")
+}
+
+// The reversed witness: the play's own find test, run on a tree with a planted group-writable file and a planted
+// path owned by someone other than root, names exactly those paths; a clean tree (all root's when the test runs as
+// root) names none.
+func TestOpenSSHWritableTestNamesAPlantedPath(t *testing.T) {
+	t.Parallel()
+	vars := opensshPlay(t)["vars"].(map[string]any)
+	var test []string
+	for _, a := range anyList(vars["openssh_writable_test"]) {
+		test = append(test, asText(a))
+	}
+	require.NotEmpty(t, test)
+	if runtime.GOOS == "darwin" { // the play runs GNU find on Linux; BSD find spells the same test this way
+		for i, a := range test {
+			switch {
+			case a == "/022":
+				test[i] = "+022"
+			case a == "root" && i > 0 && test[i-1] == "-group":
+				test[i] = "wheel"
+			}
+		}
+	}
+	find := func(paths ...string) []string {
+		out, err := exec.Command("find", append(append(paths, test...), "-print")...).Output()
+		require.NoError(t, err)
+		return strings.Fields(string(out))
+	}
+	root := t.TempDir()
+	tree := filepath.Join(root, "openssh")
+	require.NoError(t, os.MkdirAll(filepath.Join(tree, "sbin"), 0o755))
+	sshd := filepath.Join(tree, "sbin", "sshd")
+	require.NoError(t, os.WriteFile(sshd, []byte("x"), 0o755))
+	require.NoError(t, os.Chmod(sshd, 0o755))
+	planted := filepath.Join(tree, "sbin", "sshd-planted")
+	require.NoError(t, os.WriteFile(planted, []byte("x"), 0o755))
+	require.NoError(t, os.Chmod(planted, 0o775)) // group-writable, as the trees were
+	require.NoError(t, os.Symlink("sshd", filepath.Join(tree, "sbin", "link")))
+
+	if os.Getuid() == 0 {
+		// as root: everything is root's but the planted mode and a planted owner
+		owned := filepath.Join(tree, "sbin", "sshd-owned")
+		require.NoError(t, os.WriteFile(owned, []byte("x"), 0o755))
+		require.NoError(t, os.Chmod(owned, 0o755))
+		require.NoError(t, os.Chown(owned, 65534, 0))
+		assert.ElementsMatch(t, []string{planted, owned}, find(tree))
+		require.NoError(t, os.Chmod(planted, 0o755))
+		require.NoError(t, os.Chown(owned, 0, 0))
+		assert.Empty(t, find(tree), "a tree all root's, no group or other write")
+		return
+	}
+	// as any other user every path is planted: owned by a user other than root
+	got := find(tree)
+	assert.Contains(t, got, planted)
+	assert.Contains(t, got, sshd)
+	assert.Contains(t, got, filepath.Join(tree, "sbin", "link"))
+	assert.Len(t, got, 5) // tree, sbin, sshd, planted, link: the directories too
 }
