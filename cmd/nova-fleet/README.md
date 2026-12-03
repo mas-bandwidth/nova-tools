@@ -1289,6 +1289,13 @@ refused by the same condition). A machine already on nova-sshd gets its files re
 proofs. Left: the control node, Macs, and WSL unless `-e nova_openssh_wsl=true`. One line per machine:
 `OPENSSH <machine> <version> probe=<kex> pq-probe=<kex> port22=<kex> pq-port22=<kex> hostkey=<alg> <switched|as declared>`.
 
+The client's rollback is separate from sshd's: the revert puts back the distro's sshd and leaves the `/usr/local/bin`
+links. `ssh-names` writes the post-quantum types into the login's ssh config only when the `ssh` on PATH knows them,
+and an older client refuses any config that names them, even in a block that does not apply or in an `Include`
+(measured: 10.2p1 and 9.6p1, `Bad key types`). So the distro's `/usr/bin/ssh`, called by its full path on a switched
+machine, refuses the login's config. Nothing in the fleet calls it that way. To roll the client back, remove the links
+and then run `ssh-names` again, which leaves the types out.
+
 The reversed witness, on a machine one can walk up to: `-e nova_openssh_witness_deadman=true` (with a short
 `-e nova_openssh_deadman=60`) does the whole switch and its proofs, then leaves the dead-man's switch armed: the run
 waits for it to fire and checks the distro's sshd is back (nova-sshd inactive and disabled, ssh.socket active, no timer,
