@@ -57,6 +57,22 @@
   register: github_runner_record_dirs
   when: github_runner_record_base.stat.isdir | default(false)
 
+# A runner made by hand before the play (config.sh and svc.sh run in a directory of its own, named for no <i>) is a stray
+# too: found by its .runner, one level under the base directory, and retired by record-retire.yml under its own name.
+- name: the registered directories on the host, whatever they are named
+  ansible.builtin.find:
+    paths: "{{ github_runner_base_dir }}"
+    patterns: '.runner'
+    hidden: true
+    recurse: true
+    depth: 2
+    file_type: file
+  become: "{{ github_runner_other }}"
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
+  register: github_runner_record_registered
+  when: github_runner_record_base.stat.isdir | default(false)
+
 - name: the runner services on the host
   ansible.builtin.find:
     paths: "{{ github_runner_unit_dir }}"
@@ -70,6 +86,8 @@
   ansible.builtin.set_fact:
     github_runner_record_strays: >-
       {{ ((github_runner_record_dirs.files | default([]) | map(attribute='path') | map('basename') | list)
+          + (github_runner_record_registered.files | default([]) | map(attribute='path') | map('dirname') | map('basename')
+             | reject('match', '^.+-[0-9]+$') | list)
           + (github_runner_record_units.files | default([]) | map(attribute='path') | map('basename')
              | map('regex_replace', '^github-runner[.-](.*)[.](service|plist)$', '\1') | list))
          | unique | difference(github_runner_record_want) | sort }}

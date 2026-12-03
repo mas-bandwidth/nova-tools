@@ -153,14 +153,31 @@ func TestOpenSSHProofOffersOnlyThePQIdentity(t *testing.T) {
 	assert.NotContains(t, script, "echo \"${{")
 }
 
-// The sshd play keeps its drop-in readable by the distro's sshd on Linux (the rollback), and reloads nova-sshd too.
+// The sshd play keeps its drop-in readable by the distro's sshd on Linux (the rollback), and reloads nova-sshd too,
+// but only where openssh.yml made it: systemctl fails a reload naming a unit that does not exist (hulk, 2026-12-03,
+// before its openssh run), so a machine without nova-sshd reloads ssh.service alone.
 func TestSSHDDropInStaysDistroReadable(t *testing.T) {
 	t.Parallel()
 	b, err := os.ReadFile("sshd.yml")
 	require.NoError(t, err)
 	s := string(b)
 	assert.Contains(t, s, "'/usr/bin/ssh' if ansible_facts['system'] == 'Linux' else 'ssh' }} -Q key")
-	assert.Equal(t, 2, strings.Count(s, "systemctl try-reload-or-restart ssh.service nova-sshd.service"))
+	assert.NotContains(t, s, "systemctl try-reload-or-restart ssh.service nova-sshd.service")
+	assert.Equal(t, 2, strings.Count(s, `ansible.builtin.command: { argv: "{{ sshd_reload }}" }`))
+	vars := sshdPlay(t)["vars"].(map[string]any)
+	assert.Equal(t, `{{ ['systemctl', 'try-reload-or-restart', 'ssh.service'] + (['nova-sshd.service'] if (sshd_nova_unit.stat | default({})).exists | default(false) else []) }}`, vars["sshd_reload"])
+	var stat map[string]any
+	for _, raw := range sshdPlay(t)["tasks"].([]any) {
+		task := raw.(map[string]any)
+		if task["register"] == "sshd_nova_unit" {
+			stat = task
+		}
+	}
+	require.NotNil(t, stat, "the nova-sshd unit is looked for")
+	assert.Equal(t, map[string]any{"path": "/etc/systemd/system/nova-sshd.service"}, stat["ansible.builtin.stat"])
+	o, err := os.ReadFile("openssh.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(o), "openssh_unit: /etc/systemd/system/nova-sshd.service", "the unit openssh.yml makes")
 }
 
 // The post-quantum host key is made on the machine (never copied in), offered first by nova-sshd, and the
@@ -317,4 +334,38 @@ func TestSSHDPlaysStopOnAnUnreachableTaskAfterFirstContact(t *testing.T) {
 		assert.Equal(t, true, first["ignore_unreachable"], f)
 		assert.Equal(t, 1, strings.Count(string(b), "ignore_unreachable:"), "%s: ignore_unreachable only on the first contact", f)
 	}
+}
+
+// sshd runs as root from the installed tree, so the play makes it root's alone and stops before the new sshd runs if
+// any path under it, or above it, is writable by another user (vision 2026-12-03: the tree was the CI login's).
+func TestOpenSSHTreeIsRootsAlone(t *testing.T) {
+	t.Parallel()
+	names, byName, _ := opensshOrder(t)
+	unpack := indexOf(t, names, "unpacked under {{ openssh_prefix }}")
+	fix := indexOf(t, names, "the tree owned by root, written by no one else")
+	check := indexOf(t, names, "any path of the tree a user other than root could write")
+	above := indexOf(t, names, "the directories above the tree, the same")
+	gate := indexOf(t, names, "the tree is root's alone")
+	firstRun := indexOf(t, names, "the new sshd's version")
+	assert.True(t, unpack < fix && fix < check && check < above && above < gate && gate < firstRun, "order")
+
+	u := byName["unpacked under {{ openssh_prefix }}"]["ansible.builtin.unarchive"].(map[string]any)
+	assert.Equal(t, "root", u["owner"])
+	assert.Equal(t, "root", u["group"])
+	assert.Contains(t, anyList(u["extra_opts"]), "--no-same-owner")
+	f := byName["the tree owned by root, written by no one else"]
+	ff := f["ansible.builtin.file"].(map[string]any)
+	assert.Equal(t, true, ff["recurse"])
+	assert.Equal(t, false, ff["follow"])
+	assert.Equal(t, "root", ff["owner"])
+	assert.Equal(t, "root", ff["group"])
+	assert.Equal(t, "go-w", ff["mode"])
+	assert.Equal(t, true, f["become"])
+	for _, n := range []string{"the tree owned by root, written by no one else", "any path of the tree a user other than root could write", "the directories above the tree, the same"} {
+		_, skip := byName[n]["when"]
+		assert.False(t, skip, "%s runs on every run", n)
+	}
+	b, err := os.ReadFile("openssh.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(b), "tar --owner=0 --group=0 --numeric-owner -C stage")
 }

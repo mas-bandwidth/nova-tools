@@ -36,7 +36,8 @@ nova_health_user_slice_weight: 1
 # filesystem and swap, DISK-WARN (priority warning) over this percent.
 nova_health_disk_report: true
 nova_health_disk_warn_pct: 85   # DISK-WARN when under 15% is free
-nova_health_disk_on_calendar: "*-*-* 00/6:00:00"
+nova_health_disk_on_calendar: hourly   # was every 6 hours: space went 71% to 100% between two reports (2026-12-03)
+nova_health_disk_crit_pct: 95   # DISK-CRIT (journal priority crit) at or over this percent
 
 # The disk clean: every hour, as the login, what jobs leave and nothing else removes (files/nova-disk-clean): a
 # top-level entry of /tmp, of these dirs and of each runner's TMPDIR unchanged for the age and held by no process, and
@@ -45,6 +46,9 @@ nova_health_disk_on_calendar: "*-*-* 00/6:00:00"
 nova_health_disk_clean: true
 nova_health_disk_clean_dirs: [/tmp]
 nova_health_disk_clean_caches: ["{{ nova_home }}/.cache/go-build"]
+# Go build caches a job pointed GOCACHE at elsewhere (.gocache, gocache, gobuildcache, 4 levels deep at most): found by Go's own
+# trim.txt and trimmed by the same age (space, 2026-12-03: 29 GB in a finished job's /var/tmp folder).
+nova_health_disk_clean_cache_roots: [/var/tmp, "{{ nova_home }}"]
 nova_health_disk_clean_age_min: 2880
 nova_health_disk_clean_pressed_min: 360
 nova_health_disk_clean_on_calendar: hourly

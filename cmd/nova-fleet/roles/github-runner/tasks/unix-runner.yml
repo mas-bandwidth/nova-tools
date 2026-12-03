@@ -26,6 +26,16 @@
   vars: { ansible_pipelining: true }
   register: github_runner_made
 
+# macOS: Spotlight indexes whatever a job writes (mini-m5, 2026-12-03: 29 mdworker_shared at once beside a load of 200).
+# A .metadata_never_index file in a runner's directory keeps the index out of its checkout, build and work directories.
+- name: Spotlight leaves the runner's directory alone (macOS)
+  ansible.builtin.file:
+    path: "{{ github_runner_dir }}/.metadata_never_index"
+    state: touch
+    modification_time: preserve
+    access_time: preserve
+  when: ansible_facts['system'] == 'Darwin'
+
 # a dry run cannot unpack a release the dry run did not download: get_url above reports "would download" and this waits
 - name: is the release in the cache
   ansible.builtin.stat:
