@@ -26,7 +26,7 @@
 #   swap       <seat>.key moved to <seat>.classic.key and <seat>.pq.key into <seat>.key (after the store's rekey).
 #   swap-back  the reverse: <seat>.key back to <seat>.pq.key and <seat>.classic.key back to <seat>.key.
 # Each step is for the machine's own seat and, with -e nova_seal_store=<store clone>, also for every other seat whose
-# key is in the machine's key directory and whose rule is in that store's .sops.yaml (a person's or an AI's seat kept
+# key is in the machine's key directory (<seat>.key, or <seat>/identity.age) and whose rule is in that store's .sops.yaml (a person's or an AI's seat kept
 # there; a key with no rule, such as the recovery key, is never touched). Each is idempotent: a step already done reports so and changes nothing, and a swap or swap-back cut off between
 # its two moves is finished by running it again.
 #
@@ -76,7 +76,12 @@
       when: nova_seal_store | default('') | length > 0
 
     - name: the key files on the machine (names only)
-      ansible.builtin.find: { paths: "{{ nova_secrets_key_dir }}", patterns: "*.key", file_type: file }
+      ansible.builtin.find:
+        paths: "{{ nova_secrets_key_dir }}"
+        patterns: ["*.key", "identity.age", "identity.pq.age", "identity.classic.age"]
+        file_type: file
+        recurse: true
+        depth: 2
       register: seat_pq_found
       when: seat_pq_rules.content is defined
 
@@ -91,8 +96,13 @@
           {%- if p.startswith('^') and p.endswith('.yaml$') and s is match('^[A-Za-z0-9_-]+$') -%}{%- set _ = ruled.append(s) -%}{%- endif -%}
           {%- endfor -%}
           {%- endif -%}
-          {%- set here = (seat_pq_found.files | default([])) | map(attribute='path') | map('basename')
-                         | map('regex_replace', '([.]pq|[.]classic)?[.]key$', '') | list -%}
+          {%- set here = [] -%}
+          {%- for f in (seat_pq_found.files | default([])) | map(attribute='path') -%}
+          {%- set rel = f[(nova_secrets_key_dir | length) + 1:] -%}
+          {%- if '/' not in rel and rel.endswith('.key') -%}{%- set _ = here.append(rel | regex_replace('([.]pq|[.]classic)?[.]key$', '')) -%}
+          {%- elif rel.split('/') | length == 2 and rel.split('/')[1] in ['identity.age', 'identity.pq.age', 'identity.classic.age'] -%}{%- set _ = here.append(rel.split('/')[0]) -%}
+          {%- endif -%}
+          {%- endfor -%}
           {{ ([nova_seat] + (here | select('in', ruled) | reject('equalto', 'recovery') | sort)) | unique | list }}
 
     # One script per seat: it reads which of <seat>.key, <seat>.pq.key and <seat>.classic.key are there, does the step
@@ -103,6 +113,11 @@
         set -eu
         umask 077
         k="$SEAT_DIR/$SEAT.key"; p="$SEAT_DIR/$SEAT.pq.key"; c="$SEAT_DIR/$SEAT.classic.key"
+        # a seat kept as <seat>/identity.age (no <seat>.key): its keys are identity.age, identity.pq.age, identity.classic.age
+        if [ ! -e "$k" ] && [ ! -e "$p" ] && [ ! -e "$c" ] && [ -d "$SEAT_DIR/$SEAT" ] && [ ! -L "$SEAT_DIR/$SEAT" ]; then
+          i="$SEAT_DIR/$SEAT/identity"
+          if [ -e "$i.age" ] || [ -e "$i.pq.age" ] || [ -e "$i.classic.age" ]; then k="$i.age"; p="$i.pq.age"; c="$i.classic.age"; fi
+        fi
         stop() { echo "SEAT PQ STOP $SEAT: $*" >&2; exit 3; }
         pub() { "$KEYGEN" -y "$1" 2>/dev/null || stop "$1 is not an age key age-keygen can read; check it by hand"; }
         pq() { case "$1" in age1pq1*) return 0 ;; *) return 1 ;; esac; }

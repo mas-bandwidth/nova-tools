@@ -1433,7 +1433,8 @@ own on the machine with its own key and the recovery pin join.yml put there (`no
 `-e nova_seat_pq=<step>` the play does that one step on each machine and nothing else (no rule, no pin). The step is
 for the machine's own seat; with `-e nova_seal_store=S` it is also for every other seat kept on that machine: each
 `<name>.key` (or `.pq.key`, `.classic.key`) in the key directory whose `<name>` has a rule in `S/.sops.yaml`, such as
-an AI's or a person's seat. A key with no rule there (the recovery key, a local tool's key) is never touched:
+an AI's or a person's seat. A seat kept as `<name>/identity.age` (no `<name>.key`) is found the same way; its new key is
+`<name>/identity.pq.age` and a swap keeps the old one as `<name>/identity.classic.age`. A key with no rule there (the recovery key, a local tool's key) is never touched:
 
 | Step | What it does | Again |
 |---|---|---|

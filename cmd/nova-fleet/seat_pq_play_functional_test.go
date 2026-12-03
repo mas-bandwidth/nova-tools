@@ -259,6 +259,51 @@ func TestFunctionalSeatPQEverySeatOnTheMachine(t *testing.T) {
 	assert.Equal(t, []string{"ai-x.key", "m1.key", "m1.pq.key"}, s2.files())
 }
 
+// TestFunctionalSeatPQIdentityDir: a seat kept as <seat>/identity.age (no <seat>.key) with a rule in the store is found,
+// minted beside as identity.pq.age and swapped in place; an identity directory with no rule, and a key one level too
+// deep, are never touched.
+func TestFunctionalSeatPQIdentityDir(t *testing.T) {
+	t.Parallel()
+	s := newPQSeat(t)
+	s.classic()
+	for _, d := range []string{"stella", "other", "deep"} {
+		require.NoError(t, os.Mkdir(s.path(d), 0o700))
+	}
+	for _, f := range []string{"stella/identity.age", "other/identity.age", "deep/stella.key"} {
+		require.NoError(t, exec.Command(s.keygen, "-pq=false", "-o", s.path(f)).Run())
+	}
+	old := s.read("stella/identity.age")
+	store := t.TempDir()
+	rules := "creation_rules:\n" +
+		"  - path_regex: ^m1\\.yaml$\n    age: age1m1,age1rec\n" +
+		"  - path_regex: ^stella\\.yaml$\n    age: age1st,age1rec\n"
+	require.NoError(t, os.WriteFile(filepath.Join(store, ".sops.yaml"), []byte(rules), 0o600))
+	keys := filepath.Join(t.TempDir(), "keys")
+
+	out, err := s.run("mint", map[string]any{"nova_seat_pq_keys": keys, "nova_seal_store": store})
+	require.NoError(t, err, out)
+	noPrivate(t, out)
+	assert.Contains(t, out, "SEAT PQ stella host=localhost step=mint result=minted")
+	assert.NotContains(t, out, "SEAT PQ other ")
+	assert.NoFileExists(t, s.path("other/identity.pq.age"))
+	assert.NoFileExists(t, s.path("deep/stella.pq.key"))
+	assert.NoFileExists(t, s.path("stella.pq.key"))
+	assert.Equal(t, old, s.read("stella/identity.age"), "the old identity is untouched")
+	fi, err := os.Stat(s.path("stella/identity.pq.age"))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+	b, err := os.ReadFile(keys)
+	require.NoError(t, err)
+	assert.Contains(t, string(b), "\nstella "+s.pub("stella/identity.pq.age")+"\n")
+
+	pq := s.read("stella/identity.pq.age")
+	out, err = s.run("swap", map[string]any{"nova_seal_store": store})
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "SEAT PQ stella host=localhost step=swap result=swapped")
+	assert.Equal(t, pq, s.read("stella/identity.age"))
+	assert.Equal(t, old, s.read("stella/identity.classic.age"))
+}
+
 func TestFunctionalSeatPQSwapAndBack(t *testing.T) {
 	t.Parallel()
 
