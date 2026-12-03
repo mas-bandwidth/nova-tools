@@ -1,0 +1,8 @@
+# nexus: lets nexus's own bubblewrap make the user namespaces its sandbox needs, and nothing else
+# (docs/secrets.md, "The token wall"). Loaded by the Claude driver through passwordless sudo.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile {{ nbw_name }} "{{ nbw_path }}" flags=(unconfined) {
+  userns,
+}

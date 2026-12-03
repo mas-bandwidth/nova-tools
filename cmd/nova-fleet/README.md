@@ -255,6 +255,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `github-runners` | GitHub Actions runners on every machine of the runner group, as its record's runner_scopes name them | the machine records' `runner_scopes` (or `github_runner_url`, `github_runner_scope` for one url); `gh` on the control node logged in with admin on each repository or organization |
 | `health` | guards that let a Linux machine get itself out of trouble, a disk report and clean, and a Mac's Go build cache trim (bench, runner and services groups) | nothing |
 | `install` | install one nova-tools release, by tag, on the machines named (bench, runner and services groups) | `nova_tools_version` (a tag `vX.Y.Z`; no default) |
+| `nexus-bwrap-apparmor` | an AppArmor profile for each runner's own nexus bubblewrap (`~ghrunner/.cache/nexus-ci/<runner>/sandbox-build/sandbox/bwrap/bwrap`), allowing user namespaces for that one path and nothing else, so the Claude driver's token wall runs on Ubuntu runners whose login has no sudo (runner group) | nothing; `-l` the machines |
 | `netwatch` | a Linux machine that loses its network or the tailnet recovers by itself, and a hung one resets (bench, runner and services groups) | nothing; `-l` the machines |
 | `join` | a new machine joins the fleet: its row, its login, the tailnet, the tools a seat needs, its seat | the machine as the argument; its row's fields; `NOVA_PG_DSN` and `NOVA_PG_PASSWORD` in the environment, and `NOVA_FLEET_AUTHKEY` (`up` mints it) or `TAILSCALE_AUTHKEY` for a machine not on the tailnet |
 | `postgres` | the PostgreSQL nova-config keeps the fleet in, on each machine of the services group | `nova_seal_*` to seal its password |
@@ -2271,6 +2272,36 @@ nova-fleet prompt
 machine (`would-change` and `(check: nothing changed)` under `--check`).
 **Rollback.** Delete the lines from `# BEGIN nova-fleet prompt` to `# END nova-fleet prompt` in `~/.bashrc` and
 `~/.zshrc`; the prompt before it comes back in a new shell.
+
+## nexus-bwrap-apparmor
+
+Ubuntu 24.04 and later restrict unprivileged user namespaces with AppArmor (`kernel.apparmor_restrict_unprivileged_userns
+= 1`). The bubblewrap nexus builds for its sandbox (`<runner home>/.cache/nexus-ci/<runner>/sandbox-build/sandbox/bwrap/bwrap`)
+is refused (`setting up uid map: Permission denied`) unless a profile attached to its path allows `userns`. nexus's
+driver loads that profile itself through passwordless sudo; a CI runner's login (`ghrunner`) has none, so the nightly's
+Claude driver token wall (`claude-driver-wall-linux`) failed on it from 2026-11-28. This play, as the fleet login, writes
+the same profile text, byte for byte (`drivers/claude/src/tools.ts` `appArmorProfile`), one per runner directory:
+`/etc/apparmor.d/nexus-bwrap-<first 16 hex of sha256 of the path>`, attached to that one quoted path, `userns,` and
+nothing else, then `apparmor_parser -r` loads it and the kernel's profile list is checked. It never changes the sysctl:
+the restriction stays for every other program (the system `/usr/bin/bwrap` is no way round it; its profile confines what
+it runs). `/etc/apparmor.d` must be a folder owned by root, not a link, mode 0755 or stricter, or the play refuses. A
+kernel with no such sysctl (WSL2) is reported `restrict=none` and left alone.
+
+```
+nova-fleet nexus-bwrap-apparmor --check --diff -- -l amd-1,amd-2,amd-3
+nova-fleet nexus-bwrap-apparmor -- -l amd-1,amd-2,amd-3
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `nova_nexus_bwrap_runners` | `<machine>-1`, `-2`, `-nexus-nightly-1`, `-nexus-nightly-2` | the runner directories to write a profile for (a name of letters, digits, `.`, `_`, `-`) |
+| `nova_nexus_bwrap_cache` | `<runner home>/.cache/nexus-ci` | where each runner's `sandbox-build` is |
+
+**Check.** `NEXUS-BWRAP host=<machine> profiles=<n> changed=<n>`, one line per machine (`(check: nothing changed)` under
+`--check`).
+**Rollback.** For each file the run wrote (`nova-fleet nexus-bwrap-apparmor --check` lists the names; the files are the
+ones in `/etc/apparmor.d` whose first line says "nexus: lets nexus's own bubblewrap"): `sudo apparmor_parser -R
+/etc/apparmor.d/nexus-bwrap-<hash>`, then `sudo rm` it. The restriction then holds for that bwrap again.
 
 ## push-guard
 

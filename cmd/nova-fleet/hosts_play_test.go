@@ -21,29 +21,30 @@ func TestPlaysTargetTheirGroups(t *testing.T) {
 	// the toolchain plays: bench and runner, or, run by join, the machine joining when it is one
 	const toolchain = "{{ ('bench:runner:&' ~ nova_join_host) if nova_join_host is defined else 'bench:runner' }}"
 	want := map[string][]string{
-		"ci-rules":        {workers},
-		"github-runners":  {"runner"},
-		"audit":           {toolchain},
-		"runner-packages": {toolchain},
-		"sdk-toolchain":   {toolchain},
-		"health":          {workers},
-		"netwatch":        {workers},
-		"install":         {workers, "bench"}, // then the pinned opencode, bench only (roles/opencode)
-		"services":        {workers},
-		"postgres":        {"{{ nova_store_hosts | default('services') }}", "localhost"},
-		"redis":           {"{{ nova_store_hosts | default('services') }}"},
-		"join":            {joinHost, "localhost"},
-		"seat":            {"{{ nova_join_host | default('all:!windows') }}"},
-		"tailscale":       {"{{ nova_join_host | default('all:!windows') }}"},
-		"secrets-refresh": {"all:!windows"},
-		"ssh-names":       {"all:!windows"},
-		"sshd":            {"all:!windows"},
-		"openssh":         {"all:!windows"},
-		"prompt":          {"all:!windows"},
-		"push-guard":      {workers},
-		"trial-assets":    {"bench"},              // the control node's fetch is delegated to localhost, once (-l would leave out a play of its own)
-		"trial-users":     {"bench"},              // the benches, where trial walls run
-		"windows-runners": {workers + ":windows"}, // and plain Windows hosts, which are in group windows only
+		"ci-rules":             {workers},
+		"nexus-bwrap-apparmor": {"runner"},
+		"github-runners":       {"runner"},
+		"audit":                {toolchain},
+		"runner-packages":      {toolchain},
+		"sdk-toolchain":        {toolchain},
+		"health":               {workers},
+		"netwatch":             {workers},
+		"install":              {workers, "bench"}, // then the pinned opencode, bench only (roles/opencode)
+		"services":             {workers},
+		"postgres":             {"{{ nova_store_hosts | default('services') }}", "localhost"},
+		"redis":                {"{{ nova_store_hosts | default('services') }}"},
+		"join":                 {joinHost, "localhost"},
+		"seat":                 {"{{ nova_join_host | default('all:!windows') }}"},
+		"tailscale":            {"{{ nova_join_host | default('all:!windows') }}"},
+		"secrets-refresh":      {"all:!windows"},
+		"ssh-names":            {"all:!windows"},
+		"sshd":                 {"all:!windows"},
+		"openssh":              {"all:!windows"},
+		"prompt":               {"all:!windows"},
+		"push-guard":           {workers},
+		"trial-assets":         {"bench"},              // the control node's fetch is delegated to localhost, once (-l would leave out a play of its own)
+		"trial-users":          {"bench"},              // the benches, where trial walls run
+		"windows-runners":      {workers + ":windows"}, // and plain Windows hosts, which are in group windows only
 	}
 	for _, name := range plays(tree) {
 		allowed, ok := want[name]
