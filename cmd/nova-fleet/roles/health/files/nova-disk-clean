@@ -71,11 +71,13 @@ for d in "${dirs[@]}"; do
   d=$(realpath -e "$d") || continue # /proc names real paths
   if refused_root "$d"; then say "CLEAN-REFUSED $d: / , the home or above it, or a runner's work dir"; continue; fi
   age=$(age_for "$d")
+  d_tmpfs=
+  [ "$(stat -f -c %T "$d" 2>/dev/null)" != tmpfs ] || d_tmpfs=1 # once per directory: a fork per entry costs minutes on a busy host
   while IFS= read -r -d '' e; do
     # a socket's listener holds it as socket:[inode], not by path, so an entry with one (tmux, an agent) stays
     # a Go test's temp dir on a tmpfs: only its age and a process holding it decide (DISK_CLEAN_TEST_AGE_MIN)
     tage=
-    case "${e##*/}" in Test*[0-9]) [ -n "$TEST_AGE" ] && [ "$(stat -f -c %T "$d" 2>/dev/null)" = tmpfs ] && tage=$TEST_AGE ;; esac
+    case "${e##*/}" in Test*[0-9]) [ -n "$TEST_AGE" ] && [ -n "$d_tmpfs" ] && tage=$TEST_AGE ;; esac
     keeps_e() { # $1 the entry, $2 the age
       if [ -n "$tage" ]; then [ -n "$(find "$1" -xdev -cmin "-$tage" -print -quit 2>/dev/null)" ]; else keeps "$1" "$2"; fi
     }
