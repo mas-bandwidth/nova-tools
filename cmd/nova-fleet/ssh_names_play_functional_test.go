@@ -628,7 +628,19 @@ func TestSSHNamesPublishesPostQuantumHostKeys(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Equal(t, "bench-1,bench-1.tail0test.ts.net "+f.key["bench-1"]+"\n"+kept+"\nmac-1,mac-1.tail0test.ts.net "+f.key["mac-1"]+"\nmac-1,mac-1.tail0test.ts.net "+pq+"\n",
 		f.read(t, "bench-1", ".ssh/nova-fleet.known_hosts"))
-	assert.Equal(t, 3, strings.Count(f.read(t, "mac-1", ".ssh/config.d/nova-fleet"), "  HostKeyAlgorithms ^ssh-mldsa44-ed25519@openssh.com\n"))
+	// the type first only where its key is in that machine's known hosts: a HostKeyAlgorithms line turns off
+	// OpenSSH's preference for the types the file holds, so a machine offering the type before its key is published
+	// would fail the check (hetzner1, 2026-12-03)
+	pref := "  HostKeyAlgorithms ^ssh-mldsa44-ed25519@openssh.com\n"
+	blocks := func(m string) map[string]bool {
+		got := map[string]bool{}
+		for _, b := range strings.Split(f.read(t, m, ".ssh/config.d/nova-fleet"), "\nHost ")[1:] {
+			got[strings.Fields(b)[0]] = strings.Contains(b, pref)
+		}
+		return got
+	}
+	assert.Equal(t, map[string]bool{"bench-1": false, "laptop-1": true, "mac-1": true, "*": false}, blocks("bench-1"), "laptop-1's PQ line kept there")
+	assert.Equal(t, map[string]bool{"bench-1": false, "laptop-1": false, "mac-1": true, "*": false}, blocks("mac-1"))
 
 	g := newSSHNamesFleet(t, nil)
 	require.NoError(t, os.WriteFile(filepath.Join(g.dir, "pqkey-mac-1.pub"), []byte("ssh-rsa AAAAnotpq root@mac-1\n"), 0o644))
