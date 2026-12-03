@@ -1,0 +1,125 @@
+---
+# No unit stays failed for a reason this role can settle, decided from the machine's own facts, never by its name
+# (cmd/nova-fleet/README.md, "health"; tag failed-units):
+#   - openipmi.service on a machine with no IPMI device (no /dev/ipmi*, no ipmi_si module): it cannot start, so it is masked.
+#     A machine with the device keeps it, and a failure there stays visible.
+#   - systemd-networkd-wait-online.service on a machine where NetworkManager owns the links (networkd inactive): masked;
+#     NetworkManager's own wait-online serves network-online.target. Where networkd owns them and the unit is failed (or
+#     already carries this drop-in), it gets --any: online once any link is, not every link it knows. The drop-in is named 99
+#     so it comes after netplan's generated one (-i <link>:degraded for links that may have no carrier), whose ExecStart it replaces.
+#   - failed units whose unit file is gone (a retired runner's github-runner-*.service) or that are masked (the two above, on a
+#     run that masked them earlier and ended before the reset): the failure is a ghost, reset-failed.
+#   - a user@<uid>.service that timed out (a login's manager at boot): reset-failed; the user manager restarts on its own
+#     (90-nova-restart.conf), so a leftover failed state names nothing running.
+# The receipt (what is wrong, below) turns the run red naming any unit still failed after this.
+- name: IPMI on this machine (a device or the ipmi_si module)
+  ansible.builtin.shell: "ls /dev/ipmi* >/dev/null 2>&1 && echo DEVICE; grep -q '^ipmi_si ' /proc/modules && echo MODULE; true"
+  register: health_ipmi
+  changed_when: false
+  check_mode: false
+
+- name: openipmi.service, its state
+  ansible.builtin.shell: "systemctl cat openipmi.service >/dev/null 2>&1 && echo PRESENT; systemctl is-enabled openipmi.service 2>/dev/null; true"
+  register: health_ipmi_unit
+  changed_when: false
+  check_mode: false
+
+- name: openipmi.service masked where there is no IPMI (it cannot start)
+  ansible.builtin.systemd_service: { name: openipmi.service, masked: true, state: stopped }
+  become: true
+  register: health_ipmi_masked
+  when: >-
+    (health_ipmi.stdout | trim) == '' and 'PRESENT' in health_ipmi_unit.stdout and 'masked' not in health_ipmi_unit.stdout_lines
+
+- name: who owns the network links, and the wait-online unit's state
+  ansible.builtin.shell: |
+    echo "nm=$(systemctl is-active NetworkManager 2>/dev/null || true)"
+    echo "networkd=$(systemctl is-active systemd-networkd 2>/dev/null || true)"
+    echo "present=$(systemctl cat systemd-networkd-wait-online.service >/dev/null 2>&1 && echo yes || echo no)"
+    echo "enabled=$(systemctl is-enabled systemd-networkd-wait-online.service 2>/dev/null || true)"
+    echo "failed=$(systemctl is-failed systemd-networkd-wait-online.service 2>/dev/null || true)"
+    echo "exec=$(systemctl show -p ExecStart --value systemd-networkd-wait-online.service 2>/dev/null | sed -n 's/^{ path=\([^ ;]*\) ;.*/\1/p')"
+  register: health_net
+  changed_when: false
+  check_mode: false
+
+- name: the network facts, parsed
+  ansible.builtin.set_fact:
+    health_nm: "{{ 'nm=active' in health_net.stdout_lines }}"
+    health_networkd: "{{ 'networkd=active' in health_net.stdout_lines }}"
+    health_wait_present: "{{ 'present=yes' in health_net.stdout_lines }}"
+    health_wait_masked: "{{ 'enabled=masked' in health_net.stdout_lines }}"
+    health_wait_failed: "{{ 'failed=failed' in health_net.stdout_lines }}"
+    health_wait_exec: "{{ (health_net.stdout_lines | select('match', '^exec=') | first | default('exec=')) | regex_replace('^exec=', '') }}"
+
+- name: systemd-networkd-wait-online.service masked where NetworkManager owns the links
+  ansible.builtin.systemd_service: { name: systemd-networkd-wait-online.service, masked: true, state: stopped }
+  become: true
+  register: health_wait_mask
+  when: health_nm | bool and not (health_networkd | bool) and health_wait_present | bool and not (health_wait_masked | bool)
+
+- name: the wait-online drop-in, already there
+  ansible.builtin.stat: { path: /etc/systemd/system/systemd-networkd-wait-online.service.d/99-nova-any.conf }
+  register: health_wait_dropin
+
+- name: systemd-networkd-wait-online.service has a path to run (networkd owns the links)
+  ansible.builtin.assert:
+    that: health_wait_exec | length > 0
+    fail_msg: "HEALTH STOP {{ inventory_hostname }}: systemd-networkd-wait-online.service has no ExecStart path to give --any"
+    quiet: true
+  when: health_networkd | bool and health_wait_present | bool and (health_wait_failed | bool or health_wait_dropin.stat.exists)
+
+- name: the wait-online drop-in directory
+  ansible.builtin.file: { path: /etc/systemd/system/systemd-networkd-wait-online.service.d, state: directory, mode: "0755" }
+  become: true
+  when: health_networkd | bool and health_wait_present | bool and (health_wait_failed | bool or health_wait_dropin.stat.exists)
+
+- name: systemd-networkd-wait-online.service waits for any link (networkd owns the links)
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/systemd-networkd-wait-online.service.d/99-nova-any.conf
+    mode: "0644"
+    content: |
+      # managed by Ansible (fleet/health.yml): online once any link is; a link with no carrier fails the default (every link)
+      [Service]
+      ExecStart=
+      ExecStart={{ health_wait_exec }} --any
+  become: true
+  register: health_wait_any
+  when: health_networkd | bool and health_wait_present | bool and (health_wait_failed | bool or health_wait_dropin.stat.exists)
+
+- name: the system manager reads the drop-in
+  ansible.builtin.systemd_service: { daemon_reload: true }
+  become: true
+  when: health_wait_any is changed
+
+- name: systemd-networkd-wait-online.service run again with --any (it must now succeed)
+  ansible.builtin.command: { argv: [systemctl, restart, systemd-networkd-wait-online.service] }
+  become: true
+  when: health_wait_any is changed and not ansible_check_mode
+
+- name: the failed units
+  ansible.builtin.shell: "systemctl list-units --failed --all --plain --no-legend | awk '{print $1, $2}'; true"
+  register: health_failed_units
+  changed_when: false
+  check_mode: false
+
+- name: failed units that are gone or masked, and a user manager that timed out, reset
+  ansible.builtin.command: { argv: [systemctl, reset-failed, "{{ item.split()[0] }}"] }
+  become: true
+  loop: "{{ health_failed_units.stdout_lines | select('search', ' (not-found|masked)$') | list + health_failed_units.stdout_lines | select('match', '^user@[0-9]+[.]service ') | list }}"
+  loop_control: { label: "{{ item.split()[0] }}" }
+  when: not ansible_check_mode
+
+- name: the units still failed
+  ansible.builtin.shell: "systemctl list-units --failed --all --plain --no-legend | awk '{print $1}'; true"
+  register: health_still_failed
+  changed_when: false
+  check_mode: false
+
+- name: no unit is failed
+  ansible.builtin.assert:
+    that: health_still_failed.stdout_lines | length == 0
+    fail_msg: "HEALTH FAIL {{ inventory_hostname }}: failed units: {{ health_still_failed.stdout_lines | join(' ') }}"
+    success_msg: "HEALTH {{ inventory_hostname }} systemctl --failed is empty"
+    quiet: false
+  when: not ansible_check_mode
