@@ -119,15 +119,6 @@ func sandboxProblems(unit, home, dir, base string) []string {
 	return problems
 }
 
-func slices_contains(s []string, v string) bool {
-	for _, x := range s {
-		if x == v {
-			return true
-		}
-	}
-	return false
-}
-
 func TestRunnerUnitSandboxWritesOnlyItsOwnWorkDir(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("ansible-playbook"); err != nil {
