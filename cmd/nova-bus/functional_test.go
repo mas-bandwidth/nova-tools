@@ -129,6 +129,12 @@ func TestAHookKilledAndRestarted(t *testing.T) {
 	assert.True(t, strings.HasSuffix(first.next(t), "\talpha\t-\ttwo\tsecond"))
 	require.Eventually(t, func() bool { return pending() == 0 }, wait, 20*time.Millisecond, "both acked")
 	first.kill() // blocked in XREADGROUP > with nothing pending
+	// Redis drops the dead hook's blocked read only once it reads the closed socket; a send before that is served
+	// to the dead read, so wait until no client is blocked.
+	require.Eventually(t, func() bool {
+		info, err := c.Info(ctx, "clients").Result()
+		return err == nil && strings.Contains(info, "blocked_clients:0\r\n")
+	}, wait, 20*time.Millisecond, "the killed hook's read is gone from Redis")
 
 	send("three", "third")
 	handed, err := c.XReadGroup(ctx, &redis.XReadGroupArgs{Group: group, Consumer: group, Streams: []string{"bus:beta", ">"}, Count: 1, Block: -1}).Result()
