@@ -14,10 +14,11 @@ Host {{ h }}{{ (' ' ~ address) if address != h else '' }}
 {%   endif %}
 {#   The post-quantum host key type first, only for a machine whose key of that type is in the known hosts file
      written beside this one: a HostKeyAlgorithms line turns off OpenSSH's own preference for the types the file holds,
-     so a machine that offers the type before its key is published would fail the host key check. #}
+     so a machine that offers the type before its key is published would fail the host key check; and a name this
+     login's own config checks under a HostKeyAlias keeps OpenSSH's own choice (ssh-names.yml). #}
 {%   set kept = (ssh_names_kept[h] | default('')) if h not in ssh_names_online else '' %}
 {%   set pq_known = (hostvars[h].ssh_names_pq_key | default('') | length > 0) if h in ssh_names_online else (ssh_names_hostkey_add | select('in', kept) | list | length > 0) %}
-{%   if ssh_names_hostkey_add | length > 0 and pq_known %}
+{%   if ssh_names_hostkey_add | length > 0 and pq_known and h not in ssh_names_aliased | default([]) %}
   HostKeyAlgorithms ^{{ ssh_names_hostkey_add | join(',') }}
 {%   endif %}
 {% endfor %}

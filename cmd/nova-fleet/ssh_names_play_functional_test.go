@@ -26,9 +26,11 @@ import (
 // fakeSSH logs its arguments. A target named in $FAKE_SSH_OPEN lets the login in, one in $FAKE_SSH_TIMEOUT times out,
 // one in $FAKE_SSH_POLICY is refused by Tailscale SSH's policy, one in $FAKE_SSH_HOSTKEY presents another host key,
 // one in $FAKE_SSH_LOCAL fails on a local file with a "Permission denied" of its own (the lists are blank-separated
-// names or addresses); `ssh -Q key` lists the types in $FAKE_SSH_QKEY. Otherwise the control node's login (-l) gets in, and a machine's login is refused by sshd.
+// names or addresses); `ssh -Q key` lists the types in $FAKE_SSH_QKEY; `ssh -G <name>` gives the HostKeyAlias of
+// <name>=<alias> in $FAKE_SSH_ALIAS. Otherwise the control node's login (-l) gets in, and a machine's login is refused by sshd.
 const fakeSSH = `#!/bin/sh
 if [ "$1" = "-Q" ]; then for k in $FAKE_SSH_QKEY; do echo "$k"; done; exit 0; fi
+if [ "$1" = "-G" ]; then echo "hostname $2"; for p in $FAKE_SSH_ALIAS; do case "$p" in "$2="*) echo "hostkeyalias ${p#*=}";; esac; done; exit 0; fi
 echo "$*" >> "$FAKE_SSH_LOG"
 control=
 for a in "$@"; do
@@ -127,7 +129,7 @@ func (f *sshNamesFleet) tailnet(t *testing.T, published map[string][]string, tag
 	require.NoError(t, os.WriteFile(f.tsStatus, b, 0o644))
 }
 
-// run runs the play; fake is fakeSSH's environment, as "FAKE_SSH_OPEN=mac-1", or "".
+// run runs the play; fake is fakeSSH's environment, as "FAKE_SSH_OPEN=mac-1" (several a line each), or "".
 func (f *sshNamesFleet) run(t *testing.T, fake string, extra ...string) (string, error) {
 	t.Helper()
 	play, err := filepath.Abs("ssh-names.yml")
@@ -137,9 +139,11 @@ func (f *sshNamesFleet) run(t *testing.T, fake string, extra ...string) (string,
 	cmd := exec.CommandContext(ctx, "ansible-playbook", append([]string{"-i", f.inventory, play}, extra...)...)
 	cmd.Env = append(os.Environ(), "ANSIBLE_NOCOLOR=1", "HOME="+f.dir, "TMPDIR="+f.dir,
 		"ANSIBLE_LOCAL_TEMP="+filepath.Join(f.dir, "tmp"), "PATH="+f.bin+":"+os.Getenv("PATH"),
-		"FAKE_SSH_QKEY=", "FAKE_SSH_OPEN=", "FAKE_SSH_TIMEOUT=", "FAKE_SSH_POLICY=", "FAKE_SSH_HOSTKEY=", "FAKE_SSH_LOCAL=", "FAKE_SSH_LOG="+f.sshLog, "FAKE_TS_STATUS="+f.tsStatus)
-	if fake != "" {
-		cmd.Env = append(cmd.Env, fake)
+		"FAKE_SSH_QKEY=", "FAKE_SSH_ALIAS=", "FAKE_SSH_OPEN=", "FAKE_SSH_TIMEOUT=", "FAKE_SSH_POLICY=", "FAKE_SSH_HOSTKEY=", "FAKE_SSH_LOCAL=", "FAKE_SSH_LOG="+f.sshLog, "FAKE_TS_STATUS="+f.tsStatus)
+	for _, e := range strings.Split(fake, "\n") { // one or more, a line each
+		if e != "" {
+			cmd.Env = append(cmd.Env, e)
+		}
 	}
 	out, err := cmd.CombinedOutput()
 	return string(out), err
@@ -641,6 +645,24 @@ func TestSSHNamesPublishesPostQuantumHostKeys(t *testing.T) {
 	}
 	assert.Equal(t, map[string]bool{"bench-1": false, "laptop-1": true, "mac-1": true, "*": false}, blocks("bench-1"), "laptop-1's PQ line kept there")
 	assert.Equal(t, map[string]bool{"bench-1": false, "laptop-1": false, "mac-1": true, "*": false}, blocks("mac-1"))
+
+	// a name the login's own config checks under a HostKeyAlias of its own keeps OpenSSH's choice: its keys are
+	// checked under the alias, never against these lines (the Studio's own blocks for amd-1/2/3 and the hetzners,
+	// 2026-12-03); an alias that is the name itself changes nothing
+	al := newSSHNamesFleet(t, nil)
+	require.NoError(t, os.WriteFile(filepath.Join(al.dir, "pqkey-mac-1.pub"), []byte(pq+" root@mac-1\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(al.dir, "pqkey-bench-1.pub"), []byte("ssh-mldsa44-ed25519@openssh.com AAAAbench1 root@bench-1\n"), 0o644))
+	out, err = al.run(t, "FAKE_SSH_QKEY=ssh-ed25519 ssh-mldsa44-ed25519@openssh.com\nFAKE_SSH_ALIAS=mac-1=203.0.113.9 bench-1=bench-1")
+	require.NoError(t, err, out)
+	aliased := func(m string) map[string]bool {
+		got := map[string]bool{}
+		for _, b := range strings.Split(al.read(t, m, ".ssh/config.d/nova-fleet"), "\nHost ")[1:] {
+			got[strings.Fields(b)[0]] = strings.Contains(b, pref)
+		}
+		return got
+	}
+	assert.Equal(t, map[string]bool{"bench-1": true, "laptop-1": false, "mac-1": false, "*": false}, aliased("bench-1"))
+	assert.Contains(t, al.read(t, "bench-1", ".ssh/nova-fleet.known_hosts"), "mac-1,mac-1.tail0test.ts.net "+pq+"\n", "its key is still published")
 
 	g := newSSHNamesFleet(t, nil)
 	require.NoError(t, os.WriteFile(filepath.Join(g.dir, "pqkey-mac-1.pub"), []byte("ssh-rsa AAAAnotpq root@mac-1\n"), 0o644))
