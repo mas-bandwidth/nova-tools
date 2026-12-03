@@ -52,6 +52,9 @@ nova_firewall_allow_udp: [41641]
 # More incoming traffic a machine must take on Linux besides the tailnet, each the words after `ufw allow`,
 # as "in on eno2 proto udp from 10.0.0.0/24" (a private link between two machines). Empty: the tailnet only.
 nova_firewall_allow_in: []
+# Incoming rules a machine no longer takes, each the words after `ufw allow` as `ufw show added` lists them (without the
+# comment), deleted where present, as "from 192.0.2.1 to any port 22 proto tcp". Empty: nothing deleted.
+nova_firewall_remove_in: []
 
 # The CLI per platform; on a Mac running the open-source tailscaled, the tailscale beside the daemon instead.
 nova_tailscale_bin: >-

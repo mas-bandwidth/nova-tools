@@ -9,7 +9,17 @@ Host {{ h }}{{ (' ' ~ address) if address != h else '' }}
   User {{ hostvars[h].ansible_user }}
   UserKnownHostsFile ~/.ssh/known_hosts ~/.ssh/nova-fleet.known_hosts
   KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com
+{%   if ssh_names_pubkey_add | length > 0 %}
+  PubkeyAcceptedAlgorithms +{{ ssh_names_pubkey_add | join(',') }}
+{%   endif %}
 {% endfor %}
+{% if ssh_names_root_identity | length > 0 %}
+
+# root on a fleet machine (typed as root@<machine>): this key is offered too. The record's login is not root, so the
+# fleet's own logins keep the keys they use.
+Match originalhost {{ ((ssh_names_hosts | map('extract', hostvars, 'ansible_host') | list) + ssh_names_hosts) | unique | join(',') }} user root
+  IdentityFile {{ ssh_names_root_identity }}
+{% endif %}
 
 # A fleet machine: post-quantum key exchange only (above; its sshd refuses classical, sshd.yml). Every other host:
 # post-quantum key exchange first, 256-bit ciphers. Read before /etc/ssh, so it wins over macOS's

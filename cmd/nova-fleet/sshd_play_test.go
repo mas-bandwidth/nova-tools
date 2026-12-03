@@ -125,3 +125,102 @@ func TestSSHDPlayLeavesTheControlNodeUnlessNamed(t *testing.T) {
 	assert.Contains(t, asText(end["when"]), "nova_sshd_control")
 	assert.Contains(t, asText(end["when"]), "sshd_is_control")
 }
+
+// sshdAllTasks is every task of the play by name, blocks and rescues flattened at any depth.
+func sshdAllTasks(t *testing.T) map[string]map[string]any {
+	t.Helper()
+	all := map[string]map[string]any{}
+	var walk func([]any)
+	walk = func(l []any) {
+		for _, raw := range l {
+			task := raw.(map[string]any)
+			all[asText(task["name"])] = task
+			walk(anyList(task["block"]))
+			walk(anyList(task["rescue"]))
+		}
+	}
+	walk(anyList(sshdPlay(t)["tasks"]))
+	return all
+}
+
+// A post-quantum user key type is accepted only where this OpenSSH knows it (an unknown type in sshd_config stops sshd
+// from starting), it is in the drop-in sshd -t and the fresh connection check guard, and sshd -T must list it.
+func TestSSHDAcceptsPostQuantumUserKeysWhereKnown(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile("group_vars/all.yml")
+	require.NoError(t, err)
+	var d map[string]any
+	require.NoError(t, yaml.Unmarshal(b, &d))
+	assert.Equal(t, []any{"ssh-mldsa44-ed25519@openssh.com"}, d["nova_sshd_pubkey_add"])
+	all := sshdAllTasks(t)
+	facts := all["the key exchanges and ciphers wanted, and the post-quantum user key types this OpenSSH knows"]
+	require.NotNil(t, facts)
+	assert.Equal(t, "{{ nova_sshd_pubkey_add | select('in', sshd_q_key.stdout_lines) | list }}",
+		facts["ansible.builtin.set_fact"].(map[string]any)["sshd_pubkey_add"])
+	assert.Equal(t, "ssh -Q key", all["the key types this OpenSSH knows"]["ansible.builtin.command"])
+	content := asText(all["the drop-in (checked alone first)"]["ansible.builtin.copy"].(map[string]any)["content"])
+	assert.Contains(t, content, "'PubkeyAcceptedAlgorithms +' ~ (sshd_pubkey_add | join(','))")
+	that := listText(all["sshd takes exactly the post-quantum list"]["ansible.builtin.assert"].(map[string]any)["that"])
+	assert.Contains(t, that, "sshd_pubkey_add | difference(sshd_t.stdout_lines | select('match', '(?i)^pubkeyacceptedalgorithms ')")
+}
+
+// Identities: root takes the named keys on Linux, the login on a Mac (root does not log in there); each user identity
+// gets a login with its own group only, a locked password, a 0700 home and ~/.ssh and its own key alone, none on WSL
+// (interop is root); the run stops if any is in a privileged group or sudo lets it run anything. Everything is checked
+// before anything is written.
+func TestSSHDIdentitiesAreNeverPrivileged(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile("group_vars/all.yml")
+	require.NoError(t, err)
+	var d map[string]any
+	require.NoError(t, yaml.Unmarshal(b, &d))
+	for _, g := range []string{"sudo", "wheel", "adm", "docker", "root"} {
+		assert.Contains(t, anyList(d["nova_ssh_privileged_groups"]), g)
+	}
+	assert.Equal(t, "", d["nova_ssh_identity_dir"], "nothing placed unless named")
+	all := sshdAllTasks(t)
+	ids := all["identities"]
+	require.NotNil(t, ids)
+	assert.Equal(t, "nova_ssh_identity_dir | length > 0", ids["when"])
+	order := []string{}
+	for _, raw := range anyList(ids["block"]) {
+		order = append(order, asText(raw.(map[string]any)["name"]))
+	}
+	require.GreaterOrEqual(t, len(order), 3)
+	assert.Equal(t, "every identity is one public key line, and every login a name of its own", order[1], "checked before any write")
+	refused := asText(all[order[1]]["vars"].(map[string]any)["ssh_ids_refused"])
+	assert.Contains(t, refused, "no enabled friend row")
+	assert.Contains(t, refused, "['root', sshd_login, github_runner_user]")
+
+	root := all["root's keys (Linux)"]
+	assert.Equal(t, "ansible_facts['system'] == 'Linux'", root["when"])
+	assert.Equal(t, "/root/.ssh/authorized_keys", root["ansible.builtin.lineinfile"].(map[string]any)["path"])
+	assert.Equal(t, "0600", root["ansible.builtin.lineinfile"].(map[string]any)["mode"])
+	mac := all["the login's keys (macOS, where root does not log in)"]
+	assert.Equal(t, "ansible_facts['system'] == 'Darwin'", mac["when"])
+	assert.Nil(t, mac["become"], "the login's own file, written as the login")
+
+	users := all["one login per identity (Linux, not WSL)"]
+	assert.Contains(t, asText(users["when"]), "'microsoft' not in (ansible_facts['kernel'] | lower)")
+	user := all["the login (own group only, password locked)"]["ansible.builtin.user"].(map[string]any)
+	assert.Equal(t, "", user["groups"])
+	assert.Equal(t, false, user["append"])
+	assert.Equal(t, true, user["password_lock"])
+	assert.Equal(t, "0700", all["its home (0700) and ~/.ssh (0700)"]["ansible.builtin.file"].(map[string]any)["mode"])
+	key := all["its own key, and no other"]["ansible.builtin.copy"].(map[string]any)
+	assert.Equal(t, "{{ ssh_ids[item] }}\n", key["content"], "the whole file: its own key alone")
+	assert.Equal(t, "0600", key["mode"])
+	priv := asText(all["its groups and what sudo lets it do"]["ansible.builtin.shell"])
+	assert.Contains(t, priv, "sudo -n -l -U \"$u\" 2>&1 | grep -q 'is not allowed to run sudo' && echo none || echo ALLOWED")
+	that := listText(all["no identity's login is privileged"]["ansible.builtin.assert"].(map[string]any)["that"])
+	assert.Contains(t, that, "sudo=ALLOWED")
+	assert.Contains(t, that, "ssh_ids_bad_groups | length == 0")
+}
+
+func listText(v any) string {
+	var s []string
+	for _, x := range anyList(v) {
+		s = append(s, asText(x))
+	}
+	return strings.Join(s, "\n")
+}

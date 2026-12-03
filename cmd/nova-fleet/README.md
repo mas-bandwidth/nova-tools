@@ -1203,7 +1203,8 @@ one. On a Mac machine, open the Tailscale app once at its console and approve it
    (Tailscale's direct connections), and each rule `nova_firewall_allow_in` lists (`ufw allow <rule>`, added when
    `ufw --dry-run` does not say it exists). The list comes from `-e`, so a run that should keep a machine's rule
    names that machine with it: `nova-fleet up ... web-2=203.0.113.9 -- -e '{"nova_firewall_allow_in": ["in on eno2
-   proto udp from 10.0.0.0/24"]}'`. A rule already added stays until `ufw delete allow <rule>` on the machine. It is turned on only when the run itself comes in on the tailnet (or is local),
+   proto udp from 10.0.0.0/24"]}'`. A rule already added stays until it is named in `nova_firewall_remove_in` (the words after `ufw allow`, as `ufw show
+   added` lists it without its comment), which deletes it where it is there. It is turned on only when the run itself comes in on the tailnet (or is local),
    so it cannot cut its own connection; otherwise it stops with `FIREWALL HELD` and says why. macOS: the application
    firewall on (sudo: the login needs passwordless sudo, set at the console).
 
@@ -1229,6 +1230,7 @@ nova-secrets exec --only NOVA_PG_PASSWORD --store S --key K --as SEAT -- \
 | `nova_firewall` | `true` | ufw on Linux, the application firewall on macOS |
 | `nova_firewall_allow_udp` | `[41641]` | UDP ports open on every interface |
 | `nova_firewall_allow_in` | `[]` | more ufw allow rules (the words after `ufw allow`); anything but letters, digits, spaces and `. / : _ -` stops the play with `FIREWALL STOP` |
+| `nova_firewall_remove_in` | `[]` | ufw allow rules to delete where present, checked as `nova_firewall_allow_in` and never in it |
 | `nova_tailscale_apt_url` | `https://pkgs.tailscale.com/stable` | |
 
 **Check.** `TAILNET <machine> dns=<name> ip=<100.x> tags=tag:nova address=kept` and `FIREWALL <machine> ufw as
@@ -1249,7 +1251,10 @@ Ciphers aes256-gcm@openssh.com,chacha20-poly1305@openssh.com
 
 (`nova_sshd_kex` and `nova_sshd_ciphers` in `group_vars/all.yml`; a name the machine's OpenSSH lacks is left out). A
 client offering only classical key exchange (curve25519, nistp, Diffie-Hellman) is refused, so no session recorded
-from now on can be opened by breaking X25519 or P-256 alone. Host and user keys are not touched.
+from now on can be opened by breaking X25519 or P-256 alone. Host keys are not touched. A third line,
+`PubkeyAcceptedAlgorithms +ssh-mldsa44-ed25519@openssh.com` (`nova_sshd_pubkey_add`), lets in a post-quantum user key,
+which OpenSSH's defaults leave out; it is written only where the machine's `ssh -Q key` lists the type (an unknown
+type in the config stops sshd), else the line is a comment saying so, and `sshd -T` must list it.
 
 One machine at a time (`serial: 1`): the machine's OpenSSH must offer `mlkem768x25519-sha256` (OpenSSH 9.9 or later),
 else the run stops there naming the upgrade and changes nothing; the drop-in is checked alone (`sshd -t -f`), then the
@@ -1270,6 +1275,28 @@ nova-fleet sshd -- -l <one machine>     # a canary first
 nova-fleet sshd
 ```
 
+### sshd identities
+
+With `-e nova_ssh_identity_dir=<dir>` (public keys, `<dir>/id_<name>.pub`, one line each) the same run places
+identities, after the drop-in:
+
+- `nova_ssh_root_identities` (names): each key is a line of root's `/root/.ssh/authorized_keys` (root, 0600) on Linux;
+  on a Mac, where root does not log in, a line of the login's `~/.ssh/authorized_keys`. Lines already there stay.
+- `nova_ssh_user_identities` (names, each an enabled friend row of `nova-config friend list`, none of them `root`, the
+  record's login or the runner login): on Linux, a login of each name, `/home/<name>` and its `~/.ssh` at 0700, its own
+  group only (`groups` emptied), password locked, and `~/.ssh/authorized_keys` holding its own key and nothing else.
+  The run stops at a machine where one is in a group of `nova_ssh_privileged_groups` or `sudo -l -U` lets it run
+  anything. None is made on WSL, whose interop runs `wsl.exe -u root` for any login.
+
+Every key and name is checked before anything is written (`SSHD IDS REFUSED ...`). A key of a type the machine's
+OpenSSH does not know is placed all the same and works once OpenSSH there is upgraded. One line per machine:
+`SSHD IDS <machine> accepts=<types|no: ...> root|login=<names> users=<names|none (...)> classical-on-root=<n> (<type comment>; ...)`,
+the last counting root's keys of a type outside `nova_sshd_pubkey_add`.
+
+```
+nova-fleet sshd -- -l <one machine> -e nova_ssh_identity_dir=<dir> -e '{"nova_ssh_root_identities": ["alice"], "nova_ssh_user_identities": ["bob"]}'
+```
+
 ## ssh-names
 
 `ssh <machine>` by its tailnet name, from every machine of the fleet, over the tailnet: the name resolves everywhere,
@@ -1281,6 +1308,10 @@ three things there:
   ~/.ssh/nova-fleet.known_hosts` and `KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com`: to a
   fleet machine the client offers post-quantum key exchange only, as its sshd takes only that (`sshd`). The address is the machine's MagicDNS name (the `tailscale` play records it), so
   `ssh <name>` resolves through MagicDNS and travels over the tailnet whatever `/etc/hosts` maps the short name to.
+  Where the login's `ssh -Q key` knows a type of `nova_sshd_pubkey_add`, each block also has `PubkeyAcceptedAlgorithms
+  +ssh-mldsa44-ed25519@openssh.com`, so a post-quantum key is offered (an unknown type would break every ssh there).
+  On the control node only, `-e nova_ssh_names_root_identity=~/.ssh/<key>` adds `Match originalhost <every name and
+  address> user root` with that `IdentityFile`: `ssh root@<machine>` offers that key, and the record's logins keep theirs.
   Then one `Host *` block for every other connection the login makes: `KexAlgorithms
   mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256` and `Ciphers
   aes256-gcm@openssh.com,chacha20-poly1305@openssh.com`. ssh reads the user's config before `/etc/ssh`, so this

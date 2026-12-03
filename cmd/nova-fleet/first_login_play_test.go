@@ -178,12 +178,37 @@ func TestFirewallAllowInIsCheckedThenApplied(t *testing.T) {
 	plan := asText(roleTask(t, file, "what ufw has now")["ansible.builtin.shell"])
 	assert.Contains(t, plan, "ufw --dry-run allow {{ r }} 2>&1 | grep -q 'Skipping adding existing rule'")
 	set := asText(roleTask(t, file, "ufw, set")["ansible.builtin.shell"])
-	assert.Contains(t, set, "{% for r in nova_firewall_allow_in %}\nufw allow {{ r }}\n{% endfor %}\nufw --force enable")
+	assert.Contains(t, set, "{% for r in nova_firewall_allow_in %}\nufw allow {{ r }}\n{% endfor %}\n")
+	assert.True(t, strings.HasSuffix(set, "ufw --force enable\n"), "on last")
 	d, err := os.ReadFile("roles/tailscale/defaults/main.yml")
 	require.NoError(t, err)
 	var defaults map[string]any
 	require.NoError(t, yaml.Unmarshal(d, &defaults))
 	assert.Equal(t, []any{}, defaults["nova_firewall_allow_in"], "empty by default: the tailnet only")
+}
+
+// TestFirewallRemoveInDeletesOnlyARuleThatIsThere: a retired rule (nova_firewall_remove_in) is checked like an added one,
+// never also in the allow list, counted as wanted only while `ufw show added` lists it (its comment aside), and deleted by
+// those same words; empty by default.
+func TestFirewallRemoveInDeletesOnlyARuleThatIsThere(t *testing.T) {
+	t.Parallel()
+	file := "roles/tailscale/tasks/firewall.yml"
+	tasks := roleFileTasks(t, file)
+	check, pkg := taskIndex(tasks, "nova_firewall_remove_in is a list"), taskIndex(tasks, "the ufw package")
+	require.True(t, check >= 0 && check < pkg, "the list is checked before anything is installed or changed")
+	that := tasks[check]["ansible.builtin.assert"].(map[string]any)["that"].([]any)
+	assert.Contains(t, asText(that[1]), "reject('match', '^[A-Za-z0-9][A-Za-z0-9 ./:_-]*$')")
+	assert.Contains(t, asText(that[2]), "select('in', nova_firewall_allow_in)")
+	present := "ufw show added | sed 's/ comment .*//' | grep -Fxq 'ufw allow {{ r }}'"
+	plan := asText(roleTask(t, file, "what ufw has now")["ansible.builtin.shell"])
+	assert.Contains(t, plan, "ufw show added 2>/dev/null | sed 's/ comment .*//' | grep -Fxq 'ufw allow {{ r }}' && want+=(\"remove-in:")
+	set := asText(roleTask(t, file, "ufw, set")["ansible.builtin.shell"])
+	assert.Contains(t, set, "{% for r in nova_firewall_remove_in %}\nif "+present+"; then ufw delete allow {{ r }}; fi\n{% endfor %}\nufw --force enable")
+	d, err := os.ReadFile("roles/tailscale/defaults/main.yml")
+	require.NoError(t, err)
+	var defaults map[string]any
+	require.NoError(t, yaml.Unmarshal(d, &defaults))
+	assert.Equal(t, []any{}, defaults["nova_firewall_remove_in"], "empty by default: nothing deleted")
 }
 
 // TestTailscaleRoleReadsUpsKeyFirst: up hands its minted key over as NOVA_FLEET_AUTHKEY, since nova-secrets exec drops
