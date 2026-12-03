@@ -514,6 +514,14 @@ func TestSSHNamesNeverWritesTheControlNodesConfig(t *testing.T) {
 	assert.Contains(t, out, "SSH-NAMES bench-1 INCLUDE NOT WRITTEN: the control node's ~/.ssh/config is its login's own; move the line `Include ~/.ssh/config.d/nova-fleet` (line 3) to the first line of that file by hand")
 	assert.Contains(t, out, "SSH-NAMES bench-1 machines=3 online=2 config=written known_hosts=written include=not-first-left")
 	assert.Equal(t, "Include ~/.ssh/config.d/nova-fleet\n", f.read(t, "mac-1", ".ssh/config"))
+
+	first := "Include ~/.ssh/config.d/nova-fleet\r\nHost old\n  User x\n"
+	require.NoError(t, os.WriteFile(filepath.Join(f.home["bench-1"], ".ssh", "config"), []byte(first), 0o600))
+	out, err = f.run(t, "")
+	require.NoError(t, err, out)
+	assert.Equal(t, first, f.read(t, "bench-1", ".ssh/config"))
+	assert.NotContains(t, out, "INCLUDE NOT WRITTEN", "an Include already first there is said to be first")
+	assert.Contains(t, out, "SSH-NAMES bench-1 machines=3 online=2 config=same known_hosts=same include=first")
 }
 
 // sshKeyPair makes an unencrypted ed25519 pair at dir/name and returns its SHA256 fingerprint.
