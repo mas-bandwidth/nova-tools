@@ -36,6 +36,11 @@
   ansible.builtin.include_tasks: install-darwin.yml
   when: ts_os == 'darwin' and not ts_root_daemon
 
+# Tailscale kept current: 1.106.3 is the first with a post-quantum WireGuard handshake (upgrade.yml).
+- name: upgrade to the newest release (nova_tailscale_upgrade)
+  ansible.builtin.include_tasks: upgrade.yml
+  when: nova_tailscale_upgrade | bool
+
 - name: join (Linux, macOS)
   vars:
     # nova-fleet up's minted key, under its own name (nova-secrets exec drops inherited names its seat holds); else
