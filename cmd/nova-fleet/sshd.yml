@@ -31,9 +31,7 @@
 - name: sshd post-quantum key exchange
   hosts: all:!windows   # a plain Windows host (group windows) runs only windows-runners
   serial: 1
-  gather_facts: true
-  gather_subset: [min]
-  ignore_unreachable: true   # a machine asleep or away is reported offline, not failed
+  gather_facts: false   # gathered by the first task: only there is a machine that does not answer let off
   become: false
   vars:
     sshd_dropin: /etc/ssh/sshd_config.d/00-nova-crypto.conf
@@ -45,6 +43,13 @@
     sshd_known: "{{ nova_openssh_cache }}/known_hosts.{{ inventory_hostname }}"
     sshd_check: [ssh, -v, -n, -o, BatchMode=yes, -o, ControlMaster=no, -o, ControlPath=none, -o, ConnectTimeout=15]
   tasks:
+    # A machine asleep or away is reported offline, not failed: only this first contact ignores an unreachable
+    # machine. Any later task that cannot reach it (a loaded machine whose sudo outlasts the timeout) stops the run
+    # for it, so no step that guards sshd (the checks, the dead-man's switch) is ever passed over as ignored.
+    - name: the machine's facts
+      ansible.builtin.setup: { gather_subset: [min] }
+      ignore_unreachable: true
+
     - name: a machine that did not answer
       ansible.builtin.debug: { msg: "SSHD {{ inventory_hostname }} OFFLINE" }
       when: ansible_facts.env is not defined

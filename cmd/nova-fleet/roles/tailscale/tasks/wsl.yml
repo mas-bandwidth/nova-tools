@@ -1,0 +1,97 @@
+---
+# Windows's Tailscale on a WSL machine, brought to the release the distro's package has (main.yml includes this when the
+# node is Windows's: nova_tailscale_wsl_windows). Windows Tailscale is the machine's node on the tailnet, so its release
+# is what a tunnel to the machine runs; 1.106.3 and later carry ML-KEM-768 in WireGuard's handshake. `tailscale.exe
+# update --yes --version <v>` installs the release's MSI from Tailscale and restarts the Windows service, which carries
+# this run's own connection (the distro shares the node's address), so it runs as a detached job the play reconnects
+# after, as upgrade.yml's does. The WSL login's interop session is the elevated one the rest of the role's Windows work
+# uses (a runner's account is elevated there too); tailscale.exe is under Program Files, which only administrators write.
+# ts_ver_want is the newest release of the apt source (upgrade.yml, run just before).
+- name: Windows's Tailscale release
+  ansible.builtin.shell: "'{{ nova_tailscale_windows_exe }}' version | head -n 1 | tr -d '\\r '"
+  register: ts_win_ver
+  changed_when: false
+  check_mode: false
+
+- name: Windows's release against the wanted one
+  ansible.builtin.set_fact:
+    ts_win_have: "{{ ts_win_ver.stdout | trim }}"
+    ts_win_stale: "{{ (ts_win_ver.stdout | trim) is version(ts_ver_want | default('none'), '<') if (ts_ver_want | default('none')) != 'none' and (ts_win_ver.stdout | trim) | length > 0 else false }}"
+
+- name: Windows's Tailscale reports a release
+  ansible.builtin.assert:
+    that: ts_win_have | length > 0
+    fail_msg: "TAILNET STOP {{ inventory_hostname }}: {{ nova_tailscale_windows_exe }} version printed nothing"
+    quiet: true
+
+- name: the update a run would make (--check)
+  ansible.builtin.debug:
+    msg: "TAILNET WINDOWS {{ inventory_hostname }} WOULD update {{ ts_win_have }} to {{ ts_ver_want }} (detached)"
+  changed_when: true
+  when: ansible_check_mode and ts_win_stale | bool
+
+- name: Windows's Tailscale updated, detached (its service restarts under this run's connection)
+  ansible.builtin.command:
+    argv:
+      - sh
+      - -c
+      - |
+        sleep 2
+        "$1" update --yes --version "$2" </dev/null
+      - sh
+      - "{{ nova_tailscale_windows_exe }}"
+      - "{{ ts_ver_want }}"
+  async: 900
+  poll: 0
+  register: ts_win_job
+  when: ts_win_stale | bool and not ansible_check_mode
+
+- name: the old connection dropped (Windows)
+  ansible.builtin.meta: reset_connection
+  when: ts_win_job is changed
+
+- name: the machine answers again (Windows)
+  ansible.builtin.wait_for_connection: { delay: 20, timeout: 600 }
+  when: ts_win_job is changed
+
+- name: the update's job ended
+  ansible.builtin.async_status: { jid: "{{ ts_win_job.ansible_job_id }}" }
+  register: ts_win_done
+  until: ts_win_done.finished
+  retries: 90
+  delay: 10
+  when: ts_win_job is changed
+
+- name: Windows's release now
+  ansible.builtin.shell: "'{{ nova_tailscale_windows_exe }}' version | head -n 1 | tr -d '\\r '"
+  register: ts_win_after
+  changed_when: false
+  check_mode: false
+  retries: 12
+  delay: 5
+  until: ts_win_after.rc == 0 and (ts_win_after.stdout | trim) | length > 0
+  when: ts_win_job is changed
+
+- name: the update landed
+  ansible.builtin.assert:
+    that: ansible_check_mode or not (ts_win_stale | bool) or not ((ts_win_after.stdout | default('0') | trim) is version(ts_ver_want, '<'))
+    fail_msg: >-
+      TAILNET STOP {{ inventory_hostname }}: Windows Tailscale {{ ts_win_after.stdout | default('?') | trim }} after the update to
+      {{ ts_ver_want }}; the job said {{ ((ts_win_done.stderr | default('')) ~ (ts_win_done.stdout | default('')) | trim) or 'nothing' }}
+    quiet: true
+
+- name: Windows's tailnet node answers (Running)
+  ansible.builtin.shell: "'{{ nova_tailscale_windows_exe }}' status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"BackendState\"])'"
+  register: ts_win_state
+  changed_when: false
+  check_mode: false
+  retries: 12
+  delay: 5
+  until: ts_win_state.stdout | trim == 'Running'
+  when: ts_win_job is changed
+
+- name: the receipt
+  ansible.builtin.debug:
+    msg: >-
+      TAILNET WINDOWS {{ inventory_hostname }} {{ ts_win_have }}{{ (' -> ' ~ (ts_win_after.stdout | trim) ~ ' state=' ~ (ts_win_state.stdout | trim)) if ts_win_job is changed else (' WOULD-UPDATE ' ~ ts_ver_want if (ansible_check_mode and ts_win_stale | bool) else ' current') }}
+      node=windows (no join, tags, Tailscale SSH, address or firewall here)

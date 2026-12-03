@@ -242,6 +242,10 @@
   ansible.builtin.include_tasks: rustup.yml
   when: nova_sdk_rustup[sdk_platform] is defined
 
+- name: the Xcode simulator runtimes (macOS)
+  ansible.builtin.include_tasks: xcode-platforms.yml
+  when: sdk_platform == 'darwin' and nova_xcode_platforms | length > 0
+
 - name: env.sh, the SDK's environment
   ansible.builtin.template: { src: env.sh.j2, dest: "{{ sdk_dir }}/env.sh", mode: "0644", backup: true }
 

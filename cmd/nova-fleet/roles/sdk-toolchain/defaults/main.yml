@@ -791,21 +791,52 @@ nova_sdk_tools:
 
   # Rust on a Mac (Linux gets it through rustup, nova_sdk_rustup): the release's standalone installer for the first
   # toolchain there, with clippy and rustfmt, installed into a stage and moved into place whole, so a cut-short install
-  # leaves no probe. The commands in <sdk>/bin are the ones Linux links from rustup.
+  # leaves no probe. The commands in <sdk>/bin are the ones Linux links from rustup. The std of the two iOS targets (the
+  # simulator's and the device's, which nexus's cmake/ios.cmake builds Starlark against) are the release's own rust-std
+  # tarballs, extras installed into the same prefix; the probe is the simulator's std, so a toolchain installed without
+  # them is installed again, the old one set aside as <dir>.broken-<time>.
   - name: rust
     version: "1.98.1"
     dir: rust-1.98.1
-    probe: bin/rustc
+    probe: lib/rustlib/aarch64-apple-ios-sim/lib
     links: [bin/cargo, bin/rustc, bin/rustdoc, bin/rustfmt, bin/cargo-fmt, bin/cargo-clippy, bin/clippy-driver]
     build: |
       mv "$dest" "$stage/s"
       "$stage/s/install.sh" --prefix="$dest" --destdir="$stage/d" --disable-ldconfig \
         --components=rustc,rust-std-aarch64-apple-darwin,cargo,rustfmt-preview,clippy-preview \
         >"$stage/install.log" 2>&1 || { tail -20 "$stage/install.log"; exit 1; }
+      for t in aarch64-apple-ios aarch64-apple-ios-sim; do
+        mkdir "$stage/$t"
+        tar -xf "$stage/s/rust-std-1.98.1-$t.tar.xz" -C "$stage/$t" --strip-components=1
+        "$stage/$t/install.sh" --prefix="$dest" --destdir="$stage/d" --disable-ldconfig --components="rust-std-$t" \
+          >"$stage/install-$t.log" 2>&1 || { tail -20 "$stage/install-$t.log"; exit 1; }
+      done
       mv "$stage/d$dest" "$dest"
     darwin:
       url: https://static.rust-lang.org/dist/rust-1.98.1-aarch64-apple-darwin.tar.xz
       sha256: 8f7c9de34c12c66dc55a6dbdd63b2b9645d4418775d4b975b0078a602f66e3e8
+      extras:
+        - url: https://static.rust-lang.org/dist/rust-std-1.98.1-aarch64-apple-ios.tar.xz
+          sha256: ce5ddfb5d970ba38e26dbf657da7a4dd11e747d215786ed44c541f521e84881a
+          path: rust-std-1.98.1-aarch64-apple-ios.tar.xz
+        - url: https://static.rust-lang.org/dist/rust-std-1.98.1-aarch64-apple-ios-sim.tar.xz
+          sha256: 63c2a5337695522b3158bd2d67dca8f5ed517321be303b8174447b3900c9a982
+          path: rust-std-1.98.1-aarch64-apple-ios-sim.tar.xz
+
+  # rustup on a Mac, for a CI job that installs its own toolchain into its own RUSTUP_HOME (nexus's fleet-build): the pinned
+  # rustup-init (nova_sdk_rustup's version, held to its .sha256), which runs as rustup under that name. It installs no
+  # toolchain and sets no RUSTUP_HOME of its own; the standalone Rust above stays the one on PATH.
+  - name: rustup
+    version: "1.29.1"
+    dir: rustup-init-1.29.1
+    probe: rustup
+    links: [rustup]
+    kind: file
+    run: ./rustup --version
+    darwin:
+      url: https://static.rust-lang.org/rustup/archive/1.29.1/aarch64-apple-darwin/rustup-init
+      sha256: ec1b9233e7f72990ecd8e62063fa7f6c3dfc2bec8e97f88bff165f9100ac696a
+      file: rustup
 
   - name: clang-format
     version: "23.1.3"

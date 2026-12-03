@@ -293,3 +293,62 @@ func TestOpenSSHDeadmanWitness(t *testing.T) {
 	vars := opensshPlay(t)["vars"].(map[string]any)
 	assert.Equal(t, "{{ nova_openssh_witness_deadman | default(false) | bool }}", vars["openssh_witness"])
 }
+
+// Only the first contact lets off a machine that does not answer; a later unreachable task (a loaded machine whose
+// sudo outlasts the timeout, seen on hetzner1 2026-12-03) stops the run for it, so no guard of sshd (the checks, the
+// dead-man's switch) is ever passed over as ignored and followed by the switch.
+func TestSSHDPlaysStopOnAnUnreachableTaskAfterFirstContact(t *testing.T) {
+	t.Parallel()
+	for _, f := range []string{"openssh.yml", "sshd.yml"} {
+		b, err := os.ReadFile(f)
+		require.NoError(t, err)
+		var plays []map[string]any
+		require.NoError(t, yaml.Unmarshal(b, &plays), f)
+		require.Len(t, plays, 1, f)
+		p := plays[0]
+		_, set := p["ignore_unreachable"]
+		assert.False(t, set, "%s: ignore_unreachable at play level", f)
+		assert.Equal(t, false, p["gather_facts"], f)
+		tasks, _ := p["tasks"].([]any)
+		require.NotEmpty(t, tasks, f)
+		first, _ := tasks[0].(map[string]any)
+		_, setup := first["ansible.builtin.setup"]
+		assert.True(t, setup, "%s: first task gathers facts", f)
+		assert.Equal(t, true, first["ignore_unreachable"], f)
+		assert.Equal(t, 1, strings.Count(string(b), "ignore_unreachable:"), "%s: ignore_unreachable only on the first contact", f)
+	}
+}
+
+// sshd runs as root from the installed tree, so the play makes it root's alone and stops before the new sshd runs if
+// any path under it, or above it, is writable by another user (vision 2026-12-03: the tree was the CI login's).
+func TestOpenSSHTreeIsRootsAlone(t *testing.T) {
+	t.Parallel()
+	names, byName, _ := opensshOrder(t)
+	unpack := indexOf(t, names, "unpacked under {{ openssh_prefix }}")
+	fix := indexOf(t, names, "the tree owned by root, written by no one else")
+	check := indexOf(t, names, "any path of the tree a user other than root could write")
+	above := indexOf(t, names, "the directories above the tree, the same")
+	gate := indexOf(t, names, "the tree is root's alone")
+	firstRun := indexOf(t, names, "the new sshd's version")
+	assert.True(t, unpack < fix && fix < check && check < above && above < gate && gate < firstRun, "order")
+
+	u := byName["unpacked under {{ openssh_prefix }}"]["ansible.builtin.unarchive"].(map[string]any)
+	assert.Equal(t, "root", u["owner"])
+	assert.Equal(t, "root", u["group"])
+	assert.Contains(t, anyList(u["extra_opts"]), "--no-same-owner")
+	f := byName["the tree owned by root, written by no one else"]
+	ff := f["ansible.builtin.file"].(map[string]any)
+	assert.Equal(t, true, ff["recurse"])
+	assert.Equal(t, false, ff["follow"])
+	assert.Equal(t, "root", ff["owner"])
+	assert.Equal(t, "root", ff["group"])
+	assert.Equal(t, "go-w", ff["mode"])
+	assert.Equal(t, true, f["become"])
+	for _, n := range []string{"the tree owned by root, written by no one else", "any path of the tree a user other than root could write", "the directories above the tree, the same"} {
+		_, skip := byName[n]["when"]
+		assert.False(t, skip, "%s runs on every run", n)
+	}
+	b, err := os.ReadFile("openssh.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(b), "tar --owner=0 --group=0 --numeric-owner -C stage")
+}
