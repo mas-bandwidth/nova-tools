@@ -151,7 +151,7 @@ func TestRunnerMovesOnlyWhenIdle(t *testing.T) {
 	carry := runnerTask(t, runner, "the moving runner's registration comes with it")
 	assert.Less(t, taskIndex(runner, "the moving runner is stopped where it runs"), taskIndex(runner, "the moving runner's registration comes with it"))
 	assert.Less(t, taskIndex(runner, "the moving runner's registration comes with it"), taskIndex(runner, "register with GitHub"))
-	assert.Equal(t, "github_runner_old_dir != '' and runner_index in github_runner_carry | default([])", asText(carry["when"]))
+	assert.Equal(t, "github_runner_old_dir != '' and runner_index in github_runner_carry | default([]) and not (github_runner_idle_gone | default(false) | bool)", asText(carry["when"]), "a registration GitHub deleted is not carried")
 	sh := asText(carry["ansible.builtin.shell"])
 	for _, want := range []string{
 		`for f in .runner .credentials .credentials_rsaparams .labels; do`,

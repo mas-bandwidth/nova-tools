@@ -235,6 +235,14 @@ github_runner_windows_path:
 # client, preinstalled on some OEM Ubuntu images (amd-1, amd-2, amd-3, intel).
 github_runner_snaps_off:
   - { snap: hwctl, socket: /var/snap/hwctl/common/hwctl.varlink }
+  # cups (hulk): its tmp directory is 1777 and its socket 0777; no machine of the fleet prints, so the snap goes
+  - { snap: cups, socket: /var/snap/cups/common/run/cups.sock, remove: true }
+
+# Linux, a runner login of its own (lockdown.yml): directories an earlier setup left world-writable, closed with chmod go-w
+# (not recursive; one that does not exist is left as it is). hulk's metrics textfile directory, 0777 since September.
+github_runner_dirs_closed:
+  - /var/lib/node_exporter
+  - /var/lib/node_exporter/textfile_collector
 
 # Linux, a runner login of its own (unix-login.yml): an account already named github_runner_user with a uid below 1000
 # (one made by hand before the play) is refused unless this is true for the run. Then it is retired only when nothing

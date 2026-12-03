@@ -17,10 +17,14 @@ func TestRunnerLockdownTurnsOffHwctlBeforeTheScan(t *testing.T) {
 	t.Parallel()
 	d := runnerDefaults(t)
 	snaps, _ := d["github_runner_snaps_off"].([]any)
-	require.Len(t, snaps, 1)
+	require.Len(t, snaps, 2)
 	hw, _ := snaps[0].(map[string]any)
 	assert.Equal(t, "hwctl", hw["snap"])
 	assert.Equal(t, "/var/snap/hwctl/common/hwctl.varlink", hw["socket"])
+	cups, _ := snaps[1].(map[string]any)
+	assert.Equal(t, "cups", cups["snap"])
+	assert.Equal(t, true, cups["remove"], "cups leaves a 1777 tmp directory that stopping it does not close")
+	assert.Equal(t, []any{"/var/lib/node_exporter", "/var/lib/node_exporter/textfile_collector"}, d["github_runner_dirs_closed"])
 
 	tasks := roleTaskFile(t, "lockdown.yml")
 	stop := runnerTask(t, tasks, "each such snap's services are stopped and disabled")
@@ -30,7 +34,10 @@ func TestRunnerLockdownTurnsOffHwctlBeforeTheScan(t *testing.T) {
 	sock := asText(runnerTask(t, tasks, "each such snap's socket file goes once nothing listens on it")["ansible.builtin.shell"])
 	assert.Contains(t, sock, "ss -xlnH", "a socket something listens on is never removed")
 	assert.Contains(t, sock, `[ -S "$s" ]`, "only a socket file is removed")
-	for _, name := range []string{"the services of each snap", "each such snap's services are stopped", "each such snap's socket file goes"} {
+	rm := runnerTask(t, tasks, "each snap marked remove is removed with its data")
+	assert.Contains(t, asText(rm["when"]), "item.item.remove")
+	assert.Contains(t, yamlText(rm), "--purge")
+	for _, name := range []string{"the services of each snap", "each such snap's services are stopped", "each such snap's socket file goes", "each snap marked remove is removed", "each such directory is closed"} {
 		assert.Less(t, taskIndex(tasks, name), taskIndex(tasks, "the runner login can write no system path"), name)
 	}
 }
@@ -63,4 +70,25 @@ func TestRunnerStaleLoginIsRetiredOnlyOnRequestAndWhenUnused(t *testing.T) {
 	assert.Less(t, strings.Index(sh, "tar -C"), strings.Index(sh, "userdel"), "archived before the account goes")
 	assert.Less(t, strings.Index(sh, `[ "$want" = "$got" ]`), strings.Index(sh, "userdel"), "every entry checked before the account goes")
 	assert.Less(t, taskIndex(stale, "a stale account still in use is not retired"), taskIndex(stale, "the stale account is archived"))
+}
+
+// A runner whose registration GitHub deleted (offline too long) answers 404 on its id: the idle steps skip it, the
+// move does not copy the dead registration, and the runner registers anew. Only a 404 with the scope's list answering
+// counts as gone, since no access to a scope answers 404 too.
+func TestRunnerGoneRegistrationRegistersAnewOnAMove(t *testing.T) {
+	t.Parallel()
+	idle := roleTaskFile(t, "wait-idle.yml")
+	known := yamlText(runnerTask(t, idle, "GitHub still has this registration (a deleted one takes no job)"))
+	assert.Contains(t, known, "per_page=1")
+	assert.Contains(t, known, "NOACCESS")
+	assert.Contains(t, known, "Not Found")
+	for _, name := range []string{"no new job is dispatched to it (its custom labels off on GitHub, kept beside it)", "GitHub shows it idle ({{ github_runner_idle_dir | default(github_runner_dir) | basename }})"} {
+		assert.Contains(t, yamlText(runnerTask(t, idle, name)["when"]), "github_runner_idle_gone", name)
+	}
+	assert.Less(t, taskIndex(idle, "GitHub still has this registration"), taskIndex(idle, "no new job is dispatched to it (its custom"))
+	move := flattenTasks(t, roleTaskFile(t, "unix-runner.yml"))
+	carry := runnerTask(t, move, "the moving runner's registration comes with it")
+	assert.Contains(t, yamlText(carry["when"]), "github_runner_idle_gone")
+	reg := runnerTask(t, move, "register with GitHub")
+	assert.Contains(t, yamlText(reg["when"]), "github_runner_idle_gone")
 }
