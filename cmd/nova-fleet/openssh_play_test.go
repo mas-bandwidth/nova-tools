@@ -201,3 +201,35 @@ func TestSSHDPostQuantumHostKeyWhereKnown(t *testing.T) {
 	assert.Contains(t, s, "sshd_hostkey_add | length == 0 or sshd_pq_hostkey.rc == 0")
 	assert.Contains(t, s, "creates: \"{{ sshd_hostkey }}\"")
 }
+
+// ansible's copy compares its checksum argument as SHA-1: the control node's stat must give SHA-1, or every copy
+// fails (the canary's first run, 2026-12-03).
+func TestOpenSSHCopyChecksumIsSHA1(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile("openssh.yml")
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), "checksum_algorithm: sha256")
+	assert.Equal(t, 2, strings.Count(string(b), "checksum_algorithm: sha1"))
+}
+
+// A task skipped with its block still writes its register: the stat the copy reads runs outside the build block, so
+// a run that finds the build cached keeps the stat it made (the canary's second run, 2026-12-03).
+func TestOpenSSHStatReadByTheCopyIsNeverSkipped(t *testing.T) {
+	t.Parallel()
+	names, byName, _ := opensshOrder(t)
+	top := map[string]bool{}
+	for _, raw := range opensshPlay(t)["tasks"].([]any) {
+		top[asText(raw.(map[string]any)["name"])] = true
+	}
+	n := 0
+	for name, task := range byName {
+		if task["register"] == "openssh_art" {
+			n++
+			if !top[name] {
+				t.Errorf("%q registers openssh_art inside a block", name)
+			}
+		}
+	}
+	assert.Equal(t, 2, n)
+	assert.Less(t, indexOf(t, names, "the build the control node holds now"), indexOf(t, names, "the build on this machine"))
+}
