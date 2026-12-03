@@ -74,8 +74,11 @@
           it); upgrade OpenSSH there, then run again. Nothing was changed.
         quiet: true
 
+    # On Linux the distro's client answers: the drop-in is read by the distro's sshd too (openssh.yml's nova-sshd
+    # includes it, and the distro's sshd is its rollback), so it names no type the distro's OpenSSH lacks, whatever
+    # /usr/local/bin/ssh knows; nova-sshd's own /etc/ssh/nova-sshd.conf adds the post-quantum type for itself.
     - name: the key types this OpenSSH knows
-      ansible.builtin.command: ssh -Q key
+      ansible.builtin.command: "{{ '/usr/bin/ssh' if ansible_facts['system'] == 'Linux' else 'ssh' }} -Q key"
       register: sshd_q_key
       changed_when: false
       check_mode: false
@@ -138,8 +141,8 @@
             quiet: true
           when: not (ansible_check_mode and sshd_file is changed)
 
-        - name: sshd reads it (Linux; open sessions stay)
-          ansible.builtin.command: systemctl try-reload-or-restart ssh.service
+        - name: sshd reads it (Linux, the distro's or openssh.yml's nova-sshd; open sessions stay)
+          ansible.builtin.command: systemctl try-reload-or-restart ssh.service nova-sshd.service
           become: true
           when: sshd_file is changed and not ansible_check_mode and ansible_facts['system'] == 'Linux'
 
@@ -201,7 +204,7 @@
           when: sshd_was.content is not defined
 
         - name: sshd reads the old config (Linux)
-          ansible.builtin.command: systemctl try-reload-or-restart ssh.service
+          ansible.builtin.command: systemctl try-reload-or-restart ssh.service nova-sshd.service
           become: true
           when: ansible_facts['system'] == 'Linux'
 

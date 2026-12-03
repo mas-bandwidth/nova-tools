@@ -1,0 +1,164 @@
+package main
+
+import (
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
+)
+
+// openssh_play_test.go is the structural half of the openssh play: a verified OpenSSH build beside the distro's,
+// proven on a second listener before port 22 is touched, port 22 switched only under a dead-man's switch and proven
+// again before the switch is cancelled, the distro's sshd kept as the rollback. A run that could lock a machine out,
+// or run an unverified build, is the failure these pin.
+
+func opensshPlay(t *testing.T) map[string]any {
+	t.Helper()
+	b, err := os.ReadFile("openssh.yml")
+	require.NoError(t, err)
+	var plays []map[string]any
+	require.NoError(t, yaml.Unmarshal(b, &plays))
+	require.Len(t, plays, 1)
+	return plays[0]
+}
+
+// opensshOrder is every task's name in run order, a block's tasks after it and its rescue's after those.
+func opensshOrder(t *testing.T) (names []string, byName map[string]map[string]any, rescue map[string]map[string]any) {
+	t.Helper()
+	byName, rescue = map[string]map[string]any{}, map[string]map[string]any{}
+	for _, raw := range opensshPlay(t)["tasks"].([]any) {
+		task := raw.(map[string]any)
+		n := asText(task["name"])
+		names = append(names, n)
+		byName[n] = task
+		for _, b := range anyList(task["block"]) {
+			bn := asText(b.(map[string]any)["name"])
+			names = append(names, bn)
+			byName[bn] = b.(map[string]any)
+		}
+		for _, r := range anyList(task["rescue"]) {
+			rescue[asText(r.(map[string]any)["name"])] = r.(map[string]any)
+		}
+	}
+	return names, byName, rescue
+}
+
+func indexOf(t *testing.T, names []string, prefix string) int {
+	t.Helper()
+	for i, n := range names {
+		if strings.HasPrefix(n, prefix) {
+			return i
+		}
+	}
+	t.Fatalf("no task named %q", prefix)
+	return -1
+}
+
+func opensshDefaults(t *testing.T) map[string]any {
+	t.Helper()
+	b, err := os.ReadFile("group_vars/all.yml")
+	require.NoError(t, err)
+	var d map[string]any
+	require.NoError(t, yaml.Unmarshal(b, &d))
+	return d
+}
+
+// The release is pinned: a version that takes the fleet's key type, the SHA256 from the release notes, the release
+// key's full fingerprint, the official mirror, and a prefix of the fleet's own, never the distro's paths.
+func TestOpenSSHReleaseIsPinned(t *testing.T) {
+	t.Parallel()
+	d := opensshDefaults(t)
+	assert.Equal(t, "10.5p1", d["nova_openssh_version"], "10.6 renamed the key type the fleet's keys and the Macs use")
+	assert.Regexp(t, `^[0-9a-f]{64}$`, d["nova_openssh_sha256"])
+	assert.Regexp(t, `^[0-9A-F]{40}$`, d["nova_openssh_release_key_fpr"])
+	assert.True(t, strings.HasPrefix(asText(d["nova_openssh_url"]), "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/"))
+	assert.True(t, strings.HasPrefix(asText(d["nova_openssh_release_key_url"]), "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/"))
+	assert.True(t, strings.HasPrefix(asText(d["nova_openssh_prefix"]), "/opt/nova/"), "never over the distro's files")
+}
+
+// The build is checked before it is built: the tarball's checksum at download, then a VALIDSIG by the pinned key.
+func TestOpenSSHBuildIsVerifiedFirst(t *testing.T) {
+	t.Parallel()
+	names, byName, _ := opensshOrder(t)
+	get := byName["the release tarball, its SHA256 the one in the release notes"]
+	require.NotNil(t, get)
+	assert.Equal(t, "sha256:{{ nova_openssh_sha256 }}", get["ansible.builtin.get_url"].(map[string]any)["checksum"])
+	sig := byName["the signature is good and made by the pinned release key"]
+	require.NotNil(t, sig)
+	assert.Contains(t, asText(sig["ansible.builtin.shell"]), "VALIDSIG {{ nova_openssh_release_key_fpr }} ")
+	assert.Less(t, indexOf(t, names, "the signature is good"), indexOf(t, names, "configure, build and stage"))
+	build := asText(byName["configure, build and stage (distro hardening flags, PAM, systemd notify, privsep user sshd, /etc/ssh)"]["ansible.builtin.shell"])
+	for _, want := range []string{"dpkg-buildflags --get CFLAGS", "--with-pam", "--sysconfdir=/etc/ssh", "--with-privsep-user=sshd", "SYSTEMD_NOTIFY 1", "install-nokeys"} {
+		assert.Contains(t, build, want)
+	}
+}
+
+// Port 22 is touched only after both logins worked on the second listener, and only with the dead-man's switch armed;
+// the switch is cancelled only after both logins worked on port 22.
+func TestOpenSSHSwitchOrder(t *testing.T) {
+	t.Parallel()
+	p := opensshPlay(t)
+	assert.Equal(t, 1, p["serial"])
+	assert.Equal(t, false, p["become"])
+	names, _, rescue := opensshOrder(t)
+	probe := indexOf(t, names, "both logins on the second listener")
+	arm := indexOf(t, names, "the dead-man's switch (")
+	sw := indexOf(t, names, "port 22 to the new sshd")
+	proof := indexOf(t, names, "both logins on port 22")
+	cancel := indexOf(t, names, "the dead-man's switch, cancelled")
+	client := indexOf(t, names, "the client in /usr/local/bin")
+	assert.True(t, indexOf(t, names, "a new connection to it with the login's key") < probe)
+	assert.True(t, indexOf(t, names, "a new connection to it as root with only the post-quantum identity") < probe)
+	assert.True(t, probe < arm && arm < sw && sw < proof && proof < cancel && cancel < client, "order: %v", names)
+	require.Contains(t, rescue, "back to the distro's sshd, now")
+	assert.Equal(t, "{{ openssh_revert }}", rescue["back to the distro's sshd, now"]["ansible.builtin.command"])
+}
+
+// The unit keeps open sessions (KillMode=process), never conflicts with the distro's units (a package upgrade's start
+// job would stop it), and the distro's units are kept from starting by their own condition file, not removed.
+func TestOpenSSHUnitAndRevert(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile("openssh.yml")
+	require.NoError(t, err)
+	s := string(b)
+	assert.Contains(t, s, "KillMode=process")
+	assert.Contains(t, s, "WantedBy=multi-user.target")
+	assert.NotRegexp(t, regexp.MustCompile(`(?m)^\s*Conflicts=`), s)
+	assert.Contains(t, s, "touch /etc/ssh/sshd_not_to_be_run")
+	assert.Contains(t, s, "rm -f /etc/ssh/sshd_not_to_be_run")
+	assert.Contains(t, s, "systemctl start ssh.socket")
+	assert.NotContains(t, s, "apt remove")
+	assert.NotContains(t, s, "/usr/sbin/sshd ") // the distro's binary is never replaced or named for writing
+	_, byName, _ := opensshOrder(t)
+	conf := byName["the new sshd's config (the distro's, plus the post-quantum key type)"]["ansible.builtin.copy"].(map[string]any)
+	assert.Contains(t, asText(conf["content"]), "PubkeyAcceptedAlgorithms +{{ nova_sshd_pubkey_add | join(',') }}")
+	assert.Contains(t, asText(conf["content"]), "Include /etc/ssh/sshd_config")
+	assert.Equal(t, "{{ openssh_sshd }} -t -f %s", conf["validate"])
+}
+
+// The post-quantum proof offers that one identity only and never writes the private key anywhere: it goes from the
+// environment into a throwaway agent on stdin, and the variable is unset before ssh runs.
+func TestOpenSSHProofOffersOnlyThePQIdentity(t *testing.T) {
+	t.Parallel()
+	vars := opensshPlay(t)["vars"].(map[string]any)
+	script := asText(vars["openssh_pq_script"])
+	for _, want := range []string{"-F none", "IdentitiesOnly=yes", "ssh-add -q -", "unset {{ nova_openssh_proof_secret }}", "StrictHostKeyChecking=yes", "ssh-agent -k"} {
+		assert.Contains(t, script, want)
+	}
+	assert.NotRegexp(t, regexp.MustCompile(`>\s*"?\$d/id"?\s*$`), script, "no private key file")
+	assert.NotContains(t, script, "echo \"${{")
+}
+
+// The sshd play keeps its drop-in readable by the distro's sshd on Linux (the rollback), and reloads nova-sshd too.
+func TestSSHDDropInStaysDistroReadable(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile("sshd.yml")
+	require.NoError(t, err)
+	s := string(b)
+	assert.Contains(t, s, "'/usr/bin/ssh' if ansible_facts['system'] == 'Linux' else 'ssh' }} -Q key")
+	assert.Equal(t, 2, strings.Count(s, "systemctl try-reload-or-restart ssh.service nova-sshd.service"))
+}
