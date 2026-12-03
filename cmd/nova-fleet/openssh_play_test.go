@@ -293,3 +293,28 @@ func TestOpenSSHDeadmanWitness(t *testing.T) {
 	vars := opensshPlay(t)["vars"].(map[string]any)
 	assert.Equal(t, "{{ nova_openssh_witness_deadman | default(false) | bool }}", vars["openssh_witness"])
 }
+
+// Only the first contact lets off a machine that does not answer; a later unreachable task (a loaded machine whose
+// sudo outlasts the timeout, seen on hetzner1 2026-12-03) stops the run for it, so no guard of sshd (the checks, the
+// dead-man's switch) is ever passed over as ignored and followed by the switch.
+func TestSSHDPlaysStopOnAnUnreachableTaskAfterFirstContact(t *testing.T) {
+	t.Parallel()
+	for _, f := range []string{"openssh.yml", "sshd.yml"} {
+		b, err := os.ReadFile(f)
+		require.NoError(t, err)
+		var plays []map[string]any
+		require.NoError(t, yaml.Unmarshal(b, &plays), f)
+		require.Len(t, plays, 1, f)
+		p := plays[0]
+		_, set := p["ignore_unreachable"]
+		assert.False(t, set, "%s: ignore_unreachable at play level", f)
+		assert.Equal(t, false, p["gather_facts"], f)
+		tasks, _ := p["tasks"].([]any)
+		require.NotEmpty(t, tasks, f)
+		first, _ := tasks[0].(map[string]any)
+		_, setup := first["ansible.builtin.setup"]
+		assert.True(t, setup, "%s: first task gathers facts", f)
+		assert.Equal(t, true, first["ignore_unreachable"], f)
+		assert.Equal(t, 1, strings.Count(string(b), "ignore_unreachable:"), "%s: ignore_unreachable only on the first contact", f)
+	}
+}

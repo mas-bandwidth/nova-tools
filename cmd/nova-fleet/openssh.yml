@@ -32,9 +32,7 @@
 - name: OpenSSH with post-quantum user keys
   hosts: all:!windows   # a plain Windows host (group windows) runs only windows-runners
   serial: 1
-  gather_facts: true
-  gather_subset: [min]
-  ignore_unreachable: true   # a machine asleep or away is reported offline, not failed
+  gather_facts: false   # gathered by the first task: only there is a machine that does not answer let off
   become: false
   vars:
     openssh_prefix: "{{ nova_openssh_prefix }}"
@@ -104,6 +102,13 @@
       - "{{ openssh_pq_script }}"
       - openssh-pq-proof
   tasks:
+    # A machine asleep or away is reported offline, not failed: only this first contact ignores an unreachable
+    # machine. Any later task that cannot reach it (a loaded machine whose sudo outlasts the timeout) stops the run
+    # for it, so no step that guards sshd (the checks, the dead-man's switch) is ever passed over as ignored.
+    - name: the machine's facts
+      ansible.builtin.setup: { gather_subset: [min] }
+      ignore_unreachable: true
+
     - name: a machine that did not answer
       ansible.builtin.debug: { msg: "OPENSSH {{ inventory_hostname }} OFFLINE" }
       when: ansible_facts.env is not defined
