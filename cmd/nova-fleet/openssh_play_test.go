@@ -229,6 +229,30 @@ func TestOpenSSHCopyChecksumIsSHA1(t *testing.T) {
 	assert.Equal(t, 2, strings.Count(string(b), "checksum_algorithm: sha1"))
 }
 
+// The fleet's client has no GSSAPI and the distro's ssh_config sets it under Host *: the play comments out that one
+// line (an IgnoreUnknown drop-in does not quiet a keyword compiled out), touches nothing else of the file, and then
+// checks that both clients read the system config without a warning. Never in the witness's run, which ends before it.
+func TestOpenSSHClientGSSAPILineCommentedOut(t *testing.T) {
+	t.Parallel()
+	names, byName, _ := opensshOrder(t)
+	edit := byName["the distro's GSSAPIAuthentication line, commented out (the fleet's client has no GSSAPI)"]
+	require.NotNil(t, edit)
+	r := edit["ansible.builtin.replace"].(map[string]any)
+	assert.Equal(t, "/etc/ssh/ssh_config", r["path"])
+	re := regexp.MustCompile(asText(r["regexp"]))
+	assert.True(t, re.MatchString("    GSSAPIAuthentication yes"), "the distro's line")
+	assert.False(t, re.MatchString("#   GSSAPIAuthentication no"), "its comments stay as they are")
+	assert.False(t, re.MatchString("    GSSAPIDelegateCredentials yes"), "only that keyword")
+	assert.True(t, strings.HasPrefix(asText(r["replace"]), `\1# \2`), "commented, the line kept")
+	check := byName["the new client and the distro's read the system config without a warning"]
+	require.NotNil(t, check)
+	assert.Contains(t, asText(check["failed_when"]), "'nsupported option' in openssh_client_config.stderr")
+	assert.Contains(t, taskText(t, check), "/usr/bin/ssh")
+	assert.Contains(t, taskText(t, check), "-F /etc/ssh/ssh_config", "the system config alone, not the login's")
+	assert.Less(t, indexOf(t, names, "the witness ends here"), indexOf(t, names, "the distro's GSSAPIAuthentication line"))
+	assert.Less(t, indexOf(t, names, "the distro's GSSAPIAuthentication line"), indexOf(t, names, "the new client and the distro's read"))
+}
+
 // A task skipped with its block still writes its register: the stat the copy reads runs outside the build block, so
 // a run that finds the build cached keeps the stat it made (the canary's second run, 2026-12-03).
 func TestOpenSSHStatReadByTheCopyIsNeverSkipped(t *testing.T) {

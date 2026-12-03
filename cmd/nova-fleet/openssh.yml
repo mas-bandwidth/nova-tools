@@ -671,6 +671,32 @@
       ansible.builtin.meta: end_host
       when: openssh_witness | bool
 
+    # The distro's /etc/ssh/ssh_config sets GSSAPIAuthentication yes under Host *, and the fleet's build has no GSSAPI:
+    # every ssh by the new client warned "Unsupported option gssapiauthentication". An IgnoreUnknown drop-in does not
+    # quiet it (a keyword compiled out is unsupported, not unknown: hetzner2, 2026-12-03), so the line is commented out.
+    # The distro's client then takes its default, no, as the fleet wants; a package upgrade that replaces the file is
+    # put right by the next run.
+    - name: the distro's GSSAPIAuthentication line, commented out (the fleet's client has no GSSAPI)
+      ansible.builtin.replace:
+        path: /etc/ssh/ssh_config
+        regexp: '^(\s*)(GSSAPIAuthentication\s+yes)\s*$'
+        replace: '\1# \2   # nova-fleet openssh: the fleet''s OpenSSH has no GSSAPI'
+      become: true
+
+    - name: an earlier run's drop-in, removed (it did not quiet the warning)
+      ansible.builtin.file:
+        path: /etc/ssh/ssh_config.d/00-nova-ignore-gssapi.conf
+        state: absent
+      become: true
+
+    - name: the new client and the distro's read the system config without a warning
+      ansible.builtin.command: "{{ item }} -F /etc/ssh/ssh_config -G nova-fleet-config-check"
+      loop: ["{{ openssh_prefix }}/bin/ssh", /usr/bin/ssh]
+      register: openssh_client_config
+      changed_when: false
+      failed_when: openssh_client_config.rc != 0 or 'nsupported option' in openssh_client_config.stderr
+      when: not ansible_check_mode
+
     - name: the receipt
       ansible.builtin.debug:
         msg: >-

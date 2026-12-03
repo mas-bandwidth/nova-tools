@@ -1295,6 +1295,11 @@ waits for it to fire and checks the distro's sshd is back (nova-sshd inactive an
 no condition file, the revert's own line in the journal) and that a new login on port 22 works with the distro's
 banner: `OPENSSH WITNESS <machine> ...`. A plain run afterwards switches it forward again.
 
+The fleet's build has no GSSAPI, and the distro's `/etc/ssh/ssh_config` sets `GSSAPIAuthentication yes` under
+`Host *`, so every ssh by the new client warned `Unsupported option "gssapiauthentication"`. Each run comments out that
+one line; the distro's client takes its default, no. An `IgnoreUnknown` drop-in does not quiet it, because a keyword
+compiled out counts as unsupported, not unknown. Both clients are then checked with `-F /etc/ssh/ssh_config -G`.
+
 ```
 nova-fleet openssh -- -l <one machine>     # a canary first
 nova-fleet openssh
@@ -1905,6 +1910,10 @@ On a WSL machine (skipped during `join`, before `windows-runners` has run; `-e n
 audit also checks the Windows side's unattended reliability over a bounded read-only PowerShell probe:
 `wsl-keepalive`, `wsl-watchdog`, `wsl-sleep`, `wsl-crash`, `wsl-tailscale-unattended` and `wsl-winssh`. Any gap prints
 `FLEET-AUDIT MISSING` with `install=windows-runners` and fails with `run: nova-fleet windows-runners -- -l <machine>`.
+
+Where Nexus is on the machine, the audit also reads the fleet login's `~/.nexus` and `~/.nexus/server`, never following
+a link: each must be a directory of mode 0700, which `health` makes it (`FLEET-AUDIT MISSING host=<machine>
+item=nexus-private path=<folder> mode=<mode> install=health`).
 
 A machine with anything missing fails: `FLEET-AUDIT FAILED host=<machine> missing=<names>`. The fix is the play
 the line names, run on that machine. A machine that is not Linux prints `FLEET-AUDIT SKIPPED`. `-e

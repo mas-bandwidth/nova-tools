@@ -6,6 +6,26 @@
   ansible.builtin.include_tasks: reserve.yml
   when: inventory_hostname in nova_reserve_slots
 
+# Nexus keeps the logins, every session's state and the AIs' work under the fleet login's ~/.nexus: no other user
+# enters it or ~/.nexus/server (the audit's nexus-private; hetzner2's were 0755, 2026-12-03). Linux and macOS, and only
+# where Nexus made them: this makes neither, and leaves a link as it is (the audit names it).
+- name: the fleet login's ~/.nexus and ~/.nexus/server, as they are
+  ansible.builtin.stat:
+    path: "{{ ansible_facts['user_dir'] }}/{{ item }}"
+    follow: false
+    get_checksum: false
+  loop: [.nexus, .nexus/server]
+  register: health_nexus_dirs
+
+- name: each of them 0700, where it is a directory
+  ansible.builtin.file:
+    path: "{{ item.stat.path }}"
+    state: directory
+    mode: "0700"
+  loop: "{{ health_nexus_dirs.results }}"
+  loop_control: { label: "{{ item.item }}" }
+  when: item.stat.exists and item.stat.isdir and not item.stat.islnk
+
 - name: a Mac trims its Go build cache and nothing else (darwin.yml)
   ansible.builtin.include_tasks: darwin.yml
   when: (nova_system | default(ansible_facts['system'])) == 'Darwin'
