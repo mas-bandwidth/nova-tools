@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -75,12 +76,59 @@ type trialUsersFake struct {
 	dir, bin string
 }
 
+// The kit is the one PATH every script runs under: the stand-ins and a link to each of the host's other commands, and
+// nothing of the host's that a stand-in stands for. Run under the host's own PATH behind the stand-ins, a stand-in that
+// would not start (ETXTBSY: a parallel test forks while its file is still open for writing) let the shell fall on to the
+// host's own getent, and a script read the runner's real trial users (uid 995 where the fixture says 998). It is written
+// once and never touched again while a test uses it, so no test forks with a stand-in open for writing, and what is
+// missing from it fails as "not found" rather than answering from the host.
+var trialUsersKit struct {
+	sync.Mutex
+	dir  string
+	uses int
+}
+
+func openTrialUsersKit(t *testing.T) string {
+	t.Helper()
+	k := &trialUsersKit
+	k.Lock()
+	defer k.Unlock()
+	if k.uses == 0 {
+		dir, err := os.MkdirTemp("", "trial-users-kit.")
+		require.NoError(t, err)
+		for name, body := range trialUsersStubs {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755))
+		}
+		for _, d := range []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"} {
+			ents, err := os.ReadDir(d)
+			if err != nil {
+				continue // a directory this host lacks
+			}
+			for _, e := range ents {
+				// the first of a name on the host wins; a stand-in's name is never linked
+				if _, err := os.Lstat(filepath.Join(dir, e.Name())); err == nil {
+					continue
+				}
+				// ignored: a command that cannot be linked is one the scripts then find missing, loudly
+				_ = os.Symlink(filepath.Join(d, e.Name()), filepath.Join(dir, e.Name()))
+			}
+		}
+		k.dir = dir
+	}
+	k.uses++
+	t.Cleanup(func() {
+		k.Lock()
+		defer k.Unlock()
+		if k.uses--; k.uses == 0 {
+			_ = os.RemoveAll(k.dir) // ignored: a leftover temporary directory fails nothing
+		}
+	})
+	return k.dir
+}
+
 func newTrialUsersFake(t *testing.T, files map[string]string) trialUsersFake {
 	t.Helper()
-	f := trialUsersFake{dir: t.TempDir(), bin: t.TempDir()}
-	for name, body := range trialUsersStubs {
-		require.NoError(t, os.WriteFile(filepath.Join(f.bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755))
-	}
+	f := trialUsersFake{dir: t.TempDir(), bin: openTrialUsersKit(t)}
 	for name, text := range files {
 		require.NoError(t, os.WriteFile(filepath.Join(f.dir, name), []byte(text), 0o644))
 	}
@@ -91,7 +139,7 @@ func newTrialUsersFake(t *testing.T, files map[string]string) trialUsersFake {
 func (f trialUsersFake) run(t *testing.T, script string, args ...string) (string, string, int) {
 	t.Helper()
 	cmd := exec.Command(trialUsersShell(), append([]string{script}, args...)...)
-	cmd.Env = []string{"PATH=" + f.bin + ":/usr/bin:/bin:/usr/sbin:/sbin", "FAKE=" + f.dir, "LC_ALL=C"}
+	cmd.Env = []string{"PATH=" + f.bin, "FAKE=" + f.dir, "LC_ALL=C"}
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
@@ -302,7 +350,7 @@ func trialUsersReset(t *testing.T, f trialUsersFake, root string) string {
 		require.Equal(t, 1, strings.Count(text, line), line)
 	}
 	text = strings.Replace(text, "\nroot=/var/lib/nova-trial\n", "\nroot="+root+"\n", 1)
-	text = strings.Replace(text, "\nPATH=/usr/sbin:/usr/bin:/sbin:/bin\n", "\nPATH="+f.bin+":/usr/bin:/bin\n", 1)
+	text = strings.Replace(text, "\nPATH=/usr/sbin:/usr/bin:/sbin:/bin\n", "\nPATH="+f.bin+"\n", 1)
 	p := filepath.Join(t.TempDir(), "nova-trial-reset")
 	require.NoError(t, os.WriteFile(p, []byte(text), 0o755))
 	return p
