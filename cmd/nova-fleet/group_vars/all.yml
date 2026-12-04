@@ -343,5 +343,15 @@ nova_openssh_proof_key: "{{ lookup('ansible.builtin.env', 'HOME') }}/.config/nov
 # the names whose key root takes on a Linux machine (and the login on a Mac). Empty: none placed.
 nova_ssh_identity_dir: ""
 nova_ssh_root_identities: []
+# The group every AI's login is in (ai-logins.yml makes it): sshd lets its members, and no one else, forward an agent
+# (sshd.yml's keys-only drop-in), and ssh-names writes their fleet ssh config. It gives no other right.
+nova_ai_logins_group: nova-ai
+# Where ssh-names finds each AI's private key on the control node, to prove its hops ({name}: the AI's login,
+# {NAME}: the same upper-cased, - as _): the seat and its key in the control node's nova-secrets store, and the secret
+# (the key, base64). An AI with no such key file is reported unproven.
+nova_ssh_names_ai_store: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/share/nova/secrets"
+nova_ssh_names_ai_seat: "ai-{name}"
+nova_ssh_names_ai_key: "{{ lookup('ansible.builtin.env', 'HOME') }}/.config/nova-secrets/ai-{name}.key"
+nova_ssh_names_ai_secret: "ID_{NAME}"
 # The groups an AI's login (ai-logins.yml) is never in: each is root in effect or reads what only root should.
 nova_ssh_privileged_groups: [root, sudo, admin, wheel, adm, docker, lxd, libvirt, kvm, disk, shadow]

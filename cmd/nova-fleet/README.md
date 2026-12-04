@@ -1433,7 +1433,13 @@ read before any other file there (sshd takes the first value it reads for each o
   PasswordAuthentication no
   KbdInteractiveAuthentication no
   PermitRootLogin prohibit-password
+  AllowAgentForwarding no
+  Match Group nova-ai                                    (nova_ai_logins_group; a Match in an included file ends with it)
+    AllowAgentForwarding yes
 ```
+
+An agent is forwarded only into an AI's own login (`ai-logins`), so an AI's key travels hop to hop with it and no one
+else's does; `sshd -T` must read `allowagentforwarding no`.
 
 (`nova_sshd_kex`, `nova_sshd_ciphers`, `nova_sshd_pubkey_add` and `nova_sshd_hostkey_add` in `group_vars/all.yml`.)
 A client offering only classical key exchange (curve25519, nistp, Diffie-Hellman) is refused, so no session recorded
@@ -1528,7 +1534,7 @@ Per machine, as root:
 
 | Made | What |
 |---|---|
-| user `<name>` | bash, password locked, its own group and no other (`groups` emptied), comment `nova-fleet ai-logins` |
+| user `<name>` | bash, password locked, its own group and `nova_ai_logins_group` (`nova-ai`, made by the play; sshd forwards an agent only into its members) and no other, comment `nova-fleet ai-logins` |
 | `/home/<name>`, `~/.ssh` | `<name>:<name>` `0700` |
 | `~/.ssh/authorized_keys` | `0600`, its own key and nothing else (the whole file) |
 | `/etc/sudoers.d/90-nova-ai-<name>` | only for `sudo: true`: `<name> ALL=(ALL:ALL) NOPASSWD: ALL`, `root:root` `0440`, read by `visudo -cf` before it is installed |
@@ -1658,6 +1664,29 @@ timeout=<names> unreached=<names> offline=<names>` (none for the control node), 
 failed=<names> offline=<names>`; a machine that did not answer prints `SSH-NAMES <machine> OFFLINE`. Under `--check`
 nothing is written and no pair is tried. **Rollback.** Remove the `Include` line, `~/.ssh/config.d/nova-fleet` and
 `~/.ssh/nova-fleet.known_hosts`.
+
+### An AI's hops
+
+On a Linux machine, each member of `nova_ai_logins_group` (an AI's login, `ai-logins`) gets the same fleet config, written
+as root into its home: `~/.ssh/config` (the Include line alone), `~/.ssh/config.d/nova-fleet` with `User <the AI>` and
+`ForwardAgent yes` in every fleet machine's block (the `Host *` block forwards nothing), and
+`~/.ssh/nova-fleet.known_hosts`. The post-quantum types in it are those of the ssh first on a login's `PATH`
+(`/usr/local/bin/ssh` where `openssh` linked it). So an AI that logs in to one fleet machine with its key in a forwarded
+agent runs `ssh <machine>` from there into its own login on the next, and on from that one; the key is on no machine,
+and sshd forwards the agent into no other login.
+
+Then, from the control node, for each AI: a ring over the machines where it has a login and its ssh takes the
+post-quantum type, each machine to the next, as the AI with its key (`nova_ssh_names_ai_secret` in its seat
+`nova_ssh_names_ai_seat`, `nova_ssh_names_ai_key`) in a throwaway 300-second agent, forwarded: `ssh <next> true` must log
+in. Each pair is also asked one refusal, by one AI in turn: another AI's login on the next machine, or the record's
+login there; it must be refused (`Permission denied (publickey`). One refusal per pair keeps a machine's sshd
+`PerSourcePenalties` under its 15-second threshold. An AI with no seat key file on the control node is `unproven`.
+
+```
+SSH-NAMES AI-HOPS ok=<n> failed=<ai:A->B,...|-> timeout=<...|-> refused=<ai:A->user@B,...|-> open=<...|-> unreached=<...|-> unproven=<...|->
+```
+
+A failed hop or an open refusal fails the run (`SSH-NAMES AI-HOPS FAILED ...`).
 
 ## seat
 

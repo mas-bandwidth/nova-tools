@@ -40,14 +40,18 @@
     ai_logins_here: "{{ (nova_ai_logins | selectattr('sudo', 'defined') | selectattr('sudo') | list) if 'microsoft' in (ansible_facts['kernel'] | lower) else nova_ai_logins }}"
     ai_logins_sudo: "{{ nova_ai_logins | selectattr('sudo', 'defined') | selectattr('sudo') | map(attribute='name') | list }}"
 
-- name: the login (bash, own group only, password locked)
+- name: the AIs' group (sshd lets its members forward an agent, and gives it nothing else)
+  ansible.builtin.group: { name: "{{ nova_ai_logins_group }}", system: true }
+  become: true
+
+- name: the login (bash, its own group and the AIs', password locked)
   ansible.builtin.user:
     name: "{{ item.name }}"
     comment: "{{ nova_ai_logins_comment }}"
     shell: /bin/bash
     home: "/home/{{ item.name }}"
     create_home: true
-    groups: ""
+    groups: "{{ nova_ai_logins_group }}"
     append: false
     password_lock: true
   loop: "{{ ai_logins_here }}"
