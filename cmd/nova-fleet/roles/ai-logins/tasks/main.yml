@@ -99,6 +99,45 @@
   loop: "{{ ai_logins_dropins.files | map(attribute='path') | reject('in', ai_logins_sudo | map('regex_replace', '^', nova_ai_logins_sudoers) | list) | list }}"
   become: true
 
+# An AI without sudo holds root through no other login: a line of any other login's authorized_keys (root, the fleet
+# login, a person's, a provider's) whose key is one of those AIs' keys, or whose comment is that AI's name or starts
+# with it and - @ . or _ (a key minted for it elsewhere, such as <name>-fleet-<date>), is removed by its exact key.
+# A sudo AI may be root, so its keys elsewhere are left; so is each AI's own file, and a line with a forced command
+# (command="..."), which runs that command and gives no shell.
+- name: an AI's key in another login's authorized_keys
+  ansible.builtin.shell: |
+    getent passwd | while IFS=: read -r u _ _ _ _ h _; do
+      f="$h/.ssh/authorized_keys"
+      [ -f "$f" ] || continue
+      grep -v '^[[:space:]]*\(#\|$\)' "$f" | while IFS= read -r l; do
+        # a line with a forced command (command="...") gives no shell: a git gate, a backup pull, never root
+        case "${l%%ssh-*}" in *command=*) continue ;; esac
+        for a in $AI; do
+          n=${a%%=*}; k=${a#*=}
+          [ "$u" = "$n" ] && continue
+          c=$(printf '%s\n' "$l" | sed -E 's/^.*(ssh|ecdsa|sk)-[A-Za-z0-9@.-]+ [A-Za-z0-9+\/=]+ ?//')
+          case "$l" in *" $k "*|*" $k") ;; *) case "$c" in "$n"|"$n"[-@._]*) ;; *) continue ;; esac ;; esac
+          printf 'FOREIGN %s %s %s\n' "$u" "$n" "$l"
+          break
+        done
+      done
+    done
+  environment:
+    AI: "{% for e in nova_ai_logins if not (e.sudo | default(false)) %}{{ e.name }}={{ (e.key | trim).split()[1] }} {% endfor %}"
+  become: true
+  register: ai_logins_foreign
+  changed_when: false
+  check_mode: false
+
+- name: that line, removed by its exact key
+  ansible.posix.authorized_key:
+    user: "{{ item.split(' ')[1] }}"
+    key: "{{ item.split(' ', 3)[3] }}"
+    state: absent
+  loop: "{{ ai_logins_foreign.stdout_lines | select('match', 'FOREIGN ') | list }}"
+  loop_control: { label: "{{ item.split(' ')[1] }}: {{ item.split(' ')[2] }}'s key" }
+  become: true
+
 - name: what each login may do, and the logins this play made
   ansible.builtin.shell: |
     for u in {{ ai_logins_here | map(attribute='name') | map('quote') | join(' ') }}; do
@@ -156,6 +195,8 @@
       withheld={{ (nova_ai_logins | map(attribute='name') | difference(ai_logins_here | map(attribute='name')) | join(',') ~ ' (WSL: interop is root)') if ai_logins_here | length < nova_ai_logins | length else '-' }}
       pq-keys={{ 'yes' if ai_logins_pq_types | length > 0 else 'no (its sshd takes none of ' ~ (nova_sshd_pubkey_spellings | join(',')) ~ '; run: nova-fleet openssh -- -l ' ~ inventory_hostname ~ ')' }}
       stale={{ ai_logins_stale | join(',') or '-' }}
+      removed={{ ai_logins_removed | join(',') or '-' }}
   vars:
+    ai_logins_removed: "{{ ai_logins_foreign.stdout_lines | select('match', 'FOREIGN ') | map('regex_replace', '^FOREIGN (\\S+) (\\S+) .*$', '\\2-key-from-\\1') | list }}"
     ai_logins_pq_types: "{{ (ai_logins_pq.stdout | trim).split(',') | select('in', nova_sshd_pubkey_spellings) | list }}"
     ai_logins_stale: "{{ ai_logins_read.stdout_lines | select('match', 'MADE ') | map('regex_replace', '^MADE ', '') | reject('in', nova_ai_logins | map(attribute='name') | list) | list }}"

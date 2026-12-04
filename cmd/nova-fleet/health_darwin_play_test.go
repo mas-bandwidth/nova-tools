@@ -22,7 +22,11 @@ func TestHealthOnDarwinTrimsTheGoCacheAndWatchesOpenFiles(t *testing.T) {
 	require.True(t, inc > 0 && end > inc, "darwin.yml is included before the Linux-only end_host")
 	d, err := os.ReadFile("roles/health/tasks/darwin.yml")
 	require.NoError(t, err)
-	for _, want := range []string{"go env GOCACHE", "/Library/LaunchDaemons/com.nova.go-cache-clean.plist", "<key>UserName</key>",
+	// GOCACHE is read without a login shell or the login's go: either can reach an external volume, and a launchd job
+	// that does gets a macOS privacy prompt on the screen (the Studio, 2026-12-04).
+	assert.NotContains(t, string(d), " -lc ", "no login shell")
+	assert.NotContains(t, string(d), "'go env", "no go run")
+	for _, want := range []string{"Library/Application Support/go/env", "/Library/Caches/go-build", "/Library/LaunchDaemons/com.nova.go-cache-clean.plist", "<key>UserName</key>",
 		"<key>StartInterval</key>", "launchctl bootstrap system", "nova-go-cache-clean",
 		"launchctl bootout \"$l\" || { echo \"bootout $l failed\" >&2; exit 1; }", "when: not health_gocache_on | bool", "health_gocache_dir is not match('/Volumes/')",
 		"/Library/LaunchDaemons/com.nova.files-watch.plist", "<key>StartInterval</key><integer>{{ nova_health_files_watch_interval }}</integer>",
