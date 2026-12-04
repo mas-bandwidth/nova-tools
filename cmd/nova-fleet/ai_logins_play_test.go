@@ -37,10 +37,10 @@ func aiLoginsTasks(t *testing.T) (map[string]map[string]any, []string) {
 func TestAILoginsRefusesBeforeItWrites(t *testing.T) {
 	t.Parallel()
 	all, order := aiLoginsTasks(t)
-	refuse := indexOf(t, order, "every entry is a name of its own with one public key line")
+	refuse := indexOf(t, order, "every entry is a name of its own with its public key lines")
 	assert.Less(t, refuse, indexOf(t, order, "the login (bash, its own group and the AIs', password locked)"))
 	refused := asText(all[order[refuse]]["vars"].(map[string]any)["ai_logins_refused"])
-	for _, want := range []string{"names no one", "named twice", "key is not one public key line", "no enabled friend row",
+	for _, want := range []string{"names no one", "named twice", "key is not one public key line, or a list of them", "key names no key", "one key given twice", "no enabled friend row",
 		"['root', ansible_user | default(ansible_facts['user_id']), github_runner_user]"} {
 		assert.Contains(t, refused, want)
 	}
@@ -56,8 +56,9 @@ func TestAILoginsAreTheirOwnAndOnlySudoWhereNamed(t *testing.T) {
 	assert.Equal(t, true, user["password_lock"])
 	assert.Equal(t, "/bin/bash", user["shell"])
 	assert.Equal(t, "0700", all["its home (0700) and ~/.ssh (0700)"]["ansible.builtin.file"].(map[string]any)["mode"])
-	key := all["its own key, and no other"]["ansible.builtin.copy"].(map[string]any)
-	assert.Equal(t, "{{ item.key | trim }}\n", key["content"], "the whole file: its own key alone")
+	key := all["its own keys, and no other"]["ansible.builtin.copy"].(map[string]any)
+	assert.Equal(t, "{{ ([item.key] if item.key is string else item.key) | map('trim') | join('\n') }}\n", key["content"],
+		"the whole file: its own keys alone, one line or a list")
 	assert.Equal(t, "0600", key["mode"])
 
 	sudo := all["a sudo login's drop-in, read by visudo before it is installed"]
@@ -100,6 +101,7 @@ func TestAILoginsRemoveAnAIKeyFromOtherLogins(t *testing.T) {
 	assert.Contains(t, script, `*command=*) continue`, "a forced-command line gives no shell")
 	ai := asText(find["environment"].(map[string]any)["AI"])
 	assert.Contains(t, ai, "if not (e.sudo | default(false))", "a sudo AI may be root")
+	assert.Contains(t, ai, "{% for k in ([e.key] if e.key is string else e.key) %}", "every key an AI holds is looked for")
 	rm := all["that line, removed by its exact key"]["ansible.posix.authorized_key"].(map[string]any)
 	assert.Equal(t, "absent", rm["state"])
 	assert.Less(t, indexOf(t, order, "every entry is a name of its own"), indexOf(t, order, "that line, removed by its exact key"))

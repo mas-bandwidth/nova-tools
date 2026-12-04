@@ -250,7 +250,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 
 | Play | Purpose | Needs |
 |---|---|---|
-| `ai-logins` | one login per AI on every Linux machine: its own group, a 0700 home, its own public key alone; `NOPASSWD` sudo only for the entries marked `sudo`, every other login in no privileged group and refused by sudo (all Linux machines; on WSL only the sudo logins) | `nova_ai_logins` (`-e @<vars file>`) |
+| `ai-logins` | one login per AI on every Linux machine: its own group, a 0700 home, its own public keys alone; `NOPASSWD` sudo only for the entries marked `sudo`, every other login in no privileged group and refused by sudo (all Linux machines; on WSL only the sudo logins) | `nova_ai_logins` (`-e @<vars file>`) |
 | `audit` | every Linux bench and runner checked against `runner-requirements.tsv`, as the login CI jobs run as; read-only, a machine with a gap fails naming it | nothing; `-l` the machines |
 | `ci-rules` | the CI rules on every GitHub Actions runner a machine runs, whoever registered it (bench, runner and services groups) | nothing; `-l` the machines |
 | `github-runners` | GitHub Actions runners on every machine of the runner group, as its record's runner_scopes name them | the machine records' `runner_scopes` (or `github_runner_url`, `github_runner_scope` for one url); `gh` on the control node logged in with admin on each repository or organization |
@@ -1523,11 +1523,12 @@ OFFLINE`). The AIs are `nova_ai_logins`, from a vars file beside the inventory (
 # ai-logins.vars.yml
 nova_ai_logins:
   - { name: alice, key: "ssh-ed25519 AAAA... alice", sudo: true }
-  - { name: bob, key: "ssh-ed25519 AAAA... bob" }
+  - { name: bob, key: ["ssh-ed25519 AAAA... bob", "ssh-ed25519 AAAA... bob-mas"] }
 ```
 
 Each `name` must be an enabled friend row (`nova-config friend list`), not `root`, the record's login or the runner
-login, and named once; each `key` one public key line; `sudo` true or false (default false). An empty list or any bad
+login, and named once; each `key` one public key line or a list of them (every key that AI holds, such as its seat
+key and its Nexus key; none twice); `sudo` true or false (default false). An empty list or any bad
 entry refuses the run before anything is written (`AI-LOGINS REFUSED ...; nothing was changed`).
 
 Per machine, as root:
@@ -1536,11 +1537,11 @@ Per machine, as root:
 |---|---|
 | user `<name>` | bash, password locked, its own group and `nova_ai_logins_group` (`nova-ai`, made by the play; sshd forwards an agent only into its members) and no other, comment `nova-fleet ai-logins` |
 | `/home/<name>`, `~/.ssh` | `<name>:<name>` `0700` |
-| `~/.ssh/authorized_keys` | `0600`, its own key and nothing else (the whole file) |
+| `~/.ssh/authorized_keys` | `0600`, its own keys and nothing else (the whole file) |
 | `/etc/sudoers.d/90-nova-ai-<name>` | only for `sudo: true`: `<name> ALL=(ALL:ALL) NOPASSWD: ALL`, `root:root` `0440`, read by `visudo -cf` before it is installed |
 
 A `90-nova-ai-*` drop-in whose name has no sudo in the list is removed. An AI without sudo is root through no other login: a line of any
-other login's `~/.ssh/authorized_keys` (root, the fleet login, a person's, a provider's) that holds one of those AIs'
+other login's `~/.ssh/authorized_keys` (root, the fleet login, a person's, a provider's) that holds any of those AIs'
 keys, or whose comment is the AI's name or starts with it and `-`, `@`, `.` or `_` (a key minted for it elsewhere, such
 as `<name>-fleet-<date>`), is removed by its exact key (`ansible.posix.authorized_key`, `state: absent`) and named in
 `removed`. A sudo AI's keys elsewhere, each AI's own file, and a line with a forced command (`command="..."`, which gives no
