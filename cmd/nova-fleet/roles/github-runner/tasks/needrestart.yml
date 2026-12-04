@@ -1,0 +1,63 @@
+---
+# No package upgrade restarts a runner under a running job. needrestart's apt hook (DPkg::Post-Invoke, apt-pinvoke) runs
+# after every upgrade, the unattended ones included, and restarts every service that maps an old library: an openssl
+# upgrade that ended at 06:00:47Z on 2026-12-04 was followed at 06:00:48Z by a daemon-reexec and a restart of every
+# github-runner unit on hetzner1, mid-job ("The runner has received a shutdown signal"). The runner units restart
+# themselves between jobs, and the play restarts them once idle (wait-idle.yml), so needrestart leaves them out: its
+# override_rc deselects them (0). Security upgrades stay on, at their own time; only the restart of the runners is skipped.
+- name: is needrestart here (Linux)
+  ansible.builtin.stat: { path: /etc/needrestart/conf.d }
+  register: github_runner_needrestart_dir
+
+- name: needrestart leaves the runner units alone (Linux)
+  ansible.builtin.copy:
+    dest: "{{ github_runner_needrestart_conf }}"
+    content: |
+      # managed by Ansible (fleet/github-runners.yml, roles/github-runner/tasks/needrestart.yml). Edits are overwritten.
+      # A package upgrade never restarts a GitHub Actions runner under a running job: the runners restart between jobs.
+      $nrconf{override_rc}->{qr(^github-runner-.+\.service$)} = 0;
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  register: github_runner_needrestart_conf_file
+  when: github_runner_needrestart_dir.stat.isdir | default(false)
+
+# needrestart reads its conf.d in its own order and takes the first override_rc regex, in sorted order, that matches a
+# unit (with none, it restarts unless defno): this reads the configuration as needrestart does and fails, naming them,
+# if it would still restart any runner unit of the host (NEEDRESTART-RESTARTS-RUNNER).
+- name: needrestart would restart no runner unit (Linux)
+  ansible.builtin.shell:
+    executable: /bin/sh
+    cmd: |
+      set -eu
+      units=$(ls {{ github_runner_unit_dir | quote }} | grep -E '^github-runner-.+[.]service$' || true)
+      [ -n "$units" ] || { echo "NEEDRESTART {{ inventory_hostname }}: no runner units"; exit 0; }
+      printf '%s\n' "$units" | NRCONF={{ github_runner_needrestart_main | quote }} perl -e '
+        our %nrconf = (override_rc => {}, defno => 0);
+        -r $ENV{NRCONF} or die "needrestart.conf: cannot read $ENV{NRCONF}\n";
+        do $ENV{NRCONF}; die "needrestart.conf: $@\n" if $@;
+        my @keys = sort keys %{$nrconf{override_rc}};
+        my ($n, @bad) = (0);
+        while (my $u = <STDIN>) {
+          chomp $u; $n++;
+          my $restart = !$nrconf{defno};
+          foreach my $re (@keys) { next unless $u =~ /$re/; $restart = $nrconf{override_rc}->{$re}; last; }
+          push @bad, $u if $restart;
+        }
+        if (@bad) { print "NEEDRESTART-RESTARTS-RUNNER {{ inventory_hostname }}: @bad\n"; exit 1; }
+        print "NEEDRESTART {{ inventory_hostname }}: restarts none of its $n runner units\n";'
+  become: true
+  register: github_runner_needrestart_check
+  changed_when: false
+  check_mode: false
+  when: >-
+    github_runner_needrestart_dir.stat.isdir | default(false)
+    and not (ansible_check_mode and github_runner_needrestart_conf_file is changed)
+
+- name: needrestart, read (Linux)
+  ansible.builtin.debug:
+    msg: >-
+      {{ github_runner_needrestart_check.stdout if github_runner_needrestart_check.stdout is defined
+         else 'NEEDRESTART ' ~ inventory_hostname ~ ': ' ~ ('would write ' ~ github_runner_needrestart_conf ~ ' (check)'
+         if github_runner_needrestart_dir.stat.isdir | default(false) else 'not installed') }}
