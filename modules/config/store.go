@@ -260,9 +260,12 @@ type Machine struct {
 	WindowsAdminRunners string `json:"windows_admin_runners"`
 	// RunnerEnv is the environment its GitHub Actions runners' services start with (the github-runners play)
 	RunnerEnv map[string]string `json:"runner_env"`
-	Note      string            `json:"note"`
-	Created   string            `json:"created"`
-	Updated   string            `json:"updated"`
+	// RunnerDeployKeys is the read-only deploy keys its runner login fetches private repositories with (the
+	// github-runners play): <url>=<SECRET>, comma-separated, SECRET the name in the machine's seat holding the key
+	RunnerDeployKeys string `json:"runner_deploy_keys"`
+	Note             string `json:"note"`
+	Created          string `json:"created"`
+	Updated          string `json:"updated"`
 }
 
 // Friend is an AI that works on the fleet, named by its bus name.

@@ -82,6 +82,7 @@ var kinds = map[string]*kind{
 			{name: "windows_runners", typ: "scopes"},
 			{name: "windows_admin_runners", typ: "admins"},
 			{name: "runner_env", typ: "env", def: "{}"},
+			{name: "runner_deploy_keys", typ: "deploykeys"},
 			{name: "note", typ: "text", cut: true, free: true},
 		}},
 	"service": {name: "service", table: "services", check: checkService,
@@ -219,6 +220,8 @@ func (f field) canonical(raw string) (string, error) {
 		return canonicalScopes(f, raw)
 	case "admins":
 		return canonicalAdmins(f, raw)
+	case "deploykeys":
+		return canonicalDeployKeys(f, raw)
 	case "word":
 		if raw == "" && f.def != "" || raw != "" && !f.word.MatchString(raw) { // the value is quoted back unless empty
 			return "", fmt.Errorf("--%s%s: want one of %s", f.name, strings.TrimSuffix(fmt.Sprintf(" %q", raw), ` ""`), strings.Trim(f.word.String(), "^()$"))
@@ -441,6 +444,48 @@ func canonicalAdmins(f field, raw string) (string, error) {
 	parts := []string{}
 	for _, w := range ws {
 		parts = append(parts, w.URL+"="+w.Account+":"+strings.Join(w.Labels, "+")+"@"+w.File)
+	}
+	return strings.Join(parts, ","), nil
+}
+
+// deployRepo is the clone URL a read-only deploy key reads: one repository on github.com, as a workflow or .gitmodules
+// names it, ending .git (the play rewrites exactly that URL to the key's ssh alias).
+var deployRepo = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git$`)
+
+// deployKey is one entry of runner_deploy_keys: the runner login fetches URL through the read-only deploy key whose
+// private half is the nova-secrets name Secret in the machine's seat. Its json is the inventory's
+// nova_runner_deploy_keys entry, the github-runners play's github_runner_deploy_keys.
+type deployKey struct {
+	URL    string `json:"url"`
+	Secret string `json:"secret"`
+}
+
+// parseDeployKeys reads `<url>=<SECRET>`, comma-separated: sorted by url, each url once; empty is none.
+func parseDeployKeys(raw string) ([]deployKey, error) {
+	out := []deployKey{}
+	for i, e := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+		u, secret, eq := strings.Cut(e, "=")
+		if !eq || !deployRepo.MatchString(u) || !envName.MatchString(secret) { // never quoted back: a refused one may carry the key
+			return nil, fmt.Errorf("entry %d: want <url>=<SECRET>, the url https://github.com/<owner>/<repo>.git, the secret the name in the machine's seat that holds the key (letters, digits and underscores, not starting with a digit), never its value", i+1)
+		}
+		if slices.ContainsFunc(out, func(o deployKey) bool { return strings.EqualFold(o.URL, u) }) {
+			return nil, fmt.Errorf("%s is named twice; give each repository one key", u)
+		}
+		out = append(out, deployKey{URL: u, Secret: secret})
+	}
+	slices.SortFunc(out, func(a, b deployKey) int { return strings.Compare(a.URL, b.URL) })
+	return out, nil
+}
+
+// canonicalDeployKeys is a runner_deploy_keys value as it is stored: parseDeployKeys' entries, written back.
+func canonicalDeployKeys(f field, raw string) (string, error) {
+	ks, err := parseDeployKeys(raw)
+	if err != nil {
+		return "", fmt.Errorf("--%s %v", f.name, err)
+	}
+	parts := []string{}
+	for _, k := range ks {
+		parts = append(parts, k.URL+"="+k.Secret)
 	}
 	return strings.Join(parts, ","), nil
 }

@@ -18,7 +18,10 @@ nova_shared_dir: /opt/nova
 # home. On Linux a login of its own, ghrunner, that the play makes, with no sudo, no ssh and no way into the fleet
 # login's home, so a CI job has no root; -e github_runner_user=<the fleet login> keeps the old way. WSL keeps the fleet login: its
 # interop runs wsl.exe -u root for any login (unix-login.yml refuses a login of its own there). macOS runs its runners as the login.
-github_runner_user: "{{ 'ghrunner' if ansible_facts['system'] == 'Linux' and 'microsoft' not in (ansible_facts['kernel'] | lower) else ansible_facts['user_id'] }}"
+github_runner_user: "{{ github_runner_record_login }}"
+# The login the machine record's runner fields are for (runner_deploy_keys among them): the runner login a run without
+# -e github_runner_user uses.
+github_runner_record_login: "{{ 'ghrunner' if ansible_facts['system'] == 'Linux' and 'microsoft' not in (ansible_facts['kernel'] | lower) else ansible_facts['user_id'] }}"
 github_runner_home: "{{ ansible_facts['user_dir'] if github_runner_user == ansible_facts['user_id'] else '/home/' ~ github_runner_user }}"
 
 # The PATH a service unit runs with; a service row's env may set its own.
