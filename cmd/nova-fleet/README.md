@@ -250,6 +250,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 
 | Play | Purpose | Needs |
 |---|---|---|
+| `ai-logins` | one login per AI on every Linux machine: its own group, a 0700 home, its own public key alone; `NOPASSWD` sudo only for the entries marked `sudo`, every other login in no privileged group and refused by sudo (all Linux machines; on WSL only the sudo logins) | `nova_ai_logins` (`-e @<vars file>`) |
 | `audit` | every Linux bench and runner checked against `runner-requirements.tsv`, as the login CI jobs run as; read-only, a machine with a gap fails naming it | nothing; `-l` the machines |
 | `ci-rules` | the CI rules on every GitHub Actions runner a machine runs, whoever registered it (bench, runner and services groups) | nothing; `-l` the machines |
 | `github-runners` | GitHub Actions runners on every machine of the runner group, as its record's runner_scopes name them | the machine records' `runner_scopes` (or `github_runner_url`, `github_runner_scope` for one url); `gh` on the control node logged in with admin on each repository or organization |
@@ -945,6 +946,36 @@ It prints `PAGEFILE <machine> ok|set size_mb=<n> active_mb=<allocated now> resta
 limit_gb= free_gb=`. `restart=owed` means Windows has not applied the size yet. Nothing here restarts the machine:
 a person picks the moment. `--check` prints `PAGEFILE-PLAN`.
 
+### Application Verifier image settings
+
+Application Verifier keeps its settings per image name in HKLM Image File Execution Options, which only an
+administrator may write; the Windows runners run as NETWORK SERVICE. So
+`nova-fleet windows-runners -- -l <machine> -e '{"nova_windows_appverif_images":["<stem>_appverif.exe",...]}'`, on a
+WSL machine, enables exactly `github_runner_win_appverif_layers` (Basics: Handles, Heaps, Leak, Locks, Memory,
+Threadpool, TLS) for those image names (each must end `_appverif.exe`) and turns the machine-wide LogToFile on. Without
+it the settings are left as they are; nothing here removes one. The verified CI legs copy their binaries to those
+names and run them as the ordinary runner; the binaries under their own names stay unverified. The repository's own
+docs give its names (rocketnet: `tools/windows/appverif_run.py`, rocketnet_{functional,test,test_iocp,test_lifecycle}_appverif.exe). A stop ends the process with STATUS_VERIFIER_STOP and is logged to `%USERPROFILE%\AppVerifierLogs` of the
+process, which `appverif -export log` reads without elevation. It also removes the empty keys appverif left for the
+old per-run copies (`<stem>_appverif_<pid>.exe`).
+
+It prints `APPVERIF <machine> <image> ok|set layers=...` per image and `LOGTOFILE <machine> ok|set stale_removed=<n>`;
+`--check` prints `APPVERIF-PLAN`.
+
+### Visual Studio components
+
+A CI matrix that builds with more than one MSVC toolset needs each toolset's component in the machine's Visual Studio.
+`nova-fleet windows-runners -- -l <machine> -e '{"nova_windows_vs_components":["<installer component id>",...]}'`, on a
+WSL machine, adds each id that vswhere does not find on the machine's one Visual Studio instance, with the installer's
+`modify` (the installed version, no product update; nothing installed is removed or changed). The installer changes
+files a build may be reading, so the verb refuses while any `Runner.Worker.exe` runs on the machine
+(`VSCOMPONENT-BUSY`, nothing changed): drain the runners first (take the label their jobs ask for off each one, let
+running jobs finish), run, then put the labels back. Without the variable Visual Studio is left as it is. nova-config
+has no field for components, so the run command with its list is the machine's record of them, kept in its change log.
+
+It prints `VSCOMPONENT <machine> <id> ok|added version=<instance version> restart=no|owed` per id; `--check` prints
+`VSCOMPONENT-PLAN`. `restart=owed` is the installer asking for a restart; nothing here restarts the machine.
+
 ### WSL held running from boot
 
 WSL starts a distro only when something on Windows asks for one, and stops it when the last `wsl.exe` holding it ends
@@ -1461,24 +1492,64 @@ nova-fleet sshd
 
 ### sshd identities
 
-With `-e nova_ssh_identity_dir=<dir>` (public keys, `<dir>/id_<name>.pub`, one line each) the same run places
-identities, after the drop-in:
-
-- `nova_ssh_root_identities` (names): each key is a line of root's `/root/.ssh/authorized_keys` (root, 0600) on Linux;
-  on a Mac, where root does not log in, a line of the login's `~/.ssh/authorized_keys`. Lines already there stay.
-- `nova_ssh_user_identities` (names, each an enabled friend row of `nova-config friend list`, none of them `root`, the
-  record's login or the runner login): on Linux, a login of each name, `/home/<name>` and its `~/.ssh` at 0700, its own
-  group only (`groups` emptied), password locked, and `~/.ssh/authorized_keys` holding its own key and nothing else.
-  The run stops at a machine where one is in a group of `nova_ssh_privileged_groups` or `sudo -l -U` lets it run
-  anything. None is made on WSL, whose interop runs `wsl.exe -u root` for any login.
+With `-e nova_ssh_identity_dir=<dir>` (public keys, `<dir>/id_<name>.pub`, one line each) the same run places the keys
+of `nova_ssh_root_identities` (names): each is a line of root's `/root/.ssh/authorized_keys` (root, 0600) on Linux; on
+a Mac, where root does not log in, a line of the login's `~/.ssh/authorized_keys`. Lines already there stay. An AI's
+own login is the `ai-logins` play's.
 
 Every key and name is checked before anything is written (`SSHD IDS REFUSED ...`). A key of a type the machine's
-OpenSSH does not know is placed all the same and works once OpenSSH there is upgraded. One line per machine:
-`SSHD IDS <machine> accepts=<types|no: ...> root|login=<names> users=<names|none (...)> classical-on-root=<n> (<type comment>; ...)`,
+OpenSSH does not know is placed all the same and works once OpenSSH there is upgraded. `accepts=` is what the sshd
+answering port 22 takes: on a Linux machine `openssh` switched, nova-sshd's own binary reading
+`/etc/ssh/nova-sshd.conf` (`sshd -T`), not the distro's sshd that the drop-in is written for. One line per machine:
+`SSHD IDS <machine> accepts=<types|no: ...> root|login=<names> classical-on-root=<n> (<type comment>; ...)`,
 the last counting root's keys of a type outside `nova_sshd_pubkey_spellings`.
 
 ```
-nova-fleet sshd -- -l <one machine> -e nova_ssh_identity_dir=<dir> -e '{"nova_ssh_root_identities": ["alice"], "nova_ssh_user_identities": ["bob"]}'
+nova-fleet sshd -- -l <one machine> -e nova_ssh_identity_dir=<dir> -e '{"nova_ssh_root_identities": ["alice"]}'
+```
+
+## ai-logins
+
+One login per AI on every Linux machine (`all:!windows`; Macs and an offline machine are left, `AI-LOGINS <machine>
+OFFLINE`). The AIs are `nova_ai_logins`, from a vars file beside the inventory (`-e @<vars file>`), one entry each:
+
+```
+# ai-logins.vars.yml
+nova_ai_logins:
+  - { name: alice, key: "ssh-ed25519 AAAA... alice", sudo: true }
+  - { name: bob, key: "ssh-ed25519 AAAA... bob" }
+```
+
+Each `name` must be an enabled friend row (`nova-config friend list`), not `root`, the record's login or the runner
+login, and named once; each `key` one public key line; `sudo` true or false (default false). An empty list or any bad
+entry refuses the run before anything is written (`AI-LOGINS REFUSED ...; nothing was changed`).
+
+Per machine, as root:
+
+| Made | What |
+|---|---|
+| user `<name>` | bash, password locked, its own group and no other (`groups` emptied), comment `nova-fleet ai-logins` |
+| `/home/<name>`, `~/.ssh` | `<name>:<name>` `0700` |
+| `~/.ssh/authorized_keys` | `0600`, its own key and nothing else (the whole file) |
+| `/etc/sudoers.d/90-nova-ai-<name>` | only for `sudo: true`: `<name> ALL=(ALL:ALL) NOPASSWD: ALL`, `root:root` `0440`, read by `visudo -cf` before it is installed |
+
+A `90-nova-ai-*` drop-in whose name has no sudo in the list is removed. On WSL, whose interop runs `wsl.exe -u root`
+for any login, only the sudo logins are made; the rest are `withheld`. Then each login is read back (`id -nG`,
+`sudo -n -l -U`): one without sudo that is in a group of `nova_ssh_privileged_groups` or that sudo lets run anything,
+or a sudo login that sudo does not let run all, stops the run (`AI-LOGINS STOP <machine>: ...`). A second run changes
+nothing. A login of a name the list no longer has is left as it is and named `stale`. One line per machine:
+
+```
+AI-LOGINS <machine> logins=<names> sudo=<names> withheld=<names (WSL: interop is root)|-> pq-keys=<yes|no (...)> stale=<names|->
+```
+
+`pq-keys` is whether the running sshd (nova-sshd where `openssh` switched the machine, else the distro's) takes a
+post-quantum user key; `no` names the run that changes it (`nova-fleet openssh -- -l <machine>`).
+
+```
+nova-fleet ai-logins --check --diff -- -e @ai-logins.vars.yml
+nova-fleet ai-logins -- -e @ai-logins.vars.yml -l <one machine>     # a canary first
+nova-fleet ai-logins -- -e @ai-logins.vars.yml
 ```
 
 ## ssh-names

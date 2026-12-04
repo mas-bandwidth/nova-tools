@@ -80,6 +80,19 @@
   tags: [ssh-localhost]
   when: ansible_facts['system'] == 'Darwin' and github_runner_ssh_localhost | bool and not github_runner_other | bool
 
+# The same for the fleet login on a Linux bench, where the runners run as a login of their own (whose sshd refuses it)
+# but people and AIs build and test as the fleet login: nexus's link tests run there reach the machine over `ssh
+# localhost` too (hetzner1, 2026-12-04: "Permission denied (publickey)" on every Linux bench). The same loopback-only key.
+- name: ssh localhost as the fleet login (Linux bench)
+  ansible.builtin.include_tasks:
+    file: ssh-localhost.yml
+    apply: { tags: [ssh-localhost] }
+  vars:
+    github_runner_home: "{{ ansible_facts['user_dir'] }}"
+    github_runner_user: "{{ ansible_facts['user_id'] }}"
+  tags: [ssh-localhost]
+  when: ansible_facts['system'] == 'Linux' and github_runner_ssh_localhost | bool and 'bench' in group_names
+
 # The CPUs each Linux unit names (github_runner_cpus): the online ones less the kernel's isolated ones. A kernel without
 # the isolated file isolates none. Read in --check too, so a plan shows the affinity it would write.
 - name: the online and isolated CPUs (Linux)

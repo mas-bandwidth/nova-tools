@@ -12,7 +12,7 @@ import (
 // hosts_play_test.go pins the hosts each play targets (D13, 2026-11-07: install reached a seat-only machine and the
 // VPN server, machine rows with roles=- and runners=0, because the software plays targeted all). A play that puts
 // software or units on a machine targets the fleet's worker groups, bench, runner and services; only the tailnet, the
-// join, sshd, openssh, the prompt and the login's ssh names may reach a managed machine (the inventory group managed),
+// join, sshd, openssh, the AIs' logins, the prompt and the login's ssh names may reach a managed machine (the inventory group managed),
 // which needs those and nothing else: the seat and the push of the secrets store leave it out, so it never holds the
 // fleet's secrets (2026-12-03). A new play adds its row here.
 func TestPlaysTargetTheirGroups(t *testing.T) {
@@ -22,6 +22,7 @@ func TestPlaysTargetTheirGroups(t *testing.T) {
 	// the toolchain plays: bench and runner, or, run by join, the machine joining when it is one
 	const toolchain = "{{ ('bench:runner:&' ~ nova_join_host) if nova_join_host is defined else 'bench:runner' }}"
 	want := map[string][]string{
+		"ai-logins":            {"all:!windows"},
 		"ci-rules":             {workers},
 		"nexus-bwrap-apparmor": {"runner"},
 		"github-runners":       {"runner"},
