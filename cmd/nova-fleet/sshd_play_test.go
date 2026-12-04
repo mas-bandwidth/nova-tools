@@ -400,3 +400,20 @@ func TestSSHNamesReadsAliasesWithoutItsOwnFile(t *testing.T) {
 	assert.Contains(t, s, `argv: "{{ ['sh', '-c', ssh_names_alias_script, 'ssh-names-alias', nova_home ~ '/.ssh/config', ssh_names_include] + ssh_names_hosts }}"`)
 	assert.NotContains(t, s, `g=$(ssh -G "$h")`)
 }
+
+// A revoked key leaves only the named machine's authorized_keys, and only after the control node proves a fresh login
+// without it; the check mode removes nothing.
+func TestSSHNamesRevokesKeysOnlyAfterTheControlNodeProvesItsWayIn(t *testing.T) {
+	t.Parallel()
+	n, err := os.ReadFile("ssh-names.yml")
+	require.NoError(t, err)
+	s := string(n)
+	proof := strings.Index(s, "- name: the control node still logs in without the revoked keys")
+	keep := strings.Index(s, "- name: the control node keeps its way in")
+	revoke := strings.Index(s, "- name: the revoked keys leave the login's authorized_keys (nova_ssh_revoked_keys)")
+	require.True(t, proof > 0 && keep > proof && revoke > keep, "proof, then its assert, then the removal")
+	assert.Contains(t, s, "-o IdentitiesOnly=yes -o IdentityAgent=none $ids")
+	assert.Contains(t, s, `REVOKED: "{{ nova_ssh_revoked_keys[inventory_hostname] | default([]) | join(' ') }}"`)
+	assert.Contains(t, s, `if [ -z "$out" ] || [ -n "$CHECK" ]; then rm -f "$t"`)
+	assert.Contains(t, s, "SSH-NAMES REVOKE REFUSED")
+}
