@@ -2,6 +2,10 @@
 # trial-assets.yml's defaults (cmd/nova-fleet/README.md, "trial-assets"): what schema's benchmark trial walls read on
 # a bench.
 
+# What a run makes, comma separated: any of referee, gomodcache and coursier. The commits below are needed when referee
+# or gomodcache is named; coursier alone needs neither.
+nova_trial_parts: referee,gomodcache,coursier
+
 # The commits, each 40 hex digits, given at run time with -e; there is no default, so nothing floats to a branch's head:
 #   nova_schema_referee_ref   mas-bandwidth/schema-referee's commit for ~/schema-referee
 #   nova_schema_ref           mas-bandwidth/schema's commit whose go.mod and go.sum the Go module cache is made from
@@ -42,3 +46,7 @@ nova_trial_coursier:
   java: "21"
   scala: "3.10.1"
   munit: "1.2.1"
+
+# The coursier cache's lock: a file of this role (or an absolute path), one line per artifact, its SHA-256 and its
+# path under https://repo1.maven.org/maven2/. The cache holds exactly these artifacts, each with that digest.
+nova_trial_coursier_lock: scala-coursier.lock

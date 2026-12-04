@@ -1,9 +1,10 @@
 ---
 # <sdk>/coursier-schema (nova_trial_coursier_dir): a coursier cache holding what `scala-cli test --server=false` needs to
 # compile and run a munit test with no network (files/coursier.sh): scala-cli and the JDK of the SDK, the Scala and
-# munit of nova_trial_coursier. .nova-schema/ in it names what it was made for (PIN) and the tree.py digest of what it
-# holds (DIGEST). Read-only and readable by every login. Present means the same pin, the same files, and an offline run
-# against it, from a fresh HOME and user.home, passes; anything else is made again in a stage beside it, under its
+# munit of nova_trial_coursier, exactly the artifacts of nova_trial_coursier_lock, each with its SHA-256 (tree.py
+# pinned). .nova-schema/ in it names what it was made for (PIN, the lock by its sha256 among it) and the tree.py digest
+# of what it holds (DIGEST). Read-only and readable by every login. Present means the same pin, the same files, the
+# lock's artifacts and digests, and an offline run against it, from a fresh HOME and user.home, passes; anything else is made again in a stage beside it, under its
 # lock, and exchanged into place. A wall uses it with COURSIER_CACHE pointed here, COURSIER_MODE=offline and
 # --server=false; one already reading the old cache keeps the old inodes until it ends; trials grant it per run.
 - name: the coursier cache's lock
@@ -19,6 +20,7 @@
       - "{{ nova_trial_coursier.java }}"
       - "{{ nova_trial_coursier.scala }}"
       - "{{ nova_trial_coursier.munit }}"
+      - "{{ trial_tools.path }}/{{ nova_trial_coursier_lock | basename }}"
 
 - name: what an interrupted run left beside the coursier cache, swept
   ansible.builtin.command:
@@ -52,6 +54,11 @@
 - name: the coursier cache's state
   ansible.builtin.set_fact:
     trial_coursier_state: "{{ trial_coursier_probe.stdout_lines[0] | default('broken') }}"
+
+- name: why the coursier cache is replaced
+  ansible.builtin.debug:
+    msg: "TRIAL-ASSETS REPLACE host={{ inventory_hostname }} coursier: {{ trial_coursier_probe.stdout_lines[1:] | join(' / ') }}"
+  when: trial_coursier_state == 'replace' and trial_coursier_probe.stdout_lines | length > 1
 
 - name: a broken coursier cache
   ansible.builtin.debug:
