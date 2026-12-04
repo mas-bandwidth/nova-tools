@@ -773,7 +773,7 @@ func TestSDKToolchainSchemaLegToolchains(t *testing.T) {
 	for _, k := range []string{"KOTLINC", "ZIG", "TSC", "GODOT", "ODIN", "HAXE", "SCALA_CLI"} {
 		assert.Contains(t, vars.Files, k, "env.sh exports %s where its command is", k)
 	}
-	for _, k := range []string{"KOTLIN_HOME", "JUNIT_CONSOLE", "TS_TYPE_ROOTS", "HAXE_STD_PATH", "UTEST_CP"} {
+	for _, k := range []string{"KOTLIN_HOME", "JUNIT_CONSOLE", "TS_TYPE_ROOTS", "HAXE_STD_PATH", "UTEST_CP", "TLA2TOOLS_JAR"} {
 		require.Contains(t, vars.Paths, k, "env.sh exports %s where its path is", k)
 	}
 	for k, v := range vars.Paths {
