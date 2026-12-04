@@ -1,28 +1,36 @@
 # nova-fleet ssh-names: one block per machine of the fleet record, written by `nova-fleet ssh-names`; a run rewrites it.
 # ~/.ssh/config includes this file on its first line, so for these names the HostName and User here win over a Host
 # block of the same name there, and that block's other options still apply.
+{# An AI's own login (ssh_names_as set): User is the AI on every machine, and the agent the AI's ssh holds goes along
+   to fleet machines only, so the next hop logs in with the same key (sshd.yml forwards it only into an AI's login). #}
+{% set pubkey_add = ssh_names_as_pubkey_add if ssh_names_as is defined else ssh_names_pubkey_add %}
+{% set hostkey_add = ssh_names_as_hostkey_add if ssh_names_as is defined else ssh_names_hostkey_add %}
+{% set aliased = [] if ssh_names_as is defined else ssh_names_aliased | default([]) %}
 {% for h in ssh_names_hosts %}
 {%   set address = hostvars[h].ansible_host %}
 
 Host {{ h }}{{ (' ' ~ address) if address != h else '' }}
   HostName {{ address }}
-  User {{ hostvars[h].ansible_user }}
+  User {{ ssh_names_as | default(hostvars[h].ansible_user) }}
+{%   if ssh_names_as is defined %}
+  ForwardAgent yes
+{%   endif %}
   UserKnownHostsFile ~/.ssh/known_hosts ~/.ssh/nova-fleet.known_hosts
   KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com
-{%   if ssh_names_pubkey_add | length > 0 %}
-  PubkeyAcceptedAlgorithms +{{ ssh_names_pubkey_add | join(',') }}
+{%   if pubkey_add | length > 0 %}
+  PubkeyAcceptedAlgorithms +{{ pubkey_add | join(',') }}
 {%   endif %}
 {#   The post-quantum host key type first, only for a machine whose key of that type is in the known hosts file
      written beside this one: a HostKeyAlgorithms line turns off OpenSSH's own preference for the types the file holds,
      so a machine that offers the type before its key is published would fail the host key check; and a name this
      login's own config checks under a HostKeyAlias keeps OpenSSH's own choice (ssh-names.yml). #}
 {%   set kept = (ssh_names_kept[h] | default('')) if h not in ssh_names_online else '' %}
-{%   set pq_known = (hostvars[h].ssh_names_pq_key | default('') | length > 0) if h in ssh_names_online else (ssh_names_hostkey_add | select('in', kept) | list | length > 0) %}
-{%   if ssh_names_hostkey_add | length > 0 and pq_known and h not in ssh_names_aliased | default([]) %}
-  HostKeyAlgorithms ^{{ ssh_names_hostkey_add | join(',') }}
+{%   set pq_known = (hostvars[h].ssh_names_pq_key | default('') | length > 0) if h in ssh_names_online else (hostkey_add | select('in', kept) | list | length > 0) %}
+{%   if hostkey_add | length > 0 and pq_known and h not in aliased %}
+  HostKeyAlgorithms ^{{ hostkey_add | join(',') }}
 {%   endif %}
 {% endfor %}
-{% if ssh_names_root_identity | length > 0 %}
+{% if ssh_names_as is not defined and ssh_names_root_identity | length > 0 %}
 
 # root on a fleet machine (typed as root@<machine>): this key is offered too. The record's login is not root, so the
 # fleet's own logins keep the keys they use.

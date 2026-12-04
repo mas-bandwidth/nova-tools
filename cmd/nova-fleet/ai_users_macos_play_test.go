@@ -211,5 +211,7 @@ func TestAIUsersMacosSSHConfig(t *testing.T) {
 	m, err := os.ReadFile(aiUsersMacosRole + "/tasks/main.yml")
 	require.NoError(t, err)
 	assert.Contains(t, string(m), "nova_ai_logins")
+	assert.Contains(t, string(m), "([ai_users_macos_key] if ai_users_macos_key is string else ai_users_macos_key)", "one key line or a list")
+	assert.Contains(t, string(m), "reject('match', ai_users_macos_pub_pattern)", "every line post-quantum")
 	assert.NotContains(t, string(m), "lookup('env'")
 }

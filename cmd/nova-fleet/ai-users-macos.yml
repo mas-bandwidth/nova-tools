@@ -11,7 +11,7 @@
 # sshd-forwarding=<ok|written> authorized_keys=<n> keys=<copied:N|none-here>
 # home-<login>=<mode before>[->closed].
 #
-# Each AI also gets ~/.ssh: authorized_keys with its own key from ai-logins' nova_ai_logins, a config that logs in
+# Each AI also gets ~/.ssh: authorized_keys with its own keys from ai-logins' nova_ai_logins, a config that logs in
 # to fleet machines as itself with its agent forwarded (nowhere else), and ssh-names' fleet names and host keys copied
 # from the login; sshd forwards an agent only for the AIs and rowan (a drop-in, checked with sshd -T, removed if wrong).
 #

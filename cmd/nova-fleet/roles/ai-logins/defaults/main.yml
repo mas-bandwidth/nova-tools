@@ -1,11 +1,12 @@
 ---
 # ai-logins.yml's defaults (cmd/nova-fleet/README.md, "ai-logins").
 
-# The AIs, one entry each: name (a login name, an enabled friend row of nova-config), key (one public key line) and
-# sudo (true: NOPASSWD sudo to anything; default false). Empty is refused: the run names no one.
+# The AIs, one entry each: name (a login name, an enabled friend row of nova-config), key (one public key line, or a
+# list of them: every key that AI holds, such as its seat key and its Nexus key) and sudo (true: NOPASSWD sudo to
+# anything; default false). Empty is refused: the run names no one.
 #   nova_ai_logins:
 #     - { name: alice, key: "ssh-ed25519 AAAA... alice", sudo: true }
-#     - { name: bob, key: "ssh-ed25519 AAAA... bob" }
+#     - { name: bob, key: ["ssh-ed25519 AAAA... bob", "ssh-ed25519 AAAA... bob-mas"] }
 nova_ai_logins: []
 # The login's comment: how a run knows the logins it made (stale=).
 nova_ai_logins_comment: nova-fleet ai-logins

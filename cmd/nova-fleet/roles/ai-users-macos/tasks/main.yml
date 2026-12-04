@@ -114,26 +114,28 @@
     ai_users_macos_login_home: "/Users/{{ ansible_user }}"
 
 # Each AI is reached by ssh with its own key and nothing else (Nexus's ssh tool logs in as the calling AI). The keys are
-# ai-logins' own list, nova_ai_logins (-e @<vars file>, README "ai-logins"): one entry per AI, {name, key}; only a
-# post-quantum public key line is taken, so a private key or a classic key never lands in a file. An entry of a name
-# that is not one of the Mac users (rowan) is not used here.
+# ai-logins' own list, nova_ai_logins (-e @<vars file>, README "ai-logins"): one entry per AI, {name, key}, key one
+# line or a list of them (every key the AI holds, all written); only post-quantum public key lines are taken, so a
+# private key or a classic key never lands in a file. An entry of a name that is not one of the Mac users (rowan) is
+# not used here.
 - name: each AI's public key, from nova_ai_logins
   ansible.builtin.set_fact:
-    ai_users_macos_pub: "{{ ai_users_macos_pub | default({}) | combine({item.name: ai_users_macos_line}) }}"
-    ai_users_macos_bad_pub: "{{ (ai_users_macos_bad_pub | default([])) + ([] if (ai_users_macos_entries | length == 1 and ai_users_macos_line is match(ai_users_macos_pub_pattern)) else [item.name]) }}"
+    ai_users_macos_pub: "{{ ai_users_macos_pub | default({}) | combine({item.name: ai_users_macos_lines | join('\n')}) }}"
+    ai_users_macos_bad_pub: "{{ (ai_users_macos_bad_pub | default([])) + ([] if (ai_users_macos_entries | length == 1 and ai_users_macos_lines | length > 0 and ai_users_macos_lines | reject('match', ai_users_macos_pub_pattern) | list | length == 0) else [item.name]) }}"
   vars:
     ai_users_macos_entries: "{{ nova_ai_logins | default([]) | selectattr('name', 'equalto', item.name) | list }}"
-    ai_users_macos_line: "{{ (ai_users_macos_entries | first | default({})).key | default('') | trim }}"
+    ai_users_macos_key: "{{ (ai_users_macos_entries | first | default({})).key | default('') }}"
+    ai_users_macos_lines: "{{ ([ai_users_macos_key] if ai_users_macos_key is string else ai_users_macos_key) | map('trim') | list }}"
   loop: "{{ ai_users_macos_users }}"
   loop_control: { label: "{{ item.name }}" }
 
-- name: every AI has one post-quantum public key
+- name: every AI has its post-quantum public keys
   ansible.builtin.assert:
     quiet: true
     that: ai_users_macos_bad_pub | length == 0
     fail_msg: >-
       AI-USERS-MACOS-NO-PUB host={{ inventory_hostname }}: {{ ai_users_macos_bad_pub | join(' ') }} has no entry, more
-      than one, or a key that is not one ssh-mldsa44-ed25519 public key line in nova_ai_logins; nothing was written for
+      than one, or a key that is not ssh-mldsa44-ed25519 public key lines in nova_ai_logins; nothing was written for
       ssh; run: nova-fleet ai-users-macos -- -e @<the ai-logins vars file>
 
 - name: each AI's .ssh, its own, 0700
@@ -148,7 +150,7 @@
   loop_control: { label: "/Users/{{ item.name }}/.ssh" }
   when: not ansible_check_mode or ai_users_macos_apply.stdout_lines | select('match', '^CHANGE /Users/' ~ item.name ~ ' made$') | list | length == 0
 
-- name: each AI's authorized_keys, its own key only, 0600
+- name: each AI's authorized_keys, its own keys only, 0600
   ansible.builtin.copy:
     content: "{{ ai_users_macos_pub[item.name] }}\n"
     dest: "/Users/{{ item.name }}/.ssh/authorized_keys"

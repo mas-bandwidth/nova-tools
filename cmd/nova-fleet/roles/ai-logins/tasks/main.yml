@@ -13,7 +13,7 @@
   delegate_to: localhost
   delegate_facts: false
 
-- name: every entry is a name of its own with one public key line
+- name: every entry is a name of its own with its public key lines
   ansible.builtin.assert:
     that: ai_logins_refused | length == 0
     fail_msg: "AI-LOGINS REFUSED {{ ai_logins_refused | join('; ') }}; nothing was changed; run: nova-fleet ai-logins --check --diff -- -e @<vars file>"
@@ -27,7 +27,12 @@
       {%-   set n = e.name | default('') | string -%}
       {%-   if n is not match('^[a-z][a-z0-9-]{0,30}\Z') -%}{%- set _ = bad.append('name ' ~ (n | to_json) ~ ': not [a-z][a-z0-9-]*') -%}{%- endif -%}
       {%-   if names | select('equalto', n) | list | length > 1 -%}{%- set _ = bad.append(n ~ ': named twice') -%}{%- endif -%}
-      {%-   if (e.key | default('') | string | trim) is not match('^[a-z0-9@.-]+ [A-Za-z0-9+/]+={0,2}( [ -~]*)?\Z') -%}{%- set _ = bad.append(n ~ ': key is not one public key line') -%}{%- endif -%}
+      {%-   set ks = [e.key | default('')] if (e.key | default('')) is string else (e.key if e.key is sequence and e.key is not mapping else ['']) -%}
+      {%-   if ks | length == 0 -%}{%- set _ = bad.append(n ~ ': key names no key') -%}{%- endif -%}
+      {%-   for k in ks -%}
+      {%-     if (k | string | trim) is not match('^[a-z0-9@.-]+ [A-Za-z0-9+/]+={0,2}( [ -~]*)?\Z') -%}{%- set _ = bad.append(n ~ ': key is not one public key line, or a list of them') -%}{%- endif -%}
+      {%-   endfor -%}
+      {%-   if ks | map('string') | map('trim') | unique | list | length != ks | length -%}{%- set _ = bad.append(n ~ ': one key given twice') -%}{%- endif -%}
       {%-   if e.sudo | default(false) is not boolean -%}{%- set _ = bad.append(n ~ ': sudo is not true or false') -%}{%- endif -%}
       {%-   if n not in ai_logins_friends -%}{%- set _ = bad.append(n ~ ': no enabled friend row (run: nova-config friend list)') -%}{%- endif -%}
       {%-   if n in ['root', ansible_user | default(ansible_facts['user_id']), github_runner_user] -%}{%- set _ = bad.append(n ~ ': a login the machine already has a use for') -%}{%- endif -%}
@@ -40,14 +45,18 @@
     ai_logins_here: "{{ (nova_ai_logins | selectattr('sudo', 'defined') | selectattr('sudo') | list) if 'microsoft' in (ansible_facts['kernel'] | lower) else nova_ai_logins }}"
     ai_logins_sudo: "{{ nova_ai_logins | selectattr('sudo', 'defined') | selectattr('sudo') | map(attribute='name') | list }}"
 
-- name: the login (bash, own group only, password locked)
+- name: the AIs' group (sshd lets its members forward an agent, and gives it nothing else)
+  ansible.builtin.group: { name: "{{ nova_ai_logins_group }}", system: true }
+  become: true
+
+- name: the login (bash, its own group and the AIs', password locked)
   ansible.builtin.user:
     name: "{{ item.name }}"
     comment: "{{ nova_ai_logins_comment }}"
     shell: /bin/bash
     home: "/home/{{ item.name }}"
     create_home: true
-    groups: ""
+    groups: "{{ nova_ai_logins_group }}"
     append: false
     password_lock: true
   loop: "{{ ai_logins_here }}"
@@ -61,10 +70,10 @@
   become: true
   when: not ansible_check_mode
 
-- name: its own key, and no other
+- name: its own keys, and no other
   ansible.builtin.copy:
     dest: "/home/{{ item.name }}/.ssh/authorized_keys"
-    content: "{{ item.key | trim }}\n"
+    content: "{{ ([item.key] if item.key is string else item.key) | map('trim') | join('\n') }}\n"
     owner: "{{ item.name }}"
     group: "{{ item.name }}"
     mode: "0600"
@@ -100,7 +109,7 @@
   become: true
 
 # An AI without sudo holds root through no other login: a line of any other login's authorized_keys (root, the fleet
-# login, a person's, a provider's) whose key is one of those AIs' keys, or whose comment is that AI's name or starts
+# login, a person's, a provider's) whose key is one of those AIs' keys (any of its keys), or whose comment is that AI's name or starts
 # with it and - @ . or _ (a key minted for it elsewhere, such as <name>-fleet-<date>), is removed by its exact key.
 # A sudo AI may be root, so its keys elsewhere are left; so is each AI's own file, and a line with a forced command
 # (command="..."), which runs that command and gives no shell.
@@ -123,7 +132,7 @@
       done
     done
   environment:
-    AI: "{% for e in nova_ai_logins if not (e.sudo | default(false)) %}{{ e.name }}={{ (e.key | trim).split()[1] }} {% endfor %}"
+    AI: "{% for e in nova_ai_logins if not (e.sudo | default(false)) %}{% for k in ([e.key] if e.key is string else e.key) %}{{ e.name }}={{ (k | trim).split()[1] }} {% endfor %}{% endfor %}"
   become: true
   register: ai_logins_foreign
   changed_when: false

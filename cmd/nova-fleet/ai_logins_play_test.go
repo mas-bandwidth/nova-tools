@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -36,10 +37,10 @@ func aiLoginsTasks(t *testing.T) (map[string]map[string]any, []string) {
 func TestAILoginsRefusesBeforeItWrites(t *testing.T) {
 	t.Parallel()
 	all, order := aiLoginsTasks(t)
-	refuse := indexOf(t, order, "every entry is a name of its own with one public key line")
-	assert.Less(t, refuse, indexOf(t, order, "the login (bash, own group only, password locked)"))
+	refuse := indexOf(t, order, "every entry is a name of its own with its public key lines")
+	assert.Less(t, refuse, indexOf(t, order, "the login (bash, its own group and the AIs', password locked)"))
 	refused := asText(all[order[refuse]]["vars"].(map[string]any)["ai_logins_refused"])
-	for _, want := range []string{"names no one", "named twice", "key is not one public key line", "no enabled friend row",
+	for _, want := range []string{"names no one", "named twice", "key is not one public key line, or a list of them", "key names no key", "one key given twice", "no enabled friend row",
 		"['root', ansible_user | default(ansible_facts['user_id']), github_runner_user]"} {
 		assert.Contains(t, refused, want)
 	}
@@ -49,14 +50,15 @@ func TestAILoginsRefusesBeforeItWrites(t *testing.T) {
 func TestAILoginsAreTheirOwnAndOnlySudoWhereNamed(t *testing.T) {
 	t.Parallel()
 	all, _ := aiLoginsTasks(t)
-	user := all["the login (bash, own group only, password locked)"]["ansible.builtin.user"].(map[string]any)
-	assert.Equal(t, "", user["groups"])
+	user := all["the login (bash, its own group and the AIs', password locked)"]["ansible.builtin.user"].(map[string]any)
+	assert.Equal(t, "{{ nova_ai_logins_group }}", user["groups"], "its own group and the AIs', no other")
 	assert.Equal(t, false, user["append"])
 	assert.Equal(t, true, user["password_lock"])
 	assert.Equal(t, "/bin/bash", user["shell"])
 	assert.Equal(t, "0700", all["its home (0700) and ~/.ssh (0700)"]["ansible.builtin.file"].(map[string]any)["mode"])
-	key := all["its own key, and no other"]["ansible.builtin.copy"].(map[string]any)
-	assert.Equal(t, "{{ item.key | trim }}\n", key["content"], "the whole file: its own key alone")
+	key := all["its own keys, and no other"]["ansible.builtin.copy"].(map[string]any)
+	assert.Equal(t, "{{ ([item.key] if item.key is string else item.key) | map('trim') | join('\n') }}\n", key["content"],
+		"the whole file: its own keys alone, one line or a list")
 	assert.Equal(t, "0600", key["mode"])
 
 	sudo := all["a sudo login's drop-in, read by visudo before it is installed"]
@@ -99,7 +101,41 @@ func TestAILoginsRemoveAnAIKeyFromOtherLogins(t *testing.T) {
 	assert.Contains(t, script, `*command=*) continue`, "a forced-command line gives no shell")
 	ai := asText(find["environment"].(map[string]any)["AI"])
 	assert.Contains(t, ai, "if not (e.sudo | default(false))", "a sudo AI may be root")
+	assert.Contains(t, ai, "{% for k in ([e.key] if e.key is string else e.key) %}", "every key an AI holds is looked for")
 	rm := all["that line, removed by its exact key"]["ansible.posix.authorized_key"].(map[string]any)
 	assert.Equal(t, "absent", rm["state"])
 	assert.Less(t, indexOf(t, order, "every entry is a name of its own"), indexOf(t, order, "that line, removed by its exact key"))
+}
+
+// An AI hops with its own key forwarded and lands only in its own login: sshd forwards an agent into a member of the
+// AIs' group alone (a group that is no privileged one), and ssh-names gives each AI a fleet config that forwards to
+// fleet machines with User the AI, then proves a ring of hops and one refusal per pair.
+func TestAIHopsForwardOnlyIntoAnAILogin(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile("group_vars/all.yml")
+	require.NoError(t, err)
+	var d map[string]any
+	require.NoError(t, yaml.Unmarshal(b, &d))
+	group := asText(d["nova_ai_logins_group"])
+	require.NotEmpty(t, group)
+	assert.NotContains(t, anyList(d["nova_ssh_privileged_groups"]), group)
+
+	keys := asText(sshdPlay(t)["vars"].(map[string]any)["sshd_keys_content"])
+	assert.Contains(t, keys, "AllowAgentForwarding no\nMatch Group {{ nova_ai_logins_group }}\n  AllowAgentForwarding yes\n{% endif %}\n")
+	assert.True(t, strings.HasSuffix(keys, "  AllowAgentForwarding yes\n{% endif %}\n"), "the Match block ends the drop-in (it ends with the file)")
+	assert.Contains(t, asText(sshdPlay(t)["vars"].(map[string]any)["sshd_wrong"]), "ansible_facts['system'] == 'Linux' and r.allowagentforwarding | default('') != 'no'")
+
+	tpl, err := os.ReadFile("templates/ssh-names.config.j2")
+	require.NoError(t, err)
+	assert.Contains(t, string(tpl), "  User {{ ssh_names_as | default(hostvars[h].ansible_user) }}\n{%   if ssh_names_as is defined %}\n  ForwardAgent yes\n")
+	sn, err := os.ReadFile("ssh-names.yml")
+	require.NoError(t, err)
+	text := string(sn)
+	for _, want := range []string{
+		`-o ForwardAgent=yes`, `-l "$ai" "$addr"`, `ssh-add -q -t 300 -`,
+		`if i % (ssh_names_ai_all | length) == ssh_names_ai_index | int`,
+		"select('match', '^(hop failed|deny OPEN) ')",
+	} {
+		assert.Contains(t, text, want)
+	}
 }
