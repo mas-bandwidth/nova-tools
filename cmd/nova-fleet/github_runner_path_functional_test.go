@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"os/user"
@@ -36,13 +37,38 @@ const runnerPathPlay = `- hosts: localhost
         content: "{{ lookup('ansible.builtin.template', fleet ~ '/roles/github-runner/templates/' ~ item) }}"
         dest: "{{ out }}/{{ item }}"
       loop: [runner.service.j2, runner.plist.j2]
+    - ansible.builtin.copy:
+        content: "{{ github_runner_write_caches | default([]) | to_json }}"
+        dest: "{{ out }}/write-caches.json"
 `
 
 func renderRunnerUnits(t *testing.T, extra ...string) (service, plist, home string) {
 	t.Helper()
+	dir, home := renderRunnerDir(t, extra...)
+	s, err := os.ReadFile(filepath.Join(dir, "runner.service.j2"))
+	require.NoError(t, err)
+	p, err := os.ReadFile(filepath.Join(dir, "runner.plist.j2"))
+	require.NoError(t, err)
+	return string(s), string(p), home
+}
+
+// renderRunnerWriteCaches renders the Linux unit and the caches the play makes before it starts (github_runner_write_caches).
+func renderRunnerWriteCaches(t *testing.T, extra ...string) (service string, caches []string) {
+	t.Helper()
+	dir, _ := renderRunnerDir(t, extra...)
+	s, err := os.ReadFile(filepath.Join(dir, "runner.service.j2"))
+	require.NoError(t, err)
+	b, err := os.ReadFile(filepath.Join(dir, "write-caches.json"))
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(b, &caches), string(b))
+	return string(s), caches
+}
+
+func renderRunnerDir(t *testing.T, extra ...string) (dir, home string) {
+	t.Helper()
 	fleet, err := filepath.Abs(".")
 	require.NoError(t, err)
-	dir := t.TempDir()
+	dir = t.TempDir()
 	home = filepath.Join(dir, "home")
 	require.NoError(t, os.MkdirAll(home, 0o755))
 	play := filepath.Join(dir, "render.yml")
@@ -57,11 +83,7 @@ func renderRunnerUnits(t *testing.T, extra ...string) (service, plist, home stri
 	cmd.Env = append(os.Environ(), "ANSIBLE_NOCOLOR=1", "HOME="+home, "ANSIBLE_LOCAL_TEMP="+filepath.Join(dir, "tmp"))
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))
-	s, err := os.ReadFile(filepath.Join(dir, "runner.service.j2"))
-	require.NoError(t, err)
-	p, err := os.ReadFile(filepath.Join(dir, "runner.plist.j2"))
-	require.NoError(t, err)
-	return string(s), string(p), home
+	return dir, home
 }
 
 func TestRunnerServiceFilesPutTheToolsFirstOnPath(t *testing.T) {
