@@ -86,7 +86,14 @@
       {%-   set _ = c.append(h) -%}
       {%- endfor -%}
       {{ c }}
-    ssh_names_alias_script: 'for h do g=$(ssh -G "$h") || exit 1; a=$(printf ''%s\n'' "$g" | awk ''$1 == "hostkeyalias" { print $2 }''); [ -z "$a" ] || printf ''%s %s\n'' "$h" "$a"; done'
+    # $1: the login's ~/.ssh/config, $2: the play's Include line, then the names. ssh -G reads a copy without that line
+    # (-F), so a fleet file this ssh refuses (OpenSSH 10.6 and the old post-quantum type name, the MacBook 2026-12-04)
+    # never blocks its own rewrite; -F leaves out the system-wide file, where no login sets a HostKeyAlias.
+    ssh_names_alias_script: >-
+      c=$(mktemp "${TMPDIR:-/tmp}/ssh-names-alias.XXXXXX") || exit 1; trap 'rm -f "$c"' EXIT;
+      if [ -f "$1" ]; then awk -v i="$2" '{ l = $0; sub(/^[ \t]+/, "", l); sub(/[ \t\r]+$/, "", l); if (l != i) print }' "$1" > "$c" || exit 1; fi;
+      shift 2;
+      for h do g=$(ssh -G -F "$c" "$h") || exit 1; a=$(printf '%s\n' "$g" | awk '$1 == "hostkeyalias" { print $2 }'); [ -z "$a" ] || printf '%s %s\n' "$h" "$a"; done
     ssh_names_targets: "{{ ssh_names_online | reject('equalto', inventory_hostname) | list }}"
   tasks:
     - name: a write runs on every machine (each machine's file holds every machine's key)
@@ -245,10 +252,11 @@
     # A Host block of the login's own (on the control node, its ~/.ssh/config, only read) may give a fleet name a
     # HostKeyAlias: its keys are then checked under the alias, in that login's own known hosts, never against this
     # play's lines. The post-quantum type first there would fail the check, so such a name keeps OpenSSH's own choice.
-    # ssh -G reads the config only (no network); a config ssh cannot read fails the run.
+    # ssh -G reads the config only (no network), without the play's own file; a config of the login's own that ssh cannot
+    # read fails the run.
     - name: the fleet names this login's ssh config checks under a host key alias of its own
       ansible.builtin.command:
-        argv: "{{ ['sh', '-c', ssh_names_alias_script, 'ssh-names-alias'] + ssh_names_hosts }}"
+        argv: "{{ ['sh', '-c', ssh_names_alias_script, 'ssh-names-alias', nova_home ~ '/.ssh/config', ssh_names_include] + ssh_names_hosts }}"
         expand_argument_vars: false   # the script's $h, $g and $a are the shell's, never the environment's
       register: ssh_names_alias_read
       changed_when: false
