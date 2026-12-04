@@ -1,0 +1,25 @@
+# purpose: each AI its own hidden, password-less, non-admin user on every Mac (stella, johnny, emma, alex, aurora; uid = gid 451..455; all with the login in group nexus-ai, gid 450), and each AI's seat keys copied into its own home on the control node
+#
+# ai-users-macos.yml (cmd/nova-fleet/README.md, "ai-users-macos"). On every machine whose row is darwin: each AI a
+# user and a private group of the same name and id (never staff), IsHidden 1, Password *, no AuthenticationAuthority
+# (so no login of any kind, no secure token, no keychain), not an admin, home /Users/<name> its own at 0700; one group
+# nexus-ai holding the AIs and the login; on the control node each AI's ai-<name>.key and ai-<name>.classic.key copied
+# from the login's ~/.config/nova-secrets into /Users/<name>/.config/nova-secrets, its own, 0600. A name or id held by
+# anything else refuses the run before it writes. One line per machine:
+# AI-USERS-MACOS host=<machine> users=<names> created=<names|none> changes=<n> nexus-ai=<gid> keys=<copied:N|none-here>
+# home-<login>=<mode>[ OPEN-TO-EVERY-LOGIN].
+#
+#   nova-fleet ai-users-macos --check --diff
+#   nova-fleet ai-users-macos
+#   nova-fleet ai-users-macos -- -l mini-m5
+- name: each AI its own user on every Mac
+  hosts: all:!windows:!managed
+  gather_facts: false
+  tasks:
+    # a machine row says its os before anything connects
+    - name: a machine whose row is not darwin is left as it is
+      ansible.builtin.meta: end_host
+      when: (nova_os | default('linux')) != 'darwin'
+
+    - name: the AI users
+      ansible.builtin.include_role: { name: ai-users-macos }
