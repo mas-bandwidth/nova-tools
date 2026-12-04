@@ -1314,11 +1314,12 @@ proofs. Left: the control node, Macs, and WSL unless `-e nova_openssh_wsl=true`.
 `OPENSSH <machine> <version> probe=<kex> pq-probe=<kex> port22=<kex> pq-port22=<kex> hostkey=<alg> <switched|as declared>`.
 
 The client's rollback is separate from sshd's: the revert puts back the distro's sshd and leaves the `/usr/local/bin`
-links. `ssh-names` writes the post-quantum types into the login's ssh config only when the `ssh` on PATH knows them,
-and an older client refuses any config that names them, even in a block that does not apply or in an `Include`
-(measured: 10.2p1 and 9.6p1, `Bad key types`). So the distro's `/usr/bin/ssh`, called by its full path on a switched
-machine, refuses the login's config. Nothing in the fleet calls it that way. To roll the client back, remove the links
-and then run `ssh-names` again, which leaves the types out.
+links. `ssh-names` writes the post-quantum types into the login's ssh config only when every client of
+`nova_ssh_names_clients` (default `ssh` on PATH and the distro's `/usr/bin/ssh`) knows them, because an older client
+refuses any config that names them, even in a block that does not apply or in an `Include` (measured: 10.2p1 and
+9.6p1, `Bad key types`; amd-1 2026-12-04, `/usr/bin/ssh` "30 bad configuration options" under nexus's link_e2e tests).
+So on a switched Linux machine, whose distro client stays as the rollback, the fleet config carries no post-quantum
+types and both clients read it. To roll the client back, remove the links and run `ssh-names` again.
 
 The reversed witness, on a machine one can walk up to: `-e nova_openssh_witness_deadman=true` (with a short
 `-e nova_openssh_deadman=60`) does the whole switch and its proofs, then leaves the dead-man's switch armed: the run
@@ -1404,7 +1405,7 @@ three things there:
   ~/.ssh/nova-fleet.known_hosts` and `KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com`: to a
   fleet machine the client offers post-quantum key exchange only, as its sshd takes only that (`sshd`). The address is the machine's MagicDNS name (the `tailscale` play records it), so
   `ssh <name>` resolves through MagicDNS and travels over the tailnet whatever `/etc/hosts` maps the short name to.
-  Where the login's `ssh -Q key` knows a type of `nova_sshd_pubkey_add`, each block also has `PubkeyAcceptedAlgorithms
+  Where every client of `nova_ssh_names_clients` (`ssh` on PATH and `/usr/bin/ssh`; an absent path skipped) lists a type of `nova_sshd_pubkey_add` in `-Q key`, each block also has `PubkeyAcceptedAlgorithms
   +ssh-mldsa44-ed25519@openssh.com`, so a post-quantum key is offered (an unknown type would break every ssh there).
   On the control node only, `-e nova_ssh_names_root_identity=~/.ssh/<key>` adds `Match originalhost <every name and
   address> user root` with that `IdentityFile`: `ssh root@<machine>` offers that key, and the record's logins keep theirs.
