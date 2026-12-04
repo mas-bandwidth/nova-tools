@@ -1521,6 +1521,11 @@ a hand-written `Host` block of the same name later in `~/.ssh/config`, and that 
 `IdentityFile`, a `HostKeyAlias`, `ControlMaster`) still apply. A machine added to the record has its name everywhere
 on the next run.
 
+The fleet names a login's own blocks check under a `HostKeyAlias` are read with `ssh -G -F` over a copy of
+`~/.ssh/config` without the play's `Include` line, so a fleet file the machine's ssh refuses never blocks its own
+rewrite (the MacBook, 2026-12-04: OpenSSH 10.6 refused the file's `ssh-mldsa44-ed25519@openssh.com`, and every
+`ssh -G` with it).
+
 The names say where a machine is; they let no one in. A login from one machine to another is refused by design: the
 fleet's rule is "CI jobs should not have root or sudo, nor any way to get it" (the fleet's owner, 2026-11-10), a CI
 job runs as a machine's login, and that login sudoes with no password, so a machine that could log in to another

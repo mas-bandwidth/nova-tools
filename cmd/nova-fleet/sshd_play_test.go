@@ -400,3 +400,16 @@ func TestSSHDLiveConfigIsCheckedByHealthAndCheck(t *testing.T) {
 	assert.Less(t, strings.Index(m, "register: health_sshd"), strings.Index(m, "include_tasks: darwin.yml"), "read before the Mac's tasks")
 	assert.Less(t, strings.Index(m, "- name: sshd takes its live config (a Mac"), strings.Index(m, "- name: Linux only from here"))
 }
+
+// ssh-names reads the login's HostKeyAlias blocks with ssh -G -F over a copy without its own Include line: a fleet
+// file the machine's ssh refuses (OpenSSH 10.6 and the old post-quantum type name) never blocks its own rewrite.
+func TestSSHNamesReadsAliasesWithoutItsOwnFile(t *testing.T) {
+	t.Parallel()
+	n, err := os.ReadFile("ssh-names.yml")
+	require.NoError(t, err)
+	s := string(n)
+	assert.Contains(t, s, `g=$(ssh -G -F "$c" "$h") || exit 1`)
+	assert.Contains(t, s, `if (l != i) print`)
+	assert.Contains(t, s, `argv: "{{ ['sh', '-c', ssh_names_alias_script, 'ssh-names-alias', nova_home ~ '/.ssh/config', ssh_names_include] + ssh_names_hosts }}"`)
+	assert.NotContains(t, s, `g=$(ssh -G "$h")`)
+}
