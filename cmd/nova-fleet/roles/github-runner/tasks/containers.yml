@@ -70,12 +70,13 @@
 - name: podman system reset, as the runner login
   ansible.builtin.shell: |
     set -eu
-    # a database whose run root is from an earlier boot refuses every command, reset too ("boot ID differs", amd-1
-    # 2026-12-04): the run root directories it names, only under the login's own home, are removed and the reset retried
+    # a database whose run root is from an earlier boot refuses every command, reset too (boot ID differs, amd-1
+    # 2026-12-04): the run root directories it names, only under the home of the login, are removed and the reset
+    # retried (no apostrophe in this script: Ansible splits the text of a shell task on its quotes)
     if ! out=$(podman system reset --force 2>&1); then
-      case "$out" in *"boot ID differs"*) ;; *) printf '%s\n' "$out" >&2; exit 1 ;; esac
-      printf '%s\n' "$out" | grep -o '"[^"]*"' | tr -d '"' | while read -r d; do
-        case "$d" in "$HOME"/*/storage-run-*) rm -rf -- "$d"; echo "PODMAN-STALE-RUNROOT removed $d" ;; *) echo "not under the home's run root: $d" >&2; exit 1 ;; esac
+      case "$out" in *"boot ID differs"*) ;; *) printf "%s\n" "$out" >&2; exit 1 ;; esac
+      printf "%s\n" "$out" | tr " " "\n" | tr -d "\042" | grep "/storage-run-" | while read -r d; do
+        case "$d" in "$HOME"/*/storage-run-*) rm -rf -- "$d"; echo "PODMAN-STALE-RUNROOT removed $d" ;; *) echo "not a run root under the home: $d" >&2; exit 1 ;; esac
       done
       podman system reset --force
     fi
