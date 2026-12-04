@@ -1,0 +1,88 @@
+package main
+
+import (
+	"os"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
+)
+
+// ai_logins_play_test.go is the structural half of the ai-logins play: every refusal before the first write, a login
+// with its own group only, a locked password, a 0700 home and ~/.ssh and its own key alone, sudo only through a drop-in
+// visudo has read, the drop-in of a name without sudo removed, only sudo logins on WSL (interop is root), and a
+// read-back that stops the run when a login may do more than the list says.
+
+const aiLoginsRole = "roles/ai-logins"
+
+// aiLoginsTasks is the role's tasks by name, and their names in order.
+func aiLoginsTasks(t *testing.T) (map[string]map[string]any, []string) {
+	t.Helper()
+	b, err := os.ReadFile(aiLoginsRole + "/tasks/main.yml")
+	require.NoError(t, err)
+	var raw []any
+	require.NoError(t, yaml.Unmarshal(b, &raw))
+	byName := map[string]map[string]any{}
+	var order []string
+	for _, task := range flattenTasks(t, mapsOf(t, raw)) {
+		n := asText(task["name"])
+		byName[n] = task
+		order = append(order, n)
+	}
+	return byName, order
+}
+
+func TestAILoginsRefusesBeforeItWrites(t *testing.T) {
+	t.Parallel()
+	all, order := aiLoginsTasks(t)
+	refuse := indexOf(t, order, "every entry is a name of its own with one public key line")
+	assert.Less(t, refuse, indexOf(t, order, "the login (bash, own group only, password locked)"))
+	refused := asText(all[order[refuse]]["vars"].(map[string]any)["ai_logins_refused"])
+	for _, want := range []string{"names no one", "named twice", "key is not one public key line", "no enabled friend row",
+		"['root', ansible_user | default(ansible_facts['user_id']), github_runner_user]"} {
+		assert.Contains(t, refused, want)
+	}
+	assert.Equal(t, []any{}, aiLoginsDefaults(t)["nova_ai_logins"], "no one unless named")
+}
+
+func TestAILoginsAreTheirOwnAndOnlySudoWhereNamed(t *testing.T) {
+	t.Parallel()
+	all, _ := aiLoginsTasks(t)
+	user := all["the login (bash, own group only, password locked)"]["ansible.builtin.user"].(map[string]any)
+	assert.Equal(t, "", user["groups"])
+	assert.Equal(t, false, user["append"])
+	assert.Equal(t, true, user["password_lock"])
+	assert.Equal(t, "/bin/bash", user["shell"])
+	assert.Equal(t, "0700", all["its home (0700) and ~/.ssh (0700)"]["ansible.builtin.file"].(map[string]any)["mode"])
+	key := all["its own key, and no other"]["ansible.builtin.copy"].(map[string]any)
+	assert.Equal(t, "{{ item.key | trim }}\n", key["content"], "the whole file: its own key alone")
+	assert.Equal(t, "0600", key["mode"])
+
+	sudo := all["a sudo login's drop-in, read by visudo before it is installed"]
+	drop := sudo["ansible.builtin.copy"].(map[string]any)
+	assert.Equal(t, "/usr/sbin/visudo -cf %s", drop["validate"])
+	assert.Equal(t, "0440", drop["mode"])
+	assert.Contains(t, asText(drop["content"]), "{{ item.name }} ALL=(ALL:ALL) NOPASSWD: ALL")
+	assert.Contains(t, asText(sudo["loop"]), "selectattr('sudo')")
+	assert.Contains(t, asText(all["the drop-in of a name that has no sudo now, removed"]["loop"]), "reject('in'")
+
+	here := asText(all["what this machine gets"]["ansible.builtin.set_fact"].(map[string]any)["ai_logins_here"])
+	assert.Contains(t, here, "selectattr('sudo') | list) if 'microsoft' in (ansible_facts['kernel'] | lower) else nova_ai_logins")
+
+	read := asText(all["what each login may do, and the logins this play made"]["ansible.builtin.shell"])
+	assert.Contains(t, read, `sudo -n -l -U "$u"`)
+	wrong := asText(all["no login without sudo is privileged, and every sudo login may run all"]["vars"].(map[string]any)["ai_logins_wrong"])
+	assert.Contains(t, wrong, "select('in', nova_ssh_privileged_groups)")
+	assert.Contains(t, wrong, "u in ai_logins_sudo and s != 'all'")
+	assert.Contains(t, wrong, "u not in ai_logins_sudo and s != 'none'")
+}
+
+func aiLoginsDefaults(t *testing.T) map[string]any {
+	t.Helper()
+	b, err := os.ReadFile(aiLoginsRole + "/defaults/main.yml")
+	require.NoError(t, err)
+	var d map[string]any
+	require.NoError(t, yaml.Unmarshal(b, &d))
+	return d
+}

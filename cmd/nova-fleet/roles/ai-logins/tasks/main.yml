@@ -1,0 +1,161 @@
+---
+# ai-logins.yml's role (cmd/nova-fleet/README.md, "ai-logins"): every check before the first write, then the logins,
+# their keys, the sudo drop-ins, and the read-back of what each login may do.
+
+- name: a machine whose row is not linux is left as it is
+  ansible.builtin.meta: end_host
+  when: (nova_os | default('linux')) != 'linux' or ansible_facts['system'] != 'Linux'
+
+- name: the enabled friend rows (control node)
+  ansible.builtin.set_fact:
+    ai_logins_friends: "{{ (lookup('ansible.builtin.pipe', nova_control_config ~ ' friend list --json') | from_json)['items'] | selectattr('fields.enabled') | map(attribute='fields.name') | list }}"
+  run_once: true
+  delegate_to: localhost
+  delegate_facts: false
+
+- name: every entry is a name of its own with one public key line
+  ansible.builtin.assert:
+    that: ai_logins_refused | length == 0
+    fail_msg: "AI-LOGINS REFUSED {{ ai_logins_refused | join('; ') }}; nothing was changed; run: nova-fleet ai-logins --check --diff -- -e @<vars file>"
+    quiet: true
+  vars:
+    ai_logins_refused: >-
+      {%- set bad = [] -%}
+      {%- if nova_ai_logins | length == 0 -%}{%- set _ = bad.append('nova_ai_logins names no one') -%}{%- endif -%}
+      {%- set names = nova_ai_logins | map(attribute='name', default='') | list -%}
+      {%- for e in nova_ai_logins -%}
+      {%-   set n = e.name | default('') | string -%}
+      {%-   if n is not match('^[a-z][a-z0-9-]{0,30}\Z') -%}{%- set _ = bad.append('name ' ~ (n | to_json) ~ ': not [a-z][a-z0-9-]*') -%}{%- endif -%}
+      {%-   if names | select('equalto', n) | list | length > 1 -%}{%- set _ = bad.append(n ~ ': named twice') -%}{%- endif -%}
+      {%-   if (e.key | default('') | string | trim) is not match('^[a-z0-9@.-]+ [A-Za-z0-9+/]+={0,2}( [ -~]*)?\Z') -%}{%- set _ = bad.append(n ~ ': key is not one public key line') -%}{%- endif -%}
+      {%-   if e.sudo | default(false) is not boolean -%}{%- set _ = bad.append(n ~ ': sudo is not true or false') -%}{%- endif -%}
+      {%-   if n not in ai_logins_friends -%}{%- set _ = bad.append(n ~ ': no enabled friend row (run: nova-config friend list)') -%}{%- endif -%}
+      {%-   if n in ['root', ansible_user | default(ansible_facts['user_id']), github_runner_user] -%}{%- set _ = bad.append(n ~ ': a login the machine already has a use for') -%}{%- endif -%}
+      {%- endfor -%}
+      {{ bad }}
+
+- name: what this machine gets
+  ansible.builtin.set_fact:
+    # WSL's interop runs wsl.exe -u root for any login: there a login is root, so only a sudo login is made
+    ai_logins_here: "{{ (nova_ai_logins | selectattr('sudo', 'defined') | selectattr('sudo') | list) if 'microsoft' in (ansible_facts['kernel'] | lower) else nova_ai_logins }}"
+    ai_logins_sudo: "{{ nova_ai_logins | selectattr('sudo', 'defined') | selectattr('sudo') | map(attribute='name') | list }}"
+
+- name: the login (bash, own group only, password locked)
+  ansible.builtin.user:
+    name: "{{ item.name }}"
+    comment: "{{ nova_ai_logins_comment }}"
+    shell: /bin/bash
+    home: "/home/{{ item.name }}"
+    create_home: true
+    groups: ""
+    append: false
+    password_lock: true
+  loop: "{{ ai_logins_here }}"
+  loop_control: { label: "{{ item.name }}" }
+  become: true
+
+- name: its home (0700) and ~/.ssh (0700)
+  ansible.builtin.file: { path: "/home/{{ item.0.name }}{{ item.1 }}", state: directory, owner: "{{ item.0.name }}", group: "{{ item.0.name }}", mode: "0700" }
+  loop: "{{ ai_logins_here | product(['', '/.ssh']) | list }}"
+  loop_control: { label: "/home/{{ item.0.name }}{{ item.1 }}" }
+  become: true
+  when: not ansible_check_mode
+
+- name: its own key, and no other
+  ansible.builtin.copy:
+    dest: "/home/{{ item.name }}/.ssh/authorized_keys"
+    content: "{{ item.key | trim }}\n"
+    owner: "{{ item.name }}"
+    group: "{{ item.name }}"
+    mode: "0600"
+  loop: "{{ ai_logins_here }}"
+  loop_control: { label: "{{ item.name }}" }
+  become: true
+  when: not ansible_check_mode
+
+- name: a sudo login's drop-in, read by visudo before it is installed
+  ansible.builtin.copy:
+    dest: "{{ nova_ai_logins_sudoers }}{{ item.name }}"
+    content: |
+      # managed by nova-fleet (ai-logins.yml)
+      {{ item.name }} ALL=(ALL:ALL) NOPASSWD: ALL
+    owner: root
+    group: root
+    mode: "0440"
+    validate: /usr/sbin/visudo -cf %s
+  loop: "{{ ai_logins_here | selectattr('sudo', 'defined') | selectattr('sudo') | list }}"
+  loop_control: { label: "{{ item.name }}" }
+  become: true
+
+- name: the drop-ins there are
+  ansible.builtin.find:
+    paths: "{{ nova_ai_logins_sudoers | dirname }}"
+    patterns: "{{ nova_ai_logins_sudoers | basename }}*"
+  become: true
+  register: ai_logins_dropins
+
+- name: the drop-in of a name that has no sudo now, removed
+  ansible.builtin.file: { path: "{{ item }}", state: absent }
+  loop: "{{ ai_logins_dropins.files | map(attribute='path') | reject('in', ai_logins_sudo | map('regex_replace', '^', nova_ai_logins_sudoers) | list) | list }}"
+  become: true
+
+- name: what each login may do, and the logins this play made
+  ansible.builtin.shell: |
+    for u in {{ ai_logins_here | map(attribute='name') | map('quote') | join(' ') }}; do
+      if id "$u" >/dev/null 2>&1; then
+        l=$(sudo -n -l -U "$u" 2>&1)
+        case "$l" in *"is not allowed to run sudo"*) s=none ;; *"NOPASSWD: ALL"*) s=all ;; *) s=SOME ;; esac
+        echo "LOGIN $u groups=$(id -nG "$u" | tr ' ' ',') sudo=$s"
+      else
+        echo "LOGIN $u groups=- sudo=none"
+      fi
+    done
+    getent passwd | awk -F: -v c={{ nova_ai_logins_comment | quote }} '$5 == c { print "MADE " $1 }'
+  become: true
+  register: ai_logins_read
+  changed_when: false
+  check_mode: false
+
+- name: no login without sudo is privileged, and every sudo login may run all
+  ansible.builtin.assert:
+    that: ai_logins_wrong | length == 0
+    fail_msg: "AI-LOGINS STOP {{ inventory_hostname }}: {{ ai_logins_wrong | join('; ') }} (only {{ ai_logins_sudo | join(',') or 'no one' }} may sudo; none in {{ nova_ssh_privileged_groups | join(',') }}); run: nova-fleet ai-logins -- -e @<vars file> -l {{ inventory_hostname }}"
+    quiet: true
+  vars:
+    ai_logins_wrong: >-
+      {%- set b = [] -%}
+      {%- for l in ai_logins_read.stdout_lines if l is match('LOGIN ') -%}
+      {%-   set u = l.split(' ')[1] -%}
+      {%-   set s = (l | regex_findall('sudo=(\S+)') | first) -%}
+      {%-   set g = (l | regex_findall('groups=(\S*)') | first).split(',') | select('in', nova_ssh_privileged_groups) | list -%}
+      {%-   if g -%}{%- set _ = b.append(u ~ ' in ' ~ (g | join(','))) -%}{%- endif -%}
+      {%-   if u in ai_logins_sudo and s != 'all' -%}{%- set _ = b.append(u ~ ' sudo=' ~ s ~ ', want all') -%}{%- endif -%}
+      {%-   if u not in ai_logins_sudo and s != 'none' -%}{%- set _ = b.append(u ~ ' sudo=' ~ s ~ ', want none') -%}{%- endif -%}
+      {%- endfor -%}
+      {{ b }}
+  when: not ansible_check_mode
+
+- name: whether the running sshd takes a post-quantum user key
+  ansible.builtin.shell: |
+    pid=$(systemctl show -P MainPID nova-sshd.service 2>/dev/null)
+    if [ -n "$pid" ] && [ "$pid" != 0 ]; then
+      "$(readlink "/proc/$pid/exe")" -T -f /etc/ssh/nova-sshd.conf
+    else
+      /usr/sbin/sshd -T
+    fi 2>/dev/null | awk 'tolower($1) == "pubkeyacceptedalgorithms" { print $2 }'
+  become: true
+  register: ai_logins_pq
+  changed_when: false
+  check_mode: false
+
+- name: the receipt
+  ansible.builtin.debug:
+    msg: >-
+      AI-LOGINS {{ inventory_hostname }} logins={{ ai_logins_here | map(attribute='name') | join(',') or '-' }}
+      sudo={{ ai_logins_here | map(attribute='name') | select('in', ai_logins_sudo) | join(',') or '-' }}
+      withheld={{ (nova_ai_logins | map(attribute='name') | difference(ai_logins_here | map(attribute='name')) | join(',') ~ ' (WSL: interop is root)') if ai_logins_here | length < nova_ai_logins | length else '-' }}
+      pq-keys={{ 'yes' if ai_logins_pq_types | length > 0 else 'no (its sshd takes none of ' ~ (nova_sshd_pubkey_spellings | join(',')) ~ '; run: nova-fleet openssh -- -l ' ~ inventory_hostname ~ ')' }}
+      stale={{ ai_logins_stale | join(',') or '-' }}
+  vars:
+    ai_logins_pq_types: "{{ (ai_logins_pq.stdout | trim).split(',') | select('in', nova_sshd_pubkey_spellings) | list }}"
+    ai_logins_stale: "{{ ai_logins_read.stdout_lines | select('match', 'MADE ') | map('regex_replace', '^MADE ', '') | reject('in', nova_ai_logins | map(attribute='name') | list) | list }}"

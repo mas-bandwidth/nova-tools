@@ -341,11 +341,9 @@ nova_openssh_proof_secret: ID_ROWAN
 nova_openssh_proof_seat: ai-rowan
 nova_openssh_proof_store: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/share/nova/secrets"
 nova_openssh_proof_key: "{{ lookup('ansible.builtin.env', 'HOME') }}/.config/nova-secrets/ai-rowan.key"
-# sshd.yml's identities (cmd/nova-fleet/README.md, "sshd identities"): the directory of public keys, id_<name>.pub; the
-# names whose key root takes on a Linux machine (and the login on a Mac); and the names that get an unprivileged Linux
-# login of their own, logged in by their own key only (each an enabled friend row of nova-config). Empty: none placed.
+# sshd.yml's identities (cmd/nova-fleet/README.md, "sshd identities"): the directory of public keys, id_<name>.pub, and
+# the names whose key root takes on a Linux machine (and the login on a Mac). Empty: none placed.
 nova_ssh_identity_dir: ""
 nova_ssh_root_identities: []
-nova_ssh_user_identities: []
-# The groups an identity's login is never in.
+# The groups an AI's login (ai-logins.yml) is never in: each is root in effect or reads what only root should.
 nova_ssh_privileged_groups: [root, sudo, admin, wheel, adm, docker, lxd, libvirt, kvm, disk, shadow]
