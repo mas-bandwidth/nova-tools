@@ -163,7 +163,8 @@ func TestSSHDDropInStaysDistroReadable(t *testing.T) {
 	s := string(b)
 	assert.Contains(t, s, "'/usr/bin/ssh' if ansible_facts['system'] == 'Linux' else 'ssh' }} -Q key")
 	assert.NotContains(t, s, "systemctl try-reload-or-restart ssh.service nova-sshd.service")
-	assert.Equal(t, 2, strings.Count(s, `ansible.builtin.command: { argv: "{{ sshd_reload }}" }`))
+	assert.Equal(t, 1, strings.Count(s, `ansible.builtin.command: { argv: "{{ sshd_reload }}" }`))
+	assert.Contains(t, s, "{{ (sshd_reload | map('quote') | join(' ')) if ansible_facts['system'] == 'Linux' else ':' }}", "the revert reloads the same units")
 	vars := sshdPlay(t)["vars"].(map[string]any)
 	assert.Equal(t, `{{ ['systemctl', 'try-reload-or-restart', 'ssh.service'] + (['nova-sshd.service'] if (sshd_nova_unit.stat | default({})).exists | default(false) else []) }}`, vars["sshd_reload"])
 	var stat map[string]any
@@ -212,10 +213,12 @@ func TestSSHDPostQuantumHostKeyWhereKnown(t *testing.T) {
 	b, err := os.ReadFile("sshd.yml")
 	require.NoError(t, err)
 	s := string(b)
-	assert.Contains(t, s, `sshd_hostkey_add: "{{ nova_sshd_hostkey_add | select('in', sshd_q_key.stdout_lines) | list }}"`)
+	assert.Contains(t, s, `sshd_hostkey_add: "{{ nova_sshd_hostkey_spellings | select('in', sshd_q_key.stdout_lines) | list }}"`)
 	assert.Contains(t, s, "HostKeyAlgorithms ^{{ sshd_hostkey_add | join(',') }}")
 	assert.Contains(t, s, "{% if sshd_hostkey_add | length > 0 %}")
-	assert.Contains(t, s, "sshd_hostkey_add | length == 0 or sshd_pq_hostkey.rc == 0")
+	assert.Contains(t, s, "not (sshd_hostkey_provable | bool) or sshd_pq_hostkey.rc == 0")
+	assert.Contains(t, s, `sshd_hostkey_provable: "{{ sshd_hostkey_add | length > 0 and sshd_hostkey_add | difference(sshd_control_q_key.stdout_lines) | length == 0 }}"`)
+	assert.Contains(t, s, `mv -f "{{ sshd_hostkey }}" "{{ sshd_hostkey }}.unreadable"`, "a key this OpenSSH cannot read is set aside, never deleted")
 	assert.Contains(t, s, "creates: \"{{ sshd_hostkey }}\"")
 }
 

@@ -295,6 +295,19 @@ nova_sshd_pubkey_add: [ssh-mldsa44-ed25519@openssh.com]
 # Post-quantum host key algorithms sshd offers first (sshd.yml on a Mac, openssh.yml's nova-sshd on Linux), with a host
 # key of nova_openssh_hostkey_type made on each machine; the classical host keys stay.
 nova_sshd_hostkey_add: [ssh-mldsa44-ed25519@openssh.com]
+# Each of those types in both spellings OpenSSH has used: 10.5 names it ssh-mldsa44-ed25519@openssh.com, 10.6 (macOS
+# 27.3, 2026-12-04) ssh-mldsa44-ed25519, and each knows only its own. sshd.yml and ssh-names.yml write the spelling the
+# machine's own `ssh -Q key` lists, never a name it does not: sshd exits on every connection over an unknown one, and
+# that shut the MacBook out for 11 hours. openssh.yml's pinned 10.5 build keeps the lists above as they are.
+nova_sshd_pubkey_spellings: "{{ nova_sshd_pubkey_add | map('replace', '@openssh.com', '') | product(['@openssh.com', '']) | map('join') | list }}"
+nova_sshd_hostkey_spellings: "{{ nova_sshd_hostkey_add | map('replace', '@openssh.com', '') | product(['@openssh.com', '']) | map('join') | list }}"
+# sshd.yml's dead-man's switch: the drop-ins it replaced are put back this many seconds after it arms, unless the
+# play's checks (a fresh post-quantum login by key, a classical one and a password one refused) end and it decides
+# first. Its four ssh checks take at most 15 s each.
+nova_sshd_deadman: 180
+# sshd.yml's guard on a Mac (files/nova-sshd-guard): sshd -t at boot and this often, the crypto drop-in set aside
+# when sshd refuses the config, so an OS update that renames an algorithm costs post-quantum kex, not the machine
+nova_sshd_guard_interval: 60
 # Every ssh client on a machine that reads the login's ~/.ssh/config (ssh-names.yml): the one on PATH and the distro's
 # /usr/bin/ssh, which openssh.yml leaves beside its build as the rollback and which a program may call by its full path
 # or under a PATH without /usr/local/bin (nexus's link_e2e tests on amd-1, 2026-12-04). The fleet's ssh config names

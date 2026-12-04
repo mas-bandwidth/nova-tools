@@ -6,8 +6,31 @@
   ansible.builtin.include_tasks: reserve.yml
   when: inventory_hostname in nova_reserve_slots
 
+# sshd's live config, read by sshd itself on Linux and macOS alike: an OS update can change what sshd accepts under a
+# config nobody touched (macOS 27.3's OpenSSH 10.6 renamed the post-quantum key type, refused the fleet's drop-in and
+# shut the MacBook out for 11 hours, 2026-12-04). A config sshd refuses, or a crypto drop-in set aside (by hand, or by
+# sshd.yml's guard on a Mac), is HEALTH FAIL here, under --check too, before it is found as a lockout.
+- name: sshd's live config, as sshd reads it
+  ansible.builtin.shell: |
+    out=$(/usr/sbin/sshd -t 2>&1) || echo "sshd -t refuses the live config: $(printf '%s' "$out" | tr '\n' ' ')"
+    for f in /etc/ssh/00-nova-crypto.conf.disabled /etc/ssh/00-nova-crypto.conf.invalid; do
+      if [ -e "$f" ]; then echo "the crypto drop-in is set aside as $f (run: nova-fleet sshd -- -l {{ inventory_hostname }})"; fi
+    done
+  become: true
+  register: health_sshd
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
 - name: a Mac trims its Go build cache and nothing else (darwin.yml)
   ansible.builtin.include_tasks: darwin.yml
+  when: (nova_system | default(ansible_facts['system'])) == 'Darwin'
+
+- name: sshd takes its live config (a Mac; on Linux the receipt's list below)
+  ansible.builtin.assert:
+    that: health_sshd.stdout_lines | length == 0
+    fail_msg: "HEALTH FAIL {{ inventory_hostname }}: {{ health_sshd.stdout_lines | join('; ') }}"
+    quiet: true
   when: (nova_system | default(ansible_facts['system'])) == 'Darwin'
 
 - name: Linux only from here
@@ -571,7 +594,8 @@
            ((['journal not persistent'] if (nova_health_journal | bool and 'journal=persistent' not in hs) else [])
           + (['kernel.panic is not ' ~ nova_health_panic_reboot] if ((nova_health_panic_reboot | int) > 0 and ('panic=' ~ nova_health_panic_reboot ~ ' ') not in hs) else [])
           + (['ssh sessions not killable (OOMScoreAdjust is not 0)'] if (nova_health_ssh_killable | bool and health_ssh_unit.rc | default(1) == 0 and 'ssh_oom=0 ' not in hs) else [])
-          + (['the user slice has no MemoryMax'] if ((nova_health_user_memory_max_pct | int) > 0 and 'slice_max=infinity' in hs) else []))) }}
+          + (['the user slice has no MemoryMax'] if ((nova_health_user_memory_max_pct | int) > 0 and 'slice_max=infinity' in hs) else [])))
+       + (health_sshd.stdout_lines | default([])) }}
 
 - name: the machine is healthy
   ansible.builtin.assert:

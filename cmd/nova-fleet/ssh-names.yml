@@ -179,8 +179,8 @@
           {%-     set key = hostvars[h].ssh_names_key | default('') -%}
           {%-     set node = ssh_names_tailnet[a] | default(none) -%}
           {%-     set pq = hostvars[h].ssh_names_pq_key | default('') -%}
-          {%-     if pq and pq is not match('^(' ~ (nova_sshd_hostkey_add | map('regex_escape') | join('|')) ~ ') [A-Za-z0-9+/=]+\Z') -%}
-          {%-       set _ = bad.append('machine ' ~ h ~ ' post-quantum host key in ' ~ (hostvars[h].ssh_names_pq_host_key | default(ssh_names_pq_host_key_default)) ~ ': not one ' ~ (nova_sshd_hostkey_add | join('/')) ~ ' key line') -%}
+          {%-     if pq and pq is not match('^(' ~ (nova_sshd_hostkey_spellings | map('regex_escape') | join('|')) ~ ') [A-Za-z0-9+/=]+\Z') -%}
+          {%-       set _ = bad.append('machine ' ~ h ~ ' post-quantum host key in ' ~ (hostvars[h].ssh_names_pq_host_key | default(ssh_names_pq_host_key_default)) ~ ': not one ' ~ (nova_sshd_hostkey_spellings | join('/')) ~ ' key line') -%}
           {%-     endif -%}
           {%-     if key is not match('^ssh-ed25519 [A-Za-z0-9+/=]+\Z') -%}
           {%-       set _ = bad.append('machine ' ~ h ~ ' host key: none read from ' ~ (hostvars[h].ssh_names_host_key | default(ssh_names_host_key_default))) -%}
@@ -238,8 +238,8 @@
 
     - name: the post-quantum user key types it offers to fleet machines, and the control node's key for root
       ansible.builtin.set_fact:
-        ssh_names_pubkey_add: "{{ nova_sshd_pubkey_add | select('in', ssh_names_q_key.stdout_lines | default([])) | list }}"
-        ssh_names_hostkey_add: "{{ nova_sshd_hostkey_add | select('in', ssh_names_q_key.stdout_lines | default([])) | list }}"
+        ssh_names_pubkey_add: "{{ nova_sshd_pubkey_spellings | select('in', ssh_names_q_key.stdout_lines | default([])) | list }}"
+        ssh_names_hostkey_add: "{{ nova_sshd_hostkey_spellings | select('in', ssh_names_q_key.stdout_lines | default([])) | list }}"
         ssh_names_root_identity: "{{ (nova_ssh_names_root_identity | default('') | string) if inventory_hostname in ssh_names_control else '' }}"
 
     # A Host block of the login's own (on the control node, its ~/.ssh/config, only read) may give a fleet name a
