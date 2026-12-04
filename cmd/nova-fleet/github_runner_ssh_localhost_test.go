@@ -25,6 +25,18 @@ func TestSSHLocalhostIncludeIsMacOnlyAndTagged(t *testing.T) {
 	assert.Contains(t, when, "ansible_facts['system'] == 'Darwin'", "never a Linux runner login: there a machine's sshd refuses it")
 	assert.Contains(t, when, "github_runner_ssh_localhost | bool")
 	assert.Contains(t, when, "not github_runner_other | bool", "the fleet login's own runners only")
+
+	// On a Linux bench, the fleet login (never the runner login, which sshd refuses): its own home and name.
+	lin := runnerTask(t, roleTaskFile(t, "main.yml"), "ssh localhost as the fleet login (Linux bench)")
+	lfile := lin["ansible.builtin.include_tasks"].(map[string]any)
+	assert.Equal(t, "ssh-localhost.yml", asText(lfile["file"]))
+	assert.Equal(t, []any{"ssh-localhost"}, lin["tags"])
+	vars := lin["vars"].(map[string]any)
+	assert.Equal(t, "{{ ansible_facts['user_dir'] }}", asText(vars["github_runner_home"]), "the fleet login's home, not the runner login's")
+	assert.Equal(t, "{{ ansible_facts['user_id'] }}", asText(vars["github_runner_user"]))
+	lwhen := asText(lin["when"])
+	assert.Contains(t, lwhen, "ansible_facts['system'] == 'Linux'")
+	assert.Contains(t, lwhen, "'bench' in group_names", "benches only")
 }
 
 // The key is authorized from loopback alone, so the fleet's refusal of machine-to-machine logins holds; ssh offers it to
