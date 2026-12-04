@@ -99,6 +99,24 @@ func TestRunnersAreLabelledFleet(t *testing.T) {
 	assert.Contains(t, asText(task["ansible.builtin.set_fact"].(map[string]any)["github_runner_label_list"]), "github_runner_base_labels")
 }
 
+// A record scope written `:=<label>+...` (nova-config's only:true) has its labels alone: no fleet, roles, os or arch, so
+// a runner kept for one job takes no job that asks for those. Off unless the record says so.
+func TestRunnerScopeOnlyLabels(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, false, runnerDefaults(t)["github_runner_only"], "off by default: every other runner keeps fleet and its roles")
+	list := strings.Join(strings.Fields(asText(runnerTask(t, roleTaskFile(t, "scope.yml"), "the labels")["ansible.builtin.set_fact"].(map[string]any)["github_runner_label_list"])), " ")
+	only, rest, found := strings.Cut(list, " else ")
+	require.True(t, found, list)
+	assert.Contains(t, only, "github_runner_labels")
+	assert.Contains(t, only, "if github_runner_only | bool")
+	assert.NotContains(t, only, "github_runner_base_labels")
+	assert.NotContains(t, only, "group_names")
+	assert.Contains(t, rest, "github_runner_base_labels")
+	assert.Contains(t, rest, "group_names")
+	vars := runnerTask(t, roleTaskFile(t, "record.yml"), "each scope of the record")["vars"].(map[string]any)
+	assert.Equal(t, "{{ github_runner_record_scope.only | default(false) }}", vars["github_runner_only"], "each record scope passes its own")
+}
+
 // A registered runner whose labels lack a wanted one gets it added in GitHub by the control node's gh (POST
 // .../actions/runners/<id>/labels, the body on stdin): no re-registration, so the runner keeps its session and the jobs
 // queued for it. Nothing in the relabel runs config.sh, and --check calls nothing.
@@ -152,7 +170,7 @@ func TestRunnerSandboxIsInTheTemplate(t *testing.T) {
 		assert.NotContains(t, paths, bad)
 	}
 	tools := asText(d["github_runner_write_tools"])
-	for _, want := range []string{"'.cache/go-build'", "'.cache/staticcheck'", "'.cache/golangci-lint'", "'.cache/nexus-ci'", "'.cache/framework-ccache'", "'.cache/vg-android'", "'.cache/pp-android'"} {
+	for _, want := range []string{"'.cache/go-build'", "'go/pkg/mod'", "'go/pkg/sumdb'", "'.cache/staticcheck'", "'.cache/golangci-lint'", "'.cache/nexus-ci'", "'.cache/framework-ccache'", "'.cache/vg-android'", "'.cache/pp-android'"} {
 		assert.Contains(t, tools, want, "a tool cache jobs use, named one by one")
 	}
 	for _, bad := range []string{"'.cache'", "''", "'.'", "/tmp", "'.ansible'", "'.config'"} {

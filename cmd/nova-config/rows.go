@@ -287,12 +287,15 @@ var (
 
 // runnerScope is one target of runner_scopes or windows_runners: count runners on url (a repository or an
 // organization), and the labels added to the ones the role always gives; Set a second set of runners on the url
-// (<machine>-<set>-<i>, in <owner>[-<repo>]-<set>-<i>), and Group the runner group it joins. Its json is the inventory's
+// (<machine>-<set>-<i>, in <owner>[-<repo>]-<set>-<i>), and Group the runner group it joins. Only (`:=<label>+...`,
+// runner_scopes' only) makes the labels the whole list: none of the role's (fleet, the machine's roles, os, arch), so a
+// runner kept for one job (a quiet frame-budget runner) takes no job that asks for those. Its json is the inventory's
 // nova_runner_scopes or nova_windows_runners entry.
 type runnerScope struct {
 	URL    string   `json:"url"`
 	Count  int      `json:"count"`
 	Labels []string `json:"labels"`
+	Only   bool     `json:"only,omitempty"`
 	Set    string   `json:"set,omitempty"`
 	Group  string   `json:"group,omitempty"`
 }
@@ -305,8 +308,9 @@ func (w runnerScope) suffix() string {
 	return strings.TrimSuffix("@"+w.Set+strings.TrimSuffix("/"+w.Group, "/"), "@")
 }
 
-// parseScopes reads `<url>=<count>[:<label>+<label>...][@<set>[/<group>]]`, comma-separated: the targets sorted by
+// parseScopes reads `<url>=<count>[:[=]<label>+<label>...][@<set>[/<group>]]`, comma-separated: the targets sorted by
 // url then set, each url and set once and no two sharing a runner directory, labels sorted and unique; empty is none.
+// `:=` is Only, and needs a label.
 func parseScopes(raw string) ([]runnerScope, error) {
 	out := []runnerScope{}
 	for _, e := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
@@ -317,9 +321,10 @@ func parseScopes(raw string) ([]runnerScope, error) {
 		w := runnerScope{URL: "https://" + strings.TrimSuffix(u, "/"), Labels: []string{}}
 		count, err := strconv.Atoi(n)
 		if !https || !eq || !scopeTarget.MatchString(w.URL) || err != nil || count < 1 || count > 99 {
-			return nil, fmt.Errorf("%q: want <url>=<count>[:<label>+<label>][@<set>[/<group>]], the url https://github.com/<owner>[/<repo>], the count 1 to 99", e)
+			return nil, fmt.Errorf("%q: want <url>=<count>[:[=]<label>+<label>][@<set>[/<group>]], the url https://github.com/<owner>[/<repo>], the count 1 to 99", e)
 		}
 		if w.Count = count; colon {
+			labels, w.Only = strings.CutPrefix(labels, "=")
 			w.Labels = strings.Split(labels, "+")
 		}
 		for _, l := range w.Labels {
@@ -351,7 +356,11 @@ func canonicalScopes(f field, raw string) (string, error) {
 		if w.Set != "" && f.name != "runner_scopes" {
 			err = cmp.Or(err, fmt.Errorf("%s%s: a set (@<set>) is runner_scopes' only", w.URL, w.suffix()))
 		}
-		parts = append(parts, w.URL+"="+strconv.Itoa(w.Count)+strings.TrimSuffix(":"+strings.Join(w.Labels, "+"), ":")+w.suffix())
+		if w.Only && f.name != "runner_scopes" {
+			err = cmp.Or(err, fmt.Errorf("%s%s: labels alone (:=<label>) are runner_scopes' only", w.URL, w.suffix()))
+		}
+		only := map[bool]string{true: "="}[w.Only]
+		parts = append(parts, w.URL+"="+strconv.Itoa(w.Count)+strings.TrimSuffix(":"+only+strings.Join(w.Labels, "+"), ":")+w.suffix())
 	}
 	if err != nil {
 		return "", fmt.Errorf("--%s %v", f.name, err)
@@ -707,7 +716,7 @@ func adminClashes(rows []Row, only string) []adminClash {
 						for _, l := range w.Labels {
 							taken[strings.ToLower(l)] = f + " of " + w.URL + on
 						}
-						if f == "runner_scopes" {
+						if f == "runner_scopes" && !w.Only {
 							for _, l := range append(strings.Split(o.F["roles"], ","), o.F["os"], o.F["arch"]) {
 								if l != "" {
 									taken[strings.ToLower(l)] = "a role, os or arch label of the runner_scopes runners" + on

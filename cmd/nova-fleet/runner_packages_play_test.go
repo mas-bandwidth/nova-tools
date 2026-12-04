@@ -88,7 +88,7 @@ func TestRunnerPackagesDefaults(t *testing.T) {
 	assert.Equal(t, []string{"postgresql@18", "cmake", "libsodium", "pkgconf", "ccache", "gh", "git"}, vars.Packages["darwin"])
 	debian := vars.Packages["debian"]
 	assert.Greater(t, len(debian), 50, "the debian list is the fleet's toolchain, not a stub")
-	for _, want := range []string{"build-essential", "cmake", "clang", "golang-go", "valgrind", "podman", "postgresql-client-18", "gh"} {
+	for _, want := range []string{"build-essential", "cmake", "clang", "golang-go", "valgrind", "podman", "postgresql-client-18", "redis-server", "gh"} {
 		assert.Contains(t, debian, want)
 	}
 	for _, want := range []string{"libwayland-dev", "wayland-protocols", "libxkbcommon-dev", "libdecor-0-dev", "libfontconfig-dev", "pkg-config", "fonts-dejavu-core"} {
