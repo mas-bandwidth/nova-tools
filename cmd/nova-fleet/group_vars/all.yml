@@ -180,9 +180,11 @@ nova_runner_packages:
     - z3
     - gappa
     - sollya
-    # clients of the stores the functional tier talks to (the tests start their own servers)
+    # clients of the stores the functional tier talks to, and redis-server, the server the redis tests start
+    # (nova-bus and tests/contract run it from PATH; the distribution's own unit stays as the package leaves it)
     - postgresql-client-18
     - redis-tools
+    - redis-server
     - sqlite3
     # containers, VMs and emulation; the s390x cross compilers for a big-endian build
     - podman
