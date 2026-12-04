@@ -1,9 +1,21 @@
 ---
 # The health role on a Mac (cmd/nova-fleet/health.yml): the Go build cache's trim, the work clean on a named Mac, and the open-files watch below. The cache is the one
-# `go env GOCACHE` names for the login (its login shell's environment), and the runners' when runner_env names another; files/nova-go-cache-clean runs hourly from a
+# `go env GOCACHE` would name for the login, and the runners' when runner_env names another; files/nova-go-cache-clean runs hourly from a
 # LaunchDaemon as the login, with the Linux clean's ages. No temp directory is touched.
-- name: the login's Go build cache (go env GOCACHE, in its login shell)
-  ansible.builtin.command: "{{ ansible_facts['user_shell'] | default('/bin/zsh') }} -lc 'go env GOCACHE'"
+#
+# GOCACHE is read as Go reads it (cmd/go/internal/cfg): GOCACHE in Go's env file (os.UserConfigDir()/go/env, on a Mac
+# ~/Library/Application Support/go/env), else os.UserCacheDir()/go-build (~/Library/Caches/go-build). No login shell and
+# no `go` run: on the Studio both live on an external volume (~/sdk, its env.sh), and a launchd job reaching a
+# removable volume makes macOS put a privacy prompt on the screen (health-watch through nova-secrets, 2026-12-04 00:19),
+# again each time a nova-tools install changes the binary's signature.
+- name: the login's Go build cache (GOCACHE as `go env GOCACHE` reads it, without running go or a login shell)
+  ansible.builtin.shell: |
+    f={{ (ansible_facts['user_dir'] ~ '/Library/Application Support/go/env') | quote }}
+    c=""
+    if [ -f "$f" ]; then c=$(sed -n 's/^GOCACHE=//p' "$f" | tail -n 1); fi
+    [ -n "$c" ] || c={{ (ansible_facts['user_dir'] ~ '/Library/Caches/go-build') | quote }}
+    printf '%s\n' "$c"
+  args: { executable: /bin/sh, chdir: "{{ ansible_facts['user_dir'] }}" }
   register: health_gocache
   changed_when: false
   failed_when: false
@@ -12,7 +24,7 @@
 
 - name: the cache trim applies (go answers, and names a go-build dir)
   ansible.builtin.set_fact:
-    # the last line: a login shell may print a banner first
+    # the last line
     health_gocache_dir: "{{ health_gocache.stdout_lines | default([]) | last | default('') | trim }}"
 
 - name: the cache trim applies (go answers, and names an absolute go-build dir outside /Volumes)
