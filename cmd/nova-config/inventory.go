@@ -170,6 +170,13 @@ func build(machines []Row, services []Row, local string) (*inventory, error) {
 			_ = json.Unmarshal([]byte(v["runner_env"]), &env) // ignored: checked above
 			hv["nova_runner_env"] = env
 		}
+		if v["runner_deploy_keys"] != "" {
+			ks, err := parseDeployKeys(v["runner_deploy_keys"])
+			if err != nil {
+				return nil, refused("machine %s has corrupt runner_deploy_keys (%v); run: nova-config machine set %s --runner_deploy_keys <value>", m, err, m)
+			}
+			hv["nova_runner_deploy_keys"] = ks
+		}
 		if m == local {
 			hv["ansible_connection"] = "local"
 		}
