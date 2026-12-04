@@ -119,16 +119,16 @@ nova_sdk_kept:
 #   <platform>.extras more files fetched with the archive, each {url, sha256, path} placed at <dir>/<path>
 nova_sdk_tools:
   - name: go
-    version: "1.26.10"
-    dir: go1.26.10
+    version: "1.26.11"
+    dir: go1.26.11
     probe: bin/go
     links: [bin/go, bin/gofmt]
     linux:
-      url: https://go.dev/dl/go1.26.10.linux-amd64.tar.gz
-      sha256: ccfe7ae822d2c2f41f4fe7c956199967a4dac22d0ee0d2b2bfdb440aab3b20c5
+      url: https://go.dev/dl/go1.26.11.linux-amd64.tar.gz
+      sha256: 9849f4e04ee35303714e34fbc3ac8ab44ea3e448a95aa182f91e3b9b79c710ec
     darwin:
-      url: https://go.dev/dl/go1.26.10.darwin-arm64.tar.gz
-      sha256: 0b5183492292ada170f9b561a834863808dd02edba599e4ad0e89899330020b3
+      url: https://go.dev/dl/go1.26.11.darwin-arm64.tar.gz
+      sha256: e3a42e67a7a8acf450ebada2b074c7ca863000ca514907b7185b45e8f5cdff57
 
   - name: node
     version: "26.7.0"

@@ -26,11 +26,16 @@ import (
 // fakeSSH logs its arguments. A target named in $FAKE_SSH_OPEN lets the login in, one in $FAKE_SSH_TIMEOUT times out,
 // one in $FAKE_SSH_POLICY is refused by Tailscale SSH's policy, one in $FAKE_SSH_HOSTKEY presents another host key,
 // one in $FAKE_SSH_LOCAL fails on a local file with a "Permission denied" of its own (the lists are blank-separated
-// names or addresses); `ssh -Q key` lists the types in $FAKE_SSH_QKEY; `ssh -G <name>` gives the HostKeyAlias of
-// <name>=<alias> in $FAKE_SSH_ALIAS. Otherwise the control node's login (-l) gets in, and a machine's login is refused by sshd.
+// names or addresses); `ssh -Q key` lists the types in $FAKE_SSH_QKEY; `ssh -G -F <copy> <name>` gives the HostKeyAlias of
+// <name>=<alias> in $FAKE_SSH_ALIAS, and refuses a copy that still includes the fleet's file (as OpenSSH 10.6 refuses
+// one naming the old post-quantum type). Otherwise the control node's login (-l) gets in, and a machine's login is refused by sshd.
 const fakeSSH = `#!/bin/sh
 if [ "$1" = "-Q" ]; then for k in $FAKE_SSH_QKEY; do echo "$k"; done; exit 0; fi
-if [ "$1" = "-G" ]; then echo "hostname $2"; for p in $FAKE_SSH_ALIAS; do case "$p" in "$2="*) echo "hostkeyalias ${p#*=}";; esac; done; exit 0; fi
+if [ "$1" = "-G" ]; then
+  [ "$2" = "-F" ] || { echo "ssh -G without -F reads the fleet's own file" >&2; exit 255; }
+  if grep -q 'config.d/nova-fleet' "$3"; then echo "$3 line 1: Bad key types '+ssh-mldsa44-ed25519@openssh.com'." >&2; exit 255; fi
+  echo "hostname $4"; for p in $FAKE_SSH_ALIAS; do case "$p" in "$4="*) echo "hostkeyalias ${p#*=}";; esac; done; exit 0
+fi
 echo "$*" >> "$FAKE_SSH_LOG"
 control=
 for a in "$@"; do
