@@ -70,14 +70,17 @@
 
 # The labels: the base labels (fleet), the machine's roles (its inventory groups, but `all`), the host's own os and
 # arch (from its facts: a machine row's os/arch fields are how it is reached, never a label), then the extras. Sorted
-# and unique, so the label list is the same on every run.
+# and unique, so the label list is the same on every run. A record scope written `:=<label>+...` (github_runner_only)
+# has the extras alone: a runner kept for one job takes no job that asks for fleet or a role (GitHub's own self-hosted,
+# os and arch, and the runner's name, unix-runner.yml, stay).
 - name: the labels
   ansible.builtin.set_fact:
     github_runner_label_list: >-
-      {{ github_runner_base_labels + (group_names | difference(['ungrouped', 'all']))
+      {{ (github_runner_labels | list | unique | sort) if github_runner_only | bool else
+         (github_runner_base_labels + (group_names | difference(['ungrouped', 'all']))
          + [{'osx': 'darwin', 'linux': 'linux'}[github_runner_os]]
          + [{'x64': 'amd64', 'arm64': 'arm64'}[github_runner_arch]]
-         + github_runner_labels | list | unique | sort }}
+         + github_runner_labels | list | unique | sort) }}
 - name: the label string
   ansible.builtin.set_fact:
     github_runner_label_string: "{{ github_runner_label_list | unique | sort | join(',') }}"
