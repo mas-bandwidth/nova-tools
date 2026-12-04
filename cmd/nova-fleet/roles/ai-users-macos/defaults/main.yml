@@ -1,0 +1,27 @@
+---
+# ai-users-macos.yml's defaults (cmd/nova-fleet/README.md, "ai-users-macos").
+
+# The AIs, each a user and a private group of the same name and id, identical on every Mac. Ids are below 500, so
+# macOS keeps them off the login window and out of System Settings > Users as well as IsHidden does. Rowan stays in
+# the login's own account and is never one of these.
+ai_users_macos_users:
+  - { name: stella, uid: 451 }
+  - { name: johnny, uid: 452 }
+  - { name: emma, uid: 453 }
+  - { name: alex, uid: 454 }
+  - { name: aurora, uid: 455 }
+# The group every AI and the machine's login are in, and only they: what Nexus shares between them.
+ai_users_macos_group: nexus-ai
+ai_users_macos_gid: 450
+ai_users_macos_shell: /bin/zsh
+# The machine whose login holds each AI's secrets seat key (<login home>/.config/nova-secrets/ai-<name>.key and
+# ai-<name>.classic.key): the control node. Each is copied into /Users/<name>/.config/nova-secrets/, the AI's own,
+# 0600; the login's copy is left in place.
+ai_users_macos_keys_host: studio
+# The logins sshd forwards an agent for: the AIs and rowan; never the machine's login.
+ai_users_macos_forward_users: "{{ ['rowan'] + (ai_users_macos_users | map(attribute='name') | list) }}"
+# The drop-in that says so: 00- so it is read before any other (sshd takes the first value it reads).
+ai_users_macos_sshd_dropin: /etc/ssh/sshd_config.d/00-nova-agent-forwarding.conf
+# What an AI's key in nova_ai_logins must be: one post-quantum public key line (type, base64, an optional printable comment),
+# so a private key or a classic key is never written to authorized_keys.
+ai_users_macos_pub_pattern: '^ssh-mldsa44-ed25519(@openssh[.]com)? [A-Za-z0-9+/]+={0,2}( [ -~]*)?$'

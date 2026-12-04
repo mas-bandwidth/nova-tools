@@ -274,6 +274,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `sshd` | sshd's key exchange post-quantum only (ML-KEM and sntrup761 hybrids) and 256-bit ciphers, each machine checked on a fresh connection from the control node and rolled back if it fails (all machines but the control node unless named) | nothing |
 | `windows-runners` | a WSL machine held running from boot with its `SYSTEM` self-heal watchdog, unattended Windows settings, out-of-band Windows OpenSSH, and any Windows-side GitHub Actions runners | the record's `windows_runners` and `windows_admin_runners`; `gh` on the control node logged in with admin on each repository or organization; each admin runner's password in the machine's seat |
 | `trial-users` | one unprivileged trial user per nova-reserve slot on each Linux bench `trial_users_hosts` names (`trial1`..`trialN`, a scratch, input and output directory each, hard limits), root's `nova-sandbox` from the release, `nova-trial-reset` and the pinned opencode (`/opt/nova/trial/bin/opencode`, the trial's harness), and a sudoers rule that lets the login run that `nova-sandbox` as them, only with `--system-roots minimal --net-deny`, and `nova-trial-reset` as root (bench group; `-l` required) | `trial_users_hosts`, `nova_tools_version`, `nova_reserve_slots`, `trial_users_logins` |
+| `ai-users-macos` | each AI its own hidden, password-less, non-admin user on every Mac (`stella`, `johnny`, `emma`, `alex`, `aurora`, uid = gid 451..455, a private group each, all in `nexus-ai` (gid 450) with the login), home `/Users/<name>` its own `0700`, the login's home no looser than `0750`; ssh as itself with its own key only, agent forwarding to fleet machines only and sshd forwarding an agent for the AIs only; on the control node each AI's seat keys copied into its own `~/.config/nova-secrets` (every machine whose row is darwin) | `nova_ai_logins` (ai-logins' vars file) |
 | `tailscale` | each machine on the tailnet, its address the MagicDNS name, its firewall closed to all but the tailnet | `TAILSCALE_AUTHKEY` in the environment for a machine not on the tailnet (`up` mints it) |
 
 ```
@@ -2751,6 +2752,75 @@ uids still own in `trial_users_leftover_dirs` are named (`TRIAL-USERS-LEFTOVER h
 path>`), never removed: a later account given the same uid would own them. `TRIAL-USERS host=<machine>
 removed=<users|none> sudoers=<removed|absent> root=<removed|absent>`. A process of the login started before the
 removal still holds the removed groups' gids, which a later group may be given: restart the worker after a removal.
+
+## ai-users-macos
+
+Each AI runs as a Unix user of its own on a Mac, never as a macOS person: no password, so no login at the login
+window, by ssh password, by `su` or by Screen Sharing; no secure token and no keychain; hidden from the login window
+and System Settings > Users (`IsHidden 1`, and an id below 500). The login (`glenn`) starts them with `sudo -u`.
+Rowan stays in the login's own account and is never one of them.
+
+It runs on every machine whose row's `os` is `darwin` (others end before anything connects). For each AI of
+`ai_users_macos_users`:
+
+| Made | What |
+|---|---|
+| group `<name>` | `PrimaryGroupID` the uid, `Password *`, `RealName` "AI `<name>`": a private group, never `staff` |
+| user `<name>` | `UniqueID` and `PrimaryGroupID` the uid, `UserShell` `/bin/zsh`, `NFSHomeDirectory` `/Users/<name>`, `IsHidden 1`, `Password *`, no `AuthenticationAuthority`; in no group `admin`, so no sudo |
+| `/Users/<name>` | `<name>:<name>` `0700`, made with `mkdir` (no template) |
+
+| AI | uid = gid |
+|---|---|
+| stella | 451 |
+| johnny | 452 |
+| emma | 453 |
+| alex | 454 |
+| aurora | 455 |
+
+and once per machine the group `nexus-ai` (gid 450, `Password *`) whose members are exactly the AIs and the login
+(`dseditgroup`, so `GroupMembers` too). On the control node (`ai_users_macos_keys_host`, `studio`), each AI's
+`ai-<name>.key` and `ai-<name>.classic.key` from the login's `~/.config/nova-secrets` are copied into
+`/Users/<name>/.config/nova-secrets/` (`.config` and it `0700`, the keys `0600`, all the AI's own); the login's copies
+stay, for Nexus to remove when it moves each AI over. The copy runs with `no_log` and `diff: false`: no key's text is
+ever printed, `--diff` included.
+
+Before any write, `files/ai-users.sh read` (as the login) refuses the run on any machine where a name or id is held by
+anything else, where an AI is in `admin`, or where the login is not an account (`AI-USERS-MACOS-CLASH`, nothing
+written). `files/ai-users.sh plan` is what `--check` runs; `apply` (as root) makes the writes; each prints one
+`CHANGE` line per write, so a second run reports `changes=0`. Last, the login's home is made no looser than `0750`:
+when group may write it or others have any bit, `chmod g-w,o-rwx` (its ACL is left as it is). An AI is in no group of
+the login's, so a home open to others is the one thing that would let it in. The receipt gives the home's mode as read
+and `->closed` when the run closed it.
+
+Each AI is reached by ssh as itself, with its own key only, and from there goes on to any fleet machine as itself
+with that key forwarded (never a copy of the private key on any machine). The keys are ai-logins' own list,
+`nova_ai_logins` from its vars file (README "ai-logins"; an entry of a name that is not a Mac user, `rowan`, is not
+used here), and each must be one `ssh-mldsa44-ed25519` public key line (`AI-USERS-MACOS-NO-PUB` before anything is
+written for ssh otherwise):
+
+| Made | What |
+|---|---|
+| `/Users/<name>/.ssh`, `.ssh/config.d` | the AI's own, `0700` |
+| `~/.ssh/authorized_keys` | `0600`, its own key and nothing else |
+| `~/.ssh/config.d/nova-fleet`, `~/.ssh/nova-fleet.known_hosts` | copied from the login's own (`nova-fleet ssh-names` writes them from the record; `AI-USERS-MACOS-NO-NAMES` without them), `0600` |
+| `~/.ssh/config` | for every fleet name and address and `*.<tailnet suffix>`: `User <name>`, `ForwardAgent yes`, `StrictHostKeyChecking yes`; `ForwardAgent no` for every other host; then `Include ~/.ssh/config.d/nova-fleet` |
+| group `com.apple.access_ssh` | each AI added when the group exists (Remote Login limited to "Only these users"); no other member touched |
+| `/etc/ssh/sshd_config.d/00-nova-agent-forwarding.conf` | `AllowAgentForwarding no`, then `Match User rowan,<the AIs>` `AllowAgentForwarding yes` (`root:wheel` `0644`, checked by `sshd -t -f` before it is installed) |
+
+After the drop-in is written, `sshd -T -C user=<each>` must show `AllowAgentForwarding yes` for every AI and rowan and
+`no` for the login; otherwise the drop-in is removed and the run fails (`AI-USERS-MACOS-SSHD`). A Mac whose
+`sshd_config` does not include `/etc/ssh/sshd_config.d/` is refused (`AI-USERS-MACOS-SSHD-NO-INCLUDE`). macOS's sshd
+runs per connection from launchd, so nothing is restarted.
+
+```
+AI-USERS-MACOS host=studio users=stella,johnny,emma,alex,aurora created=none changes=0 nexus-ai=450 ssh-config=0 sshd-forwarding=ok authorized_keys=0 keys=copied:0 home-glenn=700
+```
+
+```
+nova-fleet ai-users-macos --check --diff -- -e @ai-logins.vars.yml
+nova-fleet ai-users-macos -- -e @ai-logins.vars.yml -l mini-m5     # a canary first
+nova-fleet ai-users-macos -- -e @ai-logins.vars.yml
+```
 
 ## Refusals
 
