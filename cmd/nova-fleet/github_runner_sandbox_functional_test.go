@@ -152,6 +152,19 @@ func TestRunnerUnitSandboxWritesOnlyItsOwnWorkDir(t *testing.T) {
 	assert.Empty(t, sandboxProblems(service, "/home/ghrunner-t", dir, base), service)
 	assert.Contains(t, service, "\nReadWritePaths=/home/ghrunner-t/.rust-homes/o-r-1\n")
 
+	// rootless podman (containers.yml sets github_runner_uid): its run root on the login's per-boot /run/user/<uid>, which
+	// the unit waits for, and its storage, both writable; without the uid neither line is written (amd-1 and hulk,
+	// 2026-12-04: "boot ID differs" with a run root on disk, a read-only ~/.local/share/containers under ProtectHome)
+	service, _, _ = renderRunnerUnits(t, "-e", "github_runner_user=ghrunner-t", "-e", "github_runner_uid=1234")
+	assert.Empty(t, sandboxProblems(service, "/home/ghrunner-t", dir, base), service)
+	assert.Contains(t, service, "\nEnvironment=XDG_RUNTIME_DIR=/run/user/1234\n")
+	assert.Contains(t, service, "\nReadWritePaths=-/run/user/1234\nReadWritePaths=-/home/ghrunner-t/.local/share/containers\n")
+	assert.Contains(t, service, "\nWants=user@1234.service\nAfter=user@1234.service\n")
+	assert.NotContains(t, service, "ReadWritePaths=-/home/ghrunner-t/.local/share\n", "only podman's storage, not all of ~/.local/share")
+	service, _, _ = renderRunnerUnits(t, "-e", "github_runner_user=ghrunner-t")
+	assert.NotContains(t, service, "XDG_RUNTIME_DIR")
+	assert.NotContains(t, service, "/run/user/")
+
 	// the switch off is the one way out, and says so: no sandbox lines at all
 	service, _, _ = renderRunnerUnits(t, "-e", "github_runner_sandbox=false")
 	assert.NotContains(t, service, "ProtectSystem")

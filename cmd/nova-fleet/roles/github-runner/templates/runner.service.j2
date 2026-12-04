@@ -3,6 +3,11 @@
 Description=GitHub Actions runner {{ github_runner_name }} ({{ github_runner_path }})
 After=network-online.target
 Wants=network-online.target
+{% if github_runner_sandbox | bool and github_runner_uid is defined %}
+# the login's per-boot run dir (/run/user/<uid>, it lingers: containers.yml) is there before the runner starts
+Wants=user@{{ github_runner_uid }}.service
+After=user@{{ github_runner_uid }}.service
+{% endif %}
 {% if github_runner_user != ansible_facts['user_id'] %}
 # a runner login of its own starts only once the table refusing it ssh on the tailnet is loaded (tasks/unix-login.yml)
 Requires=nova-runner-login-net.service
@@ -23,6 +28,10 @@ Environment=CARGO_HOME={{ github_runner_cargo_home }}
 {% for k, v in github_runner_env.items() | sort if k not in ['PATH', 'TMPDIR'] and not (github_runner_user != ansible_facts['user_id'] and k in ['RUSTUP_HOME', 'CARGO_HOME']) %}
 Environment={{ k }}={{ v }}
 {% endfor %}
+{% if github_runner_sandbox | bool and github_runner_uid is defined %}
+# rootless podman's run root on the per-boot tmpfs, never on disk under TMPDIR (containers.yml)
+Environment=XDG_RUNTIME_DIR=/run/user/{{ github_runner_uid }}
+{% endif %}
 {% if github_runner_sandbox | bool %}
 {% for k, v in github_runner_sandbox_env.items() | sort if k not in github_runner_env %}
 Environment={{ k }}={{ v }}
@@ -50,6 +59,11 @@ BindPaths={{ github_runner_tmp }}:/tmp
 {% for p in github_runner_write_paths %}
 ReadWritePaths={{ p }}
 {% endfor %}
+{% if github_runner_uid is defined %}
+# rootless podman: its run root (per boot) and its storage (containers.yml)
+ReadWritePaths=-/run/user/{{ github_runner_uid }}
+ReadWritePaths=-{{ github_runner_home }}/.local/share/containers
+{% endif %}
 {% endif %}
 CPUWeight=10000
 IOWeight=10000

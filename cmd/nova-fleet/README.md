@@ -518,7 +518,14 @@ path the host lacks. Not the runner login's home, not another runner's directory
 empties after every job, so a test's leftovers never reach `/tmp` (amd-2 and amd-3, 2026-12-03: a 16G tmpfs `/tmp` at
 84% and the swap at 99%). A `TMPDIR` in the record's `runner_env` is one directory for every runner of the login, so the
 play refuses it on Linux (`RUNNER-TMPDIR`); remove it from the record. A job that breaks on the sandbox because it
-hard-codes `/tmp` is fixed, not the unit. `github_runner_sandbox: false` removes the lines for one run. The wall for a
+hard-codes `/tmp` is fixed, not the unit. `github_runner_sandbox: false` removes the lines for one run. Rootless containers (`tasks/containers.yml`): the
+runner login lingers (`loginctl enable-linger`), so systemd makes its `/run/user/<uid>` at every boot, a tmpfs; the unit
+sets `XDG_RUNTIME_DIR` to it, waits for `user@<uid>.service`, and opens it and `~/.local/share/containers` (made by the
+play, 0700) for writing, so podman's run root is per boot and its storage writable. Before this podman put its run root
+on disk under the old `TMPDIR` and its database kept that path, so every podman call after a reboot failed "boot ID
+differs" (amd-1 and hulk, 2026-12-04). A login whose podman database predates it is reset once by the play (`podman
+system reset --force` as the login, `PODMAN-RESET`: its images and containers go), marked by
+`~/.local/share/nova-podman-runroot-reset`; a second run changes nothing. The wall for a
 Mac or Windows runner is not this one:
 
 | Host type | What wraps a job | Where it can write |
