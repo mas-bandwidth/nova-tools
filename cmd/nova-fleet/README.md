@@ -520,8 +520,11 @@ opens for writing only `ReadWritePaths=`: the runner's own directory (`_work`, `
 own that runner's rustup and cargo homes, the cache and tool homes the record's `runner_env` names under the login's home
 (`github_runner_write_env_keys`: `CCACHE_DIR`, `DOTNET_CLI_HOME`, `HEX_HOME`, `MIX_HOME`, the NuGet paths, `GOCACHE`,
 `GOMODCACHE`), the login's Go build and module caches and a few tool homes (`github_runner_write_tools`), the case-folding
-scratch, and `github_runner_write_extra`. Each is listed in the role's defaults and nowhere else; a leading `-` skips a
-path the host lacks. Not the runner login's home, not another runner's directory. `TMPDIR` is the runner's own job temp,
+scratch, and `github_runner_write_extra`. Each is listed in the role's defaults and nowhere else. Those under the login's
+home (`github_runner_write_caches`) the play makes as the login before any unit starts, and the unit names them without
+`-`, so a missing cache is made or the unit refuses to start (hulk, 2026-12-04: `CCACHE_DIR` was missing, its `-` entry was
+skipped, and every ccache step failed `mkdir: Read-only file system`); a leading `-` skips only a path outside the home, or
+the fleet login's `~/.cargo` and `~/.rustup`, that the host lacks. Not the runner login's home, not another runner's directory. `TMPDIR` is the runner's own job temp,
 `<runner dir>/_work/_temp` (`github_runner_tmpdir`, made by the play before the unit starts), which the runner
 empties after every job, so a test's leftovers never reach `/tmp` (amd-2 and amd-3, 2026-12-03: a 16G tmpfs `/tmp` at
 84% and the swap at 99%). A `TMPDIR` in the record's `runner_env` is one directory for every runner of the login, so the
