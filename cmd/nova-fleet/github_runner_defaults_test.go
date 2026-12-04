@@ -44,33 +44,48 @@ func TestRunnerEnvDefaultsToTheMachineRecord(t *testing.T) {
 	assert.Equal(t, "{{ nova_runner_env | default({}) }}", asText(d["github_runner_env"]))
 }
 
-// The Linux unit sets TMPDIR once: github_runner_env's TMPDIR if it has one, else github_runner_tmpdir, one directory
-// of the login that the play creates (0700, as the login) before the units start. The macOS daemon writes a TMPDIR only
-// from github_runner_env: without one its jobs use /tmp, which macOS cleans, and the health play cleans no runner TMPDIR.
+// The Linux unit sets TMPDIR once, to the runner's own job temp (github_runner_tmpdir: <runner dir>/_work/_temp, which the
+// runner empties after each job), never the record's: a TMPDIR in the record's runner_env fails the run (RUNNER-TMPDIR), and
+// each runner's temp is made before its unit starts. The macOS daemon writes a TMPDIR only from github_runner_env: without
+// one its jobs use /tmp, which macOS cleans.
 func TestRunnerServiceFilesSetTmpdir(t *testing.T) {
 	t.Parallel()
 	d := runnerDefaults(t)
-	assert.Equal(t, "{{ github_runner_home }}/.cache/runner-tmp", asText(d["github_runner_tmpdir"]))
+	assert.Equal(t, "{{ github_runner_dir }}/_work/_temp", asText(d["github_runner_job_temp"]))
+	assert.Equal(t, "/srv/runner-tmp", asText(d["github_runner_tmpdir"]), "a short path: a unix socket path is 107 bytes at most")
 	b, err := os.ReadFile("roles/github-runner/templates/runner.service.j2")
 	require.NoError(t, err)
 	service := string(b)
-	assert.Contains(t, service, "\nEnvironment=TMPDIR={{ github_runner_env.get('TMPDIR', github_runner_tmpdir) }}\n")
+	assert.Contains(t, service, "\nEnvironment=TMPDIR={{ github_runner_tmpdir if github_runner_sandbox | bool else github_runner_job_temp }}\n", "TMPDIR is the runner's own job temp, whatever the record names")
+	assert.Contains(t, service, "\nBindPaths={{ github_runner_job_temp }}:{{ github_runner_tmpdir }}\n", "the unit binds the runner's job temp at the short path")
 	assert.Equal(t, 1, strings.Count(service, "TMPDIR="), "TMPDIR is set once")
 	assert.Contains(t, service, "github_runner_env.items() | sort if k not in ['PATH', 'TMPDIR']", "the env loop writes PATH or TMPDIR a second time")
 	b, err = os.ReadFile("roles/github-runner/templates/runner.plist.j2")
 	require.NoError(t, err)
 	assert.NotContains(t, string(b), "github_runner_tmpdir", "the macOS daemon sets no TMPDIR of its own")
 
-	task := runnerTask(t, roleTaskFile(t, "unix.yml"), "the runners' TMPDIR")
+	tasks := roleTaskFile(t, "unix.yml")
+	refuse := runnerTask(t, tasks, "no shared TMPDIR (Linux)")
+	assert.Contains(t, asText(refuse["when"]), "'TMPDIR' in github_runner_env", "a record's TMPDIR is refused on Linux")
+	assert.Contains(t, asText(refuse["when"]), "ansible_facts['system'] == 'Linux'")
+	mac := runnerTask(t, tasks, "the runners' TMPDIR")
+	assert.Contains(t, asText(mac["when"]), "ansible_facts['system'] != 'Linux' and 'TMPDIR' in github_runner_env", "only a Mac's record TMPDIR is made")
+	assert.Less(t, taskIndex(tasks, "no shared TMPDIR"), taskIndex(tasks, "each wanted runner"), "refused before any unit is written")
+
+	per := roleTaskFile(t, "unix-runner.yml")
+	task := runnerTask(t, per, "this runner's job temp (Linux)")
 	file, _ := task["ansible.builtin.file"].(map[string]any)
-	assert.Equal(t, "{{ github_runner_env.get('TMPDIR', github_runner_tmpdir) }}", file["path"])
+	assert.Equal(t, "{{ github_runner_job_temp }}", file["path"])
+	mount := runnerTask(t, tasks, "the mount point of the runners' job temp (Linux)")
+	mfile, _ := mount["ansible.builtin.file"].(map[string]any)
+	assert.Equal(t, "{{ github_runner_tmpdir }}", mfile["path"])
+	assert.Equal(t, "root", mfile["owner"], "the mount point is root's: no job can replace it")
+	assert.Less(t, taskIndex(tasks, "the mount point of the runners' job temp"), taskIndex(tasks, "each wanted runner"), "made before any unit starts")
 	assert.Equal(t, "directory", file["state"])
-	assert.Equal(t, "0700", file["mode"])
+	assert.NotContains(t, file, "mode", "the runner makes _work/_temp itself (0755): the play does not fight it")
 	assert.Equal(t, "{{ github_runner_user }}", file["owner"])
 	assert.Equal(t, "{{ github_runner_other }}", task["become"], "the login's own runners': made as the login; a runner login of its own: as root, owned by it")
-	assert.Contains(t, asText(task["when"]), "ansible_facts['system'] == 'Linux' or 'TMPDIR' in github_runner_env")
-	tasks := roleTaskFile(t, "unix.yml")
-	assert.Less(t, taskIndex(tasks, "the runners' TMPDIR"), taskIndex(tasks, "each wanted runner"), "made before any unit starts")
+	assert.Less(t, taskIndex(per, "this runner's job temp (Linux)"), taskIndex(per, "the unit (Linux)"), "made before its unit starts")
 }
 
 // Every runner is labelled fleet before the machine's roles, os and arch: one definition for Linux, macOS and the Windows
@@ -115,4 +130,37 @@ func TestRunnerLabelsAreAddedWithoutReregistering(t *testing.T) {
 		assert.NotContains(t, string(b), "./config.sh", "unix-runner.yml never runs config.sh itself (unix-register.yml does, once)")
 	}
 	assert.Equal(t, -1, taskIndex(tasks, "label drift"), "a missing label is added, never only reported")
+}
+
+// The sandbox is in the unit template and its write set lists only the runner's own directory and named caches: the role's
+// defaults name no /tmp, no /var/tmp, no bare home. The rendered half is github_runner_sandbox_functional_test.go.
+func TestRunnerSandboxIsInTheTemplate(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile("roles/github-runner/templates/runner.service.j2")
+	require.NoError(t, err)
+	service := string(b)
+	for _, want := range []string{"ProtectSystem=strict\n", "ProtectHome=read-only\n", "ReadWritePaths={{ p }}\n", "BindPaths={{ github_runner_tmp }}:/tmp\n", "{% for p in github_runner_write_paths %}"} {
+		assert.Contains(t, service, want)
+	}
+	assert.Equal(t, 1, strings.Count(service, "ProtectSystem="))
+	d := runnerDefaults(t)
+	assert.Equal(t, true, d["github_runner_sandbox"], "every Linux runner is sandboxed by default")
+	assert.Equal(t, []any{}, d["github_runner_write_extra"])
+	paths := asText(d["github_runner_write_paths"])
+	assert.Contains(t, paths, "[github_runner_dir, github_runner_tmpdir, '/var/tmp', '/tmp']", "its own directory and its job temp (at its short path and over /var/tmp) are always in the write set")
+	for _, bad := range []string{"'/tmp/", "'/var/tmp/"} {
+		assert.NotContains(t, paths, bad)
+	}
+	tools := asText(d["github_runner_write_tools"])
+	for _, want := range []string{"'.cache/go-build'", "'.cache/staticcheck'", "'.cache/golangci-lint'", "'.cache/nexus-ci'"} {
+		assert.Contains(t, tools, want, "a tool cache jobs use, named one by one")
+	}
+	for _, bad := range []string{"'.cache'", "''", "'.'", "/tmp", "'.ansible'", "'.config'"} {
+		assert.NotContains(t, tools, bad, "never the whole ~/.cache, the home, or /tmp")
+	}
+	env, _ := d["github_runner_sandbox_env"].(map[string]any)
+	assert.Contains(t, env, "ANSIBLE_HOME", "ansible's home is per runner, in the runner directory")
+	for _, v := range env {
+		assert.Contains(t, asText(v), "{{ github_runner_dir }}/_cache/")
+	}
 }

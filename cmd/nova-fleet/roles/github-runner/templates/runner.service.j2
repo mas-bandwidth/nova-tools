@@ -3,6 +3,11 @@
 Description=GitHub Actions runner {{ github_runner_name }} ({{ github_runner_path }})
 After=network-online.target
 Wants=network-online.target
+{% if github_runner_sandbox | bool and github_runner_uid is defined %}
+# the login's per-boot run dir (/run/user/<uid>, it lingers: containers.yml) is there before the runner starts
+Wants=user@{{ github_runner_uid }}.service
+After=user@{{ github_runner_uid }}.service
+{% endif %}
 {% if github_runner_user != ansible_facts['user_id'] %}
 # a runner login of its own starts only once the table refusing it ssh on the tailnet is loaded (tasks/unix-login.yml)
 Requires=nova-runner-login-net.service
@@ -13,7 +18,7 @@ After=nova-runner-login-net.service
 User={{ github_runner_user }}
 WorkingDirectory={{ github_runner_dir }}
 Environment=PATH={{ github_runner_env.get('PATH', github_runner_default_path_linux) }}
-Environment=TMPDIR={{ github_runner_env.get('TMPDIR', github_runner_tmpdir) }}
+Environment=TMPDIR={{ github_runner_tmpdir if github_runner_sandbox | bool else github_runner_job_temp }}
 {% if github_runner_user != ansible_facts['user_id'] %}
 # this runner's own rustup and cargo homes, with the shared toolchains linked in (tasks/runner-rust.yml); never the
 # login's or the record's, so no two runners write one rustup home at once
@@ -23,6 +28,15 @@ Environment=CARGO_HOME={{ github_runner_cargo_home }}
 {% for k, v in github_runner_env.items() | sort if k not in ['PATH', 'TMPDIR'] and not (github_runner_user != ansible_facts['user_id'] and k in ['RUSTUP_HOME', 'CARGO_HOME']) %}
 Environment={{ k }}={{ v }}
 {% endfor %}
+{% if github_runner_sandbox | bool and github_runner_uid is defined %}
+# rootless podman's run root on the per-boot tmpfs, never on disk under TMPDIR (containers.yml)
+Environment=XDG_RUNTIME_DIR=/run/user/{{ github_runner_uid }}
+{% endif %}
+{% if github_runner_sandbox | bool %}
+{% for k, v in github_runner_sandbox_env.items() | sort if k not in github_runner_env %}
+Environment={{ k }}={{ v }}
+{% endfor %}
+{% endif %}
 # A stop ends the whole runner: run.sh turns SIGTERM into SIGINT to run-helper.sh and the listener and waits for them
 # (RUNNER_MANUALLY_TRAP_SIG), and whatever is left once run.sh exits, or at TimeoutStopSec, is killed (KillMode=mixed).
 Environment=RUNNER_MANUALLY_TRAP_SIG=1
@@ -30,6 +44,27 @@ Environment=RUNNER_MANUALLY_TRAP_SIG=1
 # one budget that grows with the runner count; systemd's default (8 MiB) refuses that. Only a limit: it lets the login
 # lock its own memory and gives it no privilege.
 LimitMEMLOCK=infinity
+{% if github_runner_sandbox | bool %}
+# The jobs' sandbox: the whole file system read-only, /tmp and /var/tmp each a private directory inside the runner's own
+# (a job's write to /tmp lands in its own work dir and nowhere else; nexus keeps its sockets in /var/tmp by design), and these paths, its own directory and the caches listed in the role's defaults
+# (github_runner_write_*), the only ones a job can write. TMPDIR is this runner's own _work/_temp (above), which the runner
+# empties after each job. A job that hard-codes /tmp is fixed, not this unit.
+# the strict file system alone leaves /home writable once a ReadWritePaths entry lies under it (measured on intel and amd-2,
+# 2026-12-03: a job wrote the login's home and a sibling runner's directory); ProtectHome=read-only closes that.
+ProtectSystem=strict
+ProtectHome=read-only
+BindPaths={{ github_runner_job_temp }}:{{ github_runner_tmpdir }}
+BindPaths={{ github_runner_var_tmp }}:/var/tmp
+BindPaths={{ github_runner_tmp }}:/tmp
+{% for p in github_runner_write_paths %}
+ReadWritePaths={{ p }}
+{% endfor %}
+{% if github_runner_uid is defined %}
+# rootless podman: its run root (per boot) and its storage (containers.yml)
+ReadWritePaths=-/run/user/{{ github_runner_uid }}
+ReadWritePaths=-{{ github_runner_home }}/.local/share/containers
+{% endif %}
+{% endif %}
 CPUWeight=10000
 IOWeight=10000
 {% if github_runner_cpus | string | length > 0 %}
