@@ -1,0 +1,14 @@
+# nova-fleet ai-users-macos: {{ item.name }}'s ssh config, rewritten by each run. To a fleet machine {{ item.name }} logs in
+# as itself and forwards its agent (its own key, never a copy of it), so from there it goes on as itself; to any other
+# host it forwards nothing. ssh takes the first value it reads, so User here wins over the record's login in
+# config.d/nova-fleet (nova-fleet ssh-names' names, addresses and host keys, copied from the machine's login).
+Host {{ (ai_users_macos_fleet_hosts + (ai_users_macos_fleet_hosts | map('extract', hostvars, 'ansible_host') | list) + ['*.' ~ ai_users_macos_suffix]) | unique | join(' ') }}
+  User {{ item.name }}
+  ForwardAgent yes
+  StrictHostKeyChecking yes
+
+Host *
+  ForwardAgent no
+
+Match all
+Include ~/.ssh/config.d/nova-fleet

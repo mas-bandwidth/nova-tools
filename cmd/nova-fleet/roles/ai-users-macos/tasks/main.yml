@@ -1,0 +1,318 @@
+---
+# The ai-users-macos role (cmd/nova-fleet/ai-users-macos.yml; cmd/nova-fleet/README.md, "ai-users-macos"). Every
+# refusal comes before the first write; files/ai-users.sh reads (as the login) and writes (as root, through become).
+
+- name: the names and ids are the play's own shape
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - ai_users_macos_users | length > 0
+      - ai_users_macos_users | map(attribute='name') | select('match', '^[a-z][a-z0-9]{0,15}$') | list | length == ai_users_macos_users | length
+      - ai_users_macos_users | map(attribute='name') | unique | list | length == ai_users_macos_users | length
+      - ai_users_macos_users | map(attribute='uid') | map('int') | select('gt', 400) | select('lt', 500) | list | length == ai_users_macos_users | length
+      - ai_users_macos_users | map(attribute='uid') | unique | list | length == ai_users_macos_users | length
+      - "'rowan' not in (ai_users_macos_users | map(attribute='name') | list)"
+      - ai_users_macos_group is match('^[a-z][a-z0-9-]{0,31}$')
+      - ai_users_macos_group not in (ai_users_macos_users | map(attribute='name') | list)
+      - (ai_users_macos_gid | int) > 400 and (ai_users_macos_gid | int) < 500
+      - (ai_users_macos_gid | int) not in (ai_users_macos_users | map(attribute='uid') | map('int') | list)
+      - ai_users_macos_shell in ['/bin/zsh', '/bin/bash', '/bin/sh', '/usr/bin/false']
+      - ansible_user is defined and ansible_user is match('^[a-z_][a-z0-9_-]{0,31}$') and ansible_user != 'root'
+      - ansible_user not in (ai_users_macos_users | map(attribute='name') | list)
+    fail_msg: >-
+      AI-USERS-MACOS-SHAPE host={{ inventory_hostname }}: users {{ ai_users_macos_users | map(attribute='name') | join(',') }}
+      (want lower-case names, uids 401..499, all distinct, never rowan), group {{ ai_users_macos_group }} gid {{ ai_users_macos_gid }}
+      (want 401..499, not an AI's uid), login {{ ansible_user | default('none') }} (want a named, non-root login);
+      run: nova-fleet ai-users-macos --check --diff
+
+- name: the arguments of ai-users.sh
+  ansible.builtin.set_fact:
+    ai_users_macos_args: >-
+      {{ ai_users_macos_group | quote }} {{ ai_users_macos_gid | int }} {{ ansible_user | quote }} {{ ai_users_macos_shell | quote }}
+      {{ ai_users_macos_users | map(attribute='name') | zip(ai_users_macos_users | map(attribute='uid') | map('int') | map('string'))
+         | map('join', ':') | join(' ') }}
+
+- name: who holds each name and id, and the login's home (a read)
+  ansible.builtin.script: { cmd: "ai-users.sh read {{ ai_users_macos_args }}", executable: /bin/sh }
+  register: ai_users_macos_read
+  changed_when: false
+  check_mode: false
+
+- name: the read, parsed
+  ansible.builtin.set_fact:
+    ai_users_macos_clash: "{{ ai_users_macos_lines | select('match', '^(CLASH|ADMIN|NOLOGIN) ') | list }}"
+    ai_users_macos_home_mode: "{{ ai_users_macos_lines | select('match', '^HOME ') | map('split') | map('last') | first | default('unread') }}"
+  vars:
+    ai_users_macos_lines: "{{ ai_users_macos_read.stdout_lines | map('trim') | select | list }}"
+
+# a name or id held by anything else is never taken over: the account that has it may be a person's
+- name: no name or id is held by anything else, no AI is an admin, and the login is an account
+  ansible.builtin.assert:
+    quiet: true
+    that: ai_users_macos_clash | length == 0
+    fail_msg: >-
+      AI-USERS-MACOS-CLASH host={{ inventory_hostname }}: {{ ai_users_macos_clash | join('; ') }}; nothing was written;
+      run: dscl . -read /Users/<name> (or /Groups/<name>) to see who holds it, then choose free ids in
+      -e '{"ai_users_macos_users": [...]}' on every Mac, or remove an AI from admin with dseditgroup -o edit -d <name> admin
+
+- name: the users, their groups, their homes and the shared group
+  ansible.builtin.script: { cmd: "ai-users.sh {{ 'plan' if ansible_check_mode else 'apply' }} {{ ai_users_macos_args }}", executable: /bin/sh }
+  become: true
+  register: ai_users_macos_apply
+  changed_when: ai_users_macos_apply.stdout_lines | select('match', '^CHANGE ') | list | length > 0
+  check_mode: false
+
+- name: each AI's seat keys, on the control node only
+  when: inventory_hostname == ai_users_macos_keys_host
+  block:
+    - name: the login's copy of each key (a read)
+      ansible.builtin.stat: { path: "{{ ai_users_macos_login_home }}/.config/nova-secrets/ai-{{ item.0.name }}{{ item.1 }}", get_checksum: false }
+      loop: "{{ ai_users_macos_users | product(['.key', '.classic.key']) | list }}"
+      loop_control: { label: "ai-{{ item.0.name }}{{ item.1 }}" }
+      register: ai_users_macos_key_stat
+
+    - name: every key is there
+      ansible.builtin.assert:
+        quiet: true
+        that: ai_users_macos_missing | length == 0
+        fail_msg: >-
+          AI-USERS-MACOS-NO-KEY host={{ inventory_hostname }}: {{ ai_users_macos_missing | join(' ') }} not found under
+          {{ ai_users_macos_login_home }}/.config/nova-secrets; run: nova-secrets seat for each AI, then nova-fleet ai-users-macos again
+      vars:
+        ai_users_macos_missing: "{{ ai_users_macos_key_stat.results | rejectattr('stat.exists') | map(attribute='item') | map('join', '') | list }}"
+
+    - name: each AI's .config and .config/nova-secrets, its own, 0700
+      ansible.builtin.file:
+        path: "/Users/{{ item.0.name }}/{{ item.1 }}"
+        state: directory
+        owner: "{{ item.0.uid }}"
+        group: "{{ item.0.uid }}"
+        mode: "0700"
+      become: true
+      loop: "{{ ai_users_macos_users | product(['.config', '.config/nova-secrets']) | list }}"
+      loop_control: { label: "/Users/{{ item.0.name }}/{{ item.1 }}" }
+      register: ai_users_macos_dirs
+      when: not ansible_check_mode or ai_users_macos_apply.stdout_lines | select('match', '^CHANGE /Users/' ~ item.0.name ~ ' made$') | list | length == 0
+
+    # a key is never shown: no_log keeps the result out of the output, diff: false keeps its text out of --diff
+    - name: each AI's keys, copied into its own nova-secrets, 0600
+      ansible.builtin.copy:
+        src: "{{ ai_users_macos_login_home }}/.config/nova-secrets/ai-{{ item.0.name }}{{ item.1 }}"
+        dest: "/Users/{{ item.0.name }}/.config/nova-secrets/ai-{{ item.0.name }}{{ item.1 }}"
+        remote_src: true
+        owner: "{{ item.0.uid }}"
+        group: "{{ item.0.uid }}"
+        mode: "0600"
+      become: true
+      no_log: true
+      diff: false
+      loop: "{{ ai_users_macos_users | product(['.key', '.classic.key']) | list }}"
+      loop_control: { label: "ai-{{ item.0.name }}{{ item.1 }}" }
+      register: ai_users_macos_keys
+      when: not ansible_check_mode or ai_users_macos_apply.stdout_lines | select('match', '^CHANGE /Users/' ~ item.0.name ~ ' made$') | list | length == 0
+  vars:
+    ai_users_macos_login_home: "/Users/{{ ansible_user }}"
+
+# Each AI is reached by ssh with its own key and nothing else (Nexus's ssh tool logs in as the calling AI). The keys are
+# ai-logins' own list, nova_ai_logins (-e @<vars file>, README "ai-logins"): one entry per AI, {name, key}; only a
+# post-quantum public key line is taken, so a private key or a classic key never lands in a file. An entry of a name
+# that is not one of the Mac users (rowan) is not used here.
+- name: each AI's public key, from nova_ai_logins
+  ansible.builtin.set_fact:
+    ai_users_macos_pub: "{{ ai_users_macos_pub | default({}) | combine({item.name: ai_users_macos_line}) }}"
+    ai_users_macos_bad_pub: "{{ (ai_users_macos_bad_pub | default([])) + ([] if (ai_users_macos_entries | length == 1 and ai_users_macos_line is match(ai_users_macos_pub_pattern)) else [item.name]) }}"
+  vars:
+    ai_users_macos_entries: "{{ nova_ai_logins | default([]) | selectattr('name', 'equalto', item.name) | list }}"
+    ai_users_macos_line: "{{ (ai_users_macos_entries | first | default({})).key | default('') | trim }}"
+  loop: "{{ ai_users_macos_users }}"
+  loop_control: { label: "{{ item.name }}" }
+
+- name: every AI has one post-quantum public key
+  ansible.builtin.assert:
+    quiet: true
+    that: ai_users_macos_bad_pub | length == 0
+    fail_msg: >-
+      AI-USERS-MACOS-NO-PUB host={{ inventory_hostname }}: {{ ai_users_macos_bad_pub | join(' ') }} has no entry, more
+      than one, or a key that is not one ssh-mldsa44-ed25519 public key line in nova_ai_logins; nothing was written for
+      ssh; run: nova-fleet ai-users-macos -- -e @<the ai-logins vars file>
+
+- name: each AI's .ssh, its own, 0700
+  ansible.builtin.file:
+    path: "/Users/{{ item.name }}/.ssh"
+    state: directory
+    owner: "{{ item.uid }}"
+    group: "{{ item.uid }}"
+    mode: "0700"
+  become: true
+  loop: "{{ ai_users_macos_users }}"
+  loop_control: { label: "/Users/{{ item.name }}/.ssh" }
+  when: not ansible_check_mode or ai_users_macos_apply.stdout_lines | select('match', '^CHANGE /Users/' ~ item.name ~ ' made$') | list | length == 0
+
+- name: each AI's authorized_keys, its own key only, 0600
+  ansible.builtin.copy:
+    content: "{{ ai_users_macos_pub[item.name] }}\n"
+    dest: "/Users/{{ item.name }}/.ssh/authorized_keys"
+    owner: "{{ item.uid }}"
+    group: "{{ item.uid }}"
+    mode: "0600"
+  become: true
+  loop: "{{ ai_users_macos_users }}"
+  loop_control: { label: "/Users/{{ item.name }}/.ssh/authorized_keys" }
+  register: ai_users_macos_authorized
+  when: not ansible_check_mode or ai_users_macos_apply.stdout_lines | select('match', '^CHANGE /Users/' ~ item.name ~ ' made$') | list | length == 0
+
+# From inside an ssh session an AI goes on to any fleet machine as itself, with its own key forwarded from where it
+# started (never a copy of the private key on any machine). Its ssh config sets User <name> and ForwardAgent yes for the
+# fleet's names only, then takes the login's own ssh-names files (the record's names, addresses and host keys,
+# written by nova-fleet ssh-names), so there is one source for them.
+- name: the login's ssh-names files (a read)
+  ansible.builtin.stat: { path: "/Users/{{ ansible_user }}/.ssh/{{ item }}", get_checksum: false }
+  loop: [config.d/nova-fleet, nova-fleet.known_hosts]
+  register: ai_users_macos_names_stat
+
+- name: the login's ssh-names files are there
+  ansible.builtin.assert:
+    quiet: true
+    that: ai_users_macos_names_stat.results | rejectattr('stat.exists') | list | length == 0
+    fail_msg: >-
+      AI-USERS-MACOS-NO-NAMES host={{ inventory_hostname }}: {{ ai_users_macos_names_stat.results | rejectattr('stat.exists')
+      | map(attribute='item') | join(' ') }} missing under /Users/{{ ansible_user }}/.ssh; run: nova-fleet ssh-names, then
+      nova-fleet ai-users-macos again
+
+- name: each AI's .ssh/config.d, its own, 0700
+  ansible.builtin.file:
+    path: "/Users/{{ item.name }}/.ssh/config.d"
+    state: directory
+    owner: "{{ item.uid }}"
+    group: "{{ item.uid }}"
+    mode: "0700"
+  become: true
+  loop: "{{ ai_users_macos_users }}"
+  loop_control: { label: "/Users/{{ item.name }}/.ssh/config.d" }
+  when: not ansible_check_mode or ai_users_macos_apply.stdout_lines | select('match', '^CHANGE /Users/' ~ item.name ~ ' made$') | list | length == 0
+
+# under --check a directory the run would make is not there yet: what would go into it is reported by the directory
+- name: each AI's .ssh/config.d as it is now (a read)
+  ansible.builtin.stat: { path: "/Users/{{ item.name }}/.ssh/config.d", get_checksum: false }
+  become: true
+  loop: "{{ ai_users_macos_users }}"
+  loop_control: { label: "/Users/{{ item.name }}/.ssh/config.d" }
+  register: ai_users_macos_ssh_dirs
+  check_mode: false
+
+- name: the AIs whose .ssh/config.d is there
+  ansible.builtin.set_fact:
+    ai_users_macos_ssh_ready: "{{ ai_users_macos_ssh_dirs.results | selectattr('stat.isdir', 'defined') | selectattr('stat.isdir') | map(attribute='item.name') | list }}"
+
+- name: each AI's copy of the fleet's names and host keys
+  ansible.builtin.copy:
+    src: "/Users/{{ ansible_user }}/.ssh/{{ item.1 }}"
+    dest: "/Users/{{ item.0.name }}/.ssh/{{ item.1 }}"
+    remote_src: true
+    owner: "{{ item.0.uid }}"
+    group: "{{ item.0.uid }}"
+    mode: "0600"
+  become: true
+  loop: "{{ ai_users_macos_users | product(['config.d/nova-fleet', 'nova-fleet.known_hosts']) | list }}"
+  loop_control: { label: "/Users/{{ item.0.name }}/.ssh/{{ item.1 }}" }
+  register: ai_users_macos_names_copy
+  when: not ansible_check_mode or item.0.name in ai_users_macos_ssh_ready
+
+- name: each AI's ssh config, its own name and agent forwarding to fleet machines only
+  ansible.builtin.template:
+    src: ssh-config.j2
+    dest: "/Users/{{ item.name }}/.ssh/config"
+    owner: "{{ item.uid }}"
+    group: "{{ item.uid }}"
+    mode: "0600"
+  become: true
+  loop: "{{ ai_users_macos_users }}"
+  loop_control: { label: "/Users/{{ item.name }}/.ssh/config" }
+  register: ai_users_macos_ssh_config
+  when: not ansible_check_mode or item.name in ai_users_macos_ssh_ready
+  vars:
+    ai_users_macos_fleet_hosts: "{{ groups['all'] | difference(groups['windows'] | default([])) | sort }}"
+    ai_users_macos_suffix: "{{ hostvars[ai_users_macos_keys_host].ansible_host | regex_replace('^[^.]+[.]', '') }}"
+
+# sshd lets an agent be forwarded only to the AIs (and rowan), never to the login or anyone else: a forwarded agent
+# is the key itself for as long as the session lasts, so it goes only where a hop as oneself is the point
+- name: whether sshd reads /etc/ssh/sshd_config.d (a read)
+  ansible.builtin.command: { argv: [grep, -Eq, '^Include /etc/ssh/sshd_config.d/', /etc/ssh/sshd_config] }
+  register: ai_users_macos_sshd_include
+  changed_when: false
+  failed_when: ai_users_macos_sshd_include.rc not in [0, 1]
+  check_mode: false
+
+- name: sshd reads its drop-in directory
+  ansible.builtin.assert:
+    quiet: true
+    that: ai_users_macos_sshd_include.rc == 0
+    fail_msg: >-
+      AI-USERS-MACOS-SSHD-NO-INCLUDE host={{ inventory_hostname }}: /etc/ssh/sshd_config has no
+      Include /etc/ssh/sshd_config.d/ line, so agent forwarding cannot be limited by a drop-in; nothing was written to sshd
+
+- name: agent forwarding for the AIs only, a drop-in read before every other
+  ansible.builtin.template:
+    src: sshd-agent-forwarding.conf.j2
+    dest: "{{ ai_users_macos_sshd_dropin }}"
+    owner: root
+    group: wheel
+    mode: "0644"
+    validate: /usr/sbin/sshd -t -f %s
+  become: true
+  register: ai_users_macos_sshd_dropin_write
+
+- name: sshd's whole config, as each user sees it (a read)
+  ansible.builtin.command: { argv: [/usr/sbin/sshd, -T, -C, "user={{ item }},host=fleet,addr=127.0.0.1"] }
+  become: true
+  loop: "{{ ai_users_macos_forward_users + [ansible_user] }}"
+  register: ai_users_macos_sshd_t
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+# a drop-in that breaks sshd would close the machine to ssh: it is taken away again and the run fails (macOS's sshd -T
+# prints the keyword as AllowAgentForwarding, others in lower case)
+- name: sshd reads it, and forwards an agent for the AIs and not for the login
+  when: not ansible_check_mode
+  block:
+    - name: the effective setting, by user
+      ansible.builtin.set_fact:
+        ai_users_macos_forwarding: >-
+          {{ ai_users_macos_forwarding | default({}) | combine({item.item: ((item.stdout_lines | select('match', '(?i)allowagentforwarding ')
+             | list) + ['allowagentforwarding unread']) | first | split | last | lower}) }}
+      loop: "{{ ai_users_macos_sshd_t.results }}"
+      loop_control: { label: "{{ item.item }}" }
+
+    - name: the effective setting
+      ansible.builtin.assert:
+        quiet: true
+        that:
+          - ai_users_macos_sshd_t.results | selectattr('rc', 'ne', 0) | list | length == 0
+          - ai_users_macos_forwarding[ansible_user] == 'no'
+          - ai_users_macos_forward_users | map('extract', ai_users_macos_forwarding) | reject('equalto', 'yes') | list | length == 0
+        fail_msg: >-
+          AI-USERS-MACOS-SSHD host={{ inventory_hostname }}: allowagentforwarding {{ ai_users_macos_forwarding }} (want yes for
+          {{ ai_users_macos_forward_users | join(',') }} and no for {{ ansible_user }}), sshd -T exits
+          {{ ai_users_macos_sshd_t.results | map(attribute='rc') | join(',') }}; the drop-in was removed
+  rescue:
+    - name: the drop-in, taken away
+      ansible.builtin.file: { path: "{{ ai_users_macos_sshd_dropin }}", state: absent }
+      become: true
+    - name: the run fails
+      ansible.builtin.fail: { msg: "{{ ansible_failed_result.msg }}" }
+
+- name: the receipt
+  ansible.builtin.debug:
+    msg: >-
+      AI-USERS-MACOS host={{ inventory_hostname }} users={{ ai_users_macos_users | map(attribute='name') | join(',') }}
+      created={{ ai_users_macos_created | join(',') or 'none' }} changes={{ ai_users_macos_changes | length }}
+      {{ ai_users_macos_group }}={{ ai_users_macos_gid }}
+      ssh-config={{ (ai_users_macos_ssh_config.results + ai_users_macos_names_copy.results) | selectattr('changed', 'defined') | selectattr('changed') | list | length }}
+      sshd-forwarding={{ 'written' if ai_users_macos_sshd_dropin_write.changed else 'ok' }}
+      authorized_keys={{ ai_users_macos_authorized.results | selectattr('changed', 'defined') | selectattr('changed') | list | length }}
+      keys={{ ('copied:' ~ (ai_users_macos_keys.results | selectattr('changed', 'defined') | selectattr('changed') | list | length)) if inventory_hostname == ai_users_macos_keys_host else 'none-here' }}
+      home-{{ ansible_user }}={{ ai_users_macos_home_mode }}{{ '->closed' if (ai_users_macos_changes | select('search', ' closed to no looser than 0750$') | list | length > 0) else '' }}{{ ' (check: nothing changed)' if ansible_check_mode else '' }}
+  vars:
+    ai_users_macos_changes: "{{ ai_users_macos_apply.stdout_lines | select('match', '^CHANGE ') | list }}"
+    ai_users_macos_created: "{{ ai_users_macos_changes | select('match', '^CHANGE /Users/[a-z0-9]+ created$') | map('split') | map(attribute=1) | map('basename') | list }}"
