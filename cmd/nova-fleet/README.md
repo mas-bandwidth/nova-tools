@@ -944,6 +944,22 @@ It prints `PAGEFILE <machine> ok|set size_mb=<n> active_mb=<allocated now> resta
 limit_gb= free_gb=`. `restart=owed` means Windows has not applied the size yet. Nothing here restarts the machine:
 a person picks the moment. `--check` prints `PAGEFILE-PLAN`.
 
+### Application Verifier image settings
+
+Application Verifier keeps its settings per image name in HKLM Image File Execution Options, which only an
+administrator may write; the Windows runners run as NETWORK SERVICE. So
+`nova-fleet windows-runners -- -l <machine> -e '{"nova_windows_appverif_images":["<stem>_appverif.exe",...]}'`, on a
+WSL machine, enables exactly `github_runner_win_appverif_layers` (Basics: Handles, Heaps, Leak, Locks, Memory,
+Threadpool, TLS) for those image names (each must end `_appverif.exe`) and turns the machine-wide LogToFile on. Without
+it the settings are left as they are; nothing here removes one. The verified CI legs copy their binaries to those
+names and run them as the ordinary runner; the binaries under their own names stay unverified. The repository's own
+docs give its names (rocketnet: `tools/windows/appverif_run.py`, rocketnet_{functional,test,test_iocp,test_lifecycle}_appverif.exe). A stop ends the process with STATUS_VERIFIER_STOP and is logged to `%USERPROFILE%\AppVerifierLogs` of the
+process, which `appverif -export log` reads without elevation. It also removes the empty keys appverif left for the
+old per-run copies (`<stem>_appverif_<pid>.exe`).
+
+It prints `APPVERIF <machine> <image> ok|set layers=...` per image and `LOGTOFILE <machine> ok|set stale_removed=<n>`;
+`--check` prints `APPVERIF-PLAN`.
+
 ### WSL held running from boot
 
 WSL starts a distro only when something on Windows asks for one, and stops it when the last `wsl.exe` holding it ends

@@ -63,8 +63,15 @@
 #             call). The service is restarted while idle when -Relogon (the password was set), its logon was another
 #             account, or its listener runs as another user:
 #             LOGON <dir> ok|set|created account=.\<account> restart=no|done|busy acl=protected service=<name>
+#   appverif  -Images -Layers                        Application Verifier settings for fixed image names that only the
+#             verified CI legs run (<stem>_appverif.exe, ';'-separated): exactly the -Layers (';'-separated) enabled for
+#             each, set where they differ (appverif -enable/-disable), and the machine-wide LogToFile on, so the legs
+#             run verified as NETWORK SERVICE with no write to HKLM of their own. Empty IFEO keys of the old per-run
+#             copies (<stem>_appverif_<pid>.exe) are removed. APPVERIF <image> ok|set layers=<l>,..., then
+#             LOGTOFILE ok|set stale_removed=<n>; APPVERIF-MISSING (exit 14) without appverif.exe, APPVERIF-UNSET
+#             (exit 15) when a setting did not take.
 param(
-  [Parameter(Mandatory = $true)][ValidateSet('install', 'register', 'ensure', 'keepalive', 'pagefile', 'account', 'logon')][string]$Action,
+  [Parameter(Mandatory = $true)][ValidateSet('install', 'register', 'ensure', 'keepalive', 'pagefile', 'account', 'logon', 'appverif')][string]$Action,
   [string]$Dir = '',
   [string]$Cache = '',
   [string]$Version = '',
@@ -80,6 +87,8 @@ param(
   [string]$SecretEnv = '',
   [string]$Workflow = '',
   [string]$ToolDirs = '',
+  [string]$Images = '',
+  [string]$Layers = '',
   [switch]$Relogon
 )
 $ErrorActionPreference = 'Stop'
@@ -964,5 +973,47 @@ switch ($Action) {
     "PAGEFILE $did size_mb=$SizeMb active_mb=$active restart=$owed"
     $os = Get-CimInstance Win32_OperatingSystem
     "COMMIT limit_gb={0:N1} free_gb={1:N1}" -f ($os.TotalVirtualMemorySize / 1MB), ($os.FreeVirtualMemory / 1MB)
+  }
+  'appverif' {
+    Need-Admin
+    $av = Join-Path $env:SystemRoot 'System32\appverif.exe'
+    if (-not (Test-Path -LiteralPath $av -PathType Leaf)) { "APPVERIF-MISSING $av"; exit 14 }
+    $want = @($Layers -split ';' | Where-Object { $_ } | Sort-Object -Unique)
+    $names = @($Images -split ';' | Where-Object { $_ } | Sort-Object -Unique)
+    if ($want.Count -eq 0 -or $names.Count -eq 0) { 'BAD-ARGS -Images -Layers'; exit 2 }
+    foreach ($n in $names) { if ($n -cnotmatch '^[A-Za-z0-9_]+_appverif\.exe$') { "BAD-ARGS -Images $n"; exit 2 } }
+    foreach ($l in $want) { if ($l -cnotmatch '^[A-Za-z]+$') { "BAD-ARGS -Layers $l"; exit 2 } }
+    $ifeo = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options'
+    # the layers appverif -query reports enabled for an image: "Test [<layer>] enabled."
+    function Get-Layers([string]$n) {
+      $ErrorActionPreference = 'Continue'
+      return @(& $av -query '*' -for $n 2>&1 | ForEach-Object { if ("$_" -match '^\s*Test \[([A-Za-z]+)\] enabled\.\s*$') { $Matches[1] } } | Sort-Object -Unique)
+    }
+    # one machine-wide value: stops are logged to %USERPROFILE%\AppVerifierLogs of the verified process
+    $g = (Get-ItemProperty -LiteralPath "$ifeo\{ApplicationVerifierGlobalSettings}" -Name LogToFile -ErrorAction SilentlyContinue).LogToFile
+    $ltf = 'ok'
+    if ($g -ne 1) {
+      & $av -logtofile enable | Out-Null
+      if ($LASTEXITCODE -ne 0) { "APPVERIF-UNSET logtofile exit=$LASTEXITCODE"; exit 15 }
+      $ltf = 'set'
+    }
+    foreach ($n in $names) {
+      $have = Get-Layers $n
+      $extra = @($have | Where-Object { $want -notcontains $_ })
+      $missing = @($want | Where-Object { $have -notcontains $_ })
+      $did = 'ok'
+      if ($extra.Count -gt 0) { & $av -disable @extra -for $n | Out-Null; $did = 'set' }
+      if ($missing.Count -gt 0) { & $av -enable @missing -for $n | Out-Null; $did = 'set' }
+      $now = Get-Layers $n
+      if (($now -join ';') -cne ($want -join ';')) { "APPVERIF-UNSET $n want=$($want -join ',') have=$($now -join ',')"; exit 15 }
+      "APPVERIF $n $did layers=$($want -join ',')"
+    }
+    # the empty keys appverif leaves behind for the per-run copies (<stem>_appverif_<pid>.exe) the legs made before
+    # their image names were fixed: removed only when they hold no value and no subkey
+    $stale = 0
+    foreach ($k in @(Get-ChildItem -LiteralPath $ifeo | Where-Object { $_.PSChildName -cmatch '^[A-Za-z0-9_]+_appverif_[0-9]+\.exe$' })) {
+      if ($k.ValueCount -eq 0 -and $k.SubKeyCount -eq 0) { Remove-Item -LiteralPath $k.PSPath; $stale++ }
+    }
+    "LOGTOFILE $ltf stale_removed=$stale"
   }
 }
