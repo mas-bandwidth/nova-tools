@@ -71,12 +71,13 @@ github_runner_tmp: "{{ github_runner_dir }}/_work/_tmp"
 # read-only (ProtectSystem=strict) and /tmp and /var/tmp inaccessible, then opens only these for writing, a job's own
 # work dir and nothing else: not the runner login's home, not another runner's directory. Its own runner directory
 # (work tree, temp, diag) and its job temp's short path are always in it; a runner login of its own adds this runner's rustup and cargo homes, the fleet
-# login's runners its shared ~/.cargo and ~/.rustup. Then these, each named here and nowhere else, `-` meaning a path the
-# host lacks is skipped:
+# login's runners its shared ~/.cargo and ~/.rustup. Then these, each named here and nowhere else; the play makes each one
+# under the login's home (github_runner_write_caches, below), and `-` (a path the host lacks is skipped) is left only on
+# the ones outside it:
 #   github_runner_write_env_keys: the record's runner_env keys whose value, when it lies in the login's home, is a cache or
 #     tool home the jobs share (ccache, NuGet, Hex, Mix, dotnet); the record says where, the unit opens exactly that.
 #   github_runner_write_tools: the login's shared Go build and module caches, the lint, test and CI tool caches under its
-#     ~/.cache that exist today (named one by one, not the whole ~/.cache), and the tool homes a job may write. A tool that
+#     ~/.cache (named one by one, not the whole ~/.cache), and the tool homes a job may write. A tool that
 #     needs another is named here: until then its write is refused with a read-only file system error.
 #     go/pkg/sumdb is Go's checksum-database state, written whenever it verifies a module or toolchain it has not seen
 #     (intel-1, 2026-12-04: a GOTOOLCHAIN download failed on a read-only sumdb/latest).
@@ -99,12 +100,20 @@ github_runner_write_extra: []
 github_runner_write_paths: >-
   {{ ([github_runner_dir, github_runner_tmpdir, '/var/tmp', '/tmp']
   + ([github_runner_rust_homes ~ '/' ~ (github_runner_dir | basename)] if github_runner_user != ansible_facts['user_id'] else [])
-  + (github_runner_write_env_keys | select('in', github_runner_env) | map('extract', github_runner_env) | select('string')
-     | select('match', github_runner_home ~ '/') | map('regex_replace', '^', '-') | list)
-  + (github_runner_write_tools | map('regex_replace', '^', '-') | list)
+  + github_runner_write_caches
   + (['-' ~ github_runner_home ~ '/.cargo', '-' ~ github_runner_home ~ '/.rustup'] if github_runner_user == ansible_facts['user_id'] else [])
   + (['-' ~ github_runner_casefold_dir ~ '/scratch'] if github_runner_casefold_dir | string | length > 0 else [])
-  + (github_runner_write_extra | map('regex_replace', '^', '-') | list)) | unique | list }}
+  + (github_runner_write_extra | reject('in', github_runner_write_caches) | map('regex_replace', '^', '-') | list)) | unique | list }}
+# The write set's caches under the login's home (the record's cache keys, the tool caches, an extra there): made by the play
+# as the login before any unit starts (tasks/unix.yml) and named by the unit without `-`, so a missing one is made, or the
+# unit refuses to start, never skipped. Skipped, it stayed read-only and the job's own `mkdir -p` hit the read-only home
+# (hulk, 2026-12-04: CCACHE_DIR /home/ghrunner/.cache/rocketnet-ccache missing, every ccache step "Read-only file system").
+# The runner's own directory and rust homes are made per runner (unix-runner.yml, runner-rust.yml); the fleet login's
+# ~/.cargo and ~/.rustup are its toolchains, not caches, and keep their `-`.
+github_runner_write_caches: >-
+  {{ ((github_runner_write_env_keys | select('in', github_runner_env) | map('extract', github_runner_env) | select('string') | list)
+  + github_runner_write_tools + github_runner_write_extra)
+  | select('match', (github_runner_home ~ '/') | regex_escape) | unique | list }}
 
 # A Linux runner login of its own: each runner's own rustup and cargo homes, with the shared SDK's pinned toolchains and
 # cargo/bin linked in (tasks/runner-rust.yml), so a job's toolchain install writes there and no two runners write one

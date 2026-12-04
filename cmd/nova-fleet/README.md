@@ -520,8 +520,11 @@ opens for writing only `ReadWritePaths=`: the runner's own directory (`_work`, `
 own that runner's rustup and cargo homes, the cache and tool homes the record's `runner_env` names under the login's home
 (`github_runner_write_env_keys`: `CCACHE_DIR`, `DOTNET_CLI_HOME`, `HEX_HOME`, `MIX_HOME`, the NuGet paths, `GOCACHE`,
 `GOMODCACHE`), the login's Go build and module caches and a few tool homes (`github_runner_write_tools`), the case-folding
-scratch, and `github_runner_write_extra`. Each is listed in the role's defaults and nowhere else; a leading `-` skips a
-path the host lacks. Not the runner login's home, not another runner's directory. `TMPDIR` is the runner's own job temp,
+scratch, and `github_runner_write_extra`. Each is listed in the role's defaults and nowhere else. Those under the login's
+home (`github_runner_write_caches`) the play makes as the login before any unit starts, and the unit names them without
+`-`, so a missing cache is made or the unit refuses to start (hulk, 2026-12-04: `CCACHE_DIR` was missing, its `-` entry was
+skipped, and every ccache step failed `mkdir: Read-only file system`); a leading `-` skips only a path outside the home, or
+the fleet login's `~/.cargo` and `~/.rustup`, that the host lacks. Not the runner login's home, not another runner's directory. `TMPDIR` is the runner's own job temp,
 `<runner dir>/_work/_temp` (`github_runner_tmpdir`, made by the play before the unit starts), which the runner
 empties after every job, so a test's leftovers never reach `/tmp` (amd-2 and amd-3, 2026-12-03: a 16G tmpfs `/tmp` at
 84% and the swap at 99%). A `TMPDIR` in the record's `runner_env` is one directory for every runner of the login, so the
@@ -2255,7 +2258,7 @@ version bump installs the new directory beside the old and moves the links.
 | `nova_sdk_cargo_tools` | `cargo-fuzz` 0.13.1 | crates built with `cargo install --locked` |
 | `nova_sdk_env` | `DART`, `NODE`, `JAVA`, `JAVAC`, `ELIXIR`, `MIX` set to their commands | make variables `env.sh` exports |
 | `nova_sdk_env_files` | `SQ`: `squirrel-3.2-double/bin/sq`; `LUA`, `LUAU`, `LUAU_ANALYZE`, `MOO`, `MOO_ANALYZE`, `MOO_CHECKED`, `GOOSE`, `LOBSTER`, `RUBY_FLOOR`, `RUBY`, `PYTHON_FLOOR`, `PYTHON`, `MYPY`, `KOTLINC`, `ZIG`, `TSC`, `GODOT`, `ODIN`, `HAXE`, `SCALA_CLI`: each the interpreter, compiler or analyzer under its tool's directory (`GODOT` per platform: a value may be `{linux: <path>, darwin: <path>}`); `NOVA_SDK`: `.` (the SDK directory, for a Makefile that stages a pinned toolchain from `~/sdk/<tool>-<version>` instead of downloading it) | make variables naming a file under the SDK; `env.sh` exports each only where that file is executable |
-| `nova_sdk_env_paths` | `KOTLIN_HOME`, `JUNIT_CONSOLE` (the console launcher's jar), `TS_TYPE_ROOTS` (`@types` of TypeScript 7's prefix), `HAXE_STD_PATH` (Haxe's `std`, which a `haxe` outside its install prefix finds only through it), `UTEST_CP` (utest's `src`) | make variables naming a path under the SDK that is not a command; `env.sh` exports each only where that path exists |
+| `nova_sdk_env_paths` | `KOTLIN_HOME`, `JUNIT_CONSOLE` (the console launcher's jar), `TS_TYPE_ROOTS` (`@types` of TypeScript 7's prefix), `HAXE_STD_PATH` (Haxe's `std`, which a `haxe` outside its install prefix finds only through it), `UTEST_CP` (utest's `src`), `TLA2TOOLS_JAR` (TLC's `tla/tla2tools.jar`) | make variables naming a path under the SDK that is not a command; `env.sh` exports each only where that path exists |
 | `nova_sdk_java_home` | the `jdk` pin's home on the platform | `JAVA_HOME` in `env.sh` and `java-home.sh`, each exported only where its `bin/java` is; empty (no `java-home.sh`) where no JDK is pinned |
 | `nova_sdk_shell_rc` | `true` | Linux: `~/.bashrc` sources `env.sh` on its first line, unless a line of it already names `sdk/env.sh` |
 

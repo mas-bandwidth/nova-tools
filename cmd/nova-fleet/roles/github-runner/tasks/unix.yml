@@ -186,6 +186,20 @@
     ansible_facts['system'] == 'Darwin'
     and github_runner_want | length > 0 and not (ansible_check_mode and github_runner_cache is changed)
 
+# Every cache the unit's write set names under the login's home (github_runner_write_caches) exists, the login's, before any
+# unit starts, and the unit names it without `-`: an optional entry whose path was missing was skipped, and the jobs' own
+# `mkdir -p` hit the read-only home (hulk, 2026-12-04: CCACHE_DIR missing, every ccache step "mkdir: Read-only file system").
+- name: the write set's caches in the runner login's home (Linux)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ github_runner_user }}"
+  loop: "{{ github_runner_write_caches }}"
+  become: "{{ github_runner_other }}"
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
+  when: github_runner_want | length > 0 and ansible_facts['system'] == 'Linux' and github_runner_sandbox | bool
+
 # Rootless containers inside the sandbox: a per-boot run root and podman's storage the unit can write (containers.yml)
 - name: rootless containers in the runner sandbox (Linux)
   ansible.builtin.include_tasks: containers.yml
