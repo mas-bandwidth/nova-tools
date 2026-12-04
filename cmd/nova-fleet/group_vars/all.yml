@@ -295,6 +295,12 @@ nova_sshd_pubkey_add: [ssh-mldsa44-ed25519@openssh.com]
 # Post-quantum host key algorithms sshd offers first (sshd.yml on a Mac, openssh.yml's nova-sshd on Linux), with a host
 # key of nova_openssh_hostkey_type made on each machine; the classical host keys stay.
 nova_sshd_hostkey_add: [ssh-mldsa44-ed25519@openssh.com]
+# Every ssh client on a machine that reads the login's ~/.ssh/config (ssh-names.yml): the one on PATH and the distro's
+# /usr/bin/ssh, which openssh.yml leaves beside its build as the rollback and which a program may call by its full path
+# or under a PATH without /usr/local/bin (nexus's link_e2e tests on amd-1, 2026-12-04). The fleet's ssh config names
+# only the post-quantum types every one of them knows, since an older client refuses a config naming an unknown type,
+# even in a block that does not apply. A path that does not exist on a machine is skipped.
+nova_ssh_names_clients: [ssh, /usr/bin/ssh]
 nova_openssh_hostkey_type: mldsa44-ed25519
 # openssh.yml (cmd/nova-fleet/README.md, "openssh"): the OpenSSH a Linux machine's sshd and client move to, built from
 # the official portable release. 10.5p1, not the newer 10.6: 10.6 renamed the post-quantum key type (no @openssh.com)
