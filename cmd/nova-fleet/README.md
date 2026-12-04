@@ -1614,6 +1614,19 @@ take a retired key out of it by hand. Each machine prints `SSH-NAMES <machine> R
 nova-fleet ssh-names --check -- -e '{"nova_ssh_retired_keys": ["SHA256:..."]}'
 ```
 
+`nova_ssh_revoked_keys` (`-e`, or a host or group variable) maps a machine's name to SHA256 fingerprints: each
+line of that machine login's `~/.ssh/authorized_keys` whose key has one of them is removed, and every other line
+stays byte for byte (a line `ssh-keygen` cannot read, such as a key type this OpenSSH does not know, stays). Before
+anything is removed, the control node logs in to the machine on a fresh connection (no agent, `IdentitiesOnly`)
+offering only its own identity files for it (`ssh -G`) whose fingerprints are not revoked; if that fails, nothing is
+removed (`SSH-NAMES REVOKE REFUSED`). One line per named machine: `SSH-NAMES <machine> REVOKED-KEYS
+<revoked|would-revoke> <fingerprint>...` or `none here`. The first use (2026-12-04) removed the MacBook's way in to
+space, the mesh's one open pair.
+
+```
+nova-fleet ssh-names --check -- -e '{"nova_ssh_revoked_keys": {"space": ["SHA256:..."]}}'
+```
+
 Before anything is written anywhere, every machine checks the whole record and every key read against the tailnet as
 the control node's `tailscale status --json` shows it, and the run is refused (`SSH-NAMES REFUSED ...`, naming the
 machine and the field) on: an address that is not `<label>.<the tailnet's MagicDNS suffix>` or an IP; a user that is

@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 // files/nova-sshd-candidate and files/nova-sshd-guard, run against a fake sshd that refuses any config naming the
@@ -148,4 +149,62 @@ func TestFunctionalSSHDGuardSetsTheCryptoDropInAside(t *testing.T) {
 	assert.Equal(t, 1, code)
 	assert.Contains(t, out, "nothing of the fleet's to set aside")
 	assert.FileExists(t, filepath.Join(dir, "00-nova-keys-only.conf"))
+}
+
+// sshNamesTask is the shell of one ssh-names.yml task, by name.
+func sshNamesTask(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile("ssh-names.yml")
+	require.NoError(t, err)
+	var plays []map[string]any
+	require.NoError(t, yaml.Unmarshal(b, &plays))
+	for _, raw := range plays[0]["tasks"].([]any) {
+		task := raw.(map[string]any)
+		if task["name"] == name {
+			return task["ansible.builtin.shell"].(string)
+		}
+	}
+	t.Fatalf("no task %q", name)
+	return ""
+}
+
+// The revoke removes exactly the lines whose key has a revoked fingerprint (options and comments of the others kept
+// byte for byte, an unreadable line kept), says what it removed, and under --check removes nothing.
+func TestFunctionalSSHNamesRevokesExactlyTheNamedKeys(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("ssh-keygen"); err != nil {
+		t.Skip("ssh-keygen not installed")
+	}
+	dir := t.TempDir()
+	pub := func(n string) (line, fp string) {
+		k := filepath.Join(dir, n)
+		require.NoError(t, exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", n, "-f", k).Run())
+		b, err := os.ReadFile(k + ".pub")
+		require.NoError(t, err)
+		out, err := exec.Command("ssh-keygen", "-l", "-E", "sha256", "-f", k+".pub").Output()
+		require.NoError(t, err)
+		return strings.TrimSpace(string(b)), strings.Fields(string(out))[1]
+	}
+	keep, _ := pub("keep")
+	gone, goneFP := pub("gone")
+	sshDir := filepath.Join(dir, "home", ".ssh")
+	require.NoError(t, os.MkdirAll(sshDir, 0o700))
+	ak := filepath.Join(sshDir, "authorized_keys")
+	before := `from="127.0.0.1" ` + keep + "\n" + gone + "\nssh-unknowntype AAAAB3Nz notakey\n"
+	require.NoError(t, os.WriteFile(ak, []byte(before), 0o600))
+	script := sshNamesTask(t, "the revoked keys leave the login's authorized_keys (nova_ssh_revoked_keys)")
+	run := func(check string) string {
+		cmd := exec.Command("sh", "-c", script)
+		cmd.Env = append(os.Environ(), "CHECK="+check, "SSH_DIR="+sshDir, "REVOKED="+goneFP)
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		return string(out)
+	}
+	assert.Equal(t, "would-revoke "+goneFP+"\n", run("1"))
+	b, _ := os.ReadFile(ak)
+	assert.Equal(t, before, string(b), "--check removes nothing")
+	assert.Equal(t, "revoked "+goneFP+"\n", run(""))
+	b, _ = os.ReadFile(ak)
+	assert.Equal(t, `from="127.0.0.1" `+keep+"\nssh-unknowntype AAAAB3Nz notakey\n", string(b))
+	assert.Equal(t, "", run(""), "a second run removes nothing")
 }

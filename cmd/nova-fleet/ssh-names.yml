@@ -446,6 +446,91 @@
           {%- else %} {{ ssh_names_retired.stdout_lines | join('; ') or 'none here' }}{% endif %}
       when: nova_ssh_retired_keys | default([]) | length > 0
 
+    # A key the fleet revoked on a machine (nova_ssh_revoked_keys: machine -> SHA256 fingerprints) leaves that machine
+    # login's ~/.ssh/authorized_keys: every line whose key has one of the fingerprints goes, every other line stays as
+    # it was (a line ssh-keygen cannot read, such as a key type this OpenSSH does not know, stays). First the control
+    # node proves it still gets in without them: a fresh login (ControlPath=none, no agent) offering only the control
+    # node's own identity files for that machine (ssh -G) whose fingerprints are not revoked; if that fails, nothing is
+    # removed (SSH-NAMES REVOKE REFUSED). The first use (2026-12-04): Glenn's glenn@spacegame.dev key on space, which let
+    # the MacBook log in there (the mesh's one open pair). One line per machine: SSH-NAMES <machine> REVOKED-KEYS
+    # <revoked|would-revoke> <fingerprint>... or none here.
+    - name: nova_ssh_revoked_keys maps machines to SHA256 fingerprints
+      ansible.builtin.assert:
+        that:
+          - nova_ssh_revoked_keys is mapping
+          - nova_ssh_revoked_keys.values() | map('reject', 'match', '^SHA256:[A-Za-z0-9+/]{43}$') | map('list') | map('length') | sum == 0
+        fail_msg: >-
+          nova_ssh_revoked_keys must map machine names to lists of SHA256 fingerprints as ssh-keygen -l -E sha256 prints
+          them, got {{ nova_ssh_revoked_keys }} (run: ssh-keygen -l -E sha256 -f <key>.pub)
+        quiet: true
+      when: nova_ssh_revoked_keys | default({}) | length > 0
+
+    - name: the control node still logs in without the revoked keys (its own identity files, a fresh connection, no agent)
+      ansible.builtin.shell: |
+        set -u
+        revoked=" $REVOKED "
+        ids=
+        for f in $(ssh -G "$TARGET" | awk '$1 == "identityfile" { print $2 }'); do
+          case "$f" in "~/"*) f="$HOME/${f#\~/}" ;; esac
+          [ -f "$f" ] || continue
+          fp=$(ssh-keygen -l -E sha256 -f "$f" 2>/dev/null | awk '{print $2}')
+          [ -n "$fp" ] || continue
+          case "$revoked" in *" $fp "*) continue ;; esac
+          ids="$ids -i $f"
+        done
+        [ -n "$ids" ] || { echo "no identity file of the control node is left for $TARGET"; exit 1; }
+        ssh -n -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=15 -o IdentitiesOnly=yes -o IdentityAgent=none $ids -l "$LOGIN" "$TARGET" true
+      environment:
+        TARGET: "{{ ansible_host | default(inventory_hostname) }}"
+        LOGIN: "{{ ansible_user | default(ansible_facts['user_id']) }}"
+        REVOKED: "{{ nova_ssh_revoked_keys[inventory_hostname] | default([]) | join(' ') }}"   # fingerprints, checked above
+      delegate_to: localhost
+      become: false
+      register: ssh_names_revoke_proof
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: nova_ssh_revoked_keys[inventory_hostname] | default([]) | length > 0 and inventory_hostname not in ssh_names_control
+
+    - name: the control node keeps its way in
+      ansible.builtin.assert:
+        that: ssh_names_revoke_proof.rc == 0
+        fail_msg: >-
+          SSH-NAMES REVOKE REFUSED {{ inventory_hostname }}: without {{ nova_ssh_revoked_keys[inventory_hostname] | join(', ') }}
+          the control node does not log in ({{ (ssh_names_revoke_proof.stdout_lines + ssh_names_revoke_proof.stderr_lines) | last | default('rc=' ~ ssh_names_revoke_proof.rc) }});
+          nothing was removed. Authorize another of its keys there first.
+        quiet: true
+      when: ssh_names_revoke_proof is not skipped and ssh_names_revoke_proof.rc is defined
+
+    - name: the revoked keys leave the login's authorized_keys (nova_ssh_revoked_keys)
+      ansible.builtin.shell: |
+        set -u
+        f="$SSH_DIR/authorized_keys"
+        [ -f "$f" ] || exit 0
+        revoked=" $REVOKED "
+        t=$(mktemp "$f.nova.XXXXXX") || exit 1
+        out=
+        while IFS= read -r line || [ -n "$line" ]; do
+          fp=$(printf '%s\n' "$line" | ssh-keygen -l -E sha256 -f - 2>/dev/null | awk '{print $2}')
+          if [ -n "$fp" ]; then case "$revoked" in *" $fp "*) out="$out $fp"; continue ;; esac; fi
+          printf '%s\n' "$line" >> "$t"
+        done < "$f"
+        if [ -z "$out" ] || [ -n "$CHECK" ]; then rm -f "$t"; else chmod 600 "$t" && mv -f "$t" "$f" || { rm -f "$t"; exit 1; }; fi
+        for fp in $out; do echo "$([ -n "$CHECK" ] && echo would-revoke || echo revoked) $fp"; done
+      environment:
+        CHECK: "{{ '1' if ansible_check_mode else '' }}"
+        SSH_DIR: "{{ nova_home }}/.ssh"
+        REVOKED: "{{ nova_ssh_revoked_keys[inventory_hostname] | default([]) | join(' ') }}"
+      register: ssh_names_revoked
+      changed_when: ssh_names_revoked.stdout_lines | select('match', '^revoked ') | list | length > 0
+      check_mode: false
+      when: nova_ssh_revoked_keys[inventory_hostname] | default([]) | length > 0 and inventory_hostname not in ssh_names_control
+
+    - name: the revoked keys' receipt
+      ansible.builtin.debug:
+        msg: "SSH-NAMES {{ inventory_hostname }} REVOKED-KEYS {{ ssh_names_revoked.stdout_lines | default([]) | join(' ') or 'none here' }}"
+      when: nova_ssh_revoked_keys[inventory_hostname] | default([]) | length > 0
+
     # Every pair must be refused: a login from one machine to another is a CI job's way to root there. Each line is
     # "<outcome> <target>: <ssh's last line>": open (logged in), hostkey (the target's host key is not the fleet's
     # record: a failure, as a machine answering under another's name is), refused (the remote said so: sshd's
