@@ -213,7 +213,8 @@ func TestRunnerPackagesStartsNoServer(t *testing.T) {
 	modules := []string{"ansible.builtin.service", "ansible.builtin.systemd", "ansible.builtin.systemd_service", "community.general.launchd",
 		"ansible.builtin.cron", "community.general.homebrew_services", "ansible.windows.win_service"}
 	// The files the role writes: apt sources, the kernel hook, the VM tier's kernel copies and TLC's jar; never a unit or an agent.
-	writes := []string{"/etc/apt/sources.list.d/", "/etc/kernel/postinst.d/", "{{ nova_runner_vm_kernel_dir }}/", "{{ nova_runner_tla_jar }}"}
+	writes := []string{"/etc/apt/sources.list.d/", "/etc/kernel/postinst.d/", "{{ nova_runner_vm_kernel_dir }}/", "{{ nova_runner_tla_jar }}",
+		"/etc/apparmor.d/bwrap-userns-restrict"}
 	for file, tasks := range runnerPackagesTasks(t) {
 		for _, task := range tasks {
 			name := asText(task["name"])
@@ -224,7 +225,7 @@ func TestRunnerPackagesStartsNoServer(t *testing.T) {
 				if args, ok := task[m].(map[string]any); ok {
 					dest := asText(args["dest"])
 					assert.True(t, slices.ContainsFunc(writes, func(w string) bool { return strings.HasPrefix(dest, w) }),
-						"%s: task %q writes %s: the role writes only apt sources, the kernel hook and kernel copies", file, name, dest)
+						"%s: task %q writes %s: the role writes only apt sources, the kernel hook, kernel copies, TLC's jar and the bwrap profile", file, name, dest)
 				}
 			}
 			text := taskText(t, task)
@@ -260,7 +261,7 @@ func TestRunnerPackagesInstallsOnlyWhatIsMissing(t *testing.T) {
 				assert.Contains(t, text, "rp_missing", "%s: task %q reports what is missing", file, name)
 				continue
 			}
-			if !installer {
+			if !installer || file == "debian-bwrap.yml" { // apparmor-profiles, pinned by TestRunnerPackagesBwrapProfile
 				continue
 			}
 			installs++
@@ -352,4 +353,41 @@ func TestRunnerPackagesVMKernelSkipsWSL(t *testing.T) {
 	assert.Equal(t, "/proc/sys/fs/binfmt_misc/WSLInterop", stat["path"])
 	vm := taskNamed(t, "main.yml", "the kernel image a VM of the host's own kernel boots (Debian, Ubuntu; not WSL)")
 	assert.Contains(t, asText(vm["when"]), "not rp_wsl.stat.exists")
+}
+
+// TestRunnerPackagesBwrapProfile pins the bwrap step: on Debian and Ubuntu, only where the sysctl restricts user
+// namespaces, /usr/bin/bwrap is there and no bwrap profile is loaded, apparmor-profiles' bwrap-userns-restrict is
+// copied into /etc/apparmor.d and loaded (none of it under --check), both its profiles are checked loaded, and bwrap
+// with its own network namespace is run as the login (no become). The sysctl is read, never written.
+func TestRunnerPackagesBwrapProfile(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile(runnerPackagesRole + "/tasks/main.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(b), "include_tasks: debian-bwrap.yml\n  when: rp_os == 'debian'")
+	assert.Less(t, strings.Index(string(b), "include_tasks: debian.yml"), strings.Index(string(b), "include_tasks: debian-bwrap.yml"), "bwrap comes from the debian list, installed first")
+	f, err := os.ReadFile(runnerPackagesRole + "/tasks/debian-bwrap.yml")
+	require.NoError(t, err)
+	for _, bad := range []string{"sysctl -w", "sysctl:", "ansible.posix.sysctl", "/etc/sysctl", "aa-disable", "aa-complain", "> /proc"} {
+		assert.NotContains(t, string(f), bad, "the restriction stays for every other program")
+	}
+	state := taskNamed(t, "debian-bwrap.yml", "what bwrap needs")
+	write := asText(state["ansible.builtin.set_fact"].(map[string]any)["rp_bwrap_write"])
+	for _, w := range []string{"restrict=1", "bwrap=present", "profile=none"} {
+		assert.Contains(t, write, w)
+	}
+	for _, name := range []string{"apt install apparmor-profiles (bwrap-userns-restrict is one of its extras)", "bwrap-userns-restrict into /etc/apparmor.d", "load it"} {
+		task := taskNamed(t, "debian-bwrap.yml", name)
+		assert.Contains(t, asText(task["when"]), "not ansible_check_mode", "%s changes nothing under --check", name)
+		assert.Equal(t, true, task["become"], name)
+	}
+	cp := taskNamed(t, "debian-bwrap.yml", "bwrap-userns-restrict into /etc/apparmor.d")["ansible.builtin.copy"].(map[string]any)
+	assert.Equal(t, "/usr/share/apparmor/extra-profiles/bwrap-userns-restrict", cp["src"])
+	assert.Equal(t, true, cp["remote_src"])
+	loaded := taskText(t, taskNamed(t, "debian-bwrap.yml", "bwrap and unpriv_bwrap are loaded"))
+	assert.Contains(t, loaded, "^bwrap (")
+	assert.Contains(t, loaded, "^unpriv_bwrap (")
+	proof := taskNamed(t, "debian-bwrap.yml", "bwrap makes its own network namespace as the login")
+	assert.Nil(t, proof["become"], "the proof runs as the login")
+	assert.Equal(t, []any{"/usr/bin/bwrap", "--unshare-net", "--ro-bind", "/", "/", "/bin/true"}, proof["ansible.builtin.command"].(map[string]any)["argv"])
+	assert.Contains(t, asText(proof["when"]), "rp_bwrap_restricted")
 }
