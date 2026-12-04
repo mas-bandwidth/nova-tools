@@ -20,18 +20,16 @@
   gather_subset: [min, hardware]
   roles:
     - health
-
-# Read only (cmd/nova-fleet/README.md, "health"): what bills with nothing using it. nova-fleet rented reads the record;
-# the volumes are read from the provider when its keys are in the environment. A line for each, and one COST line; a
-# read that cannot run says why in its COST line, never as none. Ending a machine or deleting a volume is the admin's.
-- name: rented machines past their return date and unattached volumes (the control node)
-  hosts: localhost
-  gather_facts: false
-  tags: [housekeeping]
-  tasks:
-    - name: the rented machines (nova-fleet rented)
+  # Read only (cmd/nova-fleet/README.md, "health"): what bills with nothing using it. nova-fleet rented reads the record;
+  # the volumes are read from the provider when its keys are in the environment. A line for each, and one COST line; a
+  # read that cannot run says why in its COST line, never as none. Ending a machine or deleting a volume is the admin's.
+  post_tasks:
+    - name: the rented machines (nova-fleet rented; once, on the control node)
       ansible.builtin.command: nova-fleet rented
       register: health_rented
+      delegate_to: localhost
+      run_once: true
+      tags: [housekeeping]
       changed_when: false
       check_mode: false
       failed_when: false
@@ -51,6 +49,9 @@
         wait
       args: { executable: /bin/bash }
       register: health_volumes
+      delegate_to: localhost
+      run_once: true
+      tags: [housekeeping]
       changed_when: false
       check_mode: false
       failed_when: false
@@ -63,6 +64,9 @@
         rented_read: "{{ health_rented.rc | default(1) == 0 }}"
         volumes_read: "{{ health_volumes.rc is defined and health_volumes.rc == 0 }}"
         rented_why: "{{ (health_rented.stderr | default(health_rented.msg | default(''))) | trim }}"
+      delegate_to: localhost
+      run_once: true
+      tags: [housekeeping]
       ansible.builtin.debug:
         msg: "{{ (past | map('regex_replace', '^RENTED ', 'RENTED-PAST ') | list) + volumes + [
           'COST past=' ~ (past | length if rented_read | bool else '?') ~ ' unattached=' ~
