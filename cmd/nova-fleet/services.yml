@@ -60,7 +60,7 @@
 # A unit whose file (or timer) changed is restarted, named in the receipt as
 # restarted=<names> (would-restart=<names> under --check).
 - name: service units from the service records
-  hosts: bench:runner:services   # the fleet's workers, never all: a seat-only machine (roles -) runs no unit (D13, 2026-11-07)
+  hosts: bench:runner:services   # the fleet's workers, never all: a managed machine (group managed: roles -, no runners) runs no unit (D13, 2026-11-07)
   gather_facts: true
   gather_subset: [min]
   vars:

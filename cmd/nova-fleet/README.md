@@ -265,8 +265,8 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `runner-packages` | the packages a CI runner's tests need, from `nova_runner_packages` (a CI toolchain by default), on each machine of the bench and runner groups (a sprint card's gate needs what a CI job needs); packages only, nothing started. `join` runs it for a bench or runner | nothing; `-l` the machines |
 | `sdk-toolchain` | the pinned language toolchains in each bench and runner login's `~/sdk` (Go, Node, Dart, Erlang/Elixir, Java, .NET 10 and 8, linters, fuzzers, provers), Rust through a pinned rustup; as the login, only what is missing. `join` runs it for a bench or runner | nothing; `-l` the machines |
 | `trial-assets` | what schema's benchmark trial walls read on each bench: `~/schema-referee` (the private schema-referee repository at a commit, copied out from the control node, mode 0700) and, in the login's SDK, an offline Go module cache and coursier cache for schema (bench group) | `nova_schema_referee_ref` and `nova_schema_ref` (each a 40-hex commit; no default); `gh` on the control node logged in with read access to both repositories; `sdk-toolchain` run first |
-| `seat` | each machine's seat in the secrets store | `nova_seal_store` |
-| `secrets-refresh` | the control node's encrypted store pushed to every machine with `ansible.posix.synchronize` (`verify_host: true`, no `.git`, stale files deleted, 0700/0600); no machine runs a timer (pull mode is retired; one left is removed) | `nova_seal_store` (the control node's clone) to push |
+| `seat` | each machine's seat in the secrets store (all machines but plain Windows and managed ones) | `nova_seal_store` |
+| `secrets-refresh` | the control node's encrypted store pushed to every machine (but plain Windows and managed ones) with `ansible.posix.synchronize` (`verify_host: true`, no `.git`, stale files deleted, 0700/0600); no machine runs a timer (pull mode is retired; one left is removed) | `nova_seal_store` (the control node's clone) to push |
 | `services` | one supervised unit per service record, on the machine the record names (bench, runner and services groups) | the inventory's `nova_services` |
 | `ssh-names` | `ssh <machine>` by its tailnet name: each login's ssh config and the fleet's host keys from the record, then every machine-to-machine login checked refused and the control node's checked open (all machines; one asleep or away is reported offline) | nothing |
 | `openssh` | a Linux machine's sshd and ssh client moved to a verified OpenSSH build (`nova_openssh_version`, under `/opt/nova`) that takes post-quantum user keys, beside the distro's (kept as the rollback): proven on a second listener, then switched on port 22 under a dead-man's switch and proven again (all Linux machines but WSL and the control node; Macs left) | Rowan's post-quantum identity in the control node's nova-secrets (`nova_openssh_proof_*`) |
@@ -298,6 +298,13 @@ and `ANSIBLE_INVENTORY_UNPARSED_FAILED=true` is set so a failing script fails th
 empty fleet. nova-config (`cmd/nova-config/README.md`) keeps the machines and services as rows; `nova-config inventory`
 prints each machine as a host in the groups its roles name (`bench`, `runner`, `services`, so `-l bench` runs on
 every bench), with its service rows as the host variable `nova_services` (always present; empty means none).
+
+A machine whose row has no roles, no runners, no runner_scopes and no Windows runners (and is not a plain Windows
+host) is in the group `managed`: a tailnet box with a name to ssh to and nothing more (`mail`, `web`), never a CI
+runner and never a sprint worker. The worker plays never reach it (they target `bench`, `runner` and `services`), and
+neither do `seat` and `secrets-refresh` (they target `all:!windows:!managed`), so it holds no seat and no copy of
+the secrets store. `tailscale`, `sshd`, `openssh`, `prompt` and `ssh-names` do reach it: that is what such a machine
+needs. `join` skips its seat, grant and store, and `up` refuses it.
 `NOVA_FLEET_DIR` names the private directory the plays were extracted to, which nova-fleet removes on every exit (it
 passes an interrupt, SIGTERM or hangup on to ansible-playbook and removes it after); a play keeps the control node's
 scratch there (trial-assets).
@@ -1072,6 +1079,22 @@ the row and reads the inventory again.
 
 A Windows machine gets 1 and 3 (and `runner-packages` with nothing to install, as a runner).
 
+A managed machine (group `managed`, see "Inventory": a row with no roles and no runners) gets 1, 2, 3, 5 and 8 only:
+no seat tools, no seat, no grant and no store, so it is on the tailnet with its name and its login, and never holds
+the fleet's secrets. Join one with an empty `nova_join_roles`; `nova-fleet up` refuses a managed machine (it makes
+fleet workers, each granted the fleet's secrets) and names this instead:
+
+```
+nova-secrets exec --only NOVA_PG_PASSWORD,TAILSCALE_AUTHKEY --store S --key K --as SEAT -- \
+  env NOVA_PG_DSN=postgres://nova_config@<store>:5432/nova \
+  nova-fleet join mail -- -e nova_join_roles= -e nova_join_user=nova -e nova_join_address=203.0.113.9 \
+    -e nova_join_os=linux -e nova_join_arch=amd64
+```
+
+Then `sshd`, `openssh`, `prompt` and `ssh-names` reach it with the rest of the fleet. A machine that held a seat
+before its row became managed keeps its key, its pin, its grants file and its copy of the store until they are
+removed by hand, as in the rollback below.
+
 ```
 nova-secrets exec --only NOVA_PG_PASSWORD --store S --key K --as SEAT -- \
   env NOVA_PG_DSN=postgres://nova_config@<store>:5432/nova \
@@ -1088,7 +1111,7 @@ running the same command again.
 | `nova_join_host` | none, required | the machine's name (lowercase, digits, `-`): the argument of `nova-fleet join` |
 | `nova_join_user`, `nova_join_address`, `nova_join_os`, `nova_join_arch` | none | the row's fields; required only when the row is missing |
 | `nova_join_cores` | unset | the row's cores |
-| `nova_join_roles` | `bench` | the row's roles (`bench`, `runner`, `services`) |
+| `nova_join_roles` | `bench` | the row's roles (`bench`, `runner`, `services`); empty joins a managed machine (no seat, no store) |
 | `nova_join_actor` | `$USER` | nova-config's `--actor` |
 | `nova_join_root_user` | `root` | the login a fresh Linux machine is reached with: root, or a first login the play becomes root through with sudo (`up` passes the login it reached the machine as: `--first-login`, or `<name>=<login>@<address>`) |
 | `nova_join_sudo_group` | `sudo` | the group the login joins (`wheel` on Red Hat) |
@@ -1470,7 +1493,9 @@ nothing is written and no pair is tried. **Rollback.** Remove the `Include` line
 ## seat
 
 Each machine's seat in the secrets store. The seat is `nova_seat`, the machine's name unless a host variable says
-otherwise: the name `nova-secrets --as` and `services` open it by.
+otherwise: the name `nova-secrets --as` and `services` open it by. A plain Windows host and a managed machine (group
+`managed`, "Inventory") have none: both plays target `all:!windows:!managed`, and run by `join`, the machine joining
+less `managed`.
 
 1. On the machine: `<nova_secrets_key_dir>/<seat>.key` made by `age-keygen` where it is missing; never over an
    existing file, never copied. It is of the kind of the store's `recovery.pub`: post-quantum (`-pq`) for an
@@ -1637,7 +1662,8 @@ A machine's copy of the store stays fresh by a push from the control node (rsync
 machine's host key verified as everywhere else; rsync on the machine comes from join): `nova-fleet up` step 8 copies
 the encrypted store (no `.git`, stale files deleted, 0700/0600) to each machine's `nova_secrets_store`, and running
 `up` again, or `nova-fleet secrets-refresh -- -e nova_seal_store=S`, pushes again. No machine needs read access to the
-store's repository, and nothing on a machine fetches the store on a clock.
+store's repository, and nothing on a machine fetches the store on a clock. A managed machine (group `managed`,
+"Inventory") is never pushed the store: the play targets `all:!windows:!managed`.
 
 The machine that writes the store sets `nova_secrets_refresh: false`, which changes nothing there.
 

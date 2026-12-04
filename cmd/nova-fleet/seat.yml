@@ -18,6 +18,9 @@
 #   nova-fleet seat --check --diff -- -l <machine> -e nova_seal_store=<store clone>
 #   nova-fleet seat -- -l <machine> -e nova_seal_store=<store clone>
 #
+# A managed machine (the inventory group managed: no roles, no runners) gets no seat: neither play reaches it, run by
+# join or across the fleet.
+#
 # With -e nova_seat_pq=<step> the play does only that step of the move to post-quantum seat keys (nexus
 # docs/post-quantum-migration.md, 1.2 and 1.7; cmd/nova-fleet/README.md, "seat"), on the machine, and nothing else:
 #   mint       <seat>.pq.key (age-keygen -pq, 0600) beside <seat>.key where missing; the old key is never touched.
@@ -33,7 +36,7 @@
 #   nova-fleet seat -- -e nova_seat_pq=mint -e nova_seat_pq_keys=<keys file>
 #   nova-fleet seat -- -l <machine> -e nova_seat_pq=swap
 - name: the seat's post-quantum key, minted beside the seat key, swapped in or swapped back (only with nova_seat_pq)
-  hosts: "{{ nova_join_host | default('all:!windows') }}"
+  hosts: "{{ (nova_join_host ~ ':!managed') if nova_join_host is defined else 'all:!windows:!managed' }}"   # a managed machine (group managed) has no seat
   gather_facts: true
   gather_subset: [min]
   tasks:
@@ -242,7 +245,7 @@
       loop_control: { label: "{{ item.seat }}" }
 
 - name: the seat key, made on the machine, and its rule in the store
-  hosts: "{{ nova_join_host | default('all:!windows') }}"   # a plain Windows host (group windows) has no seat or tailnet here
+  hosts: "{{ (nova_join_host ~ ':!managed') if nova_join_host is defined else 'all:!windows:!managed' }}"   # a plain Windows host (group windows) or a managed one (group managed) has no seat
   gather_facts: true
   gather_subset: [min]
   tasks:
