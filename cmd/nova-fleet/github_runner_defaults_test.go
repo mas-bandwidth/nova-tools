@@ -152,7 +152,7 @@ func TestRunnerSandboxIsInTheTemplate(t *testing.T) {
 		assert.NotContains(t, paths, bad)
 	}
 	tools := asText(d["github_runner_write_tools"])
-	for _, want := range []string{"'.cache/go-build'", "'.cache/staticcheck'", "'.cache/golangci-lint'", "'.cache/nexus-ci'"} {
+	for _, want := range []string{"'.cache/go-build'", "'.cache/staticcheck'", "'.cache/golangci-lint'", "'.cache/nexus-ci'", "'.cache/framework-ccache'", "'.cache/vg-android'", "'.cache/pp-android'"} {
 		assert.Contains(t, tools, want, "a tool cache jobs use, named one by one")
 	}
 	for _, bad := range []string{"'.cache'", "''", "'.'", "/tmp", "'.ansible'", "'.config'"} {
