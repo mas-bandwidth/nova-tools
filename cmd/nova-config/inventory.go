@@ -192,14 +192,12 @@ func build(machines []Row, services []Row, local string) (*inventory, error) {
 		if (runners > 0 || v["runner_scopes"] != "") && !slices.Contains(groups["runner"], m) {
 			groups["runner"] = append(groups["runner"], m)
 		}
-		// a managed machine: on the tailnet with a name to ssh to, and nothing else; never a worker, a runner or a
-		// seat, so the fleet-wide plays that push secrets or make a seat leave it out (cmd/nova-fleet/README.md, "managed")
+		// managed: a tailnet name to ssh to, never a worker, runner or seat (cmd/nova-fleet/README.md, "Inventory")
 		if strings.TrimSpace(v["roles"]) == "" && runners == 0 && v["runner_scopes"] == "" && v["windows_runners"] == "" && v["windows_admin_runners"] == "" {
 			groups["managed"] = append(groups["managed"], m)
 		}
 	}
 	inv.All = group{Hosts: all}
-	inv.Bench, inv.Runner, inv.Services, inv.Windows = group{Hosts: groups["bench"]}, group{Hosts: groups["runner"]}, group{Hosts: groups["services"]}, group{Hosts: groups["windows"]}
-	inv.Managed = group{Hosts: groups["managed"]}
+	inv.Bench, inv.Runner, inv.Services, inv.Windows, inv.Managed = group{Hosts: groups["bench"]}, group{Hosts: groups["runner"]}, group{Hosts: groups["services"]}, group{Hosts: groups["windows"]}, group{Hosts: groups["managed"]}
 	return inv, nil
 }
