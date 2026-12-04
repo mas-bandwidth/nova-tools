@@ -533,24 +533,23 @@
           changed_when: "'BOOTSTRAPPED' in sshd_guard_load.stdout"
           when: not ansible_check_mode
 
-    # ---- identities (nova_ssh_identity_dir): keys root takes, and an unprivileged login per named identity ----
+    # ---- identities (nova_ssh_identity_dir): the keys root takes (an AI's own login is ai-logins.yml) ----
     - name: identities
       when: nova_ssh_identity_dir | length > 0
       block:
-        - name: the identities' public keys and the friend rows (control node)
+        - name: the identities' public keys (control node)
           ansible.builtin.set_fact:
             ssh_ids: >-
               {%- set k = {} -%}
-              {%- for n in (nova_ssh_root_identities + nova_ssh_user_identities) | unique -%}
+              {%- for n in nova_ssh_root_identities | unique -%}
               {%-   set _ = k.update({n: lookup('ansible.builtin.file', nova_ssh_identity_dir ~ '/id_' ~ n ~ '.pub', errors='ignore') | default('', true) | trim}) -%}
               {%- endfor -%}
               {{ k }}
-            ssh_ids_friends: "{{ (lookup('ansible.builtin.pipe', nova_control_config ~ ' friend list --json') | from_json)['items'] | selectattr('fields.enabled') | map(attribute='fields.name') | list }}"
           run_once: true
           delegate_to: localhost
           delegate_facts: false
 
-        - name: every identity is one public key line, and every login a name of its own
+        - name: every identity is one public key line
           ansible.builtin.assert:
             that: ssh_ids_refused | length == 0
             fail_msg: "SSHD IDS REFUSED {{ ssh_ids_refused | join('; ') }}; nothing was changed"
@@ -561,10 +560,6 @@
               {%- for n, key in ssh_ids.items() -%}
               {%-   if n is not match('^[a-z][a-z0-9-]{0,30}\Z') -%}{%- set _ = bad.append('name ' ~ (n | to_json) ~ ': not [a-z][a-z0-9-]*') -%}{%- endif -%}
               {%-   if key is not match('^[a-z0-9@.-]+ [A-Za-z0-9+/]+={0,2}( [ -~]*)?\Z') -%}{%- set _ = bad.append(n ~ ': ' ~ nova_ssh_identity_dir ~ '/id_' ~ n ~ '.pub is not one public key line') -%}{%- endif -%}
-              {%- endfor -%}
-              {%- for n in nova_ssh_user_identities -%}
-              {%-   if n not in ssh_ids_friends -%}{%- set _ = bad.append(n ~ ': no enabled friend row (run: nova-config friend list)') -%}{%- endif -%}
-              {%-   if n in ['root', sshd_login, github_runner_user] -%}{%- set _ = bad.append(n ~ ': a login the machine already has a use for') -%}{%- endif -%}
               {%- endfor -%}
               {{ bad }}
 
@@ -589,66 +584,6 @@
           loop: "{{ nova_ssh_root_identities }}"
           when: ansible_facts['system'] == 'Darwin'
 
-        # WSL's interop runs wsl.exe -u root for any login, so a login there is root: none is made
-        - name: one login per identity (Linux, not WSL)
-          when: ansible_facts['system'] == 'Linux' and 'microsoft' not in (ansible_facts['kernel'] | lower) and nova_ssh_user_identities | length > 0
-          block:
-            - name: the login (own group only, password locked)
-              ansible.builtin.user:
-                name: "{{ item }}"
-                comment: nova-fleet identity
-                shell: /bin/bash
-                home: "/home/{{ item }}"
-                create_home: true
-                groups: ""
-                append: false
-                password_lock: true
-              loop: "{{ nova_ssh_user_identities }}"
-              become: true
-
-            - name: its home (0700) and ~/.ssh (0700)
-              ansible.builtin.file: { path: "/home/{{ item.0 }}{{ item.1 }}", state: directory, owner: "{{ item.0 }}", group: "{{ item.0 }}", mode: "0700" }
-              loop: "{{ nova_ssh_user_identities | product(['', '/.ssh']) | list }}"
-              become: true
-              when: not ansible_check_mode
-
-            - name: its own key, and no other
-              ansible.builtin.copy:
-                dest: "/home/{{ item }}/.ssh/authorized_keys"
-                content: "{{ ssh_ids[item] }}\n"
-                owner: "{{ item }}"
-                group: "{{ item }}"
-                mode: "0600"
-              loop: "{{ nova_ssh_user_identities }}"
-              become: true
-              when: not ansible_check_mode
-
-            - name: its groups and what sudo lets it do
-              ansible.builtin.shell: |
-                for u in {{ nova_ssh_user_identities | map('quote') | join(' ') }}; do
-                  echo "$u groups=$(id -nG "$u" | tr ' ' ',') sudo=$(sudo -n -l -U "$u" 2>&1 | grep -q 'is not allowed to run sudo' && echo none || echo ALLOWED)"
-                done
-              become: true
-              register: ssh_ids_priv
-              changed_when: false
-              check_mode: false
-
-            - name: no identity's login is privileged
-              ansible.builtin.assert:
-                that:
-                  - ssh_ids_priv.stdout_lines | select('search', 'sudo=ALLOWED') | list | length == 0
-                  - ssh_ids_bad_groups | length == 0
-                fail_msg: "SSHD IDS STOP {{ inventory_hostname }}: {{ ssh_ids_priv.stdout_lines | join('; ') }} (never sudo, never in {{ nova_ssh_privileged_groups | join(',') }})"
-                quiet: true
-              vars:
-                ssh_ids_bad_groups: >-
-                  {%- set b = [] -%}
-                  {%- for l in ssh_ids_priv.stdout_lines -%}
-                  {%-   for g in (l | regex_findall('groups=(\S*)') | first | default('')).split(',') if g in nova_ssh_privileged_groups -%}{%- set _ = b.append(g) -%}{%- endfor -%}
-                  {%- endfor -%}
-                  {{ b }}
-              when: not ansible_check_mode
-
         - name: root's keys as they are (Linux)
           ansible.builtin.slurp: { src: /root/.ssh/authorized_keys }
           become: true
@@ -656,14 +591,30 @@
           failed_when: false
           when: ansible_facts['system'] == 'Linux'
 
+        # accepts= is what the sshd answering port 22 takes: on a Linux machine openssh.yml switched, nova-sshd (its own
+        # binary and nova-sshd.conf), not the distro's sshd that sshd_pubkey_add was asked of for the drop-in
+        - name: the user key types the running sshd takes (Linux)
+          ansible.builtin.shell: |
+            pid=$(systemctl show -P MainPID nova-sshd.service 2>/dev/null)
+            if [ -n "$pid" ] && [ "$pid" != 0 ]; then
+              "$(readlink "/proc/$pid/exe")" -T -f /etc/ssh/nova-sshd.conf
+            else
+              {{ sshd_bin }} -T
+            fi 2>/dev/null | awk 'tolower($1) == "pubkeyacceptedalgorithms" { print $2 }'
+          become: true
+          register: ssh_ids_running
+          changed_when: false
+          check_mode: false
+          when: ansible_facts['system'] == 'Linux'
+
         - name: the identities' receipt
           ansible.builtin.debug:
             msg: >-
-              SSHD IDS {{ inventory_hostname }} accepts={{ sshd_pubkey_add | join(',') or ('no: OpenSSH knows none of ' ~ (nova_sshd_pubkey_add | join(','))) }}
+              SSHD IDS {{ inventory_hostname }} accepts={{ ssh_ids_accepts | join(',') or ('no: the running sshd takes none of ' ~ (nova_sshd_pubkey_spellings | join(','))) }}
               {{ 'root' if ansible_facts['system'] == 'Linux' else 'login' }}={{ nova_ssh_root_identities | join(',') or '-' }}
-              users={{ (nova_ssh_user_identities | join(',') or '-') if ansible_facts['system'] == 'Linux' and 'microsoft' not in (ansible_facts['kernel'] | lower) else 'none (' ~ ('WSL: interop is root' if ansible_facts['system'] == 'Linux' else 'macOS') ~ ')' }}
               {%- if ansible_facts['system'] == 'Linux' %} classical-on-root={{ ssh_ids_classical | length }}{{ (' (' ~ (ssh_ids_classical | join('; ')) ~ ')') if ssh_ids_classical else '' }}{% endif %}
           vars:
+            ssh_ids_accepts: "{{ ((ssh_ids_running.stdout | default('') | trim).split(',') | select('in', nova_sshd_pubkey_spellings) | list) if ansible_facts['system'] == 'Linux' else sshd_pubkey_add }}"
             ssh_ids_classical: >-
               {%- set c = [] -%}
               {%- for l in (ssh_ids_root.content | default('') | b64decode).splitlines() if l | trim and not l is match('\s*#') -%}
