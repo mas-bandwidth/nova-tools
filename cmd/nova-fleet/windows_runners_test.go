@@ -382,6 +382,64 @@ func TestWindowsAppverifSettingsForNamedImagesOnly(t *testing.T) {
 	}
 }
 
+// Visual Studio components are added by the play only for the ids a run gives (nova_windows_vs_components, opt-in as
+// the Application Verifier images are): the verb adds only what vswhere does not find, by the installer's modify (never
+// an update), refuses while any runner holds a job, and proves each id after; the play includes the task file on WSL
+// machines only, and only when the run names components.
+func TestWindowsVSComponentsAddedOnlyWhenNamedAndIdle(t *testing.T) {
+	t.Parallel()
+	b, err := fs.ReadFile(tree, roleDir+"/files/runner-windows.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps := string(b)
+	at := strings.Index(ps, "  'vscomponents' {")
+	if at < 0 {
+		t.Fatal("runner-windows.ps1 has no vscomponents verb")
+	}
+	verb := ps[at:]
+	busy := strings.Index(verb, "\"VSCOMPONENT-BUSY jobs=")
+	modify := strings.Index(verb, "@('modify', '--installPath'")
+	if busy < 0 || modify < 0 || busy > modify {
+		t.Error("runner-windows.ps1 vscomponents refuses (VSCOMPONENT-BUSY) before it runs the installer's modify")
+	}
+	for _, want := range []string{`-cnotmatch '^[A-Za-z0-9]+(\.[A-Za-z0-9]+)+$'`, "Name = 'Runner.Worker.exe'\")",
+		"-requires $c -property instanceId", "\"VSCOMPONENT-UNSET $c\"; exit 15"} {
+		if !strings.Contains(verb, want) {
+			t.Errorf("runner-windows.ps1 vscomponents verb lacks %q", want)
+		}
+	}
+	for _, never := range []string{"'update'", "--remove", "uninstall"} {
+		if strings.Contains(verb, never) {
+			t.Errorf("runner-windows.ps1 vscomponents verb must never %s", never)
+		}
+	}
+	task, err := fs.ReadFile(tree, roleDir+"/tasks/wsl-vscomponents.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"-Action vscomponents", "nova_windows_vs_components | default([]) | length > 0", "VSCOMPONENT-PLAN"} {
+		if !strings.Contains(string(task), want) {
+			t.Errorf("wsl-vscomponents.yml lacks %q", want)
+		}
+	}
+	play, err := fs.ReadFile(tree, "windows-runners.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(play), "tasks_from: wsl-vscomponents.yml") ||
+		!strings.Contains(string(play), "!= 'windows' and nova_windows_vs_components | default([]) | length > 0") {
+		t.Error("the windows-runners play includes wsl-vscomponents.yml on WSL machines, when a run names components")
+	}
+	defaults, err := fs.ReadFile(tree, roleDir+"/defaults/main.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(defaults), "nova_windows_vs_components") {
+		t.Error("the role names no components by default: the run gives them")
+	}
+}
+
 // TestWindowsAdminPasswordOnlyInTheEnvironment: an admin runner's password reaches powershell.exe only in its
 // environment (nova-secrets exec adds the one --only name; WSLENV hands it through interop), both tasks that carry it
 // are no_log, the script takes it out of its environment as it reads it and hands it only to calls inside its own

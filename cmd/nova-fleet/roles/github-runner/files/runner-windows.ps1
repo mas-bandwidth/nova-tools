@@ -70,8 +70,15 @@
 #             copies (<stem>_appverif_<pid>.exe) are removed. APPVERIF <image> ok|set layers=<l>,..., then
 #             LOGTOFILE ok|set stale_removed=<n>; APPVERIF-MISSING (exit 14) without appverif.exe, APPVERIF-UNSET
 #             (exit 15) when a setting did not take.
+#   vscomponents -Components                         the Visual Studio components (';'-separated installer ids, such
+#             as an MSVC toolset) added to the machine's one Visual Studio instance where vswhere does not find them, by
+#             the installer's modify (no product update; nothing installed is removed or changed), and only while no
+#             Runner.Worker.exe runs on the machine: VSCOMPONENT <id> ok|added version=<instance> restart=no|owed;
+#             VSCOMPONENT-BUSY (exit 17, nothing changed) while a job runs, VSCOMPONENT-MISSING (exit 16) without the
+#             installer or with not exactly one instance, VSCOMPONENT-FAILED (exit 18) when the installer fails,
+#             VSCOMPONENT-UNSET (exit 15) when vswhere still does not find one.
 param(
-  [Parameter(Mandatory = $true)][ValidateSet('install', 'register', 'ensure', 'keepalive', 'pagefile', 'account', 'logon', 'appverif')][string]$Action,
+  [Parameter(Mandatory = $true)][ValidateSet('install', 'register', 'ensure', 'keepalive', 'pagefile', 'account', 'logon', 'appverif', 'vscomponents')][string]$Action,
   [string]$Dir = '',
   [string]$Cache = '',
   [string]$Version = '',
@@ -89,6 +96,7 @@ param(
   [string]$ToolDirs = '',
   [string]$Images = '',
   [string]$Layers = '',
+  [string]$Components = '',
   [switch]$Relogon
 )
 $ErrorActionPreference = 'Stop'
@@ -1015,5 +1023,40 @@ switch ($Action) {
       if ($k.ValueCount -eq 0 -and $k.SubKeyCount -eq 0) { Remove-Item -LiteralPath $k.PSPath; $stale++ }
     }
     "LOGTOFILE $ltf stale_removed=$stale"
+  }
+  'vscomponents' {
+    Need-Admin
+    $inst = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
+    $vsw = Join-Path $inst 'vswhere.exe'
+    $setup = Join-Path $inst 'setup.exe'
+    if (-not (Test-Path -LiteralPath $vsw -PathType Leaf) -or -not (Test-Path -LiteralPath $setup -PathType Leaf)) { "VSCOMPONENT-MISSING $inst"; exit 16 }
+    $ids = @($Components -split ';' | Where-Object { $_ } | Sort-Object -Unique)
+    if ($ids.Count -eq 0) { 'BAD-ARGS -Components'; exit 2 }
+    foreach ($c in $ids) { if ($c -cnotmatch '^[A-Za-z0-9]+(\.[A-Za-z0-9]+)+$') { "BAD-ARGS -Components $c"; exit 2 } }
+    # the one Visual Studio instance the runners build with; a component is installed when vswhere finds that instance
+    # requiring it
+    $vs = @(& $vsw -products '*' -format json | ConvertFrom-Json)
+    if ($vs.Count -ne 1) { "VSCOMPONENT-MISSING instances=$($vs.Count): exactly one Visual Studio instance is expected"; exit 16 }
+    $vs = $vs[0]
+    function Test-Component([string]$c) {
+      return [bool](@(& $vsw -products '*' -requires $c -property instanceId) -contains $vs.instanceId)
+    }
+    $missing = @($ids | Where-Object { -not (Test-Component $_) })
+    $restart = 'no'
+    if ($missing.Count -gt 0) {
+      # the installer changes toolsets a build may be reading: never while any runner on the machine holds a job
+      $jobs = @(Get-CimInstance Win32_Process -Filter "Name = 'Runner.Worker.exe'")
+      if ($jobs.Count -gt 0) { "VSCOMPONENT-BUSY jobs=$($jobs.Count): drain the machine's runners first; nothing was changed"; exit 17 }
+      # modify adds the components to the installed version (no product update); existing components are kept
+      $argv = @('modify', '--installPath', "`"$($vs.installationPath)`"", '--quiet', '--norestart')
+      foreach ($c in $missing) { $argv += @('--add', $c) }
+      $p = Start-Process -FilePath $setup -ArgumentList $argv -Wait -PassThru -WindowStyle Hidden
+      if ($p.ExitCode -eq 3010) { $restart = 'owed' } elseif ($p.ExitCode -ne 0) { "VSCOMPONENT-FAILED exit=$($p.ExitCode) add=$($missing -join ',')"; exit 18 }
+    }
+    foreach ($c in $ids) {
+      if (-not (Test-Component $c)) { "VSCOMPONENT-UNSET $c"; exit 15 }
+      $did = if ($missing -contains $c) { 'added' } else { 'ok' }
+      "VSCOMPONENT $c $did version=$($vs.installationVersion) restart=$restart"
+    }
   }
 }
