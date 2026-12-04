@@ -600,6 +600,15 @@ key alone and checks the machine's own ed25519 host key from `~/.ssh/nova-localh
 `ssh localhost true` as the login (`SSH-LOCALHOST <machine> <login> ok`) and fails without it. `--tags ssh-localhost`
 runs it alone. Not on Linux, where a runner login of its own is refused by the machine's sshd.
 
+**Package upgrades (Linux).** needrestart's apt hook runs after every upgrade, the unattended ones included, and restarted
+every runner under a running job after a library upgrade (hetzner1, 2026-12-04 06:00:48Z, a second after openssl). Where
+needrestart is installed, the role writes `/etc/needrestart/conf.d/90-nova-github-runner.conf`
+(`github_runner_needrestart_conf`), which deselects every `github-runner-*.service` from its restarts; the runners restart
+between jobs, and the play restarts them once idle. Upgrades themselves are untouched. The run then reads needrestart's
+configuration as needrestart does and fails with `NEEDRESTART-RESTARTS-RUNNER <machine>: <units>` if it would still
+restart a runner unit, else prints `NEEDRESTART <machine>: restarts none of its <n> runner units`. `--tags needrestart`
+runs it alone, leaving the runners as they are.
+
 **Deploy keys.** A job that fetches a private repository with the runner's own git (a submodule a workflow names
 by its https URL) needs the runner login to hold a way in, and no job token or workflow secret carries it.
 `github_runner_deploy_keys` lists read-only deploy keys, each `{url: https://<host>/<owner>/<repo>.git, secret: <NAME>}`:
@@ -616,15 +625,20 @@ No credential helper is written, and no other repository's URL is rewritten. The
 `DEPLOY-KEY-SET`, `DEPLOY-KEY-SAME` or `DEPLOY-KEY-BAD <alias>`. A name the seat lacks fails the run before anything
 is written, naming the grant that fixes it. Each URL is then listed by `git ls-remote` as the runner login:
 `DEPLOY-KEY <machine> <login> <url> ls-remote=ok`, or the run fails. Under `--check` each prints `DEPLOY-KEY-PLAN`. A
-run writes both blocks whole from the list it is given, so name every key the login keeps; an empty list (the default)
-installs and removes nothing. Every job the login runs, on any of its runners, can read the key: it reads that one
+run writes both blocks whole from the list it is given, so the list lives in the machine record: `nova-config machine
+set MACHINE --runner_deploy_keys 'https://github.com/OWNER/REPO.git=NAME,...' --actor <you>` (the inventory's
+`nova_runner_deploy_keys`) is the default for the record's runner login, so every run, with `--tags deploy-keys` or
+whole, writes every key the record names and none is dropped. For another login (`-e github_runner_user=...`) the
+default is empty; `-e github_runner_deploy_keys` replaces the list for one run. An empty list installs and removes
+nothing. Every job the login runs, on any of its runners, can read the key: it reads that one
 repository. Where the runners run as the fleet login (macOS, WSL, `-e github_runner_user=<the fleet login>`), that
 login's own fetches of the URL go through the key too. `--tags deploy-keys` runs this step alone, leaving the runners
 as they are:
 
 ```
-nova-fleet github-runners --check --diff -- -l MACHINE --tags deploy-keys -e '{"github_runner_deploy_keys": [{"url": "https://github.com/OWNER/REPO.git", "secret": "NAME"}]}'
-nova-fleet github-runners -- -l MACHINE --tags deploy-keys -e '{"github_runner_deploy_keys": [{"url": "https://github.com/OWNER/REPO.git", "secret": "NAME"}]}'
+nova-config machine set MACHINE --runner_deploy_keys 'https://github.com/OWNER/REPO.git=NAME' --actor YOU
+nova-fleet github-runners --check --diff -- -l MACHINE --tags deploy-keys
+nova-fleet github-runners -- -l MACHINE --tags deploy-keys
 ```
 
 **Public repositories.** A self-hosted runner runs the code of any workflow that reaches it, and on a public repository
@@ -648,7 +662,7 @@ events may use them.
 | `github_runner_version`, `github_runner_sha256` | the pinned actions/runner release and its digests |
 | `github_runner_ci_limit_seconds` | 120: the per-commit job limit every runner enforces ("CI rules") |
 | `github_runner_ci_push_branches` | `[main, sprint/*]`: the branches a push may run CI on, as globs where `*` and `?` stop at a `/` (tags always may); any other branch gets CI through its pull request |
-| `github_runner_deploy_keys` | `[]`: the runner login's read-only deploy keys, each `{url, secret}` ("Deploy keys") |
+| `github_runner_deploy_keys` | the record's `nova_runner_deploy_keys` for the record's runner login, else `[]`: the runner login's read-only deploy keys, each `{url, secret}` ("Deploy keys") |
 | `github_runner_deploy_known_hosts` | the host keys a deploy key's connection accepts, in known_hosts form: GitHub's |
 
 **The token.** The play asks GitHub for it on the control node with that node's own `gh` login, `gh api -X POST
@@ -929,6 +943,22 @@ from 123.6 GB to 72.5 GB.
 It prints `PAGEFILE <machine> ok|set size_mb=<n> active_mb=<allocated now> restart=owed|no`, then `COMMIT <machine>
 limit_gb= free_gb=`. `restart=owed` means Windows has not applied the size yet. Nothing here restarts the machine:
 a person picks the moment. `--check` prints `PAGEFILE-PLAN`.
+
+### Application Verifier image settings
+
+Application Verifier keeps its settings per image name in HKLM Image File Execution Options, which only an
+administrator may write; the Windows runners run as NETWORK SERVICE. So
+`nova-fleet windows-runners -- -l <machine> -e '{"nova_windows_appverif_images":["<stem>_appverif.exe",...]}'`, on a
+WSL machine, enables exactly `github_runner_win_appverif_layers` (Basics: Handles, Heaps, Leak, Locks, Memory,
+Threadpool, TLS) for those image names (each must end `_appverif.exe`) and turns the machine-wide LogToFile on. Without
+it the settings are left as they are; nothing here removes one. The verified CI legs copy their binaries to those
+names and run them as the ordinary runner; the binaries under their own names stay unverified. The repository's own
+docs give its names (rocketnet: `tools/windows/appverif_run.py`, rocketnet_{functional,test,test_iocp,test_lifecycle}_appverif.exe). A stop ends the process with STATUS_VERIFIER_STOP and is logged to `%USERPROFILE%\AppVerifierLogs` of the
+process, which `appverif -export log` reads without elevation. It also removes the empty keys appverif left for the
+old per-run copies (`<stem>_appverif_<pid>.exe`).
+
+It prints `APPVERIF <machine> <image> ok|set layers=...` per image and `LOGTOFILE <machine> ok|set stale_removed=<n>`;
+`--check` prints `APPVERIF-PLAN`.
 
 ### WSL held running from boot
 

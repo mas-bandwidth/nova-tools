@@ -106,6 +106,15 @@
       /proc/cmdline (on {{ inventory_hostname }}), then leave CPUs outside isolcpus
   when: ansible_facts['system'] == 'Linux'
 
+# A package upgrade never restarts a runner under a running job (needrestart.yml). --tags needrestart runs it alone,
+# leaving the runners as they are.
+- name: needrestart leaves the runners alone (Linux)
+  ansible.builtin.include_tasks:
+    file: needrestart.yml
+    apply: { tags: [needrestart] }
+  tags: [needrestart]
+  when: ansible_facts['system'] == 'Linux' and github_runner_state == 'present'
+
 - name: one url, named with -e github_runner_url
   ansible.builtin.include_tasks: scope.yml
   when: github_runner_url is defined

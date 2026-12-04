@@ -346,6 +346,42 @@ func TestWindowsPagefileIsOptInAndNeverRestarts(t *testing.T) {
 	}
 }
 
+// Application Verifier settings are made by the play only for the image names a run gives (nova_windows_appverif_images,
+// opt-in as the page file is), each a <stem>_appverif.exe, so verified CI legs run as NETWORK SERVICE: the verb refuses
+// any other image name and removes only empty keys of the old per-run copies; the play includes the task file on WSL
+// machines only, and only when the run names images.
+func TestWindowsAppverifSettingsForNamedImagesOnly(t *testing.T) {
+	t.Parallel()
+	b, err := fs.ReadFile(tree, roleDir+"/files/runner-windows.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps := string(b)
+	for _, want := range []string{"'appverif' {", `-cnotmatch '^[A-Za-z0-9_]+_appverif\.exe$'`,
+		`-cmatch '^[A-Za-z0-9_]+_appverif_[0-9]+\.exe$'`, "$k.ValueCount -eq 0 -and $k.SubKeyCount -eq 0", "& $av -logtofile enable"} {
+		if !strings.Contains(ps, want) {
+			t.Errorf("runner-windows.ps1 appverif verb lacks %q", want)
+		}
+	}
+	task, err := fs.ReadFile(tree, roleDir+"/tasks/wsl-appverif.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"-Action appverif", "nova_windows_appverif_images | default([]) | length > 0", "APPVERIF-PLAN"} {
+		if !strings.Contains(string(task), want) {
+			t.Errorf("wsl-appverif.yml lacks %q", want)
+		}
+	}
+	play, err := fs.ReadFile(tree, "windows-runners.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(play), "tasks_from: wsl-appverif.yml") ||
+		!strings.Contains(string(play), "!= 'windows' and nova_windows_appverif_images | default([]) | length > 0") {
+		t.Error("the windows-runners play includes wsl-appverif.yml on WSL machines, when a run names images")
+	}
+}
+
 // TestWindowsAdminPasswordOnlyInTheEnvironment: an admin runner's password reaches powershell.exe only in its
 // environment (nova-secrets exec adds the one --only name; WSLENV hands it through interop), both tasks that carry it
 // are no_log, the script takes it out of its environment as it reads it and hands it only to calls inside its own

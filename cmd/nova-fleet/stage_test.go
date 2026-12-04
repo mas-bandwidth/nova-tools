@@ -69,7 +69,7 @@ func TestStageGuardsEveryElevatedCall(t *testing.T) {
 func TestStageIncludedBeforeEveryCall(t *testing.T) {
 	t.Parallel()
 	all := roleTasks(t)
-	for _, file := range []string{"wsl-windows.yml", "wsl-keepalive.yml", "wsl-watchdog.yml", "wsl-pagefile.yml", "ci-rules.yml"} {
+	for _, file := range []string{"wsl-windows.yml", "wsl-keepalive.yml", "wsl-watchdog.yml", "wsl-pagefile.yml", "wsl-appverif.yml", "ci-rules.yml"} {
 		staged := false
 		for _, task := range all[file] {
 			if inc, _ := task["ansible.builtin.include_tasks"].(string); inc == "wsl-stage.yml" {
