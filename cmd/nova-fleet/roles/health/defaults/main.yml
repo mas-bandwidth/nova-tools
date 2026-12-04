@@ -87,3 +87,8 @@ nova_health_files_watch_top: 10
 nova_reserve_slots: {}
 # the directory nova-reserve keeps its state in: its default, which jobs on the machine use
 nova_reserve_dir: /var/tmp/nova-reserve
+
+# The last housekeeping run a nexus on the machine wrote (nexus docs/housekeeping.md: a served nexus's own timer, or a
+# services row running `nexus-server housekeep-run`): its first line is the HOUSEKEEPING line of the receipt, so every
+# machine's last run is read in one place, `nova-fleet health -- --check --tags housekeeping`. Empty: not read.
+nova_health_housekeeping_status: "{{ nova_home }}/.nexus/server/housekeeping.status"

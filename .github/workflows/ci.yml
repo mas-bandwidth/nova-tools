@@ -196,13 +196,13 @@ jobs:
           export PATH="$RUNNER_TEMP/ansible/bin:$PATH"
           ansible-playbook -i cmd/nova-fleet/ci/inventory cmd/nova-fleet/services.yml --check --diff </dev/null
       - *go
-      - name: the seat play's post-quantum steps, run on real age-keygen and the venv's ansible-playbook
+      - name: the seat play's post-quantum steps and the health play's housekeeping read, on real age-keygen and the venv's ansible-playbook
         # tag fleetplay: these tests need ansible-playbook, which only this job has; a missing tool fails them
         shell: bash
         run: |
           [ -d "$HOME/.local/bin" ] && export PATH="$HOME/.local/bin:$PATH"
           export PATH="$RUNNER_TEMP/ansible/bin:$PATH"
-          go test -count=1 -tags functional,fleetplay -run '^TestFunctionalSeat(PQ|StopsOnACutOffSwap)' ./cmd/nova-fleet
+          go test -count=1 -tags functional,fleetplay -run '^TestFunctional(Seat(PQ|StopsOnACutOffSwap)|HealthHousekeeping)' ./cmd/nova-fleet
 
   ci-ok:
     if: always()

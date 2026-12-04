@@ -253,7 +253,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `audit` | every Linux bench and runner checked against `runner-requirements.tsv`, as the login CI jobs run as; read-only, a machine with a gap fails naming it | nothing; `-l` the machines |
 | `ci-rules` | the CI rules on every GitHub Actions runner a machine runs, whoever registered it (bench, runner and services groups) | nothing; `-l` the machines |
 | `github-runners` | GitHub Actions runners on every machine of the runner group, as its record's runner_scopes name them | the machine records' `runner_scopes` (or `github_runner_url`, `github_runner_scope` for one url); `gh` on the control node logged in with admin on each repository or organization |
-| `health` | guards that let a Linux machine get itself out of trouble, a disk report and clean, and a Mac's Go build cache trim (bench, runner and services groups) | nothing |
+| `health` | guards that let a Linux machine get itself out of trouble, a disk report and clean, and a Mac's Go build cache trim (bench, runner and services groups); each machine's last housekeeping run, and the rented boxes past due and unattached volumes (the control node, read only) | nothing; `NOVA_PG_PASSWORD` and the AWS keys for the cost lines |
 | `install` | install one nova-tools release, by tag, on the machines named (bench, runner and services groups) | `nova_tools_version` (a tag `vX.Y.Z`; no default) |
 | `nexus-bwrap-apparmor` | an AppArmor profile for each runner's own nexus bubblewrap (`~ghrunner/.cache/nexus-ci/<runner>/sandbox-build/sandbox/bwrap/bwrap`), allowing user namespaces for that one path and nothing else, so the Claude driver's token wall runs on Ubuntu runners whose login has no sudo (runner group) | nothing; `-l` the machines |
 | `netwatch` | a Linux machine that loses its network or the tailnet recovers by itself, and a hung one resets (bench, runner and services groups) | nothing; `-l` the machines |
@@ -1834,6 +1834,22 @@ no process of the login, by `lsof`) to the home, judges each build in `~/Library
 and runs `xcrun simctl delete unavailable`. Its log is `~/Library/Logs/nova-mac-clean.log`. The Studio and the MacBook are
 not named: their homes are Glenn's own too, and a work name there may be his.
 
+Each machine's last housekeeping run, on Linux and macOS, read only: the first line of
+`nova_health_housekeeping_status` (`~/.nexus/server/housekeeping.status`, which a nexus on the machine writes after each
+run, its server's own timer or a services row running `nexus-server housekeep-run`) is the machine's
+`HOUSEKEEPING <machine> last run at <time> (<reason>): removed <n> (<size>), ... ended <time>` line, or
+`HOUSEKEEPING <machine> none: no <file>`. Then, once on the control node, what bills with nothing using it, read only:
+a `RENTED-PAST` line for each `nova-fleet rented` box past its `return_by`, a `VOLUME-UNATTACHED provider=aws
+region=<r> id=<vol> size=<n>GiB created=<time>` line for each AWS volume in the `available` state in every region the
+account has (a region that does not answer is a `VOLUME-UNREAD` line), and `COST past=<n> unattached=<n>`. A read that
+cannot run is `?` in the COST line with its reason and remedy: the record needs `NOVA_PG_PASSWORD`, the volumes
+`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the environment. Nothing is ended or deleted here: that is the fleet
+admin's, by name. The whole fleet's housekeeping and cost in one place, changing nothing:
+
+```
+nova-secrets exec --only NOVA_PG_PASSWORD,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- nova-fleet health -- --check --tags housekeeping
+```
+
 A Mac also gets the open-files watch: a Mac whose `kern.num_files` reaches `kern.maxfiles` freezes, and the boot after
 keeps no trace of who held them. `/usr/local/sbin/nova-files-watch` runs every `nova_health_files_watch_interval` (10)
 seconds from the LaunchDaemon `com.nova.files-watch`, as root so `lsof` counts every process's descriptors. Under
@@ -1860,6 +1876,7 @@ tail /Library/Logs/nova-files-watch.log            # a Mac: who held the files
 | `nova_health_disk_clean`, `nova_health_disk_clean_dirs`, `nova_health_disk_clean_caches` | `true`, `/tmp`, `~/.cache/go-build` | |
 | `nova_health_disk_clean_age_min`, `nova_health_disk_clean_pressed_min`, `nova_health_disk_clean_on_calendar` | `2880`, `360`, hourly | minutes |
 | `nova_health_files_watch`, `nova_health_files_watch_interval`, `nova_health_files_watch_max`, `nova_health_files_watch_top` | `true`, `10`, `50000`, `10` | a Mac; seconds, open files, processes |
+| `nova_health_housekeeping_status` | `~/.nexus/server/housekeeping.status` | the HOUSEKEEPING line's file; empty: not read |
 
 **Check.** `HEALTH <machine> journal=persistent panic=10 ssh_oom=0 slice_max=<bytes> user_memlock=<bytes> | DISK <machine> root=<n>%
 swap=<n>% [i40e=in-tree|out-of-tree zc=yes|no ports=<iface>=<version>,...]`: the last part only on a machine with an Intel
