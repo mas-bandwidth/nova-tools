@@ -37,7 +37,7 @@ func TestPlaysTargetTheirGroups(t *testing.T) {
 		"join":                 {joinHost, "localhost"},
 		"seat":                 {"{{ (nova_join_host ~ ':!managed') if nova_join_host is defined else 'all:!windows:!managed' }}"},
 		"tailscale":            {"{{ nova_join_host | default('all:!windows') }}"},
-		"secrets-refresh":      {"all:!windows:!managed"},
+		"secrets-refresh":      {"all:!windows:!managed", "managed:!windows"},
 		"ssh-names":            {"all:!windows"},
 		"sshd":                 {"all:!windows"},
 		"openssh":              {"all:!windows"},
