@@ -211,9 +211,26 @@
           {%- endfor -%}
           {{ kept }}
 
-    # an ssh_config naming a key type the client does not know fails every ssh on that machine, so only the known ones
-    - name: the key types this machine's ssh client knows
-      ansible.builtin.command: ssh -Q key
+    # an ssh_config naming a key type a client does not know fails every ssh of that client on the machine, even in a
+    # block that does not apply, so only the types every client of nova_ssh_names_clients knows (a path absent here is
+    # skipped; a client that cannot answer leaves the list empty, so no post-quantum line is written)
+    - name: the key types every ssh client on this machine knows
+      ansible.builtin.command:
+        argv: "{{ ['sh', '-c', ssh_names_qkey_script, 'ssh-names-qkey'] + nova_ssh_names_clients }}"
+        expand_argument_vars: false   # the script's $c, $n and $all are the shell's, never the environment's
+      vars:
+        ssh_names_qkey_script: |-
+          n=0
+          all=
+          for c in "$@"; do
+            case "$c" in */*) [ -x "$c" ] || continue ;; esac
+            k=$("$c" -Q key 2>/dev/null) || exit 0
+            n=$((n + 1))
+            all="$all$(printf '%s\n' "$k" | sort -u)
+          "
+          done
+          [ "$n" -gt 0 ] || exit 0
+          printf '%s' "$all" | grep . | sort | uniq -c | awk -v n="$n" '$1 == n { print $2 }'
       register: ssh_names_q_key
       changed_when: false
       failed_when: false

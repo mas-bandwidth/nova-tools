@@ -98,8 +98,10 @@ func newSSHNamesFleet(t *testing.T, edit func(h *sshNamesHost)) *sshNamesFleet {
 		require.NoError(t, os.MkdirAll(filepath.Join(f.home[h.name], ".ssh"), 0o700))
 		keyFile := filepath.Join(f.dir, "key-"+h.name+".pub")
 		require.NoError(t, os.WriteFile(keyFile, []byte(f.key[h.name]+" root@"+h.name+"\n"), 0o644))
-		fmt.Fprintf(&inv, "    %s: {ansible_connection: local, ansible_python_interpreter: auto_silent, ansible_host: %q, ansible_user: %q, nova_home: %q, ssh_names_host_key: %q, ssh_names_pq_host_key: %q}\n",
-			h.name, h.address, h.user, f.home[h.name], keyFile, filepath.Join(f.dir, "pqkey-"+h.name+".pub"))
+		// the clients are the fakes on PATH only: the test machine's own /usr/bin/ssh may or may not know the
+		// post-quantum types (TestSSHNamesWritesOnlyTypesEveryClientKnows names a second one)
+		fmt.Fprintf(&inv, "    %s: {ansible_connection: local, ansible_python_interpreter: auto_silent, ansible_host: %q, ansible_user: %q, nova_home: %q, ssh_names_host_key: %q, ssh_names_pq_host_key: %q, nova_ssh_names_clients: [ssh, %q]}\n",
+			h.name, h.address, h.user, f.home[h.name], keyFile, filepath.Join(f.dir, "pqkey-"+h.name+".pub"), filepath.Join(f.dir, "absent", "ssh"))
 	}
 	f.inventory = filepath.Join(f.dir, "inventory.yml")
 	require.NoError(t, os.WriteFile(f.inventory, []byte(inv.String()), 0o644))
@@ -617,6 +619,35 @@ func TestSSHNamesOffersPostQuantumKeysAndTheControlNodesRootKey(t *testing.T) {
 	out, err = h.run(t, "", "-e", "nova_ssh_names_root_identity=x;rm")
 	require.Error(t, err)
 	assert.Contains(t, out, "SSH-NAMES REFUSED nova_ssh_names_root_identity")
+}
+
+// Every ssh client on a machine reads the login's config, and an older one refuses a config naming a key type it does
+// not know, even in a block that does not apply (the distro's /usr/bin/ssh 10.2p1 beside the fleet's 10.5p1 on
+// amd-1: "30 bad configuration options", 2026-12-04). So the post-quantum lines are written only where every client
+// of nova_ssh_names_clients knows the type; an absent path is skipped, and a client that cannot answer leaves them out.
+func TestSSHNamesWritesOnlyTypesEveryClientKnows(t *testing.T) {
+	t.Parallel()
+	pqLines := []string{"PubkeyAcceptedAlgorithms", "HostKeyAlgorithms"}
+	for _, tc := range []struct {
+		name, old string
+		want      bool
+	}{
+		{"both know it", "#!/bin/sh\nprintf '%s\\n' ssh-ed25519 ssh-mldsa44-ed25519@openssh.com\n", true},
+		{"the old one does not", "#!/bin/sh\nprintf '%s\\n' ssh-ed25519 ssh-rsa\n", false},
+		{"the old one cannot answer", "#!/bin/sh\nexit 1\n", false},
+	} {
+		f := newSSHNamesFleet(t, nil)
+		require.NoError(t, os.WriteFile(filepath.Join(f.dir, "pqkey-mac-1.pub"), []byte("ssh-mldsa44-ed25519@openssh.com AAAAmac1 root@mac-1\n"), 0o644))
+		old := filepath.Join(f.dir, "old-ssh")
+		require.NoError(t, os.WriteFile(old, []byte(tc.old), 0o755))
+		clients := fmt.Sprintf(`{"nova_ssh_names_clients": ["ssh", %q, %q]}`, old, filepath.Join(f.dir, "absent", "ssh"))
+		out, err := f.run(t, "FAKE_SSH_QKEY=ssh-ed25519 ssh-mldsa44-ed25519@openssh.com", "-e", clients)
+		require.NoError(t, err, out)
+		got := f.read(t, "bench-1", ".ssh/config.d/nova-fleet")
+		for _, l := range pqLines {
+			assert.Equal(t, tc.want, strings.Contains(got, "  "+l+" "), "%s: %s", tc.name, l)
+		}
+	}
 }
 
 // A machine with a post-quantum host key has it in every machine's known hosts beside its ed25519 key, a client that
