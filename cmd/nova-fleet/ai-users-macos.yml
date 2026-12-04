@@ -5,9 +5,10 @@
 # (so no login of any kind, no secure token, no keychain), not an admin, home /Users/<name> its own at 0700; one group
 # nexus-ai holding the AIs and the login; on the control node each AI's ai-<name>.key and ai-<name>.classic.key copied
 # from the login's ~/.config/nova-secrets into /Users/<name>/.config/nova-secrets, its own, 0600. A name or id held by
-# anything else refuses the run before it writes. One line per machine:
+# anything else refuses the run before it writes. The login's home is made no looser than 0750 (g-w,o-rwx; its ACL
+# left as it is). One line per machine:
 # AI-USERS-MACOS host=<machine> users=<names> created=<names|none> changes=<n> nexus-ai=<gid> keys=<copied:N|none-here>
-# home-<login>=<mode>[ OPEN-TO-EVERY-LOGIN].
+# home-<login>=<mode before>[->closed].
 #
 #   nova-fleet ai-users-macos --check --diff
 #   nova-fleet ai-users-macos

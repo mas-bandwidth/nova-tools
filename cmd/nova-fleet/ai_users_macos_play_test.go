@@ -143,10 +143,12 @@ func TestAIUsersMacosScriptShape(t *testing.T) {
 		`"$id:$id 700"`,
 		`dseditgroup -o edit -d "$m" -t user "$group"`,
 		"dsAttrTypeNative:",
+		`$((0$lm & 027))`,
+		`chmod g-w,o-rwx "$lh"`,
 	} {
 		assert.Contains(t, s, want)
 	}
-	for _, never := range []string{"sysadminctl", "-addUser", "passwd", "admin\" ", "staff", "createhomedir", "-secureToken"} {
+	for _, never := range []string{"sysadminctl", "-addUser", "passwd", "admin\" ", "staff", "chmod -N", "chmod -a", "createhomedir", "-secureToken"} {
 		assert.NotContains(t, s, never)
 	}
 	assert.True(t, strings.HasPrefix(s, "#!/bin/sh\n"))

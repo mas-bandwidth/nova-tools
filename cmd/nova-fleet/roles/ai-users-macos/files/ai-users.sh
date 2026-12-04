@@ -10,7 +10,9 @@
 # Each AI: a group <name> (gid = uid, Password *), a user <name> (UniqueID and PrimaryGroupID the uid, IsHidden 1,
 # Password *, no AuthenticationAuthority: no password, so no login at the window, by ssh password or by su, and no
 # secure token or keychain), RealName "AI <name>", the shell, home /Users/<name> owned by it, 0700. Then the shared
-# group (Password *) whose members are exactly the AIs and the login.
+# group (Password *) whose members are exactly the AIs and the login. Last, the login's home is made no looser than
+# 0750 (chmod g-w,o-rwx, only when group may write or others have any bit; its ACL is left as it is): an AI is in no
+# group of the login's, so a home open to others is what would let it in.
 set -eu
 mode=$1 group=$2 gid=$3 login=$4 shell=$5
 shift 5
@@ -109,3 +111,9 @@ done
 for m in $have; do
   case " $names $login " in *" $m "*) ;; *) change "/Groups/$group member $m removed" dseditgroup -o edit -d "$m" -t user "$group" ;; esac
 done
+
+lh=$(attr "/Users/$login" NFSHomeDirectory)
+lm=$(stat -f '%Lp' "$lh")
+if [ $((0$lm & 027)) -ne 0 ]; then
+  change "$lh mode $lm closed to no looser than 0750" chmod g-w,o-rwx "$lh"
+fi

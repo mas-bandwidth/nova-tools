@@ -120,7 +120,7 @@
       created={{ ai_users_macos_created | join(',') or 'none' }} changes={{ ai_users_macos_changes | length }}
       {{ ai_users_macos_group }}={{ ai_users_macos_gid }}
       keys={{ ('copied:' ~ (ai_users_macos_keys.results | selectattr('changed', 'defined') | selectattr('changed') | list | length)) if inventory_hostname == ai_users_macos_keys_host else 'none-here' }}
-      home-{{ ansible_user }}={{ ai_users_macos_home_mode }}{{ ' OPEN-TO-EVERY-LOGIN' if (ai_users_macos_home_mode is match('^[0-7]*[1-7]$')) else '' }}{{ ' (check: nothing changed)' if ansible_check_mode else '' }}
+      home-{{ ansible_user }}={{ ai_users_macos_home_mode }}{{ '->closed' if (ai_users_macos_changes | select('search', ' closed to no looser than 0750$') | list | length > 0) else '' }}{{ ' (check: nothing changed)' if ansible_check_mode else '' }}
   vars:
     ai_users_macos_changes: "{{ ai_users_macos_apply.stdout_lines | select('match', '^CHANGE ') | list }}"
     ai_users_macos_created: "{{ ai_users_macos_changes | select('match', '^CHANGE /Users/[a-z0-9]+ created$') | map('split') | map(attribute=1) | map('basename') | list }}"

@@ -273,7 +273,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `sshd` | sshd's key exchange post-quantum only (ML-KEM and sntrup761 hybrids) and 256-bit ciphers, each machine checked on a fresh connection from the control node and rolled back if it fails (all machines but the control node unless named) | nothing |
 | `windows-runners` | a WSL machine held running from boot with its `SYSTEM` self-heal watchdog, unattended Windows settings, out-of-band Windows OpenSSH, and any Windows-side GitHub Actions runners | the record's `windows_runners` and `windows_admin_runners`; `gh` on the control node logged in with admin on each repository or organization; each admin runner's password in the machine's seat |
 | `trial-users` | one unprivileged trial user per nova-reserve slot on each Linux bench `trial_users_hosts` names (`trial1`..`trialN`, a scratch, input and output directory each, hard limits), root's `nova-sandbox` from the release, `nova-trial-reset` and the pinned opencode (`/opt/nova/trial/bin/opencode`, the trial's harness), and a sudoers rule that lets the login run that `nova-sandbox` as them, only with `--system-roots minimal --net-deny`, and `nova-trial-reset` as root (bench group; `-l` required) | `trial_users_hosts`, `nova_tools_version`, `nova_reserve_slots`, `trial_users_logins` |
-| `ai-users-macos` | each AI its own hidden, password-less, non-admin user on every Mac (`stella`, `johnny`, `emma`, `alex`, `aurora`, uid = gid 451..455, a private group each, all in `nexus-ai` (gid 450) with the login), home `/Users/<name>` its own `0700`; on the control node each AI's seat keys copied into its own `~/.config/nova-secrets` (every machine whose row is darwin) | nothing |
+| `ai-users-macos` | each AI its own hidden, password-less, non-admin user on every Mac (`stella`, `johnny`, `emma`, `alex`, `aurora`, uid = gid 451..455, a private group each, all in `nexus-ai` (gid 450) with the login), home `/Users/<name>` its own `0700`, the login's home no looser than `0750`; on the control node each AI's seat keys copied into its own `~/.config/nova-secrets` (every machine whose row is darwin) | nothing |
 | `tailscale` | each machine on the tailnet, its address the MagicDNS name, its firewall closed to all but the tailnet | `TAILSCALE_AUTHKEY` in the environment for a machine not on the tailnet (`up` mints it) |
 
 ```
@@ -2711,9 +2711,10 @@ ever printed, `--diff` included.
 Before any write, `files/ai-users.sh read` (as the login) refuses the run on any machine where a name or id is held by
 anything else, where an AI is in `admin`, or where the login is not an account (`AI-USERS-MACOS-CLASH`, nothing
 written). `files/ai-users.sh plan` is what `--check` runs; `apply` (as root) makes the writes; each prints one
-`CHANGE` line per write, so a second run reports `changes=0`. The receipt also gives the mode of the login's home and
-says `OPEN-TO-EVERY-LOGIN` when others may read it: an AI is in no group of the login's, so a home open to others is
-the one thing that lets it in.
+`CHANGE` line per write, so a second run reports `changes=0`. Last, the login's home is made no looser than `0750`:
+when group may write it or others have any bit, `chmod g-w,o-rwx` (its ACL is left as it is). An AI is in no group of
+the login's, so a home open to others is the one thing that would let it in. The receipt gives the home's mode as read
+and `->closed` when the run closed it.
 
 ```
 AI-USERS-MACOS host=studio users=stella,johnny,emma,alex,aurora created=none changes=0 nexus-ai=450 keys=copied:0 home-glenn=700
