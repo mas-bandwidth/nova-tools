@@ -65,6 +65,35 @@ func TestRunnerScopesCanonical(t *testing.T) {
 	}
 }
 
+// `:=<label>+...` makes the labels the runners' whole list (a quiet runner kept for one job): it is stored as written,
+// reaches the inventory as only:true, needs a label, is runner_scopes' only, and a plain scope's json is as before.
+func TestRunnerScopesOnly(t *testing.T) {
+	t.Parallel()
+	f := kinds["machine"].findField("runner_scopes")
+	got, err := f.canonical("https://github.com/o/r=1:=quiet+budget, https://github.com/o=2:x")
+	require.NoError(t, err)
+	assert.Equal(t, "https://github.com/o=2:x,https://github.com/o/r=1:=budget+quiet", got)
+	again, err := f.canonical(got)
+	require.NoError(t, err)
+	assert.Equal(t, got, again, "the stored form reads back as itself")
+	got, err = f.canonical("https://github.com/o=1:=solo@quiet")
+	require.NoError(t, err)
+	assert.Equal(t, "https://github.com/o=1:=solo@quiet", got, "with a set")
+	for _, bad := range []string{"https://github.com/o/r=1:=", "https://github.com/o/r=1:==x", "https://github.com/o/r=1:x+=y"} {
+		_, err := f.canonical(bad)
+		assert.ErrorContains(t, err, "--runner_scopes", bad)
+	}
+	_, err = kinds["machine"].findField("windows_runners").canonical("https://github.com/o=1:=x")
+	assert.ErrorContains(t, err, "--windows_runners", "the windows-runners play gives its own labels")
+
+	ws, err := parseScopes("https://github.com/o/r=1:=budget,https://github.com/o=1:x")
+	require.NoError(t, err)
+	b, err := json.Marshal(ws)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"url":"https://github.com/o","count":1,"labels":["x"]},`+
+		`{"url":"https://github.com/o/r","count":1,"labels":["budget"],"only":true}]`, string(b))
+}
+
 // A corrupt value in the store (written by hand) refuses the inventory and names the fix.
 func TestRunnerScopesCorruptRefusesTheInventory(t *testing.T) {
 	t.Parallel()

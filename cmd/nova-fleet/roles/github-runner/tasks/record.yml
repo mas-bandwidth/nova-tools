@@ -106,6 +106,7 @@
     github_runner_scope: "{{ 'repo' if '/' in (github_runner_record_scope.url | regex_replace('^https://[^/]+/', '') | regex_replace('/$', '')) else 'org' }}"
     runner_count: "{{ github_runner_record_scope.count }}"
     github_runner_labels: "{{ github_runner_record_scope.labels | default([]) }}"
+    github_runner_only: "{{ github_runner_record_scope.only | default(false) }}"
     github_runner_set: "{{ github_runner_record_scope.set | default('') }}"
     github_runner_group: "{{ github_runner_record_scope.group | default('') }}"
 
