@@ -28,6 +28,8 @@ func TestRunnerContainersRunRootAndOneReset(t *testing.T) {
 	sh := asText(reset["ansible.builtin.shell"])
 	assert.Contains(t, sh, "podman system reset --force")
 	assert.Contains(t, sh, "nova-podman-runroot-reset", "the marker is written after the reset")
+	assert.Contains(t, sh, `*"boot ID differs"*`, "a database from an earlier boot is unstuck, then reset")
+	assert.Contains(t, sh, `"$HOME"/*/storage-run-*) rm -rf`, "only a run root under the login's home is removed")
 	assert.Equal(t, "/run/user/{{ github_runner_uid }}", reset["environment"].(map[string]any)["XDG_RUNTIME_DIR"], "the new database takes the per-boot run root")
 	when := asText(reset["when"])
 	assert.Contains(t, when, "not ansible_check_mode")
