@@ -86,3 +86,20 @@ func aiLoginsDefaults(t *testing.T) map[string]any {
 	require.NoError(t, yaml.Unmarshal(b, &d))
 	return d
 }
+
+// A non-sudo AI is root through no other login: its key, or a line whose comment names it, is found in every other
+// login's authorized_keys and removed by its exact key; a sudo AI's keys are not looked for.
+func TestAILoginsRemoveAnAIKeyFromOtherLogins(t *testing.T) {
+	t.Parallel()
+	all, order := aiLoginsTasks(t)
+	find := all["an AI's key in another login's authorized_keys"]
+	script := asText(find["ansible.builtin.shell"])
+	assert.Contains(t, script, `[ "$u" = "$n" ] && continue`, "each AI's own file is left")
+	assert.Contains(t, script, `"$n"|"$n"[-@._]*`)
+	assert.Contains(t, script, `*command=*) continue`, "a forced-command line gives no shell")
+	ai := asText(find["environment"].(map[string]any)["AI"])
+	assert.Contains(t, ai, "if not (e.sudo | default(false))", "a sudo AI may be root")
+	rm := all["that line, removed by its exact key"]["ansible.posix.authorized_key"].(map[string]any)
+	assert.Equal(t, "absent", rm["state"])
+	assert.Less(t, indexOf(t, order, "every entry is a name of its own"), indexOf(t, order, "that line, removed by its exact key"))
+}
