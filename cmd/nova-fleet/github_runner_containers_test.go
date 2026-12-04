@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -20,7 +21,7 @@ func TestRunnerContainersRunRootAndOneReset(t *testing.T) {
 
 	dirs := runnerTask(t, tasks, "podman's storage directory of the runner login")
 	assert.Equal(t, "{{ github_runner_user }}", dirs["become_user"])
-	assert.Contains(t, asText(dirs["loop"]), "/.local/share/containers")
+	assert.Contains(t, fmt.Sprint(dirs["loop"]), "/.local/share/containers")
 
 	reset := runnerTask(t, tasks, "podman system reset, as the runner login")
 	assert.Equal(t, "{{ github_runner_user }}", reset["become_user"], "as the login, never root")
