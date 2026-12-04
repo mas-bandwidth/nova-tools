@@ -1,4 +1,4 @@
-//go:build functional
+//go:build functional && fleetplay
 
 package main
 
@@ -18,7 +18,8 @@ import (
 
 // github_runner_only_labels_functional_test.go renders scope.yml's label list through ansible-core's templar on
 // localhost, in a host of the bench and runner groups: a record scope with only (`:=<label>`) has its labels alone, any
-// other has fleet, the roles, os and arch beside them (TestRunnerScopeOnlyLabels is the structural half).
+// other has fleet, the roles, os and arch beside them (TestRunnerScopeOnlyLabels is the structural half). Tag fleetplay:
+// it needs ansible-playbook, which only CI's fleet job has; a missing tool fails it.
 
 func renderRunnerLabels(t *testing.T, only bool) []string {
 	t.Helper()
@@ -67,7 +68,7 @@ func renderRunnerLabels(t *testing.T, only bool) []string {
 	return labels
 }
 
-func TestRunnerOnlyLabelsRender(t *testing.T) {
+func TestFunctionalRunnerOnlyLabelsRender(t *testing.T) {
 	t.Parallel()
 	_, err := exec.LookPath("ansible-playbook")
 	require.NoError(t, err, "ansible-core is needed to render the role's labels")
