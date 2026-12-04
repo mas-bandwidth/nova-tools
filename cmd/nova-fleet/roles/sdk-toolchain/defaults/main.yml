@@ -90,6 +90,8 @@ nova_sdk_env_paths:
   # a haxe binary outside its install prefix finds its standard library only through this
   HAXE_STD_PATH: haxe-4.3.7/std
   UTEST_CP: utest-1.13.2/src
+  # TLC's jar (the tla pin below): nexus's model tests and a bench's TLC runs read TLA2TOOLS_JAR
+  TLA2TOOLS_JAR: tla/tla2tools.jar
 
 # Entries another play keeps in the SDK, each a variable name and the directory under the SDK: trial-assets.yml's
 # offline caches for schema's benchmark trial walls (Go's module cache of schema's dependencies, a coursier cache for its
