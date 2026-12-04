@@ -626,15 +626,20 @@ No credential helper is written, and no other repository's URL is rewritten. The
 `DEPLOY-KEY-SET`, `DEPLOY-KEY-SAME` or `DEPLOY-KEY-BAD <alias>`. A name the seat lacks fails the run before anything
 is written, naming the grant that fixes it. Each URL is then listed by `git ls-remote` as the runner login:
 `DEPLOY-KEY <machine> <login> <url> ls-remote=ok`, or the run fails. Under `--check` each prints `DEPLOY-KEY-PLAN`. A
-run writes both blocks whole from the list it is given, so name every key the login keeps; an empty list (the default)
-installs and removes nothing. Every job the login runs, on any of its runners, can read the key: it reads that one
+run writes both blocks whole from the list it is given, so the list lives in the machine record: `nova-config machine
+set MACHINE --runner_deploy_keys 'https://github.com/OWNER/REPO.git=NAME,...' --actor <you>` (the inventory's
+`nova_runner_deploy_keys`) is the default for the record's runner login, so every run, with `--tags deploy-keys` or
+whole, writes every key the record names and none is dropped. For another login (`-e github_runner_user=...`) the
+default is empty; `-e github_runner_deploy_keys` replaces the list for one run. An empty list installs and removes
+nothing. Every job the login runs, on any of its runners, can read the key: it reads that one
 repository. Where the runners run as the fleet login (macOS, WSL, `-e github_runner_user=<the fleet login>`), that
 login's own fetches of the URL go through the key too. `--tags deploy-keys` runs this step alone, leaving the runners
 as they are:
 
 ```
-nova-fleet github-runners --check --diff -- -l MACHINE --tags deploy-keys -e '{"github_runner_deploy_keys": [{"url": "https://github.com/OWNER/REPO.git", "secret": "NAME"}]}'
-nova-fleet github-runners -- -l MACHINE --tags deploy-keys -e '{"github_runner_deploy_keys": [{"url": "https://github.com/OWNER/REPO.git", "secret": "NAME"}]}'
+nova-config machine set MACHINE --runner_deploy_keys 'https://github.com/OWNER/REPO.git=NAME' --actor YOU
+nova-fleet github-runners --check --diff -- -l MACHINE --tags deploy-keys
+nova-fleet github-runners -- -l MACHINE --tags deploy-keys
 ```
 
 **Public repositories.** A self-hosted runner runs the code of any workflow that reaches it, and on a public repository
@@ -658,7 +663,7 @@ events may use them.
 | `github_runner_version`, `github_runner_sha256` | the pinned actions/runner release and its digests |
 | `github_runner_ci_limit_seconds` | 120: the per-commit job limit every runner enforces ("CI rules") |
 | `github_runner_ci_push_branches` | `[main, sprint/*]`: the branches a push may run CI on, as globs where `*` and `?` stop at a `/` (tags always may); any other branch gets CI through its pull request |
-| `github_runner_deploy_keys` | `[]`: the runner login's read-only deploy keys, each `{url, secret}` ("Deploy keys") |
+| `github_runner_deploy_keys` | the record's `nova_runner_deploy_keys` for the record's runner login, else `[]`: the runner login's read-only deploy keys, each `{url, secret}` ("Deploy keys") |
 | `github_runner_deploy_known_hosts` | the host keys a deploy key's connection accepts, in known_hosts form: GitHub's |
 
 **The token.** The play asks GitHub for it on the control node with that node's own `gh` login, `gh api -X POST

@@ -31,7 +31,10 @@ CREATE INDEX IF NOT EXISTS history_kind_name ON config.history (kind, name, id);
 -- comma-separated ('' is none). runner_env is the environment its runners'
 -- services start with, a JSON object of NAME to value ('{}' is none). routes
 -- names the devices or tools it has that a piece of work may need, a comma
--- list of names ('' is none).
+-- list of names ('' is none). runner_deploy_keys is the read-only deploy keys
+-- its runner login fetches private repositories with, <url>=<SECRET>
+-- comma-separated, the url https://github.com/<owner>/<repo>.git and SECRET
+-- the name in the machine's seat that holds the key ('' is none).
 CREATE TABLE IF NOT EXISTS config.machines (
     name       text PRIMARY KEY CONSTRAINT machines_name_pattern CHECK (name ~ '^[a-z0-9][a-z0-9-]*$'),
     "user"     text NOT NULL,
@@ -50,7 +53,8 @@ CREATE TABLE IF NOT EXISTS config.machines (
     windows_runners text NOT NULL DEFAULT '',
     windows_admin_runners text NOT NULL DEFAULT '',
     runner_env text NOT NULL DEFAULT '{}' CHECK (runner_env LIKE '{%}'),
-    routes     text NOT NULL DEFAULT '' CHECK (routes ~ '^([a-z0-9][a-z0-9-]*(,[a-z0-9][a-z0-9-]*)*)?$')
+    routes     text NOT NULL DEFAULT '' CHECK (routes ~ '^([a-z0-9][a-z0-9-]*(,[a-z0-9][a-z0-9-]*)*)?$'),
+    runner_deploy_keys text NOT NULL DEFAULT ''
 );
 -- A machines table made before the runner_env column gets it here; on one that has it this does nothing.
 ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS runner_env text NOT NULL DEFAULT '{}' CHECK (runner_env LIKE '{%}');
@@ -60,6 +64,8 @@ ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS runner_scopes text NOT NULL
 ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS windows_admin_runners text NOT NULL DEFAULT '';
 -- A machines table made before the routes column gets it here ('': none); on one that has it this does nothing.
 ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS routes text NOT NULL DEFAULT '' CHECK (routes ~ '^([a-z0-9][a-z0-9-]*(,[a-z0-9][a-z0-9-]*)*)?$');
+-- A machines table made before the runner_deploy_keys column gets it here ('': none); on one that has it this does nothing.
+ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS runner_deploy_keys text NOT NULL DEFAULT '';
 
 -- A service: a program one machine keeps running; with every n seconds it runs
 -- every n seconds instead of staying up.

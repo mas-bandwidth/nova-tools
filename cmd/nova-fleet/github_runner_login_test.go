@@ -30,7 +30,8 @@ func groupVars(t *testing.T) map[string]any {
 func TestRunnerLoginIsItsOwnOnLinuxByDefault(t *testing.T) {
 	t.Parallel()
 	all := groupVars(t)
-	assert.Equal(t, "{{ 'ghrunner' if ansible_facts['system'] == 'Linux' and 'microsoft' not in (ansible_facts['kernel'] | lower) else ansible_facts['user_id'] }}", asText(all["github_runner_user"]), "WSL keeps the fleet login: its interop gives any login root")
+	assert.Equal(t, "{{ github_runner_record_login }}", asText(all["github_runner_user"]))
+	assert.Equal(t, "{{ 'ghrunner' if ansible_facts['system'] == 'Linux' and 'microsoft' not in (ansible_facts['kernel'] | lower) else ansible_facts['user_id'] }}", asText(all["github_runner_record_login"]), "WSL keeps the fleet login: its interop gives any login root")
 	assert.Equal(t, "{{ ansible_facts['user_dir'] if github_runner_user == ansible_facts['user_id'] else '/home/' ~ github_runner_user }}",
 		asText(all["github_runner_home"]))
 	d := runnerDefaults(t)
