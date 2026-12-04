@@ -3,7 +3,6 @@ package main
 import (
 	"io/fs"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -347,10 +346,11 @@ func TestWindowsPagefileIsOptInAndNeverRestarts(t *testing.T) {
 	}
 }
 
-// Application Verifier settings are made by the play for fixed image names (<stem>_appverif.exe) only, per repository
-// the machine's windows_runners name, so the verified legs run as NETWORK SERVICE: the verb refuses any other image name,
-// removes only empty keys of the old per-run copies, and the play includes the task file on WSL machines only.
-func TestWindowsAppverifSettingsForFixedImageNames(t *testing.T) {
+// Application Verifier settings are made by the play only for the image names a run gives (nova_windows_appverif_images,
+// opt-in as the page file is), each a <stem>_appverif.exe, so verified CI legs run as NETWORK SERVICE: the verb refuses
+// any other image name and removes only empty keys of the old per-run copies; the play includes the task file on WSL
+// machines only, and only when the run names images.
+func TestWindowsAppverifSettingsForNamedImagesOnly(t *testing.T) {
 	t.Parallel()
 	b, err := fs.ReadFile(tree, roleDir+"/files/runner-windows.ps1")
 	if err != nil {
@@ -367,37 +367,18 @@ func TestWindowsAppverifSettingsForFixedImageNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"-Action appverif", "selectattr('key', 'in', nova_windows_runners | default([]) | map(attribute='url') | list)", "APPVERIF-PLAN"} {
+	for _, want := range []string{"-Action appverif", "nova_windows_appverif_images | default([]) | length > 0", "APPVERIF-PLAN"} {
 		if !strings.Contains(string(task), want) {
 			t.Errorf("wsl-appverif.yml lacks %q", want)
-		}
-	}
-	defaults, err := fs.ReadFile(tree, roleDir+"/defaults/main.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var d map[string]any
-	if err := yaml.Unmarshal(defaults, &d); err != nil {
-		t.Fatal(err)
-	}
-	images, _ := d["github_runner_win_appverif"].(map[string]any)
-	if len(images) == 0 {
-		t.Fatal("defaults lack github_runner_win_appverif")
-	}
-	name := regexp.MustCompile(`^[A-Za-z0-9_]+_appverif\.exe$`)
-	for url, list := range images {
-		for _, i := range list.([]any) {
-			if s, _ := i.(string); !name.MatchString(s) {
-				t.Errorf("github_runner_win_appverif[%s] names %v, not a <stem>_appverif.exe image", url, i)
-			}
 		}
 	}
 	play, err := fs.ReadFile(tree, "windows-runners.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(play), "tasks_from: wsl-appverif.yml") {
-		t.Error("the windows-runners play includes wsl-appverif.yml")
+	if !strings.Contains(string(play), "tasks_from: wsl-appverif.yml") ||
+		!strings.Contains(string(play), "!= 'windows' and nova_windows_appverif_images | default([]) | length > 0") {
+		t.Error("the windows-runners play includes wsl-appverif.yml on WSL machines, when a run names images")
 	}
 }
 

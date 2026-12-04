@@ -256,15 +256,9 @@ github_runner_nova_secrets: "{{ nova_bin_dir }}/nova-secrets"
 github_runner_win_secrets_exec: >-
   {{ [github_runner_nova_secrets, 'exec', '--store', nova_secrets_store, '--as', nova_seat,
       '--key', nova_secrets_key_dir ~ '/' ~ nova_seat ~ '.key', '--sops', nova_sops, '--only'] | map('quote') | join(' ') }}
-# Application Verifier (tasks/wsl-appverif.yml): per repository its Windows runners serve, the image names only its
-# verified CI legs run (their binaries copied under these names), each set once, as administrator, to exactly these
-# layers (appverif's Basics), so the legs run verified as NETWORK SERVICE. rocketnet: tools/windows/appverif_run.py.
-github_runner_win_appverif:
-  'https://github.com/mas-bandwidth/rocketnet':
-    - rocketnet_functional_appverif.exe
-    - rocketnet_test_appverif.exe
-    - rocketnet_test_iocp_appverif.exe
-    - rocketnet_test_lifecycle_appverif.exe
+# Application Verifier (tasks/wsl-appverif.yml): the layers (appverif's Basics) set, once, as administrator, for the
+# image names a run gives in nova_windows_appverif_images (-e; none by default), so CI legs that copy their binaries
+# under those names run verified as NETWORK SERVICE.
 github_runner_win_appverif_layers: [Handles, Heaps, Leak, Locks, Memory, Threadpool, TLS]
 # The keepalive (tasks/wsl-keepalive.yml) finds this distro on the Windows side by its machine-id.
 github_runner_wsl_machine_id_file: /etc/machine-id

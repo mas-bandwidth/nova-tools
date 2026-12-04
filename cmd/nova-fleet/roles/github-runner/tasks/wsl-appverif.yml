@@ -1,29 +1,30 @@
 ---
-# Application Verifier settings for the image names that only a repository's verified CI legs run
-# (github_runner_win_appverif: repository url -> image names), on a WSL machine whose record's windows_runners name that
-# repository (files/runner-windows.ps1 appverif). appverif writes Image File Execution Options in HKLM, which the
-# runners' account (NETWORK SERVICE) may not; the settings are made here once, as administrator, and the legs run their
-# binaries copied under those names as the ordinary runner. Every other image is left unverified. --check prints the
-# plan only. cmd/nova-fleet/README.md, "Application Verifier image settings".
+# Application Verifier settings for image names that only verified CI legs run, on a WSL machine whose run names them
+# (-e '{"nova_windows_appverif_images":["<stem>_appverif.exe",...]}'; none by default, and a run without it leaves the
+# settings as they are) (files/runner-windows.ps1 appverif). appverif writes Image File Execution Options in HKLM, which
+# the runners' account (NETWORK SERVICE) may not; the settings are made here once, as administrator, and the legs run
+# their binaries copied under those names as the ordinary runner. Every other image is left unverified. --check prints
+# the plan only. cmd/nova-fleet/README.md, "Application Verifier image settings".
 
 - name: is this a WSL machine with interop (Application Verifier)
   ansible.builtin.stat: { path: "{{ github_runner_wsl_interop }}" }
   register: github_runner_appverif_interop
 
-- name: the image names this machine's repositories verify
-  ansible.builtin.set_fact:
-    github_runner_appverif_images: >-
-      {{ github_runner_win_appverif | dict2items
-         | selectattr('key', 'in', nova_windows_runners | default([]) | map(attribute='url') | list)
-         | map(attribute='value') | flatten | unique | sort }}
-
 - name: the image settings
-  when: github_runner_appverif_interop.stat.exists and github_runner_appverif_images | length > 0
+  when: github_runner_appverif_interop.stat.exists and nova_windows_appverif_images | default([]) | length > 0
   block:
+    - name: the image names are a list
+      ansible.builtin.assert:
+        quiet: true
+        that: nova_windows_appverif_images is sequence and nova_windows_appverif_images is not string
+        fail_msg: >-
+          APPVERIF {{ inventory_hostname }}: nova_windows_appverif_images is a list of image names; give it as JSON:
+          -e '{"nova_windows_appverif_images":["<stem>_appverif.exe"]}'
+
     - name: the plan (Application Verifier)
       ansible.builtin.debug:
         msg: >-
-          APPVERIF-PLAN {{ inventory_hostname }} images={{ github_runner_appverif_images | join(',') }}
+          APPVERIF-PLAN {{ inventory_hostname }} images={{ nova_windows_appverif_images | sort | join(',') }}
           layers={{ github_runner_win_appverif_layers | join(',') }} (check: nothing changed)
       when: ansible_check_mode
 
@@ -34,7 +35,7 @@
       ansible.builtin.shell: >-
         {{ github_runner_win_stage_check }} &&
         "{{ github_runner_wsl_powershell }}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {{ github_runner_wsl_script | quote }}
-        -Action appverif -Images {{ github_runner_appverif_images | join(';') | quote }}
+        -Action appverif -Images {{ nova_windows_appverif_images | sort | join(';') | quote }}
         -Layers {{ github_runner_win_appverif_layers | join(';') | quote }} </dev/null
       args: { executable: /bin/sh }
       register: github_runner_appverif
