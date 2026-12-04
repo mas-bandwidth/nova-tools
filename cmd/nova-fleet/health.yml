@@ -1,4 +1,4 @@
-# purpose: guards that let a Linux machine get itself out of trouble, a disk report and clean, and a Mac's Go build cache trim (bench, runner and services groups)
+# purpose: guards that let a Linux machine get itself out of trouble, a disk report and clean, a Mac's Go build cache trim, and each machine's last housekeeping run (bench, runner and services groups); rented boxes past due and unattached volumes (control node, read only)
 #
 # health.yml: guards that let a Linux machine get itself out of trouble, and a disk report (cmd/nova-fleet/README.md,
 # "health"): the journal kept on disk, a kernel panic that reboots, ssh sessions the OOM killer may kill, rsyslog's
@@ -62,12 +62,13 @@
         volumes: "{{ health_volumes.stdout_lines | default([]) | select('match', 'VOLUME-') | sort | list }}"
         rented_read: "{{ health_rented.rc | default(1) == 0 }}"
         volumes_read: "{{ health_volumes.rc is defined and health_volumes.rc == 0 }}"
+        rented_why: "{{ (health_rented.stderr | default(health_rented.msg | default(''))) | trim }}"
       ansible.builtin.debug:
         msg: "{{ (past | map('regex_replace', '^RENTED ', 'RENTED-PAST ') | list) + volumes + [
           'COST past=' ~ (past | length if rented_read | bool else '?') ~ ' unattached=' ~
           ((volumes | select('match', 'VOLUME-UNATTACHED') | list | length) if volumes_read | bool else '?')
-          ~ ('' if rented_read | bool else ' | rented not read: ' ~ ((health_rented.stderr | default(health_rented.msg | default(''))) | trim)
-               ~ '; run: nova-secrets exec --only NOVA_PG_PASSWORD -- nova-fleet rented')
+          ~ ('' if rented_read | bool else ' | rented not read: ' ~ rented_why
+               ~ ('' if 'run: ' in rented_why else '; run: nova-secrets exec --only NOVA_PG_PASSWORD -- nova-fleet rented'))
           ~ ('' if volumes_read | bool else (' | aws volumes not read: ' ~ ((health_volumes.stderr | default('') | trim) if health_volumes.rc is defined
                else 'no AWS_ACCESS_KEY_ID in the environment') ~ '; run: nova-secrets exec --only NOVA_PG_PASSWORD,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- nova-fleet health -- --check --tags housekeeping'))
           ] }}"
