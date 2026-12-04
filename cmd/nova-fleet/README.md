@@ -573,9 +573,10 @@ and `secrets-refresh`). For each, written as the runner login: the key in `<home
 replaced only when it differs, and only by a value `ssh-keygen -y` reads as a private key), a `Host
 deploy-key-<owner>-<repo>` block first in `~/.ssh/config`, closed by `Match all` so the lines after it stay global,
 that offers that key alone (`IdentitiesOnly`, `BatchMode`) and checks the host against `github_runner_deploy_known_hosts` (GitHub's published host keys) in
-`~/.ssh/deploy-keys.known_hosts`, and in `~/.gitconfig` a `url.<alias>.insteadOf` of exactly that URL, with a
-`pushInsteadOf` that keeps a push to it on https. No credential helper is written, and no other repository's URL is
-rewritten. The value leaves the seat only through `nova-secrets exec` into a pipe, inside a `no_log` task; its receipt is
+`~/.ssh/deploy-keys.known_hosts`, and in `~/.gitconfig` a `url.<alias>.insteadOf` of exactly that URL and of the same
+repository in ssh form (`git@<host>:<owner>/<repo>.git`, `ssh://git@<host>/<owner>/<repo>.git`: a bench holds no
+account key, so plain ssh to the host is refused), each with a `pushInsteadOf` that keeps a push to it where it was.
+No credential helper is written, and no other repository's URL is rewritten. The value leaves the seat only through `nova-secrets exec` into a pipe, inside a `no_log` task; its receipt is
 `DEPLOY-KEY-SET`, `DEPLOY-KEY-SAME` or `DEPLOY-KEY-BAD <alias>`. A name the seat lacks fails the run before anything
 is written, naming the grant that fixes it. Each URL is then listed by `git ls-remote` as the runner login:
 `DEPLOY-KEY <machine> <login> <url> ls-remote=ok`, or the run fails. Under `--check` each prints `DEPLOY-KEY-PLAN`. A

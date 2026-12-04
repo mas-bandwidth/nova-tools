@@ -167,6 +167,14 @@ func TestFunctionalDeployKeysInstallScopedToOneURL(t *testing.T) {
 	git("-C", repo, "remote", "add", "origin", "https://github.com/o/r.git")
 	assert.Equal(t, "git@deploy-key-o-r:o/r.git", git("-C", repo, "remote", "get-url", "origin"))
 	assert.Equal(t, "https://github.com/o/r.git", git("-C", repo, "remote", "get-url", "--push", "origin"), "a push stays on https")
+	// the same repository in ssh form is fetched through the alias too (a bench has no account key), and its push
+	// stays as written; another repository's ssh URL is not rewritten
+	for _, u := range []string{"git@github.com:o/r.git", "ssh://git@github.com/o/r.git"} {
+		assert.Equal(t, "git@deploy-key-o-r:o/r.git", git("ls-remote", "--get-url", u), u)
+		git("-C", repo, "remote", "set-url", "origin", u)
+		assert.Equal(t, u, git("-C", repo, "remote", "get-url", "--push", "origin"), u)
+	}
+	assert.Equal(t, "git@github.com:o/r2.git", git("ls-remote", "--get-url", "git@github.com:o/r2.git"), "another repository is not rewritten")
 
 	b, err := exec.CommandContext(ctx, "ssh", "-F", filepath.Join(r.home, ".ssh", "config"), "-G", "deploy-key-o-r").CombinedOutput()
 	require.NoError(t, err, string(b))

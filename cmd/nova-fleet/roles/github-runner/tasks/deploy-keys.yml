@@ -23,7 +23,9 @@
     github_runner_deploy: >-
       {{ github_runner_deploy | default([]) + [{'url': item.url, 'secret': item.secret, 'host': item.url | urlsplit('hostname'),
          'alias': github_runner_deploy_alias, 'key': github_runner_home ~ '/.ssh/' ~ github_runner_deploy_alias,
-         'ssh': 'git@' ~ github_runner_deploy_alias ~ ':' ~ (item.url | urlsplit('path'))[1:]}] }}
+         'ssh': 'git@' ~ github_runner_deploy_alias ~ ':' ~ (item.url | urlsplit('path'))[1:],
+         'scp': 'git@' ~ (item.url | urlsplit('hostname')) ~ ':' ~ (item.url | urlsplit('path'))[1:],
+         'sshurl': 'ssh://git@' ~ (item.url | urlsplit('hostname')) ~ (item.url | urlsplit('path'))}] }}
   vars:
     github_runner_deploy_alias: "deploy-key-{{ (item.url | urlsplit('path'))[1:] | regex_replace('[.]git$', '') | replace('/', '-') }}"
   loop: "{{ github_runner_deploy_keys }}"
@@ -100,8 +102,10 @@
   vars: { ansible_pipelining: true }
 
 # insteadOf matches the URL as a prefix, so the whole clone URL, .git included, is the key: another repository's URL
-# is not rewritten, and the key reads its own repository only whatever reaches the alias.
-# pushInsteadOf rewriting the URL to itself keeps a push to it on https (the deploy key is read-only).
+# is not rewritten, and the key reads its own repository only whatever reaches the alias. The same repository named
+# in ssh form (git@<host>:<owner>/<repo>.git, ssh://git@<host>/<owner>/<repo>.git) is fetched through the alias too: a
+# bench holds no account key, so plain ssh to the host is refused (mini-m5, 2026-12-04).
+# pushInsteadOf rewriting each URL to itself keeps a push to it where it was (the deploy key is read-only).
 - name: each deploy key's URL fetched through its alias
   ansible.builtin.blockinfile:
     path: "{{ github_runner_home }}/.gitconfig"
@@ -111,8 +115,14 @@
       {% for k in github_runner_deploy %}
       [url "{{ k.ssh }}"]
         insteadOf = {{ k.url }}
+        insteadOf = {{ k.scp }}
+        insteadOf = {{ k.sshurl }}
       [url "{{ k.url }}"]
         pushInsteadOf = {{ k.url }}
+      [url "{{ k.scp }}"]
+        pushInsteadOf = {{ k.scp }}
+      [url "{{ k.sshurl }}"]
+        pushInsteadOf = {{ k.sshurl }}
       {% endfor %}
   become: "{{ github_runner_user != ansible_facts['user_id'] }}"
   become_user: "{{ github_runner_user }}"

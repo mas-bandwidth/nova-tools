@@ -62,8 +62,10 @@ func TestDeployKeysScopeAndSecrecy(t *testing.T) {
 	}
 	assert.True(t, strings.HasSuffix(ssh, "{% endfor %}\nMatch all\n"), "the last Host block is closed, so what follows the block stays global")
 	git := asText(runnerTask(t, tasks, "each deploy key's URL fetched through its alias")["ansible.builtin.blockinfile"].(map[string]any)["block"])
-	assert.Contains(t, git, "[url \"{{ k.ssh }}\"]\n  insteadOf = {{ k.url }}\n")
-	assert.Contains(t, git, "[url \"{{ k.url }}\"]\n  pushInsteadOf = {{ k.url }}\n")
+	assert.Contains(t, git, "[url \"{{ k.ssh }}\"]\n  insteadOf = {{ k.url }}\n  insteadOf = {{ k.scp }}\n  insteadOf = {{ k.sshurl }}\n")
+	for _, u := range []string{"url", "scp", "sshurl"} {
+		assert.Contains(t, git, "[url \"{{ k."+u+" }}\"]\n  pushInsteadOf = {{ k."+u+" }}\n")
+	}
 
 	proof := runnerTask(t, tasks, "each deploy key's URL lists as the runner login")
 	assert.Equal(t, []any{"git", "ls-remote", "{{ item.url }}", "HEAD"}, proof["ansible.builtin.command"].(map[string]any)["argv"])
