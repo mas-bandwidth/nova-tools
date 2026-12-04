@@ -1,0 +1,37 @@
+#!/bin/sh
+# nova-sshd-candidate (nova-fleet sshd.yml): the whole sshd config as it would read with the candidate drop-ins,
+# checked by this machine's own sshd before anything is installed. The live config is copied to a temporary directory,
+# its Include of the drop-in directory pointed at a copy of that directory with the candidates in place, then read by
+# sshd -t -f (refused: exit 4, sshd's words on stderr) and sshd -T -f (its answer on stdout, for the play to compare).
+# Nothing under the live config is written.
+#
+#   nova-sshd-candidate <sshd> <sshd_config> <drop-in dir> <name>...   (each name's content in $NOVA_SSHD_1, $NOVA_SSHD_2, ...)
+set -eu
+[ $# -ge 4 ] || { echo "usage: nova-sshd-candidate <sshd> <sshd_config> <drop-in dir> <name>..." >&2; exit 2; }
+sshd=$1
+conf=$2
+dir=${3%/}
+shift 3
+t=$(mktemp -d "${TMPDIR:-/tmp}/nova-sshd-candidate.XXXXXX")
+trap 'rm -rf "$t"' EXIT
+mkdir "$t/d"
+for f in "$dir"/*; do
+  if [ -f "$f" ]; then cp -p "$f" "$t/d/"; fi
+done
+i=1
+for n in "$@"; do
+  case $n in */* | "" | .*) echo "nova-sshd-candidate: $n is not a file name" >&2; exit 2 ;; esac
+  eval "c=\${NOVA_SSHD_$i-}"
+  printf '%s' "$c" > "$t/d/$n"
+  i=$((i + 1))
+done
+sed "s#$dir/#$t/d/#g" "$conf" > "$t/sshd_config"
+if ! grep -q "$t/d/" "$t/sshd_config"; then
+  echo "nova-sshd-candidate: $conf includes nothing from $dir/, so the candidate would not be read" >&2
+  exit 3
+fi
+if ! out=$("$sshd" -t -f "$t/sshd_config" 2>&1); then
+  printf '%s\n' "$out" | sed "s#$t/d/#$dir/#g" >&2
+  exit 4
+fi
+"$sshd" -T -f "$t/sshd_config"

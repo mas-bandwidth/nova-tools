@@ -1,26 +1,49 @@
-# purpose: sshd's key exchange post-quantum only (ML-KEM and sntrup761 hybrids) and 256-bit ciphers, each machine checked on a fresh connection from the control node and rolled back if it fails (all machines but the control node unless named)
+# purpose: sshd's key exchange post-quantum only (ML-KEM and sntrup761 hybrids), 256-bit ciphers and keys only, each machine's candidate config checked whole by its own sshd before it is installed, then proven on a fresh connection from the control node under a dead-man's switch and rolled back if it fails (all machines but the control node unless named)
 #
-# sshd.yml (cmd/nova-fleet/README.md, "sshd"). On each machine, as root, one drop-in that sshd reads before any other:
+# sshd.yml (cmd/nova-fleet/README.md, "sshd"). On each machine, as root, two drop-ins that sshd reads before any other:
 #
 #   /etc/ssh/sshd_config.d/00-nova-crypto.conf
 #     KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
 #     Ciphers aes256-gcm@openssh.com,chacha20-poly1305@openssh.com
+#     PubkeyAcceptedAlgorithms +<the post-quantum user key type, in this OpenSSH's spelling>
+#     HostKeyAlgorithms ^<the post-quantum host key type, in this OpenSSH's spelling>     (where it knows the type)
+#   /etc/ssh/sshd_config.d/00-nova-keys-only.conf
+#     PasswordAuthentication no
+#     KbdInteractiveAuthentication no
+#     PermitRootLogin prohibit-password
 #
 # sshd takes the first value it reads for each option, and both Ubuntu's sshd_config and macOS's include
 # sshd_config.d/* before their own lines (macOS's 100-macos.conf, which includes /etc/ssh/crypto.conf, sorts after
-# 00-), so the drop-in wins. A client offering only classical key exchange (curve25519, nistp, Diffie-Hellman) is
-# refused: a session recorded today cannot be opened later by breaking X25519 or P-256 alone. Host and user keys (still
-# ed25519) are not touched: that is authentication, not the key exchange.
+# 00-), so the drop-ins win. A client offering only classical key exchange (curve25519, nistp, Diffie-Hellman) is
+# refused: a session recorded today cannot be opened later by breaking X25519 or P-256 alone. No password or
+# keyboard-interactive login is taken.
 #
-# Per machine, in order, never all at once (serial 1): the machine's OpenSSH (on Linux the distro's, whose sshd reads the
-# drop-in too) must offer a post-quantum kex of nova_sshd_kex (`ssh -Q kex`; the drop-in names those it knows: on Ubuntu
-# 24.04's 9.6 only sntrup761x25519), else the run stops naming the version to upgrade; the drop-in is written (checked alone with sshd -t -f), the
-# whole config is checked (sshd -t) and sshd's own answer must be exactly the list (sshd -T); sshd reloads (Linux:
-# systemctl try-reload-or-restart ssh.service, which keeps every open session; macOS starts sshd per connection, so the
-# next one reads it); then, from the control node, a NEW connection (ControlPath=none) must log in by key and negotiate a
-# post-quantum kex, and one offering only curve25519 and nistp256 must be refused. If any of that fails, the file that
-# was there before (or none) is put back, sshd reloads, and the run stops for that machine. One line per machine:
-# SSHD <machine> kex=<negotiated> classical=refused file=<set|as declared>.
+# Every algorithm name comes from the machine's own OpenSSH (`ssh -Q kex`, `ssh -Q key`): an sshd that reads a name it
+# does not know exits on every connection ("Bad key types"). OpenSSH 10.6 renamed ssh-mldsa44-ed25519@openssh.com to
+# ssh-mldsa44-ed25519 and knows only the new name, so macOS 27.3's update left the MacBook's drop-in unreadable and the
+# machine shut out for 11 hours (2026-12-04): each post-quantum type is looked for in both spellings
+# (nova_sshd_pubkey_spellings) and written in the one the machine knows. A host key the machine's OpenSSH cannot read
+# (made by 10.5 under the old name) is set aside as <key>.unreadable and made again.
+#
+# Per machine, in order, never all at once (serial 1): the live config is read by sshd -t (SSHD <machine> LIVE-INVALID
+# if sshd refuses it: --check fails on it); the machine's OpenSSH (on Linux the distro's, whose sshd reads the drop-ins
+# too) must offer a post-quantum kex of nova_sshd_kex, else the run stops naming the version to upgrade; then the
+# candidate: a copy of the whole config with the two drop-ins in place of the live ones, in a temporary directory,
+# checked by sshd -t -f and read back by sshd -T -f, which must be exactly the lists (files/nova-sshd-candidate). If it
+# is not, the run stops there (SSHD INVALID) and nothing is installed. Only then: the files as they are are kept for the
+# revert, a detached dead-man's switch is armed (it puts them back in nova_sshd_deadman seconds unless the play claims
+# the decision first: one exclusive file, created by whichever side comes first, as in the tailscale role's switch and
+# tla/SSHOff.tla), the drop-ins are written, the whole live config is checked again (sshd -t, sshd -T), sshd reloads
+# (Linux: systemctl try-reload-or-restart ssh.service, which keeps every open session; macOS starts sshd per
+# connection, so the next one reads it); then, from the control node, a NEW connection (ControlPath=none) must log in
+# by key and negotiate a post-quantum kex, one offering only curve25519 and nistp256 must be refused, and one that may
+# not use a key must be told publickey is the only way left. Then the play claims the decision; if any of that failed,
+# or the switch came first, the files that were there before (or none) are put back, sshd reloads, and the run stops
+# for that machine. Once kept, the copies of the crypto drop-in set aside by hand or by the guard
+# (/etc/ssh/00-nova-crypto.conf.disabled, .invalid) are removed, and on a Mac a LaunchDaemon guard
+# (files/nova-sshd-guard, at boot and every minute) sets the crypto drop-in aside if an OS update makes sshd refuse the
+# config, so the next update that renames an algorithm costs post-quantum kex until the play runs again, never the
+# machine. One line per machine: SSHD <machine> kex=<negotiated> classical=refused password=refused file=<set|as declared>.
 #
 # The control node is left as it is unless -e nova_sshd_control=true: it is the machine a person's own devices reach
 # (a phone or tablet ssh client may have no post-quantum kex), and it is not reached over ssh by this run. A machine that
@@ -36,6 +59,11 @@
   become: false
   vars:
     sshd_dropin: /etc/ssh/sshd_config.d/00-nova-crypto.conf
+    sshd_keys_dropin: /etc/ssh/sshd_config.d/00-nova-keys-only.conf
+    sshd_dropin_dir: /etc/ssh/sshd_config.d
+    sshd_config: /etc/ssh/sshd_config
+    # copies of the crypto drop-in set aside: by hand after a lockout (2026-12-04), or by the guard
+    sshd_aside: [/etc/ssh/00-nova-crypto.conf.disabled, /etc/ssh/00-nova-crypto.conf.invalid]
     sshd_bin: /usr/sbin/sshd
     sshd_is_control: "{{ (ansible_connection | default('ssh')) == 'local' }}"
     sshd_target: "{{ ansible_host | default(inventory_hostname) }}"
@@ -44,6 +72,40 @@
     sshd_known: "{{ nova_openssh_cache }}/known_hosts.{{ inventory_hostname }}"
     sshd_reload: "{{ ['systemctl', 'try-reload-or-restart', 'ssh.service'] + (['nova-sshd.service'] if (sshd_nova_unit.stat | default({})).exists | default(false) else []) }}"
     sshd_check: [ssh, -v, -n, -o, BatchMode=yes, -o, ControlMaster=no, -o, ControlPath=none, -o, ConnectTimeout=15]
+    # this run's revert: the files as they were, the script that puts them back, and the decision file
+    sshd_run_dir: "/etc/ssh/nova-sshd-was/{{ sshd_run_id | default('') }}"
+    sshd_keep: "{{ sshd_run_dir }}/keep"
+    sshd_revert: "{{ sshd_run_dir }}/revert"
+    sshd_crypto_content: |
+      # managed by nova-fleet (sshd.yml): post-quantum key exchange only, 256-bit ciphers. sshd takes the first
+      # value it reads, and this file is read first. Every name is one this machine's OpenSSH lists (ssh -Q).
+      KexAlgorithms {{ sshd_kex | join(',') }}
+      Ciphers {{ sshd_ciphers | join(',') }}
+      {{ ('PubkeyAcceptedAlgorithms +' ~ (sshd_pubkey_add | join(','))) if sshd_pubkey_add | length > 0 else ('# this OpenSSH knows none of ' ~ (nova_sshd_pubkey_spellings | join(','))) }}
+      {% if sshd_hostkey_add | length > 0 %}
+      HostKeyAlgorithms ^{{ sshd_hostkey_add | join(',') }}
+      {% endif %}
+    sshd_keys_content: |
+      # managed by nova-fleet (sshd.yml): keys only. No password or keyboard-interactive login, root by key alone.
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin prohibit-password
+    # what an sshd -T answer (sshd_answer_lines, set by the task) gets wrong against the drop-ins: [] when it reads them
+    sshd_wrong: >-
+      {%- set r = {} -%}
+      {%- for l in sshd_answer_lines | default([]) -%}
+      {%-   set p = l.split(' ', 1) -%}
+      {%-   if p | length == 2 -%}{%- set _ = r.update({p[0] | lower: p[1]}) -%}{%- endif -%}
+      {%- endfor -%}
+      {%- set bad = [] -%}
+      {%- if r.kexalgorithms | default('') != sshd_kex | join(',') -%}{%- set _ = bad.append('kexalgorithms ' ~ r.kexalgorithms | default('-')) -%}{%- endif -%}
+      {%- if r.ciphers | default('') != sshd_ciphers | join(',') -%}{%- set _ = bad.append('ciphers ' ~ r.ciphers | default('-')) -%}{%- endif -%}
+      {%- if sshd_pubkey_add | difference((r.pubkeyacceptedalgorithms | default('')).split(',')) | length > 0 -%}{%- set _ = bad.append('pubkeyacceptedalgorithms lacks ' ~ (sshd_pubkey_add | join(','))) -%}{%- endif -%}
+      {%- if ((r.hostkeyalgorithms | default('')).split(','))[:sshd_hostkey_add | length] != sshd_hostkey_add -%}{%- set _ = bad.append('hostkeyalgorithms does not start with ' ~ (sshd_hostkey_add | join(','))) -%}{%- endif -%}
+      {%- if r.passwordauthentication | default('') != 'no' -%}{%- set _ = bad.append('passwordauthentication ' ~ r.passwordauthentication | default('-')) -%}{%- endif -%}
+      {%- if r.kbdinteractiveauthentication | default('') != 'no' -%}{%- set _ = bad.append('kbdinteractiveauthentication ' ~ r.kbdinteractiveauthentication | default('-')) -%}{%- endif -%}
+      {%- if r.permitrootlogin | default('') not in ['prohibit-password', 'without-password', 'no'] -%}{%- set _ = bad.append('permitrootlogin ' ~ r.permitrootlogin | default('-')) -%}{%- endif -%}
+      {{ bad }}
   tasks:
     # A machine asleep or away is reported offline, not failed: only this first contact ignores an unreachable
     # machine. Any later task that cannot reach it (a loaded machine whose sudo outlasts the timeout) stops the run
@@ -69,6 +131,21 @@
       ansible.builtin.meta: end_host
       when: sshd_is_control | bool and not (nova_sshd_control | default(false) | bool)
 
+    # An OS update can change what sshd accepts under a config nobody touched (macOS 27.3, OpenSSH 10.6, 2026-12-04):
+    # the live config is read first, and a --check run fails on a machine whose sshd refuses it.
+    - name: the live config, as this machine's sshd reads it now
+      ansible.builtin.command: { argv: ["{{ sshd_bin }}", -t] }
+      become: true
+      register: sshd_live
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: a live config sshd refuses
+      ansible.builtin.debug:
+        msg: "SSHD {{ inventory_hostname }} LIVE-INVALID: sshd -t: {{ (sshd_live.stderr_lines + sshd_live.stdout_lines) | join('; ') }}"
+      when: sshd_live.rc != 0
+
     # the distro's client on Linux, as for the key types below: its sshd reads the drop-in too
     - name: the key exchanges this OpenSSH offers
       ansible.builtin.command: "{{ '/usr/bin/ssh' if ansible_facts['system'] == 'Linux' else 'ssh' }} -Q kex"
@@ -93,12 +170,14 @@
       changed_when: false
       check_mode: false
 
+    # each post-quantum type in the spelling this OpenSSH lists (10.5: ...@openssh.com; 10.6: no suffix), never both
     - name: the key exchanges and ciphers wanted, and the post-quantum user key types this OpenSSH knows
       ansible.builtin.set_fact:
         sshd_kex: "{{ nova_sshd_kex | select('in', sshd_q_kex.stdout_lines) | list }}"
         sshd_ciphers: "{{ nova_sshd_ciphers }}"
-        sshd_pubkey_add: "{{ nova_sshd_pubkey_add | select('in', sshd_q_key.stdout_lines) | list }}"
-        sshd_hostkey_add: "{{ nova_sshd_hostkey_add | select('in', sshd_q_key.stdout_lines) | list }}"
+        sshd_pubkey_add: "{{ nova_sshd_pubkey_spellings | select('in', sshd_q_key.stdout_lines) | list }}"
+        sshd_hostkey_add: "{{ nova_sshd_hostkey_spellings | select('in', sshd_q_key.stdout_lines) | list }}"
+        sshd_run_id: "{{ now(utc=true).strftime('%Y%m%dT%H%M%SZ') }}"
 
     # systemctl fails a reload naming a unit that does not exist, so nova-sshd is named only where openssh.yml made it
     - name: openssh.yml's nova-sshd, where this machine has it (Linux)
@@ -106,15 +185,60 @@
       register: sshd_nova_unit
       when: ansible_facts['system'] == 'Linux'
 
-    - name: the drop-in as it is now
-      ansible.builtin.slurp: { src: "{{ sshd_dropin }}" }
+    # The candidate, checked whole by this machine's sshd before anything is installed: the live config copied to a
+    # temporary directory with the two drop-ins in place, read by sshd -t -f and sshd -T -f. A candidate sshd refuses,
+    # or one whose answer is not the lists, stops the run here with the live config untouched (also under --check).
+    - name: the candidate config, checked whole by sshd before anything is installed
+      ansible.builtin.script:
+        cmd: "nova-sshd-candidate {{ sshd_bin }} {{ sshd_config }} {{ sshd_dropin_dir }} {{ sshd_dropin | basename }} {{ sshd_keys_dropin | basename }}"
+        executable: /bin/sh
+      environment:
+        NOVA_SSHD_1: "{{ sshd_crypto_content }}"
+        NOVA_SSHD_2: "{{ sshd_keys_content }}"
       become: true
-      register: sshd_was
+      register: sshd_candidate
+      changed_when: false
       failed_when: false
+      check_mode: false
+
+    - name: the candidate is valid and sshd would read exactly its lists (nothing is installed otherwise)
+      ansible.builtin.assert:
+        that:
+          - sshd_candidate.rc == 0
+          - sshd_wrong | length == 0
+        fail_msg: >-
+          SSHD INVALID {{ inventory_hostname }}: the candidate config
+          {{ ('is refused: ' ~ ((sshd_candidate.stderr_lines | default([])) | join('; '))) if sshd_candidate.rc != 0 else ('reads ' ~ (sshd_wrong | join('; '))) }};
+          nothing was installed{{ ', and the live config is refused too (LIVE-INVALID)' if sshd_live.rc != 0 else '' }}
+        quiet: true
+      vars:
+        sshd_answer_lines: "{{ sshd_candidate.stdout_lines | default([]) }}"
 
     # A post-quantum host key where this sshd knows the type (the Macs; on Linux openssh.yml makes nova-sshd's): made
     # on the machine, the private half never leaves it; sshd loads it from its default list (no HostKey line names
-    # files), and the drop-in puts the type first among the host key algorithms it offers. Existing host keys stay.
+    # files), and the drop-in puts the type first among the host key algorithms it offers. Existing host keys stay. A
+    # key this OpenSSH cannot read (10.5's, under the type's old name, read by 10.6) is set aside and made again.
+    - name: the post-quantum host key as it is
+      ansible.builtin.stat: { path: "{{ sshd_hostkey }}.pub" }
+      register: sshd_hostkey_stat
+      when: sshd_hostkey_add | length > 0
+
+    - name: whether this OpenSSH reads it
+      ansible.builtin.command: { argv: [ssh-keygen, -l, -f, "{{ sshd_hostkey }}.pub"] }
+      register: sshd_hostkey_read
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: sshd_hostkey_add | length > 0 and sshd_hostkey_stat.stat.exists
+
+    - name: a post-quantum host key this OpenSSH cannot read, set aside (.unreadable) to be made again
+      ansible.builtin.shell: |
+        set -e
+        mv -f "{{ sshd_hostkey }}" "{{ sshd_hostkey }}.unreadable"
+        mv -f "{{ sshd_hostkey }}.pub" "{{ sshd_hostkey }}.pub.unreadable"
+      become: true
+      when: sshd_hostkey_add | length > 0 and sshd_hostkey_stat.stat.exists and sshd_hostkey_read.rc != 0
+
     - name: the post-quantum host key (made on the machine; the private half never leaves it)
       ansible.builtin.command:
         argv: [ssh-keygen, -q, -t, "{{ nova_openssh_hostkey_type }}", -N, "", -C, "root@{{ inventory_hostname }}", -f, "{{ sshd_hostkey }}"]
@@ -140,20 +264,65 @@
       delegate_to: localhost
       when: sshd_hostkey_add | length > 0 and not ansible_check_mode
 
-    - name: set, checked, and kept only if a fresh connection gets in post-quantum
+    # The host key check runs from the control node's ssh, which can ask for the type only in its own spelling: a
+    # machine on another OpenSSH (the MacBook's 10.6 from the Studio's 10.5) is checked for it once both agree.
+    - name: the key types the control node's ssh knows
+      ansible.builtin.command: ssh -Q key
+      delegate_to: localhost
+      register: sshd_control_q_key
+      changed_when: false
+      check_mode: false
+
+    - name: whether the control node can ask for this machine's post-quantum host key type
+      ansible.builtin.set_fact:
+        sshd_hostkey_provable: "{{ sshd_hostkey_add | length > 0 and sshd_hostkey_add | difference(sshd_control_q_key.stdout_lines) | length == 0 }}"
+
+    - name: set, checked, and kept only if a fresh connection gets in post-quantum by key
       block:
+        - name: the files as they are, kept for the revert, and the revert itself
+          ansible.builtin.shell: |
+            set -eu
+            d={{ sshd_run_dir | quote }}
+            mkdir -p "$d"
+            chmod 700 "$d" "${d%/*}"
+            for f in {{ sshd_dropin | quote }} {{ sshd_keys_dropin | quote }}; do
+              n=${f##*/}
+              if [ -e "$f" ]; then cp -p "$f" "$d/$n"; else : > "$d/$n.absent"; fi
+            done
+            cat > "$d/revert" <<'EOF'
+            #!/bin/sh
+            # managed by nova-fleet (sshd.yml): puts back the drop-ins one run replaced, as they were before it
+            d=$(cd "$(dirname "$0")" && pwd)
+            for f in {{ sshd_dropin }} {{ sshd_keys_dropin }}; do
+              n=${f##*/}
+              if [ -e "$d/$n.absent" ]; then rm -f "$f"; else cp -p "$d/$n" "$f"; fi
+            done
+            {{ (sshd_reload | map('quote') | join(' ')) if ansible_facts['system'] == 'Linux' else ':' }}
+            logger -t nova-sshd "SSHD REVERTED $d" 2>/dev/null || true
+            EOF
+            chmod 700 "$d/revert"
+          become: true
+          when: not ansible_check_mode
+
+        - name: the dead-man's switch (the files put back in nova_sshd_deadman s unless the play decides first)
+          ansible.builtin.command:
+            argv:
+              - sh
+              - -c
+              - 'sleep "$1"; if (set -C; : > "$2") 2>/dev/null; then sh "$3"; fi'
+              - sh
+              - "{{ nova_sshd_deadman }}"
+              - "{{ sshd_keep }}"
+              - "{{ sshd_revert }}"
+          become: true
+          async: "{{ nova_sshd_deadman | int + 60 }}"
+          poll: 0
+          when: not ansible_check_mode
+
         - name: the drop-in (checked alone first)
           ansible.builtin.copy:
             dest: "{{ sshd_dropin }}"
-            content: |
-              # managed by nova-fleet (sshd.yml): post-quantum key exchange only, 256-bit ciphers. sshd takes the first
-              # value it reads, and this file is read first.
-              KexAlgorithms {{ sshd_kex | join(',') }}
-              Ciphers {{ sshd_ciphers | join(',') }}
-              {{ ('PubkeyAcceptedAlgorithms +' ~ (sshd_pubkey_add | join(','))) if sshd_pubkey_add | length > 0 else ('# this OpenSSH knows none of ' ~ (nova_sshd_pubkey_add | join(','))) }}
-              {% if sshd_hostkey_add | length > 0 %}
-              HostKeyAlgorithms ^{{ sshd_hostkey_add | join(',') }}
-              {% endif %}
+            content: "{{ sshd_crypto_content }}"
             owner: root
             group: "{{ 'wheel' if ansible_facts['system'] == 'Darwin' else 'root' }}"
             mode: "0644"
@@ -161,12 +330,23 @@
           become: true
           register: sshd_file
 
+        - name: the keys-only drop-in (checked alone first)
+          ansible.builtin.copy:
+            dest: "{{ sshd_keys_dropin }}"
+            content: "{{ sshd_keys_content }}"
+            owner: root
+            group: "{{ 'wheel' if ansible_facts['system'] == 'Darwin' else 'root' }}"
+            mode: "0644"
+            validate: "{{ sshd_bin }} -t -f %s"
+          become: true
+          register: sshd_keys_file
+
         - name: the whole config is valid
           ansible.builtin.command: { argv: ["{{ sshd_bin }}", -t] }
           become: true
           changed_when: false
           check_mode: false
-          when: not (ansible_check_mode and sshd_file is changed)
+          when: not ansible_check_mode
 
         - name: sshd's own answer
           ansible.builtin.command: { argv: ["{{ sshd_bin }}", -T] }
@@ -174,26 +354,23 @@
           register: sshd_t
           changed_when: false
           check_mode: false
-          when: not (ansible_check_mode and sshd_file is changed)
+          when: not ansible_check_mode
 
         - name: sshd takes exactly the post-quantum list
           ansible.builtin.assert:
-            that:
-              - (sshd_t.stdout_lines | select('match', '(?i)^kexalgorithms ') | first | default('') | split(' ') | last) == (sshd_kex | join(','))
-              - (sshd_t.stdout_lines | select('match', '(?i)^ciphers ') | first | default('') | split(' ') | last) == (sshd_ciphers | join(','))
-              - sshd_pubkey_add | difference(sshd_t.stdout_lines | select('match', '(?i)^pubkeyacceptedalgorithms ') | first | default('') | split(' ') | last | split(',')) | length == 0
-              - (sshd_t.stdout_lines | select('match', '(?i)^hostkeyalgorithms ') | first | default('') | split(' ') | last | split(','))[:sshd_hostkey_add | length] == sshd_hostkey_add
+            that: sshd_wrong | length == 0
             fail_msg: >-
-              SSHD STOP {{ inventory_hostname }}: sshd -T reads
-              {{ sshd_t.stdout_lines | select('match', '(?i)^(kexalgorithms|ciphers|pubkeyacceptedalgorithms) ') | join('; ') }}, not the drop-in's
+              SSHD STOP {{ inventory_hostname }}: sshd -T reads {{ sshd_wrong | join('; ') }}, not the drop-ins'
               lists; another file sets them first
             quiet: true
-          when: not (ansible_check_mode and sshd_file is changed)
+          vars:
+            sshd_answer_lines: "{{ sshd_t.stdout_lines | default([]) }}"
+          when: not ansible_check_mode
 
         - name: sshd reads it (Linux, the distro's or openssh.yml's nova-sshd; open sessions stay)
           ansible.builtin.command: { argv: "{{ sshd_reload }}" }
           become: true
-          when: sshd_file is changed and not ansible_check_mode and ansible_facts['system'] == 'Linux'
+          when: (sshd_file is changed or sshd_keys_file is changed) and not ansible_check_mode and ansible_facts['system'] == 'Linux'
 
         - name: a new connection from the control node logs in by key, post-quantum
           ansible.builtin.command:
@@ -217,6 +394,19 @@
           check_mode: false
           when: not ansible_check_mode
 
+        # BatchMode never types a password; sshd's refusal names the methods it would still take, and must name
+        # publickey alone
+        - name: a new connection that may not use a key
+          ansible.builtin.command:
+            argv: "{{ sshd_check + ['-o', 'KexAlgorithms=' ~ (sshd_kex | join(',')), '-o', 'PubkeyAuthentication=no', '-o', 'PreferredAuthentications=password,keyboard-interactive', '-l', sshd_login, sshd_target, 'true'] }}"
+          delegate_to: localhost
+          become: false
+          register: sshd_nokey
+          changed_when: false
+          failed_when: false
+          check_mode: false
+          when: not ansible_check_mode
+
         - name: a new connection that takes only the post-quantum host key, checked against it
           ansible.builtin.command:
             argv: "{{ sshd_check + ['-o', 'KexAlgorithms=' ~ (sshd_kex | join(',')), '-o', 'HostKeyAlgorithms=' ~ (sshd_hostkey_add | join(',')), '-o', 'UserKnownHostsFile=' ~ sshd_known, '-o', 'GlobalKnownHostsFile=none', '-o', 'StrictHostKeyChecking=yes', '-o', 'HostKeyAlias=' ~ sshd_target, '-l', sshd_login, sshd_target, 'true'] }}"
@@ -226,7 +416,7 @@
           changed_when: false
           failed_when: false
           check_mode: false
-          when: not ansible_check_mode and sshd_hostkey_add | length > 0
+          when: not ansible_check_mode and sshd_hostkey_provable | bool
 
         - name: the key exchange the new connection negotiated
           ansible.builtin.set_fact:
@@ -240,38 +430,108 @@
               - sshd_pq_kex in sshd_kex
               - sshd_classic.rc != 0
               - "'no matching key exchange method' in sshd_classic.stderr"
-              - sshd_hostkey_add | length == 0 or sshd_pq_hostkey.rc == 0
+              - sshd_nokey.rc != 0
+              - "'Permission denied (publickey)' in sshd_nokey.stderr"
+              - not (sshd_hostkey_provable | bool) or sshd_pq_hostkey.rc == 0
             fail_msg: >-
               SSHD STOP {{ inventory_hostname }}: post-quantum login rc={{ sshd_pq.rc }} kex={{ sshd_pq_kex or 'none' }}
               ({{ sshd_pq.stderr_lines | default([]) | last | default('') }}); classical-only rc={{ sshd_classic.rc }}
-              ({{ sshd_classic.stderr_lines | default([]) | last | default('') }}); post-quantum host key rc={{ sshd_pq_hostkey.rc | default('-') }}; rolling back
+              ({{ sshd_classic.stderr_lines | default([]) | last | default('') }}); no-key rc={{ sshd_nokey.rc }}
+              ({{ sshd_nokey.stderr_lines | default([]) | select('search', 'Permission denied') | first | default(sshd_nokey.stderr_lines | default([]) | last | default('')) }});
+              post-quantum host key rc={{ sshd_pq_hostkey.rc | default('-') }}; rolling back
+            quiet: true
+          when: not ansible_check_mode
+
+        - name: kept (the decision file, created only if the switch has not created it first)
+          ansible.builtin.command:
+            argv: [sh, -c, 'set -C; : > "$1"', sh, "{{ sshd_keep }}"]
+          become: true
+          register: sshd_kept
+          changed_when: false
+          failed_when: false
+          when: not ansible_check_mode
+
+        - name: the play decided before the switch
+          ansible.builtin.assert:
+            that: sshd_kept.rc == 0
+            fail_msg: >-
+              SSHD STOP {{ inventory_hostname }}: the checks ended after the {{ nova_sshd_deadman }} s switch, which put the
+              files back; raise -e nova_sshd_deadman, then run: nova-fleet sshd -- -l {{ inventory_hostname }}
             quiet: true
           when: not ansible_check_mode
 
       rescue:
-        - name: the drop-in that was there before, back
-          ansible.builtin.copy:
-            dest: "{{ sshd_dropin }}"
-            content: "{{ sshd_was.content | b64decode }}"
-            owner: root
-            group: "{{ 'wheel' if ansible_facts['system'] == 'Darwin' else 'root' }}"
-            mode: "0644"
+        - name: the files that were there before, back (the switch disarmed first)
+          ansible.builtin.shell: |
+            (set -C; : > {{ sshd_keep | quote }}) 2>/dev/null || true
+            if [ -f {{ sshd_revert | quote }} ]; then sh {{ sshd_revert | quote }} && echo REVERTED; else echo "nothing was installed"; fi
           become: true
-          when: sshd_was.content is defined
-
-        - name: no drop-in, as before
-          ansible.builtin.file: { path: "{{ sshd_dropin }}", state: absent }
-          become: true
-          when: sshd_was.content is not defined
-
-        - name: sshd reads the old config (Linux)
-          ansible.builtin.command: { argv: "{{ sshd_reload }}" }
-          become: true
-          when: ansible_facts['system'] == 'Linux'
+          register: sshd_reverted
+          when: not ansible_check_mode
 
         - name: rolled back
           ansible.builtin.fail:
-            msg: "SSHD ROLLED-BACK {{ inventory_hostname }}: {{ ansible_failed_result.msg | default('a step failed') }}"
+            msg: "SSHD ROLLED-BACK {{ inventory_hostname }}: {{ ansible_failed_result.msg | default('a step failed') }} ({{ sshd_reverted.stdout | default('check mode') | trim }})"
+
+    - name: this run's revert, no longer needed (the switch finds no directory to decide in)
+      ansible.builtin.file: { path: "{{ sshd_run_dir }}", state: absent }
+      become: true
+      when: not ansible_check_mode
+
+    - name: the copies of the crypto drop-in set aside (by hand, or by the guard), gone now a config is proven
+      ansible.builtin.file: { path: "{{ item }}", state: absent }
+      loop: "{{ sshd_aside }}"
+      become: true
+
+    # ---- the guard (macOS): an OS update that makes sshd refuse the config costs post-quantum kex, not the machine ----
+    - name: the guard (macOS)
+      when: ansible_facts['system'] == 'Darwin'
+      block:
+        - name: the guard's directory
+          ansible.builtin.file: { path: /usr/local/sbin, state: directory }
+          become: true
+
+        - name: the guard script
+          ansible.builtin.copy: { src: nova-sshd-guard, dest: /usr/local/sbin/nova-sshd-guard, mode: "0755", owner: root, group: wheel }
+          become: true
+
+        - name: the guard's LaunchDaemon (at boot and every nova_sshd_guard_interval s)
+          ansible.builtin.copy:
+            dest: /Library/LaunchDaemons/com.nova.sshd-guard.plist
+            mode: "0644"
+            owner: root
+            group: wheel
+            content: |
+              <?xml version="1.0" encoding="UTF-8"?>
+              <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+              <!-- managed by Ansible (fleet/sshd.yml): sshd -t at boot and every {{ nova_sshd_guard_interval }}s; a refused config sets {{ sshd_dropin }} aside -->
+              <plist version="1.0">
+              <dict>
+                <key>Label</key><string>com.nova.sshd-guard</string>
+                <key>ProgramArguments</key>
+                <array><string>/bin/sh</string><string>/usr/local/sbin/nova-sshd-guard</string></array>
+                <key>RunAtLoad</key><true/>
+                <key>StartInterval</key><integer>{{ nova_sshd_guard_interval }}</integer>
+                <key>StandardOutPath</key><string>/Library/Logs/nova-sshd-guard.log</string>
+                <key>StandardErrorPath</key><string>/Library/Logs/nova-sshd-guard.log</string>
+              </dict>
+              </plist>
+          become: true
+          register: sshd_guard_plist
+
+        - name: the guard, loaded (again when its file changed)
+          ansible.builtin.shell: |
+            l=system/com.nova.sshd-guard
+            if launchctl print "$l" >/dev/null 2>&1; then
+              [ "{{ sshd_guard_plist is changed }}" = True ] || { echo LOADED; exit 0; }
+              launchctl bootout "$l"
+              for n in $(seq 1 50); do launchctl print "$l" >/dev/null 2>&1 || break; sleep 0.2; done
+            fi
+            launchctl bootstrap system /Library/LaunchDaemons/com.nova.sshd-guard.plist && echo BOOTSTRAPPED
+          become: true
+          register: sshd_guard_load
+          changed_when: "'BOOTSTRAPPED' in sshd_guard_load.stdout"
+          when: not ansible_check_mode
 
     # ---- identities (nova_ssh_identity_dir): keys root takes, and an unprivileged login per named identity ----
     - name: identities
@@ -408,7 +668,7 @@
               {%- set c = [] -%}
               {%- for l in (ssh_ids_root.content | default('') | b64decode).splitlines() if l | trim and not l is match('\s*#') -%}
               {%-   set f = l | regex_findall('((?:ssh|ecdsa|sk)-[A-Za-z0-9@.-]+) [A-Za-z0-9+/=]+ ?(.*)$') | first | default(['?', ''], true) -%}
-              {%-   if f[0] not in nova_sshd_pubkey_add -%}{%- set _ = c.append(f[0] ~ ' ' ~ (f[1] or '-')) -%}{%- endif -%}
+              {%-   if f[0] not in nova_sshd_pubkey_spellings -%}{%- set _ = c.append(f[0] ~ ' ' ~ (f[1] or '-')) -%}{%- endif -%}
               {%- endfor -%}
               {{ c }}
 
@@ -417,5 +677,13 @@
         msg: "SSHD {{ inventory_hostname }} {{ sshd_outcome }}"
       vars:
         sshd_outcome: >-
-          {{ ('WOULD-SET ' ~ sshd_dropin) if (ansible_check_mode and sshd_file is changed) else
-             ('kex=' ~ (sshd_pq_kex | default('-', true)) ~ ' classical=refused file=' ~ ('set' if sshd_file is changed else 'as declared')) }}
+          {{ ('WOULD-SET ' ~ (([sshd_dropin] if sshd_file is changed else []) + ([sshd_keys_dropin] if sshd_keys_file is changed else [])) | join(' ')) if (ansible_check_mode and (sshd_file is changed or sshd_keys_file is changed)) else
+             ('kex=' ~ (sshd_pq_kex | default('-', true)) ~ ' classical=refused password=refused file=' ~ ('set' if (sshd_file is changed or sshd_keys_file is changed) else 'as declared')) }}
+          {{- ' live-was=INVALID' if sshd_live.rc != 0 else '' }}
+          {{- ((' pq-hostkey=' ~ ('WOULD-REMAKE' if ansible_check_mode else 'remade') ~ ' (' ~ sshd_hostkey ~ ' unreadable by this OpenSSH, set aside as .unreadable)')) if (sshd_hostkey_read.rc | default(0)) != 0 else '' }}
+          {{- (' pq-hostkey=' ~ (sshd_hostkey_add | join(',')) ~ (' checked' if sshd_hostkey_provable | bool else ' not checked (the control node knows no ' ~ (sshd_hostkey_add | join(',')) ~ ')')) if sshd_hostkey_add | length > 0 else '' }}
+
+    - name: a live config sshd refused, under --check
+      ansible.builtin.fail:
+        msg: "SSHD {{ inventory_hostname }} LIVE-INVALID: sshd refuses the live config; run: nova-fleet sshd -- -l {{ inventory_hostname }}"
+      when: ansible_check_mode and sshd_live.rc != 0

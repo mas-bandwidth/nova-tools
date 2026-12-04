@@ -79,7 +79,8 @@ func TestSSHDPlayWritesOneMachineAtATime(t *testing.T) {
 	require.NotNil(t, file)
 	copyArgs := file["ansible.builtin.copy"].(map[string]any)
 	assert.Equal(t, "{{ sshd_bin }} -t -f %s", copyArgs["validate"])
-	assert.Contains(t, asText(copyArgs["content"]), "KexAlgorithms {{ sshd_kex | join(',') }}")
+	assert.Equal(t, "{{ sshd_crypto_content }}", copyArgs["content"])
+	assert.Contains(t, asText(vars["sshd_crypto_content"]), "KexAlgorithms {{ sshd_kex | join(',') }}")
 }
 
 // Kept only when a NEW connection (ControlPath=none) gets in post-quantum and a classical-only one is refused; the
@@ -110,9 +111,12 @@ func TestSSHDPlayChecksAFreshConnectionAndRollsBack(t *testing.T) {
 	assert.Contains(t, that, "sshd_pq.rc == 0")
 	assert.Contains(t, that, "sshd_classic.rc != 0")
 	assert.Contains(t, that, "'no matching key exchange method' in sshd_classic.stderr")
-	for _, name := range []string{"the drop-in that was there before, back", "no drop-in, as before", "sshd reads the old config (Linux)", "rolled back"} {
+	for _, name := range []string{"the files that were there before, back (the switch disarmed first)", "rolled back"} {
 		assert.NotNil(t, rescue[name], name)
 	}
+	back := asText(rescue["the files that were there before, back (the switch disarmed first)"]["ansible.builtin.shell"])
+	assert.Contains(t, back, "(set -C; : > {{ sshd_keep | quote }})", "the switch is disarmed before the play puts the files back")
+	assert.Contains(t, back, "sh {{ sshd_revert | quote }}")
 }
 
 // The control node is left unless named: a person's own devices reach it, and their ssh client may lack PQ kex.
@@ -155,13 +159,14 @@ func TestSSHDAcceptsPostQuantumUserKeysWhereKnown(t *testing.T) {
 	all := sshdAllTasks(t)
 	facts := all["the key exchanges and ciphers wanted, and the post-quantum user key types this OpenSSH knows"]
 	require.NotNil(t, facts)
-	assert.Equal(t, "{{ nova_sshd_pubkey_add | select('in', sshd_q_key.stdout_lines) | list }}",
+	assert.Equal(t, "{{ nova_sshd_pubkey_spellings | select('in', sshd_q_key.stdout_lines) | list }}",
 		facts["ansible.builtin.set_fact"].(map[string]any)["sshd_pubkey_add"])
 	assert.Equal(t, "{{ '/usr/bin/ssh' if ansible_facts['system'] == 'Linux' else 'ssh' }} -Q key", all["the key types this OpenSSH knows"]["ansible.builtin.command"])
-	content := asText(all["the drop-in (checked alone first)"]["ansible.builtin.copy"].(map[string]any)["content"])
-	assert.Contains(t, content, "'PubkeyAcceptedAlgorithms +' ~ (sshd_pubkey_add | join(','))")
-	that := listText(all["sshd takes exactly the post-quantum list"]["ansible.builtin.assert"].(map[string]any)["that"])
-	assert.Contains(t, that, "sshd_pubkey_add | difference(sshd_t.stdout_lines | select('match', '(?i)^pubkeyacceptedalgorithms ')")
+	vars := sshdPlay(t)["vars"].(map[string]any)
+	assert.Contains(t, asText(vars["sshd_crypto_content"]), "'PubkeyAcceptedAlgorithms +' ~ (sshd_pubkey_add | join(','))")
+	wrong := asText(vars["sshd_wrong"])
+	assert.Contains(t, wrong, "sshd_pubkey_add | difference((r.pubkeyacceptedalgorithms | default('')).split(','))")
+	assert.Equal(t, "sshd_wrong | length == 0", all["sshd takes exactly the post-quantum list"]["ansible.builtin.assert"].(map[string]any)["that"])
 }
 
 // Identities: root takes the named keys on Linux, the login on a Mac (root does not log in there); each user identity
@@ -223,4 +228,175 @@ func listText(v any) string {
 		s = append(s, asText(x))
 	}
 	return strings.Join(s, "\n")
+}
+
+// sshdOrder is the play's top-level task names in order.
+func sshdOrder(t *testing.T) []string {
+	t.Helper()
+	var names []string
+	for _, raw := range anyList(sshdPlay(t)["tasks"]) {
+		names = append(names, asText(raw.(map[string]any)["name"]))
+	}
+	return names
+}
+
+func sshdIndex(t *testing.T, names []string, name string) int {
+	t.Helper()
+	for i, n := range names {
+		if n == name {
+			return i
+		}
+	}
+	t.Fatalf("no task %q", name)
+	return -1
+}
+
+// The post-quantum types are looked for in both spellings OpenSSH has used (10.5's ...@openssh.com, 10.6's bare
+// name) and written in the one the machine's own ssh -Q lists, never a name it does not know: an sshd reading an
+// unknown name refuses every connection (the MacBook, 2026-12-04). openssh.yml's pinned 10.5 build keeps the old list.
+func TestSSHDNamesOnlyTypesTheMachineKnowsInEitherSpelling(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile("group_vars/all.yml")
+	require.NoError(t, err)
+	var d map[string]any
+	require.NoError(t, yaml.Unmarshal(b, &d))
+	for _, v := range []string{"pubkey", "hostkey"} {
+		assert.Equal(t, "{{ nova_sshd_"+v+"_add | map('replace', '@openssh.com', '') | product(['@openssh.com', '']) | map('join') | list }}",
+			d["nova_sshd_"+v+"_spellings"], v)
+	}
+	s, err := os.ReadFile("sshd.yml")
+	require.NoError(t, err)
+	n, err := os.ReadFile("ssh-names.yml")
+	require.NoError(t, err)
+	for f, text := range map[string]string{"sshd.yml": string(s), "ssh-names.yml": string(n)} {
+		assert.NotContains(t, text, "nova_sshd_pubkey_add | select(", f)
+		assert.NotContains(t, text, "nova_sshd_hostkey_add | select(", f)
+	}
+	assert.Contains(t, string(n), `ssh_names_pubkey_add: "{{ nova_sshd_pubkey_spellings | select('in', ssh_names_q_key.stdout_lines | default([])) | list }}"`)
+	assert.Contains(t, string(n), `ssh_names_hostkey_add: "{{ nova_sshd_hostkey_spellings | select('in', ssh_names_q_key.stdout_lines | default([])) | list }}"`)
+}
+
+// Nothing is installed before the whole candidate config is read by the machine's own sshd (sshd -t -f and -T -f
+// over a copy with the drop-ins in place), and that check runs under --check too; a candidate it refuses or reads
+// otherwise stops the machine outside the block, so no rescue runs and the live config is untouched.
+func TestSSHDCandidateIsCheckedWholeBeforeAnythingIsInstalled(t *testing.T) {
+	t.Parallel()
+	names := sshdOrder(t)
+	all := sshdAllTasks(t)
+	cand := all["the candidate config, checked whole by sshd before anything is installed"]
+	require.NotNil(t, cand)
+	script := cand["ansible.builtin.script"].(map[string]any)
+	assert.Contains(t, asText(script["cmd"]), "nova-sshd-candidate {{ sshd_bin }} {{ sshd_config }} {{ sshd_dropin_dir }}")
+	assert.Equal(t, false, cand["check_mode"], "read under --check too")
+	env := cand["environment"].(map[string]any)
+	assert.Equal(t, "{{ sshd_crypto_content }}", env["NOVA_SSHD_1"])
+	assert.Equal(t, "{{ sshd_keys_content }}", env["NOVA_SSHD_2"])
+	verdict := all["the candidate is valid and sshd would read exactly its lists (nothing is installed otherwise)"]
+	require.NotNil(t, verdict)
+	assert.Equal(t, []any{"sshd_candidate.rc == 0", "sshd_wrong | length == 0"}, verdict["ansible.builtin.assert"].(map[string]any)["that"])
+	block := sshdIndex(t, names, "set, checked, and kept only if a fresh connection gets in post-quantum by key")
+	assert.Less(t, sshdIndex(t, names, "the candidate config, checked whole by sshd before anything is installed"), block)
+	assert.Less(t, sshdIndex(t, names, "the candidate is valid and sshd would read exactly its lists (nothing is installed otherwise)"), block)
+	assert.Less(t, sshdIndex(t, names, "the live config, as this machine's sshd reads it now"), block)
+	c, err := os.ReadFile("files/nova-sshd-candidate")
+	require.NoError(t, err)
+	assert.Contains(t, string(c), `"$sshd" -t -f "$t/sshd_config"`)
+	assert.Contains(t, string(c), `"$sshd" -T -f "$t/sshd_config"`)
+}
+
+// Keys only is a managed drop-in written beside the crypto one, in the same candidate and the same revert, read
+// back by sshd -T, and proven by a fresh connection that may not use a key being told publickey is all that is left.
+func TestSSHDKeepsKeysOnly(t *testing.T) {
+	t.Parallel()
+	vars := sshdPlay(t)["vars"].(map[string]any)
+	assert.Equal(t, "/etc/ssh/sshd_config.d/00-nova-keys-only.conf", vars["sshd_keys_dropin"])
+	keys := asText(vars["sshd_keys_content"])
+	for _, want := range []string{"PasswordAuthentication no\n", "KbdInteractiveAuthentication no\n", "PermitRootLogin prohibit-password\n"} {
+		assert.Contains(t, keys, want)
+	}
+	wrong := asText(vars["sshd_wrong"])
+	assert.Contains(t, wrong, "r.passwordauthentication | default('') != 'no'")
+	assert.Contains(t, wrong, "r.kbdinteractiveauthentication | default('') != 'no'")
+	all := sshdAllTasks(t)
+	file := all["the keys-only drop-in (checked alone first)"]["ansible.builtin.copy"].(map[string]any)
+	assert.Equal(t, "{{ sshd_keys_content }}", file["content"])
+	assert.Equal(t, "{{ sshd_bin }} -t -f %s", file["validate"])
+	nokey := all["a new connection that may not use a key"]
+	assert.Equal(t, "localhost", nokey["delegate_to"])
+	assert.Contains(t, asText(nokey["ansible.builtin.command"].(map[string]any)["argv"]), "'PubkeyAuthentication=no'")
+	that := anyList(all["the post-quantum login worked and the classical one was refused"]["ansible.builtin.assert"].(map[string]any)["that"])
+	assert.Contains(t, that, "'Permission denied (publickey)' in sshd_nokey.stderr")
+	backup := asText(all["the files as they are, kept for the revert, and the revert itself"]["ansible.builtin.shell"])
+	assert.Contains(t, backup, "for f in {{ sshd_dropin | quote }} {{ sshd_keys_dropin | quote }}; do")
+}
+
+// The install runs under a dead-man's switch on the machine: armed (detached, outliving the connection) before the
+// first file is written, it puts the files back at the deadline unless the play's exclusive decision file comes
+// first, which the play creates only after every check passed (the tailscale role's switch, tla/SSHOff.tla).
+func TestSSHDInstallRunsUnderADeadMansSwitch(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile("group_vars/all.yml")
+	require.NoError(t, err)
+	var d map[string]any
+	require.NoError(t, yaml.Unmarshal(b, &d))
+	assert.Equal(t, 180, d["nova_sshd_deadman"])
+	_, block, _ := sshdTasks(t)
+	var order []string
+	for _, raw := range anyList(sshdAllTasks(t)["set, checked, and kept only if a fresh connection gets in post-quantum by key"]["block"]) {
+		order = append(order, asText(raw.(map[string]any)["name"]))
+	}
+	at := func(n string) int { return sshdIndex(t, order, n) }
+	sw := block["the dead-man's switch (the files put back in nova_sshd_deadman s unless the play decides first)"]
+	require.NotNil(t, sw)
+	assert.Equal(t, 0, sw["poll"], "detached")
+	argv := listText(sw["ansible.builtin.command"].(map[string]any)["argv"])
+	assert.Contains(t, argv, `sleep "$1"; if (set -C; : > "$2") 2>/dev/null; then sh "$3"; fi`)
+	assert.Less(t, at("the files as they are, kept for the revert, and the revert itself"), at("the dead-man's switch (the files put back in nova_sshd_deadman s unless the play decides first)"))
+	assert.Less(t, at("the dead-man's switch (the files put back in nova_sshd_deadman s unless the play decides first)"), at("the drop-in (checked alone first)"))
+	kept := block["kept (the decision file, created only if the switch has not created it first)"]
+	assert.Contains(t, listText(kept["ansible.builtin.command"].(map[string]any)["argv"]), `set -C; : > "$1"`)
+	for _, check := range []string{"the post-quantum login worked and the classical one was refused", "sshd takes exactly the post-quantum list", "the whole config is valid"} {
+		assert.Less(t, at(check), at("kept (the decision file, created only if the switch has not created it first)"), check)
+	}
+	assert.Equal(t, "sshd_kept.rc == 0", block["the play decided before the switch"]["ansible.builtin.assert"].(map[string]any)["that"])
+}
+
+// Once a config is proven, the copies of the crypto drop-in set aside (by hand after the lockout, or by the guard) are
+// removed; on a Mac the guard runs sshd -t at boot and every minute and moves only the crypto drop-in aside.
+func TestSSHDGuardAndSetAsideCopies(t *testing.T) {
+	t.Parallel()
+	vars := sshdPlay(t)["vars"].(map[string]any)
+	assert.Equal(t, []any{"/etc/ssh/00-nova-crypto.conf.disabled", "/etc/ssh/00-nova-crypto.conf.invalid"}, vars["sshd_aside"])
+	names := sshdOrder(t)
+	assert.Less(t, sshdIndex(t, names, "set, checked, and kept only if a fresh connection gets in post-quantum by key"),
+		sshdIndex(t, names, "the copies of the crypto drop-in set aside (by hand, or by the guard), gone now a config is proven"))
+	all := sshdAllTasks(t)
+	assert.Equal(t, "ansible_facts['system'] == 'Darwin'", all["the guard (macOS)"]["when"])
+	plist := asText(all["the guard's LaunchDaemon (at boot and every nova_sshd_guard_interval s)"]["ansible.builtin.copy"].(map[string]any)["content"])
+	assert.Contains(t, plist, "<key>RunAtLoad</key><true/>")
+	assert.Contains(t, plist, "<key>StartInterval</key><integer>{{ nova_sshd_guard_interval }}</integer>")
+	g, err := os.ReadFile("files/nova-sshd-guard")
+	require.NoError(t, err)
+	assert.Contains(t, string(g), "dropin=${NOVA_SSHD_DROPIN:-/etc/ssh/sshd_config.d/00-nova-crypto.conf}")
+	assert.Contains(t, string(g), "aside=${NOVA_SSHD_ASIDE:-/etc/ssh/00-nova-crypto.conf.invalid}")
+	assert.NotContains(t, string(g), "keys-only.conf\"", "the keys-only drop-in is never moved")
+}
+
+// A live config the machine's sshd refuses is read first and fails a --check run; health fails on it too (Linux and
+// macOS), and on a crypto drop-in set aside.
+func TestSSHDLiveConfigIsCheckedByHealthAndCheck(t *testing.T) {
+	t.Parallel()
+	all := sshdAllTasks(t)
+	live := all["the live config, as this machine's sshd reads it now"]
+	assert.Equal(t, false, live["check_mode"])
+	fail := all["a live config sshd refused, under --check"]
+	assert.Equal(t, "ansible_check_mode and sshd_live.rc != 0", fail["when"])
+	h, err := os.ReadFile("roles/health/tasks/main.yml")
+	require.NoError(t, err)
+	m := string(h)
+	assert.Contains(t, m, `out=$(/usr/sbin/sshd -t 2>&1) || echo "sshd -t refuses the live config`)
+	assert.Contains(t, m, "for f in /etc/ssh/00-nova-crypto.conf.disabled /etc/ssh/00-nova-crypto.conf.invalid; do")
+	assert.Contains(t, m, "+ (health_sshd.stdout_lines | default([])) }}", "Linux: in the receipt's list")
+	assert.Less(t, strings.Index(m, "register: health_sshd"), strings.Index(m, "include_tasks: darwin.yml"), "read before the Mac's tasks")
+	assert.Less(t, strings.Index(m, "- name: sshd takes its live config (a Mac"), strings.Index(m, "- name: Linux only from here"))
 }

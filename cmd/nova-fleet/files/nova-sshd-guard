@@ -1,0 +1,25 @@
+#!/bin/sh
+# nova-sshd-guard (nova-fleet sshd.yml, a Mac's LaunchDaemon com.nova.sshd-guard: at boot and every minute). An OS
+# update can change what sshd accepts under a config nobody touched: macOS 27.3's OpenSSH 10.6 renamed
+# ssh-mldsa44-ed25519@openssh.com, read the fleet's crypto drop-in as "Bad key types", and refused every connection to
+# the MacBook for 11 hours (2026-12-04). macOS starts sshd per connection, so a config sshd refuses is a machine no one
+# can reach. When sshd -t refuses the config and the fleet's crypto drop-in is there, it is moved aside (renamed
+# .invalid, out of sshd_config.d), so the next connection reads the OS's own crypto settings; the keys-only drop-in
+# stays. nova-fleet health reports the set-aside file as HEALTH FAIL until the sshd play writes a config this sshd
+# takes. Exit 0: sshd takes the config (now); 1: it still refuses it.
+sshd=${NOVA_SSHD_BIN:-/usr/sbin/sshd}
+dropin=${NOVA_SSHD_DROPIN:-/etc/ssh/sshd_config.d/00-nova-crypto.conf}
+aside=${NOVA_SSHD_ASIDE:-/etc/ssh/00-nova-crypto.conf.invalid}
+log() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) nova-sshd-guard: $*"; logger -t nova-sshd-guard "$*" 2>/dev/null || true; }
+why=$("$sshd" -t 2>&1) && exit 0
+if [ ! -e "$dropin" ]; then
+  log "sshd -t refuses the config ($why), and $dropin is not there: nothing of the fleet's to set aside"
+  exit 1
+fi
+mv -f "$dropin" "$aside"
+if now=$("$sshd" -t 2>&1); then
+  log "SSHD GUARD sshd -t refused the config ($why); $dropin moved to $aside, sshd -t takes it now. run: nova-fleet sshd"
+  exit 0
+fi
+log "SSHD GUARD sshd -t refused the config ($why); $dropin moved to $aside, and sshd -t still refuses it ($now)"
+exit 1

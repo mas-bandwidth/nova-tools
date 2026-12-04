@@ -1370,36 +1370,70 @@ sudo /usr/local/sbin/nova-sshd-revert      # undo, on a machine
 
 ## sshd
 
-sshd's key exchange post-quantum only, on every machine but the control node: one drop-in,
-`/etc/ssh/sshd_config.d/00-nova-crypto.conf`, read before any other file there (sshd takes the first value it reads
-for each option, and both Ubuntu's `sshd_config` and macOS's include `sshd_config.d/*` before their own lines):
+sshd's key exchange post-quantum only and logins by key only, on every machine but the control node: two drop-ins,
+read before any other file there (sshd takes the first value it reads for each option, and both Ubuntu's
+`sshd_config` and macOS's include `sshd_config.d/*` before their own lines):
 
 ```
-KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
-Ciphers aes256-gcm@openssh.com,chacha20-poly1305@openssh.com
+/etc/ssh/sshd_config.d/00-nova-crypto.conf
+  KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
+  Ciphers aes256-gcm@openssh.com,chacha20-poly1305@openssh.com
+  PubkeyAcceptedAlgorithms +ssh-mldsa44-ed25519          (OpenSSH 10.6; 10.5: ssh-mldsa44-ed25519@openssh.com)
+  HostKeyAlgorithms ^ssh-mldsa44-ed25519                 (where the machine makes the post-quantum host key)
+/etc/ssh/sshd_config.d/00-nova-keys-only.conf
+  PasswordAuthentication no
+  KbdInteractiveAuthentication no
+  PermitRootLogin prohibit-password
 ```
 
-(`nova_sshd_kex` and `nova_sshd_ciphers` in `group_vars/all.yml`; a name the machine's OpenSSH lacks is left out). A
-client offering only classical key exchange (curve25519, nistp, Diffie-Hellman) is refused, so no session recorded
-from now on can be opened by breaking X25519 or P-256 alone. Host keys are not touched. A third line,
-`PubkeyAcceptedAlgorithms +ssh-mldsa44-ed25519@openssh.com` (`nova_sshd_pubkey_add`), lets in a post-quantum user key,
-which OpenSSH's defaults leave out; it is written only where the machine's `ssh -Q key` lists the type (an unknown
-type in the config stops sshd), else the line is a comment saying so, and `sshd -T` must list it.
+(`nova_sshd_kex`, `nova_sshd_ciphers`, `nova_sshd_pubkey_add` and `nova_sshd_hostkey_add` in `group_vars/all.yml`.)
+A client offering only classical key exchange (curve25519, nistp, Diffie-Hellman) is refused, so no session recorded
+from now on can be opened by breaking X25519 or P-256 alone; no password or keyboard-interactive login is taken.
 
-One machine at a time (`serial: 1`): the machine's OpenSSH (on Linux the distro's, `/usr/bin/ssh -Q kex`, since the
-distro's sshd reads the drop-in too) must offer a post-quantum kex of `nova_sshd_kex` (`sntrup761x25519` from 9.0,
-`mlkem768x25519` from 9.9; Ubuntu 24.04's 9.6 gets `sntrup761x25519-sha512@openssh.com` alone, and openssh.yml's
-nova-sshd sets the whole list itself), else the run stops there naming the upgrade and changes nothing; the drop-in is checked alone (`sshd -t -f`), then the
-whole config (`sshd -t`), and `sshd -T` must read exactly the lists; sshd reloads (`systemctl
-try-reload-or-restart ssh.service` on Linux, which keeps open sessions; macOS starts sshd per connection). Then, from
-the control node, a new connection (`ControlPath=none`) must log in by key and negotiate a post-quantum kex, and one
-offering only `curve25519-sha256,ecdh-sha2-nistp256` must be refused (`no matching key exchange method`). If any step
-fails the drop-in that was there before (or none) is put back, sshd reloads, and the run stops at that machine
-(`SSHD ROLLED-BACK <machine>`). A machine that does not answer is `SSHD <machine> OFFLINE`.
+Every name comes from the machine's own OpenSSH (`ssh -Q kex`, `ssh -Q key`; on Linux the distro's, since the distro's
+sshd reads the drop-ins too), because an sshd that reads a name it does not know refuses every connection. OpenSSH 10.6
+renamed `ssh-mldsa44-ed25519@openssh.com` to `ssh-mldsa44-ed25519` and knows only the new name: macOS 27.3's update
+left the MacBook's drop-in naming the old one, and the machine took no connection for 11 hours (2026-12-04). Each
+post-quantum type is looked for in both spellings (`nova_sshd_pubkey_spellings`, `nova_sshd_hostkey_spellings`) and
+written in the one the machine lists, or left out (the line is then a comment saying so). A post-quantum host key the
+machine's OpenSSH cannot read (made by 10.5 under the old name) is moved to `<key>.unreadable` and made again.
+
+One machine at a time (`serial: 1`):
+
+1. The live config is read by `sshd -t`. One sshd refuses is reported (`SSHD <machine> LIVE-INVALID: ...`), and a
+   `--check` run fails on it.
+2. The machine's OpenSSH must offer a post-quantum kex of `nova_sshd_kex` (`sntrup761x25519` from 9.0,
+   `mlkem768x25519` from 9.9), else the run stops there naming the upgrade (`SSHD UPGRADE`) and changes nothing.
+3. The candidate: the live config copied to a temporary directory with the two drop-ins in place
+   (`files/nova-sshd-candidate`), read by `sshd -t -f` and `sshd -T -f`, which must be exactly the lists and keys
+   only. Anything else stops the run there (`SSHD INVALID <machine>: ...; nothing was installed`), also under `--check`.
+4. The files as they are are kept for the revert, and a detached dead-man's switch is armed: after `nova_sshd_deadman`
+   seconds (180) it creates the decision file and, if it created it, puts them back (the tailscale role's switch,
+   `tla/SSHOff.tla`).
+5. The drop-ins are written (each checked alone with `sshd -t -f`), the whole config is checked (`sshd -t`) and
+   `sshd -T` must read the lists; sshd reloads (`systemctl try-reload-or-restart ssh.service` on Linux, which keeps
+   open sessions; macOS starts sshd per connection).
+6. From the control node, new connections (`ControlPath=none`): one must log in by key and negotiate a post-quantum
+   kex; one offering only `curve25519-sha256,ecdh-sha2-nistp256` must be refused (`no matching key exchange method`);
+   one that may not use a key must be told `Permission denied (publickey)`, publickey alone; and where the control
+   node's ssh knows the machine's spelling of the post-quantum host key type, one taking only that type must verify
+   the key made on the machine.
+7. The play creates the decision file. If it loses to the switch, or any step failed, the files that were there
+   before (or none) are put back, sshd reloads, and the run stops at that machine (`SSHD ROLLED-BACK <machine>`).
+
+Once kept, the copies of the crypto drop-in set aside (`/etc/ssh/00-nova-crypto.conf.disabled` by hand,
+`.invalid` by the guard) are removed. On a Mac, a LaunchDaemon (`com.nova.sshd-guard`, `files/nova-sshd-guard`) runs
+`sshd -t` at boot and every `nova_sshd_guard_interval` seconds (60): when sshd refuses the config it moves the crypto
+drop-in to `/etc/ssh/00-nova-crypto.conf.invalid`, so an OS update that renames an algorithm costs post-quantum key
+exchange until the play runs again, never the machine; the keys-only drop-in stays. `nova-fleet health` fails
+(`HEALTH FAIL <machine>: sshd -t refuses the live config: ...`, or `the crypto drop-in is set aside as ...`) on
+Linux and macOS alike, under `--check` too.
 
 The control node is left as it is (`SSHD <machine> LEFT`) unless `-e nova_sshd_control=true`: a person's own devices
-reach it, and a phone or tablet ssh client (libssh2, for one) may have no post-quantum kex. One line per machine:
-`SSHD <machine> kex=<negotiated> classical=refused file=<set|as declared>`.
+reach it, and a phone or tablet ssh client (libssh2, for one) may have no post-quantum kex. A machine that does not
+answer is `SSHD <machine> OFFLINE`. One line per machine:
+`SSHD <machine> kex=<negotiated> classical=refused password=refused file=<set|as declared>[ live-was=INVALID][ pq-hostkey=<type> checked|not checked (...)]`,
+or under `--check`, `SSHD <machine> WOULD-SET <files>`.
 
 ```
 nova-fleet sshd --check --diff
@@ -1423,7 +1457,7 @@ identities, after the drop-in:
 Every key and name is checked before anything is written (`SSHD IDS REFUSED ...`). A key of a type the machine's
 OpenSSH does not know is placed all the same and works once OpenSSH there is upgraded. One line per machine:
 `SSHD IDS <machine> accepts=<types|no: ...> root|login=<names> users=<names|none (...)> classical-on-root=<n> (<type comment>; ...)`,
-the last counting root's keys of a type outside `nova_sshd_pubkey_add`.
+the last counting root's keys of a type outside `nova_sshd_pubkey_spellings`.
 
 ```
 nova-fleet sshd -- -l <one machine> -e nova_ssh_identity_dir=<dir> -e '{"nova_ssh_root_identities": ["alice"], "nova_ssh_user_identities": ["bob"]}'
