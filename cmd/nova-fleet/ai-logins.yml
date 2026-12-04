@@ -7,8 +7,9 @@
 # drop-in of a name that no longer has sudo is removed. Then each login is read back: one without sudo in a group of
 # nova_ssh_privileged_groups, or that sudo -l lets run anything, stops the run (AI-LOGINS STOP); one with sudo must be
 # let run all. On WSL, whose interop runs wsl.exe -u root for any login, only the sudo logins are made. Every name and
-# key is checked before anything is written (AI-LOGINS REFUSED). One line per machine:
-# AI-LOGINS <machine> logins=<names> sudo=<names> withheld=<names|-> pq-keys=<yes|no (...)> stale=<names|->,
+# key is checked before anything is written (AI-LOGINS REFUSED). A line of another login's authorized_keys holding a
+# non-sudo AI's key, or whose comment names it (<name>, <name>-..., <name>@...), is removed by its exact key (removed=). One line per machine:
+# AI-LOGINS <machine> logins=<names> sudo=<names> withheld=<names|-> pq-keys=<yes|no (...)> stale=<names|-> removed=<...>,
 # pq-keys saying whether the machine's running sshd takes a post-quantum user key (else run: nova-fleet openssh) and
 # stale naming logins this play made that the list no longer has (left as they are).
 #

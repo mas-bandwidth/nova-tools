@@ -1532,14 +1532,19 @@ Per machine, as root:
 | `~/.ssh/authorized_keys` | `0600`, its own key and nothing else (the whole file) |
 | `/etc/sudoers.d/90-nova-ai-<name>` | only for `sudo: true`: `<name> ALL=(ALL:ALL) NOPASSWD: ALL`, `root:root` `0440`, read by `visudo -cf` before it is installed |
 
-A `90-nova-ai-*` drop-in whose name has no sudo in the list is removed. On WSL, whose interop runs `wsl.exe -u root`
+A `90-nova-ai-*` drop-in whose name has no sudo in the list is removed. An AI without sudo is root through no other login: a line of any
+other login's `~/.ssh/authorized_keys` (root, the fleet login, a person's, a provider's) that holds one of those AIs'
+keys, or whose comment is the AI's name or starts with it and `-`, `@`, `.` or `_` (a key minted for it elsewhere, such
+as `<name>-fleet-<date>`), is removed by its exact key (`ansible.posix.authorized_key`, `state: absent`) and named in
+`removed`. A sudo AI's keys elsewhere, each AI's own file, and a line with a forced command (`command="..."`, which gives no
+shell: a git gate) are left. On WSL, whose interop runs `wsl.exe -u root`
 for any login, only the sudo logins are made; the rest are `withheld`. Then each login is read back (`id -nG`,
 `sudo -n -l -U`): one without sudo that is in a group of `nova_ssh_privileged_groups` or that sudo lets run anything,
 or a sudo login that sudo does not let run all, stops the run (`AI-LOGINS STOP <machine>: ...`). A second run changes
 nothing. A login of a name the list no longer has is left as it is and named `stale`. One line per machine:
 
 ```
-AI-LOGINS <machine> logins=<names> sudo=<names> withheld=<names (WSL: interop is root)|-> pq-keys=<yes|no (...)> stale=<names|->
+AI-LOGINS <machine> logins=<names> sudo=<names> withheld=<names (WSL: interop is root)|-> pq-keys=<yes|no (...)> stale=<names|-> removed=<name-key-from-login,...|->
 ```
 
 `pq-keys` is whether the running sshd (nova-sshd where `openssh` switched the machine, else the distro's) takes a
