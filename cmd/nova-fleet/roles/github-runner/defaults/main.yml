@@ -79,6 +79,8 @@ github_runner_tmp: "{{ github_runner_dir }}/_work/_tmp"
 #   github_runner_write_tools: the login's shared Go build and module caches, the lint, test and CI tool caches under its
 #     ~/.cache (named one by one, not the whole ~/.cache), and the tool homes a job may write. A tool that
 #     needs another is named here: until then its write is refused with a read-only file system error.
+#     The list is read off the workflows of the repositories the fleet's scopes carry (2026-12-04: framework's
+#     ~/.cache/framework-ccache was missing and its ccache step failed on hulk-3 "Read-only file system").
 #   github_runner_write_extra: any further absolute path, for a host that needs one (host_vars); the case-folding
 #     scratch is added when the host has it.
 github_runner_sandbox: true
@@ -86,7 +88,9 @@ github_runner_write_env_keys: [CCACHE_DIR, DOTNET_CLI_HOME, HEX_HOME, MIX_HOME, 
 github_runner_write_tools: >-
   {{ ['.cache/go-build', 'go/pkg/mod', '.gradle', '.android', '.m2', '.npm', '.nuget',
       '.cache/staticcheck', '.cache/golangci-lint', '.cache/pip', '.cache/rubocop_cache', '.cache/schema-ruby-strict-lint',
-      '.cache/wasmtime', '.cache/nexus-ci', '.cache/nexus-ci-tailscale', '.cache/nova-sprint', '.cache/pp-web', '.cache/prax']
+      '.cache/wasmtime', '.cache/nexus-ci', '.cache/nexus-ci-tailscale', '.cache/nova-sprint', '.cache/pp-web', '.cache/prax',
+      '.cache/framework-ccache', '.cache/pp-android', '.cache/vg-android', '.cache/vg-tla', '.cache/virtualgo/moo',
+      '.cache/rocketnet-nightly', '.local/inky-cargo-audit']
      | map('regex_replace', '^', github_runner_home ~ '/') | list }}
 # Env a sandboxed runner's jobs get when the record names none of it: ansible's own home and temp, per runner, in the runner
 # directory (a job's `ansible-playbook` wrote ~/.ansible/tmp, which the wall makes read-only: nova-tools CI, 2026-12-03).
@@ -203,7 +207,10 @@ github_runner_ci_push_branches: [main, sprint/*]
 # "Deploy keys"): a list of {url: <the https clone URL a workflow or .gitmodules names, ending .git>, secret: <the name in
 # this machine's seat holding the private key, base64 on one line>}. Fetching that URL, and no other, goes through an
 # ssh host alias that offers that key alone; a push to it stays on https. Empty installs nothing and removes nothing.
-github_runner_deploy_keys: []
+# The list is the machine record's runner_deploy_keys (nova-config machine set <m> --runner_deploy_keys
+# '<url>=<SECRET>,...'; the inventory's nova_runner_deploy_keys), so a run writes every key the record names and never
+# drops one; for any login but the record's (-e github_runner_user=<another>) it is empty unless -e names it.
+github_runner_deploy_keys: "{{ (nova_runner_deploy_keys | default([])) if github_runner_user == github_runner_record_login else [] }}"
 # The host keys a deploy key's connection accepts, in known_hosts form: GitHub's, as https://api.github.com/meta
 # publishes them (read 2026-11-16). A host with no line here is refused by ssh.
 github_runner_deploy_known_hosts: |
@@ -270,6 +277,10 @@ github_runner_nova_secrets: "{{ nova_bin_dir }}/nova-secrets"
 github_runner_win_secrets_exec: >-
   {{ [github_runner_nova_secrets, 'exec', '--store', nova_secrets_store, '--as', nova_seat,
       '--key', nova_secrets_key_dir ~ '/' ~ nova_seat ~ '.key', '--sops', nova_sops, '--only'] | map('quote') | join(' ') }}
+# Application Verifier (tasks/wsl-appverif.yml): the layers (appverif's Basics) set, once, as administrator, for the
+# image names a run gives in nova_windows_appverif_images (-e; none by default), so CI legs that copy their binaries
+# under those names run verified as NETWORK SERVICE.
+github_runner_win_appverif_layers: [Handles, Heaps, Leak, Locks, Memory, Threadpool, TLS]
 # The keepalive (tasks/wsl-keepalive.yml) finds this distro on the Windows side by its machine-id.
 github_runner_wsl_machine_id_file: /etc/machine-id
 # The labels every Windows-side runner gets, before the record's extras (GitHub adds self-hosted, X64 and Windows): the

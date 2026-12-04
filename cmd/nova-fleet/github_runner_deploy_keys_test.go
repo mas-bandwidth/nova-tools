@@ -15,7 +15,8 @@ import (
 // The include runs only when keys are named, and --tags deploy-keys runs it alone.
 func TestDeployKeysIncludeIsTaggedAndEmptyByDefault(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, []any{}, runnerDefaults(t)["github_runner_deploy_keys"], "nothing is installed unless named")
+	assert.Equal(t, "{{ (nova_runner_deploy_keys | default([])) if github_runner_user == github_runner_record_login else [] }}",
+		asText(runnerDefaults(t)["github_runner_deploy_keys"]), "nothing is installed unless the record or -e names it")
 	inc := runnerTask(t, roleTaskFile(t, "main.yml"), "the runner login's deploy keys")
 	file := inc["ansible.builtin.include_tasks"].(map[string]any)
 	assert.Equal(t, "deploy-keys.yml", asText(file["file"]))
