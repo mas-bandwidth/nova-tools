@@ -492,6 +492,11 @@ what it is labelled), plus `github_runner_labels`, plus the runner's own name (l
 machine's first runner is labelled `amd-1-1,amd64,bench,fleet,linux,runner`, a job selects any of them with
 `runs-on: [self-hosted, Linux, fleet]`, and that one alone with `runs-on: [self-hosted, amd-1-1]` (a workflow that
 keeps a build directory per runner warms each this way).
+A record scope written `:=<label>+...` (nova-config's runner_scopes) has its labels and its name alone, beside GitHub's
+own: no `fleet`, roles, os or arch, so a runner kept for one job (space's quiet frame-budget runner) takes no job that
+asks for `bench` or `fleet`. The play adds labels and never takes one off, so a registered runner narrowed this way is
+retired (`-e github_runner_url=<url> -e github_runner_scope=repo -e github_runner_state=absent`) and the record run
+registers it again.
 Linux (amd64, arm64; WSL2 with systemd counts as Linux) and macOS. On macOS the runner is a LaunchDaemon dropped to the login, not a
 LaunchAgent: a LaunchAgent runs only inside a logged-in GUI session, and a CI machine comes back from a reboot with
 none. Only a run needs sudo for that file (`/Library/LaunchDaemons` is world-readable, so `--check` reads and diffs it

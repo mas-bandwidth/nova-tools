@@ -8,6 +8,9 @@
 # github_runner_url:
 # github_runner_scope: repo | org
 github_runner_labels: []
+# true (the record's `:=<label>+...`): github_runner_labels are the whole list, none of the base labels, roles, os or
+# arch (scope.yml, "the labels").
+github_runner_only: false
 # A second set of runners on the same url (the record's @<set>[/<group>]): set names its runners <host>-<set>-<i> in
 # directories <slug>-<set>-<i>, apart from the url's plain ones; group is the GitHub runner group they register into
 # (config.sh --runnergroup), '' for GitHub's default. The group is read at registration only: a registered runner is
