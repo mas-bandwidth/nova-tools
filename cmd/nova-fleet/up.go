@@ -52,8 +52,9 @@ Ansible are not optional: nothing here skips one.
   -- -e name=value  passed to every play (a variable up sets itself, or one that skips a pillar, is refused);
                     a list or mapping as a JSON object with one name: -e '{"name": ["a", "b"]}'
 A fleet that exists is read from NOVA_PG_DSN (nova-config's rows): its store machine stays the store, and
-the machines named join it ("Adding a machine"). Each step prints the plays' receipts and a line
-UP <step> OK|WOULD-RUN|FAILED, then one UP MACHINE line per machine. A failed step stops the run; every
+the machines named join it ("Adding a machine"); a row that is managed (no roles, no runners) is refused:
+nova-fleet join <name> -- -e nova_join_roles= puts it on the tailnet with ssh and no seat. Each step
+prints the plays' receipts and a line UP <step> OK|WOULD-RUN|FAILED, then one UP MACHINE line per machine. A failed step stops the run; every
 step is idempotent, so the same command resumes. Exit: 0 done; 1 a step failed, or a check found a
 machine unreachable; 2 could not run.
 `
@@ -502,6 +503,12 @@ func (u *upRun) steps() int {
 				store = &machine{name: name, dns: addr}
 			}
 		}
+		for _, m := range u.machines {
+			if managedRow(m.row) {
+				fmt.Fprintf(u.stderr, "nova-fleet up: %s is a managed machine (its row has no roles and no runners: a tailnet name to ssh to, never a seat), and up makes fleet workers, each granted the fleet's secrets; run: nova-fleet join %s for the tailnet and ssh only, or nova-config machine set %s --roles bench --actor %s to make it a worker, then the same nova-fleet up\n", m.name, m.name, m.name, u.seat)
+				return 2
+			}
+		}
 		switch {
 		case store == nil && first == nil:
 			fmt.Fprintf(u.stderr, "nova-fleet up: no machine row has the role services (the store machine); run: nova-config machine set <name> --roles services,bench --actor %s\n", u.seat)
@@ -792,6 +799,27 @@ func (u *upRun) steps() int {
 }
 
 // ready names the machines a play can run on: reached, with a row (and the runner role, with roles).
+// managedRow is a machine row nova-config's inventory puts in the group managed: not a plain Windows host, no roles,
+// no runners, no runner_scopes and no Windows runners (cmd/nova-config/inventory.go). A row not read is not one.
+func managedRow(r map[string]any) bool {
+	if r == nil {
+		return false
+	}
+	roles, ok := r["roles"].(string)
+	if !ok || strings.TrimSpace(roles) != "" || strings.EqualFold(fmt.Sprint(r["os"]), "windows") {
+		return false
+	}
+	if n, ok := r["runners"].(float64); ok && n != 0 {
+		return false
+	}
+	for _, f := range []string{"runner_scopes", "windows_runners", "windows_admin_runners"} {
+		if v, _ := r[f].(string); v != "" {
+			return false
+		}
+	}
+	return true
+}
+
 func (u *upRun) ready(roles bool) (names []string) {
 	for _, m := range u.machines {
 		if m.unreachable == "" && !m.later && !(roles && (m.roleLater || m.self)) {

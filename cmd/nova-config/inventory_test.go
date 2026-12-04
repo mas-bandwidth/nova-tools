@@ -119,3 +119,35 @@ func TestInventoryWindowsShell(t *testing.T) {
 	}
 	assert.Contains(t, inv.All.Hosts, "win-b")
 }
+
+// A machine with no roles, no runners, no runner_scopes and no Windows runners is managed: on the tailnet with a name
+// to ssh to and nothing else, in all and managed only. Any one of those facts makes it fleet, never managed.
+func TestInventoryManaged(t *testing.T) {
+	t.Parallel()
+	h := fleet(t)
+	h.ok(t, "machine", "add", "mail", "--user", "nova", "--os", "linux", "--roles", "", "--actor", "t")
+	h.ok(t, "machine", "add", "web", "--user", "nova", "--os", "linux", "--roles", "", "--runners", "0", "--actor", "t")
+	h.ok(t, "machine", "add", "counted", "--user", "nova", "--roles", "", "--runners", "1", "--actor", "t")
+	h.ok(t, "machine", "add", "scoped", "--user", "nova", "--roles", "", "--runner_scopes", "https://github.com/o/r=1", "--actor", "t")
+	h.ok(t, "machine", "add", "winside", "--user", "nova", "--roles", "", "--windows_runners", "https://github.com/o/r=1", "--actor", "t")
+	h.ok(t, "machine", "add", "winadmin", "--user", "nova", "--roles", "",
+		"--windows_admin_runners", "https://github.com/o/r=builder:build@ci.yml", "--actor", "t")
+	h.ok(t, "machine", "add", "served", "--user", "nova", "--roles", "services", "--actor", "t")
+	h.ok(t, "machine", "add", "win-plain", "--user", "Administrator", "--os", "windows", "--roles", "", "--actor", "t")
+	code, out, errs := h.run(t, "inventory", "--list")
+	require.Equal(t, 0, code, errs)
+	var inv struct {
+		All, Bench, Runner, Services, Windows, Managed struct{ Hosts []string }
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &inv))
+	assert.Equal(t, []string{"mail", "web"}, inv.Managed.Hosts, "only the machines with no roles and no runners of any kind")
+	for _, g := range [][]string{inv.Bench.Hosts, inv.Runner.Hosts, inv.Services.Hosts, inv.Windows.Hosts} {
+		assert.NotContains(t, g, "mail")
+		assert.NotContains(t, g, "web")
+	}
+	assert.Subset(t, inv.All.Hosts, []string{"mail", "web"}, "a managed machine is still in all: the tailnet and ssh plays reach it")
+	assert.Contains(t, out, `"managed": {`+"\n"+`    "hosts": [`, "the group is in the inventory")
+
+	_, out, _ = fleet(t).run(t, "inventory", "--list")
+	assert.Contains(t, out, `"managed": {`+"\n"+`    "hosts": []`, "no managed machine is an empty group, never none")
+}

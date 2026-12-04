@@ -411,7 +411,11 @@ func unmatched(list string) (groups []string) {
 			if n != "0):" {
 				return nil
 			}
-			groups = append(groups, strings.FieldsFunc(pattern, func(r rune) bool { return r == ':' || r == ',' })...)
+			for _, g := range strings.FieldsFunc(pattern, func(r rune) bool { return r == ':' || r == ',' }) {
+				if !strings.HasPrefix(g, "!") { // an exclusion (!windows, !managed) is no group to fill
+					groups = append(groups, g)
+				}
+			}
 		}
 	}
 	slices.Sort(groups)

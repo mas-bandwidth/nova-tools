@@ -11,9 +11,10 @@ import (
 
 // hosts_play_test.go pins the hosts each play targets (D13, 2026-11-07: install reached a seat-only machine and the
 // VPN server, machine rows with roles=- and runners=0, because the software plays targeted all). A play that puts
-// software or units on a machine targets the fleet's worker groups, bench, runner and services; only the tailnet,
-// the seat, the join, the push of the secrets store and the login's ssh names may reach a managed-only host, which
-// needs those and nothing else. A new play adds its row here.
+// software or units on a machine targets the fleet's worker groups, bench, runner and services; only the tailnet, the
+// join, sshd, openssh, the prompt and the login's ssh names may reach a managed machine (the inventory group managed),
+// which needs those and nothing else: the seat and the push of the secrets store leave it out, so it never holds the
+// fleet's secrets (2026-12-03). A new play adds its row here.
 func TestPlaysTargetTheirGroups(t *testing.T) {
 	t.Parallel()
 	const workers = "bench:runner:services"
@@ -34,9 +35,9 @@ func TestPlaysTargetTheirGroups(t *testing.T) {
 		"postgres":             {"{{ nova_store_hosts | default('services') }}", "localhost"},
 		"redis":                {"{{ nova_store_hosts | default('services') }}"},
 		"join":                 {joinHost, "localhost"},
-		"seat":                 {"{{ nova_join_host | default('all:!windows') }}"},
+		"seat":                 {"{{ (nova_join_host ~ ':!managed') if nova_join_host is defined else 'all:!windows:!managed' }}"},
 		"tailscale":            {"{{ nova_join_host | default('all:!windows') }}"},
-		"secrets-refresh":      {"all:!windows"},
+		"secrets-refresh":      {"all:!windows:!managed"},
 		"ssh-names":            {"all:!windows"},
 		"sshd":                 {"all:!windows"},
 		"openssh":              {"all:!windows"},

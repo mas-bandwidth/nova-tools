@@ -275,7 +275,10 @@ nova-config inventory --host bench-a
 
 `--list` (the default) prints Ansible JSON: every machine is in `all`, and its
 roles put it in `bench` or `services`. A `runner` role, a positive runner
-count or any runner_scopes adds `runner`. `--host <name>` prints one host's variables:
+count or any runner_scopes adds `runner`. A machine with no roles, no runners, no runner_scopes, no
+windows_runners and no windows_admin_runners (and not a plain Windows host) is in `managed`: a tailnet box with a name
+to ssh to and nothing more, never a worker, a runner or a seat (cmd/nova-fleet/README.md, "Inventory"). Every group
+is printed, an empty one as `"hosts": []`. `--host <name>` prints one host's variables:
 `ansible_host`, `ansible_user`, `runners`, `nova_services` (always a list of the
 service fields) and, when set, `nova_os`, `nova_arch`, `nova_public`, `cores`, `nova_runner_scopes` and `nova_windows_runners` (each a list of
 `{url, count, labels}`), `nova_windows_admin_runners` (a list of `{url, account, labels, secret, workflow}`, `workflow` `<owner>/<repo>/.github/workflows/<file>@refs/heads/main`, `secret` the

@@ -29,6 +29,7 @@ type inventory struct {
 	Runner   group `json:"runner"`
 	Services group `json:"services"`
 	Windows  group `json:"windows"`
+	Managed  group `json:"managed"`
 }
 
 // unsafeText is free text a row carries (argv, env values, log), printed as
@@ -128,7 +129,7 @@ func build(machines []Row, services []Row, local string) (*inventory, error) {
 	if cs := adminClashes(machines, ""); len(cs) > 0 {
 		return nil, refused("%s; run: nova-config machine set %s --windows_admin_runners <value>", cs[0].msg, cs[0].machine)
 	}
-	groups := map[string][]string{"bench": {}, "runner": {}, "services": {}, "windows": {}}
+	groups := map[string][]string{"bench": {}, "runner": {}, "services": {}, "windows": {}, "managed": {}}
 	all := []string{}
 	for _, r := range machines {
 		m, v := r.Name, r.F
@@ -191,8 +192,14 @@ func build(machines []Row, services []Row, local string) (*inventory, error) {
 		if (runners > 0 || v["runner_scopes"] != "") && !slices.Contains(groups["runner"], m) {
 			groups["runner"] = append(groups["runner"], m)
 		}
+		// a managed machine: on the tailnet with a name to ssh to, and nothing else; never a worker, a runner or a
+		// seat, so the fleet-wide plays that push secrets or make a seat leave it out (cmd/nova-fleet/README.md, "managed")
+		if strings.TrimSpace(v["roles"]) == "" && runners == 0 && v["runner_scopes"] == "" && v["windows_runners"] == "" && v["windows_admin_runners"] == "" {
+			groups["managed"] = append(groups["managed"], m)
+		}
 	}
 	inv.All = group{Hosts: all}
 	inv.Bench, inv.Runner, inv.Services, inv.Windows = group{Hosts: groups["bench"]}, group{Hosts: groups["runner"]}, group{Hosts: groups["services"]}, group{Hosts: groups["windows"]}
+	inv.Managed = group{Hosts: groups["managed"]}
 	return inv, nil
 }

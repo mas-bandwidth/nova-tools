@@ -227,6 +227,12 @@ func TestEmptyHostGroupIsRefused(t *testing.T) {
 	if code, _, errs := runArgs("secrets-refresh"); code != 1 || !strings.Contains(errs, "run: nova-config machine add <machine> --user <login> --roles bench --actor <you>") {
 		t.Errorf("empty inventory: code %d stderr %q", code, errs)
 	}
+	// an exclusion in the pattern is no group to fill: the hint never asks for --roles ...,!managed
+	f.list = "  play #1 (all:!windows:!managed): x\tTAGS: []\n    pattern: ['all:!windows:!managed']\n    hosts (0):\n"
+	if code, _, errs := runArgs("secrets-refresh"); code != 1 || !strings.HasPrefix(errs, "nova-fleet secrets-refresh: no host is in all (") ||
+		!strings.Contains(errs, "run: nova-config machine add <machine>") {
+		t.Errorf("excluded groups: code %d stderr %q", code, errs)
+	}
 	// one machine play with a host runs (install's opencode play may match nothing); so does a
 	// play whose only empty plays are localhost or negated ("!all": no machine named)
 	for _, list := range []string{

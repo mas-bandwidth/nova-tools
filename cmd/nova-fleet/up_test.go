@@ -1164,3 +1164,47 @@ func TestUpFailuresSayWhy(t *testing.T) {
 		t.Errorf("first.ini: code %d\n%s", code, errs)
 	}
 }
+
+// A managed machine (a row with no roles and no runners) is a tailnet name to ssh to, never a seat: up, which makes
+// fleet workers and grants each the fleet's secrets, refuses it before anything runs and names join instead.
+func TestUpRefusesAManagedMachine(t *testing.T) {
+	f := &upFake{names: "NOVA_PG_PASSWORD NOVA_BUS_PASSWORD", peers: map[string]string{"store-1": "100.64.0.1", "mail": "100.64.0.3"},
+		rows: `{"items":[{"kind":"machine","fields":{"name":"store-1","address":"store-1.ts.example","user":"nova","os":"linux","arch":"amd64","roles":"services,bench"}},
+		               {"kind":"machine","fields":{"name":"mail","address":"mail.ts.example","user":"nova","os":"linux","arch":"amd64","roles":"","runners":0,"runner_scopes":"","windows_runners":"","windows_admin_runners":""}}],"facts":{}}`}
+	f.install(t)
+	t.Setenv("NOVA_PG_DSN", "postgres://nova_config@store-1.ts.example:5432/nova")
+	code, _, errs := runArgs("up", "--tools", "v2.0.0", "mail=203.0.113.8")
+	if code != 2 || !strings.Contains(errs, "nova-fleet up: mail is a managed machine") || !strings.Contains(errs, "run: nova-fleet join mail") {
+		t.Errorf("exit %d stderr %q, want 2 naming mail as managed and join", code, errs)
+	}
+	if got := f.plays(); len(got) != 0 {
+		t.Errorf("plays = %v, want none", got)
+	}
+	all := strings.Join(f.calls, "\n")
+	if strings.Contains(all, "nova-secrets grant") || strings.Contains(all, "age-keygen -y") || strings.Contains(all, "@mail") {
+		t.Errorf("a managed machine's seat was read or granted:\n%s", all)
+	}
+}
+
+func TestManagedRow(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		row  map[string]any
+		want bool
+	}{
+		{map[string]any{"roles": "", "runners": 0.0}, true},
+		{map[string]any{"roles": " ", "runners": 0.0, "runner_scopes": "", "windows_runners": "", "windows_admin_runners": ""}, true},
+		{nil, false},
+		{map[string]any{"name": "x"}, false}, // no roles read: not known to be managed
+		{map[string]any{"roles": "bench"}, false},
+		{map[string]any{"roles": "", "runners": 2.0}, false},
+		{map[string]any{"roles": "", "runner_scopes": "https://github.com/o/r=1"}, false},
+		{map[string]any{"roles": "", "windows_runners": "https://github.com/o/r=1"}, false},
+		{map[string]any{"roles": "", "windows_admin_runners": "https://github.com/o/r=a:l@w.yml"}, false},
+		{map[string]any{"roles": "", "os": "windows"}, false}, // a plain Windows host is in group windows
+	} {
+		if got := managedRow(c.row); got != c.want {
+			t.Errorf("managedRow(%v) = %v, want %v", c.row, got, c.want)
+		}
+	}
+}
