@@ -22,6 +22,24 @@
   failed_when: false
   check_mode: false
 
+# Read only, on Linux and macOS: the first line of the status file the machine's last housekeeping run wrote, or that
+# none has (cmd/nova-fleet/README.md, "health").
+- name: the last housekeeping run (nova_health_housekeeping_status)
+  ansible.builtin.shell: |
+    f={{ nova_health_housekeeping_status | quote }}
+    if [ -r "$f" ]; then head -n 1 "$f"; else echo "none: no $f"; fi
+  register: health_housekeeping
+  changed_when: false
+  check_mode: false
+  when: nova_health_housekeeping_status | length > 0
+  tags: [housekeeping]
+
+- name: the housekeeping receipt
+  ansible.builtin.debug:
+    msg: "HOUSEKEEPING {{ inventory_hostname }} {{ health_housekeeping.stdout | trim | regex_replace('^housekeeping: ', '') }}"
+  when: nova_health_housekeeping_status | length > 0
+  tags: [housekeeping]
+
 - name: a Mac trims its Go build cache and nothing else (darwin.yml)
   ansible.builtin.include_tasks: darwin.yml
   when: (nova_system | default(ansible_facts['system'])) == 'Darwin'
