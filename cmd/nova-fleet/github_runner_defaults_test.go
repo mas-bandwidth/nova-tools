@@ -164,3 +164,32 @@ func TestRunnerSandboxIsInTheTemplate(t *testing.T) {
 		assert.Contains(t, asText(v), "{{ github_runner_dir }}/_cache/")
 	}
 }
+
+// The write set's caches under the login's home (github_runner_write_caches) are made by the play, as the login, before any
+// unit starts, and the unit names them without `-`: an optional entry whose path was missing was skipped, the cache stayed
+// read-only under ProtectHome, and the job's own `mkdir -p` failed (hulk, 2026-12-04: CCACHE_DIR missing, every rocketnet
+// ccache step "mkdir: Read-only file system"). The rendered half is TestRunnerWriteSetCachesAreMadeNeverSkipped.
+func TestRunnerWriteSetCachesAreMadeBeforeTheUnits(t *testing.T) {
+	t.Parallel()
+	d := runnerDefaults(t)
+	caches := asText(d["github_runner_write_caches"])
+	for _, want := range []string{"github_runner_write_env_keys", "github_runner_write_tools", "github_runner_write_extra", "github_runner_home ~ '/'"} {
+		assert.Contains(t, caches, want)
+	}
+	paths := asText(d["github_runner_write_paths"])
+	assert.Contains(t, paths, "+ github_runner_write_caches + ", "the made caches are named as they are, without `-`")
+	for _, bad := range []string{"github_runner_write_tools | map('regex_replace', '^', '-')", "select('match', github_runner_home ~ '/') | map('regex_replace', '^', '-')"} {
+		assert.NotContains(t, paths, bad, "a cache under the login's home named optional is skipped when missing")
+	}
+
+	tasks := roleTaskFile(t, "unix.yml")
+	name := "the write set's caches in the runner login's home (Linux)"
+	task := runnerTask(t, tasks, name)
+	file, _ := task["ansible.builtin.file"].(map[string]any)
+	assert.Equal(t, "directory", file["state"])
+	assert.Equal(t, "{{ github_runner_user }}", file["owner"])
+	assert.Equal(t, "{{ github_runner_write_caches }}", task["loop"])
+	assert.Equal(t, "{{ github_runner_user }}", task["become_user"], "made as the login, so every parent it makes is the login's")
+	assert.Contains(t, asText(task["when"]), "github_runner_sandbox | bool")
+	assert.Less(t, taskIndex(tasks, name), taskIndex(tasks, "each wanted runner"), "made before any unit starts")
+}

@@ -132,7 +132,7 @@ func TestRunnerUnitSandboxWritesOnlyItsOwnWorkDir(t *testing.T) {
 	dir := "/runners/o-r-1"
 	assert.Empty(t, sandboxProblems(service, home, dir, base), service)
 	assert.Contains(t, service, "\nReadWritePaths=/runners/o-r-1\n")
-	assert.Contains(t, service, "\nReadWritePaths=-"+home+"/.cache/staticcheck\n", "a lint cache jobs use is named, not all of ~/.cache")
+	assert.Contains(t, service, "\nReadWritePaths="+home+"/.cache/staticcheck\n", "a lint cache jobs use is named, not all of ~/.cache")
 	assert.NotContains(t, service, "ReadWritePaths=-"+home+"/.cache\n")
 	assert.Contains(t, service, "\nEnvironment=ANSIBLE_LOCAL_TEMP=/runners/o-r-1/_cache/ansible/tmp\n", "ansible's temp is inside the runner directory")
 	assert.Contains(t, service, "\nBindPaths=/runners/o-r-1/_work/_tmp:/tmp\n", "a job's /tmp write lands in its own work dir")
@@ -143,7 +143,7 @@ func TestRunnerUnitSandboxWritesOnlyItsOwnWorkDir(t *testing.T) {
 	rec := `{"nova_runner_env": {"CCACHE_DIR": "` + filepath.Join(home, ".cache/cc") + `", "HEX_HOME": "/opt/hex", "JAVA_HOME": "` + home + `/jdk"}}`
 	service, _, _ = renderRunnerUnits(t, "-e", rec)
 	assert.Empty(t, sandboxProblems(service, home, dir, base), service)
-	assert.Contains(t, service, "\nReadWritePaths=-"+home+"/.cache/cc\n")
+	assert.Contains(t, service, "\nReadWritePaths="+home+"/.cache/cc\n")
 	assert.NotContains(t, service, "ReadWritePaths=-/opt/hex", "a record path outside the login's home is not opened")
 	assert.NotContains(t, service, "ReadWritePaths=-"+home+"/jdk", "only the cache and tool-home keys open a path, not JAVA_HOME")
 
@@ -174,6 +174,45 @@ func TestRunnerUnitSandboxWritesOnlyItsOwnWorkDir(t *testing.T) {
 	for name, extra := range map[string]string{"/tmp scratch": "/tmp/x", "/var/tmp scratch": "/var/tmp/x", "the home": home, "a sibling runner": "/runners/o-r-2"} {
 		service, _, _ = renderRunnerUnits(t, "-e", `{"github_runner_write_extra": ["`+extra+`"]}`)
 		assert.NotEmpty(t, sandboxProblems(service, home, dir, base), "planted: github_runner_write_extra names "+name)
+	}
+}
+
+// Every cache the write set names under the login's home is made by the play before the unit starts and named by the
+// unit without `-`: an optional entry whose path was missing was skipped, the cache stayed read-only under ProtectHome,
+// and the job's own `mkdir -p` failed (hulk, 2026-12-04: CCACHE_DIR /home/ghrunner/.cache/rocketnet-ccache missing, every
+// rocketnet ccache step "mkdir: Read-only file system"). Rendered through ansible's templar, as the play reads it.
+func TestRunnerWriteSetCachesAreMadeNeverSkipped(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("ansible-playbook"); err != nil {
+		t.Skip("ansible-core is not installed on this machine; TestRunnerWriteSetCachesAreMadeBeforeTheUnits still runs")
+	}
+	for _, login := range []string{"", "ghrunner-t"} {
+		home := "/home/ghrunner-t"
+		args := []string{"-e", "github_runner_user=ghrunner-t"}
+		if login == "" {
+			me, err := user.Current()
+			require.NoError(t, err)
+			home, args = me.HomeDir, nil
+		}
+		rec := `{"nova_runner_env": {"CCACHE_DIR": "` + home + `/.cache/rocketnet-ccache", "NUGET_PACKAGES": "` + home + `/.nuget/packages", "HEX_HOME": "/opt/hex"}, "github_runner_write_extra": ["` + home + `/.cache/extra", "/srv/elsewhere"]}`
+		service, caches := renderRunnerWriteCaches(t, append(args, "-e", rec)...)
+		for _, want := range []string{home + "/.cache/rocketnet-ccache", home + "/.nuget/packages", home + "/.cache/go-build", home + "/.cache/extra"} {
+			assert.Contains(t, caches, want, "the play makes it before the unit starts")
+		}
+		assert.NotContains(t, caches, "/opt/hex", "only caches under the login's home are made")
+		assert.NotContains(t, caches, "/srv/elsewhere", "only caches under the login's home are made")
+		for _, c := range caches {
+			assert.True(t, strings.HasPrefix(c, home+"/"), "a made cache lies under the login's home: "+c)
+			assert.Contains(t, service, "\nReadWritePaths="+c+"\n", "the unit opens the made cache")
+		}
+		for _, l := range strings.Split(service, "\n") {
+			p, ok := strings.CutPrefix(l, "ReadWritePaths=-")
+			if !ok || !strings.HasPrefix(p, home+"/") {
+				continue
+			}
+			assert.Contains(t, []string{home + "/.cargo", home + "/.rustup"}, p, "an optional entry under the login's home hides a missing cache: "+l)
+		}
+		assert.Contains(t, service, "\nReadWritePaths=-/srv/elsewhere\n", "a path outside the home stays optional")
 	}
 }
 
