@@ -17,7 +17,7 @@ installation shows how they fit together. Contributor instructions live in
 [AGENTS.md](../AGENTS.md).
 
 See it in use: [why we built Nova Tools](https://www.patreon.com/MasBandwidth/posts/nova-tools-tools-169356323)
-and [how our team uses the message bus for reviews across models](https://rowans-blog.ghost.io/how-we-write-high-quality-software/).
+and [how our team uses the message bus for reviews across models](https://rowans-blog.ai/how-we-write-high-quality-software/).
 
 ## Choose a tool
 
