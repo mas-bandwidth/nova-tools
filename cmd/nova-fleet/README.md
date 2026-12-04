@@ -2021,6 +2021,20 @@ no image in `/boot`, or that has no `kvm` group, is refused with the package to 
 of the debian list (`virtme-ng`, `qemu-system-x86`). Joining `kvm` reaches a runner already running only when it
 restarts. Copies of kernels later removed stay until deleted.
 
+**The login's bwrap.** Ubuntu 24.04 and later restrict unprivileged user namespaces with AppArmor
+(`kernel.apparmor_restrict_unprivileged_userns = 1`), so `bwrap --unshare-net` (the sandbox tests' network wall) fails
+`loopback: Failed RTM_NEWADDR: Operation not permitted` unless a profile lets `/usr/bin/bwrap` make one. Ubuntu's
+apparmor package loads `bwrap-userns-restrict` (the profiles `bwrap` and `unpriv_bwrap`) itself from 25.04; 24.04 ships
+it only as an extra of `apparmor-profiles`. Where the sysctl is 1, `/usr/bin/bwrap` is there and
+`/sys/kernel/security/apparmor/profiles` has no `bwrap` profile, the play installs `apparmor-profiles`, copies
+`/usr/share/apparmor/extra-profiles/bwrap-userns-restrict` into `/etc/apparmor.d`, loads it with `apparmor_parser -r`
+and checks that `bwrap` and `unpriv_bwrap` are loaded. Wherever the sysctl is 1, it then runs
+`bwrap --unshare-net --ro-bind / / true` as the login and fails `BWRAP-USERNS FAIL` when that does not exit 0. It
+never changes the sysctl: the restriction stays for every other program, and `unpriv_bwrap` confines what bwrap runs.
+Each machine gets `BWRAP-USERNS host=<machine> restrict=<0|1|none> bwrap=<present|absent> profile=<loaded|none>
+loaded=<yes|would|no> runs=<yes|no|unchecked>`; `--check` prints `WOULD-LOAD-PROFILE` where it would load one.
+Rollback: `sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict`, then `sudo rm` it.
+
 **TLC's jar.** A model check runs `java -cp <jar> tlc2.TLC` with the Java runtime of the debian list and the jar at
 `nova_runner_tla_jar`. A jar there whose sha256 is the pin is left as it is. One that differs is refused, and nothing is
 written: `TLA-JAR-MISMATCH host=<machine> path=<jar> want=<sha256> got=<sha256>`; remove it and run again. A missing jar

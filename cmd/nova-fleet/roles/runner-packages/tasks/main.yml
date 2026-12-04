@@ -2,7 +2,8 @@
 # The runner-packages role (cmd/nova-fleet/runner-packages.yml): nova_runner_packages[<os>] on the machine, packages only. Each
 # OS's file registers what is present (rp_present) and what is missing (rp_missing) first, and installs only
 # rp_missing; nothing is started, enabled or upgraded. On Debian/Ubuntu, debian-arch.yml enables the foreign
-# architectures that list may name packages of first, and debian-vm-kernel.yml keeps the VM tier's kernel image after.
+# architectures that list may name packages of first, debian-bwrap.yml lets the login's bwrap make user namespaces after,
+# and debian-vm-kernel.yml keeps the VM tier's kernel image.
 - name: the platform and the packages it wants
   ansible.builtin.set_fact:
     rp_os: "{{ 'windows' if ansible_facts['os_family'] == 'Windows' else ('darwin' if (nova_system | default(ansible_facts['system'])) == 'Darwin' else ('debian' if ansible_facts['os_family'] == 'Debian' else 'other')) }}"
@@ -31,6 +32,10 @@
 - name: the packages (Debian, Ubuntu)
   ansible.builtin.include_tasks: debian.yml
   when: rp_os == 'debian' and rp_wanted | length > 0
+
+- name: the login's bwrap makes user namespaces (Debian, Ubuntu)
+  ansible.builtin.include_tasks: debian-bwrap.yml
+  when: rp_os == 'debian'
 
 - name: the login reaches the GPU (Debian, Ubuntu; the hosts in nova_runner_gpu_hosts)
   ansible.builtin.include_tasks: debian-gpu.yml
