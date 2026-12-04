@@ -600,6 +600,15 @@ key alone and checks the machine's own ed25519 host key from `~/.ssh/nova-localh
 `ssh localhost true` as the login (`SSH-LOCALHOST <machine> <login> ok`) and fails without it. `--tags ssh-localhost`
 runs it alone. Not on Linux, where a runner login of its own is refused by the machine's sshd.
 
+**Package upgrades (Linux).** needrestart's apt hook runs after every upgrade, the unattended ones included, and restarted
+every runner under a running job after a library upgrade (hetzner1, 2026-12-04 06:00:48Z, a second after openssl). Where
+needrestart is installed, the role writes `/etc/needrestart/conf.d/90-nova-github-runner.conf`
+(`github_runner_needrestart_conf`), which deselects every `github-runner-*.service` from its restarts; the runners restart
+between jobs, and the play restarts them once idle. Upgrades themselves are untouched. The run then reads needrestart's
+configuration as needrestart does and fails with `NEEDRESTART-RESTARTS-RUNNER <machine>: <units>` if it would still
+restart a runner unit, else prints `NEEDRESTART <machine>: restarts none of its <n> runner units`. `--tags needrestart`
+runs it alone, leaving the runners as they are.
+
 **Deploy keys.** A job that fetches a private repository with the runner's own git (a submodule a workflow names
 by its https URL) needs the runner login to hold a way in, and no job token or workflow secret carries it.
 `github_runner_deploy_keys` lists read-only deploy keys, each `{url: https://<host>/<owner>/<repo>.git, secret: <NAME>}`:
