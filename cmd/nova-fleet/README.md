@@ -1094,7 +1094,7 @@ nova-secrets exec --only NOVA_PG_PASSWORD,TAILSCALE_AUTHKEY --store S --key K --
 
 Then `sshd`, `openssh`, `prompt` and `ssh-names` reach it with the rest of the fleet. A machine that held a seat
 before its row became managed keeps its key, its pin, its grants file and its copy of the store until they are
-removed by hand, as in the rollback below.
+removed: on the machine by `nova-fleet secrets-refresh -l <machine>`, in the store by `nova-secrets seat remove`.
 
 ```
 nova-secrets exec --only NOVA_PG_PASSWORD --store S --key K --as SEAT -- \
@@ -1665,7 +1665,10 @@ machine's host key verified as everywhere else; rsync on the machine comes from 
 the encrypted store (no `.git`, stale files deleted, 0700/0600) to each machine's `nova_secrets_store`, and running
 `up` again, or `nova-fleet secrets-refresh -- -e nova_seal_store=S`, pushes again. No machine needs read access to the
 store's repository, and nothing on a machine fetches the store on a clock. A managed machine (group `managed`,
-"Inventory") is never pushed the store: the play targets `all:!windows:!managed`.
+"Inventory") is never pushed the store: the play targets `all:!windows:!managed`. A second play in the file targets
+`managed:!windows` and removes what such a machine holds of it (the copy of the store, the seat key, the pins and the
+login's `NOVA_SECRETS_*` lines), for a machine that held a seat before its row became managed; the control node's seat
+rule, grants file and pin go with `nova-secrets seat remove`.
 
 The machine that writes the store sets `nova_secrets_refresh: false`, which changes nothing there.
 
