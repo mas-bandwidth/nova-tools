@@ -11,7 +11,7 @@
 #     PasswordAuthentication no
 #     KbdInteractiveAuthentication no
 #     PermitRootLogin prohibit-password
-#     AllowAgentForwarding no
+#     AllowAgentForwarding no                   (Linux; a Mac's is ai-users-macos.yml's own drop-in)
 #     Match Group <nova_ai_logins_group>        (a Match in an included file ends with that file)
 #       AllowAgentForwarding yes
 #
@@ -93,11 +93,13 @@
       PasswordAuthentication no
       KbdInteractiveAuthentication no
       PermitRootLogin prohibit-password
+      {% if ansible_facts['system'] == 'Linux' %}
       # an agent is forwarded only into an AI's own login (ai-logins.yml): each hop of an AI's ssh carries its own key
-      # onward, and no one else's key travels
+      # onward, and no one else's key travels (a Mac's is ai-users-macos.yml's 00-nova-agent-forwarding.conf)
       AllowAgentForwarding no
       Match Group {{ nova_ai_logins_group }}
         AllowAgentForwarding yes
+      {% endif %}
     # what an sshd -T answer (sshd_answer_lines, set by the task) gets wrong against the drop-ins: [] when it reads them
     sshd_wrong: >-
       {%- set r = {} -%}
@@ -112,7 +114,7 @@
       {%- if ((r.hostkeyalgorithms | default('')).split(','))[:sshd_hostkey_add | length] != sshd_hostkey_add -%}{%- set _ = bad.append('hostkeyalgorithms does not start with ' ~ (sshd_hostkey_add | join(','))) -%}{%- endif -%}
       {%- if r.passwordauthentication | default('') != 'no' -%}{%- set _ = bad.append('passwordauthentication ' ~ r.passwordauthentication | default('-')) -%}{%- endif -%}
       {%- if r.kbdinteractiveauthentication | default('') != 'no' -%}{%- set _ = bad.append('kbdinteractiveauthentication ' ~ r.kbdinteractiveauthentication | default('-')) -%}{%- endif -%}
-      {%- if r.allowagentforwarding | default('') != 'no' -%}{%- set _ = bad.append('allowagentforwarding ' ~ r.allowagentforwarding | default('-')) -%}{%- endif -%}
+      {%- if ansible_facts['system'] == 'Linux' and r.allowagentforwarding | default('') != 'no' -%}{%- set _ = bad.append('allowagentforwarding ' ~ r.allowagentforwarding | default('-')) -%}{%- endif -%}
       {%- if r.permitrootlogin | default('') not in ['prohibit-password', 'without-password', 'no'] -%}{%- set _ = bad.append('permitrootlogin ' ~ r.permitrootlogin | default('-')) -%}{%- endif -%}
       {{ bad }}
   tasks:

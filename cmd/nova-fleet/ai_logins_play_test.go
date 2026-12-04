@@ -119,9 +119,9 @@ func TestAIHopsForwardOnlyIntoAnAILogin(t *testing.T) {
 	assert.NotContains(t, anyList(d["nova_ssh_privileged_groups"]), group)
 
 	keys := asText(sshdPlay(t)["vars"].(map[string]any)["sshd_keys_content"])
-	assert.Contains(t, keys, "AllowAgentForwarding no\nMatch Group {{ nova_ai_logins_group }}\n  AllowAgentForwarding yes\n")
-	assert.True(t, strings.HasSuffix(keys, "  AllowAgentForwarding yes\n"), "the Match block ends the drop-in (it ends with the file)")
-	assert.Contains(t, asText(sshdPlay(t)["vars"].(map[string]any)["sshd_wrong"]), "r.allowagentforwarding | default('') != 'no'")
+	assert.Contains(t, keys, "AllowAgentForwarding no\nMatch Group {{ nova_ai_logins_group }}\n  AllowAgentForwarding yes\n{% endif %}\n")
+	assert.True(t, strings.HasSuffix(keys, "  AllowAgentForwarding yes\n{% endif %}\n"), "the Match block ends the drop-in (it ends with the file)")
+	assert.Contains(t, asText(sshdPlay(t)["vars"].(map[string]any)["sshd_wrong"]), "ansible_facts['system'] == 'Linux' and r.allowagentforwarding | default('') != 'no'")
 
 	tpl, err := os.ReadFile("templates/ssh-names.config.j2")
 	require.NoError(t, err)
