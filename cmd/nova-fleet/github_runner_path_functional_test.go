@@ -112,20 +112,22 @@ func TestRunnerServiceKeepsOffIsolatedCPUs(t *testing.T) {
 	assert.NotContains(t, service, "CPUAffinity", "nothing read: no affinity")
 }
 
-// The Linux unit's TMPDIR is the login's runner-tmp unless the environment names one; the environment is the machine
-// record's (the inventory's nova_runner_env) when no -e replaces it. The plist sets none by default.
+// The Linux unit's TMPDIR is the runner's own job temp (<runner dir>/_work/_temp) whatever the environment names; the
+// environment is the machine record's (the inventory's nova_runner_env) when no -e replaces it. The plist sets none by
+// default, and a Mac's record TMPDIR reaches it.
 func TestRunnerTmpdirAndTheRecordsEnvironmentRender(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("ansible-playbook"); err != nil {
 		t.Skip("ansible-core is not installed on this machine; TestRunnerServiceFilesSetTmpdir still runs")
 	}
 	service, plist, _ := renderRunnerUnits(t)
-	assert.Regexp(t, `\nEnvironment=TMPDIR=/[^\n]*/\.cache/runner-tmp\n`, service, "the login's home (its passwd entry, ansible's user_dir)")
+	assert.Contains(t, service, "\nEnvironment=TMPDIR=/srv/runner-tmp\n", "the runner's own job temp, at its short bind path")
 	assert.NotContains(t, plist, "TMPDIR")
 	assert.NotContains(t, service, "nova-runner-login-net", "the fleet login's runners need no table of their own")
 
 	service, plist, _ = renderRunnerUnits(t, "-e", `{"nova_runner_env": {"TMPDIR": "/scratch/t", "ImageOS": "ubuntu24", "PATH": "/sdk/bin:/bin"}}`)
-	assert.Contains(t, service, "\nEnvironment=PATH=/sdk/bin:/bin\nEnvironment=TMPDIR=/scratch/t\nEnvironment=ImageOS=ubuntu24\n")
+	assert.Contains(t, service, "\nEnvironment=PATH=/sdk/bin:/bin\nEnvironment=TMPDIR=/srv/runner-tmp\nEnvironment=ImageOS=ubuntu24\n", "the record's TMPDIR never reaches a Linux unit (the play refuses it)")
+	assert.NotContains(t, service, "/scratch/t")
 	assert.Equal(t, 1, strings.Count(service, "TMPDIR="))
 	assert.Contains(t, plist, "<key>TMPDIR</key>\n    <string>/scratch/t</string>\n")
 
@@ -137,7 +139,7 @@ func TestRunnerTmpdirAndTheRecordsEnvironmentRender(t *testing.T) {
 	// login, which on a Linux CI host is ghrunner)
 	service, _, _ = renderRunnerUnits(t, "-e", "github_runner_user=ghrunner-t")
 	assert.Contains(t, service, "\nUser=ghrunner-t\n")
-	assert.Contains(t, service, "\nEnvironment=TMPDIR=/home/ghrunner-t/.cache/runner-tmp\n")
+	assert.Contains(t, service, "\nEnvironment=TMPDIR=/srv/runner-tmp\n")
 	assert.Contains(t, service, "\nEnvironment=PATH=/opt/nova/bin:/usr/local/sbin:")
 	assert.Contains(t, service, "\nRequires=nova-runner-login-net.service\nAfter=nova-runner-login-net.service\n")
 	// this runner's own rustup and cargo homes, set once, whatever the environment names

@@ -506,11 +506,44 @@ runners, and systemd's 8 MiB default refuses that. On a host whose kernel isolat
 (`isolcpus`, listed in `/sys/devices/system/cpu/isolated`) the unit sets `CPUAffinity=` to the online CPUs less the
 isolated ones (`github_runner_cpus`), so neither the runner nor anything its jobs start lands on an isolated CPU, where
 the scheduler never balances it and every thread placed there shares one core; systemd otherwise starts every unit on
-all CPUs. A host that isolates none gets no affinity line. It also sets `TMPDIR`, by default `<home>/.cache/runner-tmp`
-(`github_runner_tmpdir`), one directory for all the login's runners that the play makes (the login's, `0700`) before
-the units start: a job's temporary files land there and not in `/tmp`, and the health play's disk clean reads the
-directory from the units. A macOS daemon gets no `TMPDIR` unless `github_runner_env` names one, so its jobs use `/tmp`,
-which macOS cleans. A macOS daemon starts with `/opt/homebrew/bin` on its PATH, before the
+all CPUs. A host that isolates none gets no affinity line. A macOS daemon gets no `TMPDIR` unless `github_runner_env`
+names one, so its jobs use `/tmp`, which macOS cleans.
+
+**The sandbox (Linux).** A Linux runner's jobs write only their own work dir (Glenn, 2026-12-03: "make it so they can
+only write to their own... work dir"). The unit sets `ProtectSystem=strict` (the whole file system read-only) and `ProtectHome=read-only` (without it a
+`ReadWritePaths=` entry under `/home` leaves all of `/home` writable: measured on intel and amd-2, a job wrote the login's home and a sibling
+runner's directory), binds
+over `/tmp` and `/var/tmp` a private directory of the runner's own each (`_work/_tmp`, `_work/_var-tmp`: a job's write to `/tmp` lands in its
+own work dir and nowhere else, so a tool that hard-codes `/tmp`, such as `systemd-analyze verify`, works; nexus keeps its drivers' sockets in
+`/var/tmp`, a different directory from `TMPDIR`), and
+opens for writing only `ReadWritePaths=`: the runner's own directory (`_work`, `_diag`, hooks), on a runner login of its
+own that runner's rustup and cargo homes, the cache and tool homes the record's `runner_env` names under the login's home
+(`github_runner_write_env_keys`: `CCACHE_DIR`, `DOTNET_CLI_HOME`, `HEX_HOME`, `MIX_HOME`, the NuGet paths, `GOCACHE`,
+`GOMODCACHE`), the login's Go build and module caches and a few tool homes (`github_runner_write_tools`), the case-folding
+scratch, and `github_runner_write_extra`. Each is listed in the role's defaults and nowhere else; a leading `-` skips a
+path the host lacks. Not the runner login's home, not another runner's directory. `TMPDIR` is the runner's own job temp,
+`<runner dir>/_work/_temp` (`github_runner_tmpdir`, made by the play before the unit starts), which the runner
+empties after every job, so a test's leftovers never reach `/tmp` (amd-2 and amd-3, 2026-12-03: a 16G tmpfs `/tmp` at
+84% and the swap at 99%). A `TMPDIR` in the record's `runner_env` is one directory for every runner of the login, so the
+play refuses it on Linux (`RUNNER-TMPDIR`); remove it from the record. A job that breaks on the sandbox because it
+hard-codes `/tmp` is fixed, not the unit. `github_runner_sandbox: false` removes the lines for one run. Rootless containers (`tasks/containers.yml`): the
+runner login lingers (`loginctl enable-linger`), so systemd makes its `/run/user/<uid>` at every boot, a tmpfs; the unit
+sets `XDG_RUNTIME_DIR` to it, waits for `user@<uid>.service`, and opens it and `~/.local/share/containers` (made by the
+play, 0700) for writing, so podman's run root is per boot and its storage writable. Before this podman put its run root
+on disk under the old `TMPDIR` and its database kept that path, so every podman call after a reboot failed "boot ID
+differs" (amd-1 and hulk, 2026-12-04). A login whose podman database predates it is reset once by the play (`podman
+system reset --force` as the login, `PODMAN-RESET`: its images and containers go), marked by
+`~/.local/share/nova-podman-runroot-reset`; a second run changes nothing. The wall for a
+Mac or Windows runner is not this one:
+
+| Host type | What wraps a job | Where it can write |
+|---|---|---|
+| Linux runner (amd-1, amd-2, amd-3, hetzner1, hetzner2, hulk, intel, vision, and captain's WSL2 Linux runners) | the runner's systemd unit: `ProtectSystem=strict`, `BindPaths=` of private `_work/_tmp` and `_work/_var-tmp` over `/tmp` and `/var/tmp`, `ReadWritePaths=` | its own runner directory (with `_work/_temp` as `TMPDIR`), the caches and tool homes listed above; nothing else |
+| mini-m5, macbook, studio (macOS) | none: a LaunchDaemon dropped to the login, `sandbox-exec` is not in its `ProgramArguments`; only a command run through `nova-sandbox` has a wall (Seatbelt, writes only the `--write` dirs) | the login's whole home and the system's temp (`/var/folders`, which macOS cleans; `/tmp` there is on disk, not memory) |
+| captain's Windows runners (WSL machine, Windows side) | none (Windows services run as the login; `windows-runners` play) | the login's whole profile and `C:\` as the login may |
+| a command run through `nova-sandbox` (any host) | Landlock and seccomp on Linux, Seatbelt on macOS | only its `--write` dirs; `TMPDIR` is `.nova-sandbox-tmp` under the first, and `/tmp` is not granted |
+
+A macOS daemon starts with `/opt/homebrew/bin` on its PATH, before the
 system's, so a job finds Homebrew's formulae and its `python3`.
 
 **The runner login.** The runners run as `github_runner_user`: on Linux `ghrunner`, a login of their own, so
@@ -604,7 +637,8 @@ events may use them.
 | `github_runner_state` | one url: `present` (default) or `absent`, which retires every runner of that url |
 | `github_runner_deregister` | true: retiring removes the runner from GitHub (needs a removal token) |
 | `github_runner_env` | the service's environment, `{NAME: value}`, inherited by every job; default the machine record's `runner_env` (the inventory's `nova_runner_env`; `nova-config machine set <machine> --runner_env '<json-object>'`, cmd/nova-config/README.md), so every run for any url writes it. A `PATH` replaces the default (`nova_bin_dir` first, then the system's); a `TMPDIR` replaces `github_runner_tmpdir`. `-e github_runner_env` replaces the record's for one run; there a path under the login's home may be written `{{ ansible_facts['user_dir'] }}/...`, rendered per machine (the record holds literal values). [docs/examples/github-runners-env.yml](../../docs/examples/github-runners-env.yml) is a vars file with the url, scope, labels and an environment for Ubuntu runners, for `-e @github-runners-env.yml` (read from the directory you run in) |
-| `github_runner_tmpdir` | a Linux runner's `TMPDIR` when the environment names none: `<home>/.cache/runner-tmp` |
+| `github_runner_tmpdir` | a Linux runner's `TMPDIR`, its own job temp: `<runner dir>/_work/_temp` (a record's `TMPDIR` is refused) |
+| `github_runner_sandbox` | Linux: the unit's write wall (default true); `github_runner_write_env_keys`, `github_runner_write_tools`, `github_runner_write_extra` name what it opens beyond the runner's own directory |
 | `github_runner_user` | the login the runners run as: `ghrunner` on Linux, a login of its own ("The runner login"); the play's login on WSL and macOS; on Linux the play's login keeps the old way |
 | `github_runner_home` | that login's home: the play's login's, or `/home/<login>` |
 | `github_runner_base_labels` | `[fleet]`: the labels every runner gets, Linux, macOS and the Windows side |

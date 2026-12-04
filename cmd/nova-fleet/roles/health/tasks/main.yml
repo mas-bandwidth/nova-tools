@@ -359,7 +359,13 @@
     for f in /etc/systemd/system/github-runner-*.service; do
       [ -f "$f" ] || continue
       u=$(sed -n 's/^User=//p' "$f"); t=$(sed -n 's/^Environment=TMPDIR=//p' "$f")
-      [ -n "$u" ] && [ -n "$t" ] && echo "$u $(getent passwd "$u" | cut -d: -f6) $t"
+      [ -n "$u" ] && [ -n "$t" ] || continue
+      h=$(getent passwd "$u" | cut -d: -f6)
+      # each runner has its own job temp (<runner dir>/_work/_temp, bound at /srv/runner-tmp), emptied by the runner after each
+      # job; the clean refuses any _work dir, so the old login-wide runner-tmp stays named until nothing is left in it
+      case $t in */_work/*|/srv/runner-tmp) t=$h/.cache/runner-tmp ;; esac
+      [ -d "$t" ] || continue
+      echo "$u $h $t"
     done | sort -u
   register: health_runner_tmp
   changed_when: false
@@ -401,6 +407,7 @@
       Environment=DISK_WARN_PCT={{ nova_health_disk_warn_pct }}
       Environment=DISK_CLEAN_AGE_MIN={{ nova_health_disk_clean_age_min }}
       Environment=DISK_CLEAN_PRESSED_MIN={{ nova_health_disk_clean_pressed_min }}
+      Environment=DISK_CLEAN_TEST_AGE_MIN={{ nova_health_disk_clean_test_age_min }}
       Environment="DISK_CLEAN_DIRS={{ clean_dirs }}"
       Environment="DISK_CLEAN_CACHES={{ item.0.caches | join(':') }}"
       Environment="DISK_CLEAN_CACHE_ROOTS={{ (nova_health_disk_clean_cache_roots + ([item.0.caches[0] | dirname | dirname] if item.0.unit != 'nova-disk-clean' else [])) | unique | join(':') }}"
@@ -443,6 +450,62 @@
 
 - name: the changes, applied now
   ansible.builtin.meta: flush_handlers
+
+# ---- the tmpfs /tmp: the one-off sweep, then the swap ----
+# A tmpfs /tmp is memory: what jobs leave there pushes everything else into swap (amd-2, amd-3, 2026-12-03: 16G, 84% full,
+# swap at 99%). Each login's clean is run once now with the ages of a tmpfs, as that login (never another's entries, nothing a
+# process of the login holds open): what the login owns under /tmp and has not changed for 6 hours, and a Go test's temp dir
+# unchanged for nova_health_disk_clean_test_age_min. The runners' own sandbox keeps jobs out of /tmp from now on.
+- name: is /tmp a tmpfs
+  ansible.builtin.command: stat -f -c %T /tmp
+  register: health_tmp_fstype
+  changed_when: false
+  check_mode: false
+  when: nova_health_disk_clean | bool
+
+- name: each login's leftovers in a tmpfs /tmp, swept now
+  ansible.builtin.shell: >-
+    DISK_CLEAN_DIRS=/tmp DISK_CLEAN_CACHES= DISK_CLEAN_CACHE_ROOTS= DISK_CLEAN_GOCACHE_MAX_GB=0
+    DISK_CLEAN_AGE_MIN=360 DISK_CLEAN_PRESSED_MIN=360 DISK_CLEAN_TEST_AGE_MIN={{ nova_health_disk_clean_test_age_min }}
+    DISK_WARN_PCT={{ nova_health_disk_warn_pct }} /usr/local/sbin/nova-disk-clean
+  register: health_tmp_swept
+  become: true
+  become_user: "{{ item.user }}"
+  vars: { ansible_pipelining: true }
+  loop: "{{ health_cleans | default([]) }}"
+  loop_control: { label: "{{ item.user }}" }
+  changed_when: "health_tmp_swept.results | default([]) | map(attribute='stdout') | join('\n') is search('(^|\\n)CLEAN /tmp')"
+  when: nova_health_disk_clean | bool and health_tmp_fstype.stdout | default('') == 'tmpfs' and not ansible_check_mode
+
+# The swap, recycled (swapoff -a, swapon -a) only when it is over 50% used and the memory available is at least one and a
+# half times what it holds, so taking it back cannot start the OOM killer; otherwise it is left and the line says why. A
+# swapoff that fails puts the swap back. The health watch's DISK-WARN is not touched.
+- name: the swap, recycled when that is safe
+  ansible.builtin.shell: |
+    set -u
+    tot=$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo); free=$(awk '/^SwapFree:/ {print $2}' /proc/meminfo)
+    avail=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+    [ "${tot:-0}" -gt 0 ] || { echo "SWAP none"; exit 0; }
+    used=$((tot - free)); pct=$((used * 100 / tot))
+    [ "$pct" -gt 50 ] || { echo "SWAP ok used=${pct}%"; exit 0; }
+    if [ "$avail" -lt $((used * 3 / 2)) ]; then
+      echo "SWAP-LEFT used=${pct}% (${used}KiB) available=${avail}KiB is under 1.5x what the swap holds; not recycled"; exit 0
+    fi
+    if timeout 900 swapoff -a; then swapon -a; echo "SWAP-RECYCLED was used=${pct}% (${used}KiB) available=${avail}KiB"
+    else swapon -a; echo "SWAP-FAIL swapoff did not finish; the swap is back on" >&2; exit 1; fi
+  args: { executable: /bin/bash }
+  register: health_swap
+  become: true
+  changed_when: "'SWAP-RECYCLED' in health_swap.stdout"
+  when: nova_health_disk_clean | bool and health_tmp_fstype.stdout | default('') == 'tmpfs' and not ansible_check_mode
+
+- name: what the sweep and the swap did
+  ansible.builtin.debug:
+    msg: >-
+      TMP-SWEEP {{ inventory_hostname }} {{ health_tmp_fstype.stdout }}:
+      {{ health_tmp_swept.results | default([]) | map(attribute='stdout') | map('regex_findall', '(?m)^CLEAN-DONE.*$') | map('join', '') | join('; ') }}
+      | {{ health_swap.stdout | default('swap not touched') }}
+  when: nova_health_disk_clean | bool and health_tmp_fstype.stdout | default('') == 'tmpfs' and not ansible_check_mode
 
 # ---- the receipt, read back ----
 - name: what the machine reports

@@ -1,0 +1,97 @@
+---
+# Rootless containers (podman) inside a Linux runner's sandbox (runner.service.j2). The unit's file system is read-only
+# but for the paths it names, so podman needs two of its own there:
+#   its run root   a per-boot tmpfs: the login's /run/user/<uid>, which systemd-logind makes at boot for a login that
+#                  lingers (enabled here), given to the unit as XDG_RUNTIME_DIR. Without it podman put its run root
+#                  under TMPDIR on disk, and its database kept that path, so after a reboot every podman call failed
+#                  "boot ID differs" (amd-1, hulk, 2026-12-04).
+#   its storage    <home>/.local/share/containers, made here (0700, the login's), so the unit can open it: a path a
+#                  ReadWritePaths entry names must exist when the unit starts.
+# A database made with the old run root is reset once (`podman system reset --force` as the login, with the new
+# XDG_RUNTIME_DIR), and the marker <home>/.local/share/nova-podman-runroot-reset says it was; a second run changes
+# nothing. A machine without podman gets the run dir and the storage directory, and no reset.
+- name: the runner login's uid (Linux)
+  ansible.builtin.command:
+    argv: [id, -u, "{{ github_runner_user }}"]
+  register: github_runner_uid_read
+  changed_when: false
+  check_mode: false
+
+- name: the runner login's uid
+  ansible.builtin.set_fact:
+    github_runner_uid: "{{ github_runner_uid_read.stdout | trim }}"
+
+- name: the runner login lingers, so its /run/user/<uid> is made at every boot
+  ansible.builtin.command:
+    argv: [loginctl, enable-linger, "{{ github_runner_user }}"]
+    creates: "/var/lib/systemd/linger/{{ github_runner_user }}"
+  become: true
+
+- name: its /run/user/<uid> is there now (its user manager started)
+  ansible.builtin.systemd_service:
+    name: "user@{{ github_runner_uid }}.service"
+    state: started
+  become: true
+  when: not ansible_check_mode
+
+- name: podman's storage directory of the runner login
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0700"
+  loop:
+    - "{{ github_runner_home }}/.local"
+    - "{{ github_runner_home }}/.local/share"
+    - "{{ github_runner_home }}/.local/share/containers"
+  become: "{{ github_runner_other }}"
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
+
+- name: is podman here, and was its database reset onto the per-boot run root
+  ansible.builtin.shell: |
+    command -v podman >/dev/null 2>&1 && echo podman=yes || echo podman=no
+    [ -e "$HOME/.local/share/nova-podman-runroot-reset" ] && echo marker=yes || echo marker=no
+  args: { executable: /bin/sh }
+  environment: { HOME: "{{ github_runner_home }}" }
+  register: github_runner_podman_state
+  changed_when: false
+  check_mode: false
+  become: "{{ github_runner_other }}"
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
+
+- name: podman's database moved onto the per-boot run root, once
+  ansible.builtin.debug:
+    msg: >-
+      PODMAN-RESET {{ inventory_hostname }} {{ github_runner_user }}: {{ 'would reset' if ansible_check_mode else 'reset' }}
+      (podman system reset --force, XDG_RUNTIME_DIR=/run/user/{{ github_runner_uid }}); its images and containers go
+  when: "'podman=yes' in github_runner_podman_state.stdout and 'marker=no' in github_runner_podman_state.stdout"
+
+- name: podman system reset, as the runner login
+  ansible.builtin.shell: |
+    set -eu
+    podman system reset --force
+    touch "$HOME/.local/share/nova-podman-runroot-reset"
+    mkdir -p -m 0700 "$HOME/.local/share/containers"
+    echo PODMAN-RESET-DONE
+  args: { executable: /bin/sh, chdir: / }
+  environment:
+    HOME: "{{ github_runner_home }}"
+    XDG_RUNTIME_DIR: "/run/user/{{ github_runner_uid }}"
+  become: "{{ github_runner_other }}"
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
+  when: >-
+    not ansible_check_mode
+    and 'podman=yes' in github_runner_podman_state.stdout and 'marker=no' in github_runner_podman_state.stdout
+
+- name: the marker, where podman is absent (nothing to reset)
+  ansible.builtin.file:
+    path: "{{ github_runner_home }}/.local/share/nova-podman-runroot-reset"
+    state: touch
+    modification_time: preserve
+    access_time: preserve
+  become: "{{ github_runner_other }}"
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
+  when: "'podman=no' in github_runner_podman_state.stdout and 'marker=no' in github_runner_podman_state.stdout"

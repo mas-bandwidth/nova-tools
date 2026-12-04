@@ -439,3 +439,59 @@ func TestFunctionalDiskReportSaysCritAtNinetyFive(t *testing.T) {
 		t.Errorf("under both: %s", out)
 	}
 }
+
+// A Go test's temp dir on a tmpfs goes by its age alone, even holding a git fixture or a lock (those kept every functional
+// test's origin.git for ever and filled amd-2's and amd-3's tmpfs /tmp, 2026-12-03); a changed-within-the-age one, a name
+// that is not a test's, and a process-held one stay; off unless DISK_CLEAN_TEST_AGE_MIN is set. /dev/shm is a tmpfs.
+func TestFunctionalDiskCleanSweepsATestsTempDirOnATmpfsByAge(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skip("nova-disk-clean reads /proc and uses GNU find: Linux only")
+	}
+	shm, err := os.MkdirTemp("/dev/shm", "nova-disk-clean-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(shm) })
+	mk := func(rel string) {
+		p := filepath.Join(shm, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk("TestFunctionalOne123/001/origin.git/HEAD")
+	mk("TestFunctionalTwo456/001/schema.lock")
+	mk("TestHeld789/f")
+	mk("notatest123/x/HEAD")
+	mk("TestNoDigits/f")
+	hold := exec.Command("sleep", "30")
+	hold.Dir = filepath.Join(shm, "TestHeld789")
+	if err := hold.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hold.Process.Kill(); _ = hold.Wait() })
+	present := func(rel string) bool { _, err := os.Stat(filepath.Join(shm, rel)); return err == nil }
+	env := []string{"DISK_CLEAN_DIRS=" + shm, "DISK_WARN_PCT=100", "DISK_CLEAN_AGE_MIN=2880"}
+
+	if out := runClean(t, env...); !present("TestFunctionalOne123") || strings.Contains(out, "CLEAN /") {
+		t.Errorf("with DISK_CLEAN_TEST_AGE_MIN unset a test dir with a git fixture went: %s", out)
+	}
+	if out := runClean(t, append(env, "DISK_CLEAN_TEST_AGE_MIN=60")...); !present("TestFunctionalOne123") || !present("TestFunctionalTwo456") {
+		t.Errorf("a test dir changed within the age went: %s", out)
+	}
+	out := runClean(t, append(env, "DISK_CLEAN_TEST_AGE_MIN=0")...)
+	for rel, want := range map[string]bool{
+		"TestFunctionalOne123": false, // an origin.git inside: not unpushed work in a test's temp dir
+		"TestFunctionalTwo456": false, // a lock inside
+		"TestHeld789":          true,  // a process of the login works in it
+		"notatest123":          true,  // not named for a test: the usual keep rules (a HEAD file) hold
+		"TestNoDigits":         true,  // not a MkdirTemp name: untouched (and young under the 2-day age)
+	} {
+		if present(rel) != want {
+			t.Errorf("%s present=%v, want %v: %s", rel, present(rel), want, out)
+		}
+	}
+}
