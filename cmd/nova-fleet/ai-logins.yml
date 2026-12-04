@@ -1,0 +1,36 @@
+# purpose: one login per AI on every Linux machine, each its own home and its own public key only; the logins nova_ai_logins marks sudo run anything as root, every other is in no privileged group and has no sudo (all Linux machines)
+#
+# ai-logins.yml (cmd/nova-fleet/README.md, "ai-logins"). From nova_ai_logins (-e @<vars file>), a list of
+# {name, key, sudo}: on each Linux machine a login of each name (bash, password locked, its own group and no other,
+# /home/<name> and ~/.ssh at 0700, ~/.ssh/authorized_keys holding that one public key and nothing else). A login with
+# sudo: true gets /etc/sudoers.d/90-nova-ai-<name> (NOPASSWD: ALL, read by visudo -c before it is installed); the
+# drop-in of a name that no longer has sudo is removed. Then each login is read back: one without sudo in a group of
+# nova_ssh_privileged_groups, or that sudo -l lets run anything, stops the run (AI-LOGINS STOP); one with sudo must be
+# let run all. On WSL, whose interop runs wsl.exe -u root for any login, only the sudo logins are made. Every name and
+# key is checked before anything is written (AI-LOGINS REFUSED). One line per machine:
+# AI-LOGINS <machine> logins=<names> sudo=<names> withheld=<names|-> pq-keys=<yes|no (...)> stale=<names|->,
+# pq-keys saying whether the machine's running sshd takes a post-quantum user key (else run: nova-fleet openssh) and
+# stale naming logins this play made that the list no longer has (left as they are).
+#
+#   nova-fleet ai-logins --check --diff -- -e @<vars file>
+#   nova-fleet ai-logins -- -e @<vars file> -l <canary>
+#   nova-fleet ai-logins -- -e @<vars file>
+- name: one login per AI
+  hosts: all:!windows   # a plain Windows host (group windows) runs only windows-runners
+  gather_facts: false   # gathered by the first task: only there is a machine that does not answer let off
+  become: false
+  tasks:
+    - name: the machine's facts
+      ansible.builtin.setup: { gather_subset: [min] }
+      ignore_unreachable: true
+
+    - name: a machine that did not answer
+      ansible.builtin.debug: { msg: "AI-LOGINS {{ inventory_hostname }} OFFLINE" }
+      when: ansible_facts.env is not defined
+
+    - name: skipped when offline
+      ansible.builtin.meta: end_host
+      when: ansible_facts.env is not defined
+
+    - name: the logins
+      ansible.builtin.include_role: { name: ai-logins }

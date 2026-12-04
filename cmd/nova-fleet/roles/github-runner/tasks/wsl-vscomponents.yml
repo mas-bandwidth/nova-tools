@@ -1,0 +1,48 @@
+---
+# Visual Studio components (MSVC toolsets and the like) a WSL machine's Windows runners build with, on a machine whose
+# run names them (-e '{"nova_windows_vs_components":["Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64",...]}';
+# none by default, and a run without it leaves Visual Studio as it is) (files/runner-windows.ps1 vscomponents). Each id
+# vswhere does not find on the machine's one instance is added by the installer's modify, never while a runner holds a
+# job; nothing installed is removed or updated. --check prints the plan only. cmd/nova-fleet/README.md, "Visual Studio
+# components".
+
+- name: is this a WSL machine with interop (Visual Studio components)
+  ansible.builtin.stat: { path: "{{ github_runner_wsl_interop }}" }
+  register: github_runner_vscomponents_interop
+
+- name: the components
+  when: github_runner_vscomponents_interop.stat.exists and nova_windows_vs_components | default([]) | length > 0
+  block:
+    - name: the component ids are a list
+      ansible.builtin.assert:
+        quiet: true
+        that: nova_windows_vs_components is sequence and nova_windows_vs_components is not string
+        fail_msg: >-
+          VSCOMPONENT {{ inventory_hostname }}: nova_windows_vs_components is a list of installer component ids; give it
+          as JSON: -e '{"nova_windows_vs_components":["Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64"]}'
+
+    - name: the plan (Visual Studio components)
+      ansible.builtin.debug:
+        msg: >-
+          VSCOMPONENT-PLAN {{ inventory_hostname }} components={{ nova_windows_vs_components | sort | join(',') }}
+          (check: nothing changed)
+      when: ansible_check_mode
+
+    - name: the scripts, staged (Visual Studio components)
+      ansible.builtin.include_tasks: wsl-stage.yml
+
+    - name: the components, added where missing
+      ansible.builtin.shell: >-
+        {{ github_runner_win_stage_check }} &&
+        "{{ github_runner_wsl_powershell }}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {{ github_runner_wsl_script | quote }}
+        -Action vscomponents -Components {{ nova_windows_vs_components | sort | join(';') | quote }} </dev/null
+      args: { executable: /bin/sh }
+      register: github_runner_vscomponents
+      changed_when: github_runner_vscomponents.stdout is search('^VSCOMPONENT \S+ added ', multiline=True)
+      failed_when: github_runner_vscomponents.rc != 0 or github_runner_vscomponents.stdout is not search('^VSCOMPONENT \S+ ', multiline=True)
+      when: not ansible_check_mode
+
+    - name: the components' receipt
+      ansible.builtin.debug:
+        msg: "{{ github_runner_vscomponents.stdout_lines | select('match', '^VSCOMPONENT') | map('regex_replace', '^(\\S+) ', '\\1 ' ~ inventory_hostname ~ ' ') | join('\n') }}"
+      when: not ansible_check_mode
