@@ -160,6 +160,11 @@ github_runner_casefold_dir: /srv/casefold
 github_runner_casefold_image: "{{ nova_shared_dir }}/casefold.img"
 github_runner_casefold_size: 1G
 
+# Linux: needrestart's drop-in that deselects every github-runner unit from its restarts after a package upgrade
+# (tasks/needrestart.yml); the runners restart themselves between jobs.
+github_runner_needrestart_conf: /etc/needrestart/conf.d/90-nova-github-runner.conf
+github_runner_needrestart_main: /etc/needrestart/needrestart.conf
+
 # Linux only: run the runner's bin/installdependencies.sh (system packages) once per
 # release on the host.
 github_runner_install_dependencies: true
