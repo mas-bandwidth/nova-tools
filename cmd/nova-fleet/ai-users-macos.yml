@@ -1,4 +1,4 @@
-# purpose: each AI its own hidden, password-less, non-admin user on every Mac (stella, johnny, emma, alex, aurora; uid = gid 451..455; all with the login in group nexus-ai, gid 450), and each AI's seat keys copied into its own home on the control node
+# purpose: each AI its own hidden, password-less, non-admin user on every Mac, reached by ssh only with its own key and hopping on with it forwarded (stella, johnny, emma, alex, aurora; uid = gid 451..455; all with the login in group nexus-ai, gid 450), and each AI's seat keys copied into its own home on the control node
 #
 # ai-users-macos.yml (cmd/nova-fleet/README.md, "ai-users-macos"). On every machine whose row is darwin: each AI a
 # user and a private group of the same name and id (never staff), IsHidden 1, Password *, no AuthenticationAuthority
@@ -7,12 +7,17 @@
 # from the login's ~/.config/nova-secrets into /Users/<name>/.config/nova-secrets, its own, 0600. A name or id held by
 # anything else refuses the run before it writes. The login's home is made no looser than 0750 (g-w,o-rwx; its ACL
 # left as it is). One line per machine:
-# AI-USERS-MACOS host=<machine> users=<names> created=<names|none> changes=<n> nexus-ai=<gid> keys=<copied:N|none-here>
+# AI-USERS-MACOS host=<machine> users=<names> created=<names|none> changes=<n> nexus-ai=<gid> ssh-config=<n>
+# sshd-forwarding=<ok|written> authorized_keys=<n> keys=<copied:N|none-here>
 # home-<login>=<mode before>[->closed].
 #
-#   nova-fleet ai-users-macos --check --diff
-#   nova-fleet ai-users-macos
-#   nova-fleet ai-users-macos -- -l mini-m5
+# Each AI also gets ~/.ssh: authorized_keys with its own key from ai-logins' nova_ai_logins, a config that logs in
+# to fleet machines as itself with its agent forwarded (nowhere else), and ssh-names' fleet names and host keys copied
+# from the login; sshd forwards an agent only for the AIs and rowan (a drop-in, checked with sshd -T, removed if wrong).
+#
+#   nova-fleet ai-users-macos --check --diff -- -e @ai-logins.vars.yml
+#   nova-fleet ai-users-macos -- -e @ai-logins.vars.yml -l mini-m5
+#   nova-fleet ai-users-macos -- -e @ai-logins.vars.yml
 - name: each AI its own user on every Mac
   hosts: all:!windows:!managed
   gather_facts: false

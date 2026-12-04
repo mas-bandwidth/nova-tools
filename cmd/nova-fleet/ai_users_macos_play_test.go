@@ -153,3 +153,63 @@ func TestAIUsersMacosScriptShape(t *testing.T) {
 	}
 	assert.True(t, strings.HasPrefix(s, "#!/bin/sh\n"))
 }
+
+// sshd forwards an agent only to the AIs (and rowan), never to the login; the drop-in is read first, checked by sshd
+// before it is installed, and taken away again when sshd -T does not show exactly that
+func TestAIUsersMacosAgentForwardingOnlyForTheAIs(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile(aiUsersMacosRole + "/templates/sshd-agent-forwarding.conf.j2")
+	require.NoError(t, err)
+	var rules []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") {
+			rules = append(rules, l)
+		}
+	}
+	assert.Equal(t, []string{
+		"AllowAgentForwarding no",
+		"Match User {{ ai_users_macos_forward_users | join(',') }}",
+		"AllowAgentForwarding yes",
+	}, rules)
+	d, err := os.ReadFile(aiUsersMacosRole + "/defaults/main.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(d), "ai_users_macos_sshd_dropin: /etc/ssh/sshd_config.d/00-")
+	assert.Contains(t, string(d), `ai_users_macos_forward_users: "{{ ['rowan'] + (ai_users_macos_users | map(attribute='name') | list) }}"`)
+	tasks := aiUsersMacosTasks(t)
+	var write, rescue map[string]any
+	for _, task := range tasks {
+		if task["name"] == "agent forwarding for the AIs only, a drop-in read before every other" {
+			write = task
+		}
+		if task["name"] == "sshd reads it, and forwards an agent for the AIs and not for the login" {
+			rescue = task
+		}
+	}
+	require.NotNil(t, write)
+	require.NotNil(t, rescue)
+	assert.Equal(t, "/usr/sbin/sshd -t -f %s", write["ansible.builtin.template"].(map[string]any)["validate"])
+	r := mapsOf(t, rescue["rescue"])
+	require.NotEmpty(t, r)
+	assert.Equal(t, "absent", r[0]["ansible.builtin.file"].(map[string]any)["state"], "a drop-in sshd -T rejects is taken away")
+}
+
+// an AI's ssh config: its own name and agent forwarding to fleet names only, nothing forwarded anywhere else, then
+// ssh-names' own file for the addresses and host keys; its key comes from ai-logins' nova_ai_logins, never the env
+func TestAIUsersMacosSSHConfig(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile(aiUsersMacosRole + "/templates/ssh-config.j2")
+	require.NoError(t, err)
+	s := string(b)
+	host := strings.Index(s, "\nHost {{")
+	star := strings.Index(s, "\nHost *\n")
+	inc := strings.Index(s, "\nInclude ~/.ssh/config.d/nova-fleet")
+	require.True(t, host >= 0 && star > host && inc > star, "fleet names, then every other host, then ssh-names' file")
+	assert.Contains(t, s[host:star], "User {{ item.name }}")
+	assert.Contains(t, s[host:star], "ForwardAgent yes")
+	assert.Contains(t, s[star:inc], "ForwardAgent no")
+	assert.Contains(t, s, "\nMatch all\nInclude", "the Include is in no Host block")
+	m, err := os.ReadFile(aiUsersMacosRole + "/tasks/main.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(m), "nova_ai_logins")
+	assert.NotContains(t, string(m), "lookup('env'")
+}

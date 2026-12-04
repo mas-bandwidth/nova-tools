@@ -18,3 +18,10 @@ ai_users_macos_shell: /bin/zsh
 # ai-<name>.classic.key): the control node. Each is copied into /Users/<name>/.config/nova-secrets/, the AI's own,
 # 0600; the login's copy is left in place.
 ai_users_macos_keys_host: studio
+# The logins sshd forwards an agent for: the AIs and rowan; never the machine's login.
+ai_users_macos_forward_users: "{{ ['rowan'] + (ai_users_macos_users | map(attribute='name') | list) }}"
+# The drop-in that says so: 00- so it is read before any other (sshd takes the first value it reads).
+ai_users_macos_sshd_dropin: /etc/ssh/sshd_config.d/00-nova-agent-forwarding.conf
+# What an AI's key in nova_ai_logins must be: one post-quantum public key line (type, base64, an optional printable comment),
+# so a private key or a classic key is never written to authorized_keys.
+ai_users_macos_pub_pattern: '^ssh-mldsa44-ed25519(@openssh[.]com)? [A-Za-z0-9+/]+={0,2}( [ -~]*)?$'

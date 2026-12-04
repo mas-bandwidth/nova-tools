@@ -1,0 +1,6 @@
+# nova-fleet ai-users-macos: an agent is forwarded only to the AIs, who go on from one fleet machine to the next as
+# themselves with their own key; never to anyone else, the machine's login included. A Match block in a file read by
+# Include ends at the end of that file.
+AllowAgentForwarding no
+Match User {{ ai_users_macos_forward_users | join(',') }}
+  AllowAgentForwarding yes
