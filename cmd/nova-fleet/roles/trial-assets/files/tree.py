@@ -22,6 +22,14 @@
                                   each .<name>.work-* whose .held lock it can take: a live run's is left), read-only
                                   trees made writable first (no link followed); print each, and "held <path>" for each
                                   work directory left
+  tree.py pinned <lock> <cache>   print "ok", or the first way the coursier cache differs from the lock (exit 1): the
+                                  lock is one line per artifact, `<sha256> <path>` under the cache's
+                                  https/repo1.maven.org/maven2/, `#` lines and blank lines aside; every artifact must be
+                                  there as a regular file with that SHA-256, and nothing else may be: under maven2 a
+                                  file whose name starts with `.` is coursier's own record of a download and a
+                                  maven-metadata.xml is a version listing (neither is a jar or pom a build reads), and
+                                  .nova-schema at the top is the role's; any other file, or any link, is a difference.
+                                  A malformed lock is refused (exit 2)
   tree.py place <stage> <dest>    put stage at dest: when dest exists, exchange the two in one rename
                                   (renameat2 RENAME_EXCHANGE on Linux, renamex_np RENAME_SWAP on macOS; two renames
                                   where the filesystem has neither, or TRIAL_ASSETS_TEST_NO_EXCHANGE=1, a switch for the
@@ -39,6 +47,7 @@ import hashlib
 import os
 import posixpath
 import pwd
+import re
 import secrets
 import shutil
 import stat
@@ -134,6 +143,59 @@ def unpack(tar, root):
                 os.chmod(p, 0o755)
 
 
+def file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+MAVEN = "https/repo1.maven.org/maven2/"
+
+
+def read_lock(path):
+    want = {}
+    with open(path, encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split()
+            if (len(parts) != 2 or not re.fullmatch("[0-9a-f]{64}", parts[0]) or not inside(parts[1])
+                    or posixpath.normpath(parts[1]) != parts[1] or parts[1] in want):
+                refuse("%s line %d is not `<sha256> <path>` (a new path, inside the repository)" % (path, n))
+            want[parts[1]] = parts[0]
+    if not want:
+        refuse(path + " names no artifact")
+    return want
+
+
+def pinned(lock_path, cache):
+    """The first way cache differs from the lock, or "" when it holds exactly the lock's artifacts."""
+    want = read_lock(lock_path)
+    for rel in sorted(want):
+        p = os.path.join(cache, *(MAVEN + rel).split("/"))
+        if os.path.islink(p) or not os.path.isfile(p):
+            return rel + " is missing"
+        if file_sha256(p) != want[rel]:
+            return rel + " does not match its pinned SHA-256"
+    for root, dirs, files in os.walk(cache):
+        if root == cache:
+            dirs[:] = [d for d in dirs if d != ".nova-schema"]
+        for name in dirs + files:
+            p = os.path.join(root, name)
+            rel = os.path.relpath(p, cache).replace(os.sep, "/")
+            if os.path.islink(p):
+                return rel + " is a link"
+            if name in dirs:
+                continue
+            record = name.startswith(".") or name == "maven-metadata.xml"
+            if not rel.startswith(MAVEN) or (not record and rel[len(MAVEN):] not in want):
+                return rel + " is not in the lock"
+    return ""
+
+
 def digest(top, skip=None):
     lines = []
     for root, dirs, files in os.walk(top):
@@ -150,11 +212,7 @@ def digest(top, skip=None):
             elif stat.S_ISDIR(st.st_mode):
                 lines.append("d %s" % rel)
             elif stat.S_ISREG(st.st_mode):
-                h = hashlib.sha256()
-                with open(p, "rb") as f:
-                    for b in iter(lambda: f.read(1 << 20), b""):
-                        h.update(b)
-                lines.append("f %s %s %s" % (rel, "x" if st.st_mode & 0o111 else "-", h.hexdigest()))
+                lines.append("f %s %s %s" % (rel, "x" if st.st_mode & 0o111 else "-", file_sha256(p)))
             else:
                 lines.append("o %s" % rel)
     lines.sort()
@@ -337,10 +395,15 @@ def main(argv):
                 if os.path.lexists(p):
                     remove(p)
                 print(p)
+    elif len(argv) == 4 and argv[1] == "pinned":
+        why = pinned(argv[2], argv[3])
+        print(why or "ok")
+        if why:
+            sys.exit(1)
     elif len(argv) == 4 and argv[1] == "place":
         print(place(argv[2], argv[3]))
     else:
-        refuse("usage: tree.py extract|digest|where|lock|hold|sweep|place ... (see its docstring)")
+        refuse("usage: tree.py extract|digest|where|lock|hold|sweep|pinned|place ... (see its docstring)")
 
 
 if __name__ == "__main__":

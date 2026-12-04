@@ -31,6 +31,8 @@ type trialDefaults struct {
 	SDKDir       string `yaml:"nova_sdk_dir"`
 	GoModCache   string `yaml:"nova_trial_gomodcache_dir"`
 	CoursierDir  string `yaml:"nova_trial_coursier_dir"`
+	CoursierLock string `yaml:"nova_trial_coursier_lock"`
+	Parts        string `yaml:"nova_trial_parts"`
 	CoursierPins struct {
 		ScalaCLI string `yaml:"scala_cli"`
 		Java     string `yaml:"java"`
@@ -93,6 +95,8 @@ func TestTrialAssetsPlayFetchesOnTheControlNodeThenRunsOnEachBench(t *testing.T)
 	var top []map[string]any
 	require.NoError(t, yaml.Unmarshal(b2, &top))
 	assert.Equal(t, true, runnerTask(t, top, "the pinned commits, fetched on the control node")["any_errors_fatal"])
+	assert.Equal(t, "'referee' in trial_parts or 'gomodcache' in trial_parts",
+		runnerTask(t, top, "the pinned commits, fetched on the control node")["when"], "the coursier cache alone needs no commit")
 	cleanup := runnerTask(t, main, "the control node's work directory, removed")
 	assert.Equal(t, "localhost", cleanup["delegate_to"])
 	assert.Equal(t, false, cleanup["check_mode"])
@@ -228,6 +232,44 @@ func TestTrialAssetsCoursierCacheIsForTheSDKsScalaCLI(t *testing.T) {
 	assert.Equal(t, "3.10.1", d.CoursierPins.Scala)
 	assert.Equal(t, "1.2.1", d.CoursierPins.Munit)
 
+}
+
+// The coursier cache is the lock's artifacts, each by its SHA-256: the lock is the role's own file, every line a digest
+// and a path inside the repository, and it pins the Scala and munit the cache is for.
+func TestTrialAssetsCoursierLockPinsTheCache(t *testing.T) {
+	t.Parallel()
+	d, _ := readTrialDefaults(t)
+	assert.Equal(t, "referee,gomodcache,coursier", d.Parts, "a run makes all three unless told otherwise")
+	assert.Equal(t, "scala-coursier.lock", d.CoursierLock)
+	b, err := os.ReadFile(trialAssetsRole + "/files/" + d.CoursierLock)
+	require.NoError(t, err)
+	seen := map[string]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		require.Len(t, fields, 2, line)
+		assert.Regexp(t, `^[0-9a-f]{64}$`, fields[0], line)
+		assert.Equal(t, filepath.Clean(fields[1]), fields[1], line)
+		assert.False(t, filepath.IsAbs(fields[1]) || strings.HasPrefix(fields[1], ".."), line)
+		assert.False(t, seen[fields[1]], "%s twice", fields[1])
+		seen[fields[1]] = true
+	}
+	assert.Len(t, seen, 40)
+	for _, artifact := range []string{
+		"org/scala-lang/scala3-library_3/" + d.CoursierPins.Scala + "/scala3-library_3-" + d.CoursierPins.Scala + ".jar",
+		"org/scala-lang/scala3-compiler_3/" + d.CoursierPins.Scala + "/scala3-compiler_3-" + d.CoursierPins.Scala + ".jar",
+		"org/scalameta/munit_3/" + d.CoursierPins.Munit + "/munit_3-" + d.CoursierPins.Munit + ".jar",
+	} {
+		assert.True(t, seen[artifact], "the lock pins %s", artifact)
+	}
+
+	// the bench gets the lock beside the scripts, and coursier.sh is given it
+	copied := runnerTask(t, trialTasks(t, "main.yml"), "the role's scripts")["loop"]
+	assert.Contains(t, copied, "{{ nova_trial_coursier_lock }}")
+	args := runnerTask(t, trialTasks(t, "coursier.yml"), "the coursier cache's lock")["ansible.builtin.set_fact"].(map[string]any)["trial_coursier_args"]
+	assert.Equal(t, "{{ trial_tools.path }}/{{ nova_trial_coursier_lock | basename }}", args.([]any)[len(args.([]any))-1])
 }
 
 func TestTrialAssetsREADME(t *testing.T) {

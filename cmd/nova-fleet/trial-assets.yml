@@ -19,8 +19,9 @@
 #                                    verify` with GOPROXY=off; read-only
 #   <sdk>/coursier-schema            a coursier cache holding what `scala-cli test --server=false` needs to compile and
 #                                    run a munit test (scala-cli, Scala and munit as pinned, the SDK's JDK), built by
-#                                    one such run from a fresh HOME and user.home, then run again with
-#                                    COURSIER_MODE=offline; read-only, its files' digest recorded
+#                                    one such run from a fresh HOME and user.home, checked to hold exactly the
+#                                    artifacts of roles/trial-assets/files/scala-coursier.lock with their SHA-256s,
+#                                    then run again with COURSIER_MODE=offline; read-only, its files' digest recorded
 #
 # Each destination is replaced only under its own lock (<parent>/.<name>.lock), by an exchange rename where the OS has
 # one; what an interrupted run left beside it is swept at the start of the next. A wall already reading the old one
@@ -31,6 +32,7 @@
 #
 #   nova-fleet trial-assets --check -- -e nova_schema_referee_ref=<commit> -e nova_schema_ref=<commit> -l <machine>
 #   nova-fleet trial-assets -- -e nova_schema_referee_ref=<commit> -e nova_schema_ref=<commit> -l bench
+#   nova-fleet trial-assets -- -e nova_trial_parts=coursier -l bench     (the coursier cache alone: no commit)
 - name: what schema's benchmark trial walls read, on each bench
   hosts: bench
   gather_facts: true

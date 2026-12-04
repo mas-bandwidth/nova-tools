@@ -265,7 +265,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `redis` | the Redis nova-bus talks to, on each machine of the services group | `nova_seal_*` to seal its password |
 | `runner-packages` | the packages a CI runner's tests need, from `nova_runner_packages` (a CI toolchain by default), on each machine of the bench and runner groups (a sprint card's gate needs what a CI job needs); packages only, nothing started. `join` runs it for a bench or runner | nothing; `-l` the machines |
 | `sdk-toolchain` | the pinned language toolchains in each bench and runner login's `~/sdk` (Go, Node, Dart, Erlang/Elixir, Java, .NET 10 and 8, linters, fuzzers, provers), Rust through a pinned rustup; as the login, only what is missing. `join` runs it for a bench or runner | nothing; `-l` the machines |
-| `trial-assets` | what schema's benchmark trial walls read on each bench: `~/schema-referee` (the private schema-referee repository at a commit, copied out from the control node, mode 0700) and, in the login's SDK, an offline Go module cache and coursier cache for schema (bench group) | `nova_schema_referee_ref` and `nova_schema_ref` (each a 40-hex commit; no default); `gh` on the control node logged in with read access to both repositories; `sdk-toolchain` run first |
+| `trial-assets` | what schema's benchmark trial walls read on each bench: `~/schema-referee` (the private schema-referee repository at a commit, copied out from the control node, mode 0700) and, in the login's SDK, an offline Go module cache and a coursier cache (exactly its lock's artifacts, each by SHA-256) for schema (bench group) | `nova_schema_referee_ref` and `nova_schema_ref` (each a 40-hex commit; no default) unless `nova_trial_parts=coursier`; `gh` on the control node logged in with read access to both repositories; `sdk-toolchain` run first |
 | `seat` | each machine's seat in the secrets store (all machines but plain Windows and managed ones) | `nova_seal_store` |
 | `secrets-refresh` | the control node's encrypted store pushed to every machine (but plain Windows and managed ones) with `ansible.posix.synchronize` (`verify_host: true`, no `.git`, stale files deleted, 0700/0600); no machine runs a timer (pull mode is retired; one left is removed) | `nova_seal_store` (the control node's clone) to push |
 | `services` | one supervised unit per service record, on the machine the record names (bench, runner and services groups) | the inventory's `nova_services` |
@@ -2411,11 +2411,14 @@ again, and the links name the old directory, which is still there.
 
 What schema's benchmark trial walls read, on each machine of the `bench` group (Linux and macOS), as its login and
 never root. Each commit is given at run time as its full hash; there is no default, so nothing floats to a branch's
-head. Run `sdk-toolchain` first: the caches are built with the SDK's `go`, `scala-cli` and JDK.
+head. Run `sdk-toolchain` first: the caches are built with the SDK's `go`, `scala-cli` and JDK. `nova_trial_parts`
+names what a run makes (`referee,gomodcache,coursier` by default); the commits are needed only for the referee and the
+Go module cache, so the coursier cache alone takes none.
 
 ```
 nova-fleet trial-assets --check -- -e nova_schema_referee_ref=<commit> -e nova_schema_ref=<commit> -l <machine>
 nova-fleet trial-assets -- -e nova_schema_referee_ref=<commit> -e nova_schema_ref=<commit> -l bench
+nova-fleet trial-assets -- -e nova_trial_parts=coursier -l bench
 ```
 
 **The control node** (once per run, delegated to localhost, so `-l` cannot leave it out; a failure there stops every
@@ -2452,15 +2455,22 @@ download` and `go mod verify` against it pass; a cache changed in place fails th
 
 **`<sdk>/coursier-schema`** (`COURSIER_CACHE_SCHEMA`): a coursier cache holding what `scala-cli test --server=false`
 needs to compile and run a munit test offline (`nova_trial_coursier`: scala-cli 1.19.0, the SDK's JDK 21, Scala
-3.10.1, munit 1.2.1), `files/coursier.sh`. One such run on a scratch test fills a stage (`COURSIER_CACHE` pointed at
-it); the stage is made read-only, its `tree.py` digest recorded in `.nova-schema/DIGEST`, and the same run repeated with
+3.10.1, munit 1.2.1), `files/coursier.sh`, holding exactly the artifacts of its lock, `nova_trial_coursier_lock`
+(`files/scala-coursier.lock`: 40 jars and poms, one line each, the SHA-256 and the path under
+`https://repo1.maven.org/maven2/`). One such run on a scratch test fills a stage (`COURSIER_CACHE` pointed at it);
+`tree.py pinned` then checks the stage holds every artifact of the lock with its SHA-256 and no other (coursier's own
+`.`-named download records and a `maven-metadata.xml` version listing aside), and stops the build with the old cache in
+place when it does not (`TRIAL-ASSETS coursier: what the online run fetched is not the lock's`); the stage is made
+read-only, its `tree.py` digest recorded in `.nova-schema/DIGEST`, and the same run repeated with
 `COURSIER_MODE=offline`. Every scala-cli run has a fresh project, `HOME`, `TMPDIR`, XDG directories, `SCALA_CLI_HOME`,
 `SCALA_CLI_CONFIG` and `COURSIER_CONFIG_DIR`, `-Duser.home=<that HOME>` for scala-cli (whose native launcher takes its
 caches from `user.home` and `SCALA_CLI_HOME`, not `HOME`) and for the test's JVM, and none of the login's
 `COURSIER_REPOSITORIES`, `COURSIER_MIRRORS`, `COURSIER_CREDENTIALS`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or
 `JAVA_OPTS` (its JVMs get `JAVA_TOOL_OPTIONS=-XX:-UsePerfData` alone, so no `/tmp/hsperfdata_<login>`), so nothing
-comes from or goes to `~/Library/Caches` or `~/.cache`. Present means the same pin (`.nova-schema/PIN`), the same
-digest (a jar changed, added or removed means replace), and the offline run passes. The digest catches accidents, not
+comes from or goes to `~/Library/Caches` or `~/.cache`. Present means the same pin (`.nova-schema/PIN`: scala-cli, the
+JDK, Scala, munit and `lock=<the lock's sha256>`), the same digest (a jar changed, added or removed means replace), the
+lock's artifacts with their SHA-256s (`tree.py pinned`), and the offline run passes; a replace is named by
+`TRIAL-ASSETS REPLACE` with its reason. The digest catches accidents, not
 the login: the login owns the cache and could rewrite `DIGEST` with it. The offline run is the real check. A wall uses
 it with `COURSIER_CACHE` pointed here, `COURSIER_MODE=offline` and `--server=false` (no Bloop server).
 
@@ -2499,9 +2509,11 @@ exports `GOMODCACHE_SCHEMA` and `COURSIER_CACHE_SCHEMA` where each directory is,
 | `nova_trial_goproxy` | `https://proxy.golang.org` | where a bench's go downloads schema's modules from |
 | `nova_trial_work_hold` | `14400` | seconds an interrupted run's work directory is held against the next run's sweep |
 | `nova_trial_coursier` | scala-cli `1.19.0`, java `21`, scala `3.10.1`, munit `1.2.1` | what the coursier cache is for; scala-cli and the JDK must be the SDK's |
+| `nova_trial_coursier_lock` | `scala-coursier.lock` | the coursier cache's lock, a file of the role or an absolute path |
+| `nova_trial_parts` | `referee,gomodcache,coursier` | what a run makes, comma separated; another name is refused (`TRIAL-ASSETS STOP`) |
 
 **Check.** One line per machine: `TRIAL-ASSETS host=<machine> referee=<state> (<commit>) gomodcache=<state> (<commit>)
-coursier=<state>`, each state `present`, `installed`, or under `--check` `would-install` (missing), `would-replace`
+coursier=<state>` (the parts the run makes), each state `present`, `installed`, or under `--check` `would-install` (missing), `would-replace`
 (another commit or pin, a tree changed in place, a cache whose files changed) or `would-repair` (a cache that fails its
 offline check, named by `TRIAL-ASSETS BROKEN`). A second run at the same commits changes nothing. What `--check`
 writes: on the control node, the fetched commits, in its scratch in nova-fleet's directory (removed); on a bench, the

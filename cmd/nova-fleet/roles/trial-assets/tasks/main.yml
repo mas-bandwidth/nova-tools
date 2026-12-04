@@ -15,9 +15,24 @@
       with sdk-toolchain's SDK, which installs on x86_64 Linux (WSL too) and Apple-silicon macOS; leave it out with
       -l '!{{ inventory_hostname }}'
 
+- name: what this run makes (nova_trial_parts)
+  ansible.builtin.set_fact:
+    trial_parts: "{{ nova_trial_parts.split(',') | map('trim') | list }}"
+
+- name: each part named is one the role makes
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - trial_parts | length > 0
+      - trial_parts | difference(['referee', 'gomodcache', 'coursier']) | length == 0
+    fail_msg: >-
+      TRIAL-ASSETS STOP: nova_trial_parts is '{{ nova_trial_parts }}': name any of referee, gomodcache and coursier,
+      comma separated (-e nova_trial_parts=coursier)
+
 # Once for the run, on the control node; its registered results and facts reach every bench of the run. A failure there
-# stops every bench.
+# stops every bench. Only the referee and the Go module cache need the commits.
 - name: the pinned commits, fetched on the control node
+  when: "'referee' in trial_parts or 'gomodcache' in trial_parts"
   any_errors_fatal: true
   block:
     - name: the commits, fetched and unpacked
@@ -28,7 +43,7 @@
 
 - name: what the control node fetched
   ansible.builtin.set_fact:
-    trial: "{{ trial_ctl }}"
+    trial: "{{ trial_ctl | default({}) }}"
     trial_python: "{{ ansible_facts['python']['executable'] }}"
 
 - name: the referee, the Go module cache and the coursier cache
@@ -46,8 +61,8 @@
       changed_when: false
 
     - name: the role's scripts
-      ansible.builtin.copy: { src: "{{ item }}", dest: "{{ trial_tools.path }}/{{ item }}", mode: "0700" }
-      loop: [tree.py, referee.sh, gomodcache.sh, coursier.sh]
+      ansible.builtin.copy: { src: "{{ item }}", dest: "{{ trial_tools.path }}/{{ item | basename }}", mode: "0700" }
+      loop: [tree.py, referee.sh, gomodcache.sh, coursier.sh, "{{ nova_trial_coursier_lock }}"]
       check_mode: false
       changed_when: false
 
@@ -87,10 +102,12 @@
 
     - name: the referee's tree
       ansible.builtin.include_tasks: referee.yml
+      when: "'referee' in trial_parts"
 
     # every bench has its copy of the archive now: the control node's goes before the caches' long runs
     - name: the control node's copy of the referee's archive, removed
       ansible.builtin.file: { path: "{{ trial.referee_tar }}", state: absent }
+      when: "'referee' in trial_parts"
       delegate_to: localhost
       run_once: true
       changed_when: false
@@ -98,16 +115,20 @@
 
     - name: Go's module cache of schema's dependencies
       ansible.builtin.include_tasks: gomodcache.yml
+      when: "'gomodcache' in trial_parts"
 
     - name: the coursier cache of schema's Scala leg
       ansible.builtin.include_tasks: coursier.yml
+      when: "'coursier' in trial_parts"
 
     - name: the receipt
       ansible.builtin.debug:
         msg: >-
-          TRIAL-ASSETS host={{ inventory_hostname }} referee={{ trial_referee_result }} ({{ trial.referee_commit[:12] }})
-          gomodcache={{ trial_gomodcache_result }} ({{ trial.schema_commit[:12] }})
-          coursier={{ trial_coursier_result }}{{ ' (check: nothing changed)' if ansible_check_mode else '' }}
+          TRIAL-ASSETS host={{ inventory_hostname }}
+          {{- (' referee=' ~ trial_referee_result ~ ' (' ~ trial.referee_commit[:12] ~ ')') if 'referee' in trial_parts else '' }}
+          {{- (' gomodcache=' ~ trial_gomodcache_result ~ ' (' ~ trial.schema_commit[:12] ~ ')') if 'gomodcache' in trial_parts else '' }}
+          {{- (' coursier=' ~ trial_coursier_result) if 'coursier' in trial_parts else '' }}
+          {{- ' (check: nothing changed)' if ansible_check_mode else '' }}
       changed_when: false
   always:
     - name: the control node's work directory, removed

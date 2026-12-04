@@ -10,6 +10,7 @@ import (
 	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"os"
@@ -281,6 +282,78 @@ func TestFunctionalTrialAssetsTreePy(t *testing.T) {
 		assert.Greater(t, time.Since(start), time.Second)
 		require.NoError(t, first.Wait())
 	})
+
+	t.Run("pinned", func(t *testing.T) {
+		cache := filepath.Join(tmp, "pinned")
+		repo := filepath.Join(cache, "https", "repo1.maven.org", "maven2")
+		makeTree(t, repo, []string{"g/a/1", "g/b/1"}, nil, nil)
+		write := func(rel, body string) {
+			require.NoError(t, os.WriteFile(filepath.Join(repo, rel), []byte(body), 0o644))
+		}
+		write("g/a/1/a-1.jar", "a\n")
+		write("g/b/1/b-1.pom", "b\n")
+		lock := filepath.Join(tmp, "pinned.lock")
+		require.NoError(t, os.WriteFile(lock, []byte("# a comment\n\n"+sha256Hex("a\n")+"  g/a/1/a-1.jar\n"+sha256Hex("b\n")+"  g/b/1/b-1.pom\n"), 0o644))
+		pinned := func() string {
+			out, err := treePy(t, "pinned", lock, cache)
+			if out == "ok" {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+			return out
+		}
+		assert.Equal(t, "ok", pinned())
+
+		// coursier's own records of a download and a version listing are not artifacts; .nova-schema is the role's
+		write("g/a/1/.a-1.jar__sha1", "x")
+		write("g/a/maven-metadata.xml", "<metadata/>")
+		makeTree(t, cache, []string{".nova-schema"}, []string{".nova-schema/PIN"}, nil)
+		assert.Equal(t, "ok", pinned())
+
+		// a jar the lock does not name, a changed one, a missing one, a link, a file outside the repository
+		write("g/a/1/extra.jar", "x")
+		assert.Equal(t, "https/repo1.maven.org/maven2/g/a/1/extra.jar is not in the lock", pinned())
+		require.NoError(t, os.Remove(filepath.Join(repo, "g/a/1/extra.jar")))
+		write("g/b/1/b-1.pom", "changed\n")
+		assert.Equal(t, "g/b/1/b-1.pom does not match its pinned SHA-256", pinned())
+		write("g/b/1/b-1.pom", "b\n")
+		require.NoError(t, os.Rename(filepath.Join(repo, "g/a/1/a-1.jar"), filepath.Join(tmp, "a-1.jar")))
+		assert.Equal(t, "g/a/1/a-1.jar is missing", pinned())
+		require.NoError(t, os.Symlink(filepath.Join(tmp, "a-1.jar"), filepath.Join(repo, "g/a/1/a-1.jar")))
+		assert.Equal(t, "g/a/1/a-1.jar is missing", pinned(), "an artifact is a regular file, never a link")
+		require.NoError(t, os.Remove(filepath.Join(repo, "g/a/1/a-1.jar")))
+		require.NoError(t, os.Rename(filepath.Join(tmp, "a-1.jar"), filepath.Join(repo, "g/a/1/a-1.jar")))
+		require.NoError(t, os.Symlink("/", filepath.Join(repo, "g/root")))
+		assert.Equal(t, "https/repo1.maven.org/maven2/g/root is a link", pinned())
+		require.NoError(t, os.Remove(filepath.Join(repo, "g/root")))
+		require.NoError(t, os.WriteFile(filepath.Join(cache, "stray"), []byte("x"), 0o644))
+		assert.Equal(t, "stray is not in the lock", pinned())
+		require.NoError(t, os.Remove(filepath.Join(cache, "stray")))
+		assert.Equal(t, "ok", pinned())
+
+		// a malformed lock is refused: a short digest, a path leaving the repository, a path twice, no artifact
+		for name, body := range map[string]string{
+			"short digest": "abc  g/a/1/a-1.jar\n",
+			"dotdot":       sha256Hex("a\n") + "  ../a-1.jar\n",
+			"absolute":     sha256Hex("a\n") + "  /g/a/1/a-1.jar\n",
+			"twice":        sha256Hex("a\n") + "  g/a/1/a-1.jar\n" + sha256Hex("a\n") + "  g/a/1/a-1.jar\n",
+			"empty":        "# nothing\n",
+		} {
+			bad := filepath.Join(tmp, "bad.lock")
+			require.NoError(t, os.WriteFile(bad, []byte(body), 0o644))
+			out, err := treePy(t, "pinned", bad, cache)
+			var exit *exec.ExitError
+			require.ErrorAs(t, err, &exit, name)
+			assert.Equal(t, 2, exit.ExitCode(), name)
+			assert.Contains(t, out, "TRIAL-ASSETS tree.py: "+bad, name)
+		}
+	})
+}
+
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
 }
 
 // hash1 is go.sum's h1: hash of a set of files (golang.org/x/mod/sumdb/dirhash.Hash1).
@@ -361,6 +434,7 @@ type trialFixture struct {
 	fleet, tmp, repos, referee, schema string
 	refA, schemaA                      string
 	sdk, home, realHome, ctlTmp, inv   string
+	lock                               string
 	hang, started, paused              string
 }
 
@@ -410,6 +484,9 @@ func newTrialFixture(t *testing.T) *trialFixture {
 	f.inv = filepath.Join(f.tmp, "hosts.ini")
 	require.NoError(t, os.WriteFile(f.inv, []byte("[bench]\nlocalhost ansible_connection=local ansible_python_interpreter=auto_silent\n"), 0o600))
 	f.hang, f.started, f.paused = filepath.Join(f.tmp, "hang"), filepath.Join(f.tmp, "started"), filepath.Join(f.tmp, "paused")
+	// the coursier cache's lock: the one artifact the stand-in fetches, with the digest of what it writes
+	f.lock = filepath.Join(f.tmp, "stand-in.lock")
+	require.NoError(t, os.WriteFile(f.lock, []byte(sha256Hex("jar\n")+"  org/scalameta/munit_3/1.2.1/munit_3-1.2.1.jar\n"), 0o644))
 	return f
 }
 
@@ -419,10 +496,14 @@ func (f *trialFixture) command(ctx context.Context, refereeRef string, extra ...
 	return f.commandOf(ctx, "ansible-playbook", []string{"-i", f.inv, filepath.Join(f.fleet, "trial-assets.yml")}, refereeRef, extra...)
 }
 
-// commandOf runs bin with head, then the fixture's variables and extra (a nova-fleet binary gives "--" before them)
+// commandOf runs bin with head, then the fixture's variables and extra (a nova-fleet binary gives "--" before them); an
+// empty refereeRef names no commit at all
 func (f *trialFixture) commandOf(ctx context.Context, bin string, head []string, refereeRef string, extra ...string) *exec.Cmd {
-	args := append(head,
-		"-e", "nova_schema_referee_ref="+refereeRef, "-e", "nova_schema_ref="+f.schemaA,
+	args := head
+	if refereeRef != "" {
+		args = append(args, "-e", "nova_schema_referee_ref="+refereeRef, "-e", "nova_schema_ref="+f.schemaA)
+	}
+	args = append(args, "-e", "nova_trial_coursier_lock="+f.lock,
 		"-e", "nova_trial_git_base=file://"+f.repos, "-e", "nova_trial_git_credential=",
 		"-e", "nova_trial_goproxy=file://"+filepath.Join(f.tmp, "goproxy"),
 		"-e", "nova_sdk_dir="+f.sdk, "-e", "nova_trial_home="+f.home)
@@ -576,6 +657,56 @@ func TestFunctionalTrialAssetsPlay(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, out, "TRIAL-ASSETS FETCH-FAILED")
 	f.leftovers()
+}
+
+// The coursier cache alone needs no commit, holds exactly its lock's artifacts and names the lock in its PIN; a cache
+// made for another lock is replaced, and what the online run fetched that is not the lock's stops the build with the
+// old cache in place.
+func TestFunctionalTrialAssetsCoursierAloneByItsLock(t *testing.T) {
+	t.Parallel()
+	f := newTrialFixture(t)
+	cache := filepath.Join(f.sdk, "coursier-schema")
+	pin := func() string {
+		b, err := os.ReadFile(filepath.Join(cache, ".nova-schema", "PIN"))
+		require.NoError(t, err)
+		return string(b)
+	}
+	lockSHA := func() string {
+		b, err := os.ReadFile(f.lock)
+		require.NoError(t, err)
+		return sha256Hex(string(b))
+	}
+
+	out := f.mustRun("", "-e", "nova_trial_parts=coursier", "--check")
+	assert.Equal(t, "TRIAL-ASSETS host=localhost coursier=would-install (check: nothing changed)", receipt(out), out)
+	assert.NoDirExists(t, cache)
+	out = f.mustRun("", "-e", "nova_trial_parts=coursier")
+	assert.Equal(t, "TRIAL-ASSETS host=localhost coursier=installed", receipt(out), out)
+	assert.Contains(t, pin(), " lock="+lockSHA()+"\n")
+	assert.NoDirExists(t, f.dest(), "the referee is not made")
+	assert.NoDirExists(t, filepath.Join(f.sdk, "gomodcache-schema"), "nor the Go module cache")
+	out = f.mustRun("", "-e", "nova_trial_parts=coursier")
+	assert.Equal(t, "TRIAL-ASSETS host=localhost coursier=present", receipt(out), out)
+	assert.Contains(t, out, "changed=0")
+	f.leftovers()
+
+	// another lock: named under --check, then the build stops on what the online run fetched, the old cache kept
+	before := pin()
+	require.NoError(t, os.WriteFile(f.lock, []byte(sha256Hex("another jar\n")+"  org/scalameta/munit_3/1.2.1/munit_3-1.2.1.jar\n"), 0o644))
+	out = f.mustRun("", "-e", "nova_trial_parts=coursier", "--check")
+	assert.Contains(t, out, "TRIAL-ASSETS REPLACE host=localhost coursier: made for another pin or lock")
+	assert.Equal(t, "TRIAL-ASSETS host=localhost coursier=would-replace (check: nothing changed)", receipt(out), out)
+	out, err := f.run("", "-e", "nova_trial_parts=coursier")
+	require.Error(t, err, out)
+	assert.Contains(t, out, "TRIAL-ASSETS coursier: what the online run fetched is not the lock's "+
+		"(org/scalameta/munit_3/1.2.1/munit_3-1.2.1.jar does not match its pinned SHA-256); the cache is left as it was")
+	assert.Equal(t, before, pin())
+	f.leftovers()
+
+	// a part the role does not make is refused before anything runs
+	out, err = f.run("", "-e", "nova_trial_parts=coursier,referees", "--check")
+	require.Error(t, err, out)
+	assert.Contains(t, out, "TRIAL-ASSETS STOP: nova_trial_parts is 'coursier,referees'")
 }
 
 // The referee's place and the archive's tree are refused before anything is written.
