@@ -1383,7 +1383,8 @@ Per machine, one at a time:
    /etc/ssh/sshd_config` (so the distro config and its `sshd_config.d`, the `sshd` play's drop-in included). The
    distro's config never names a type its own sshd lacks (the `sshd` play asks `/usr/bin/ssh -Q key` on Linux).
    Checked with the new sshd (`-t`; `-T` must list the type and only the post-quantum kex).
-2. A second listener of the new sshd on the machine's tailnet address only, port `nova_openssh_probe_port`; from the
+2. A second listener of the new sshd on the machine's tailnet address only (`tailscale ip -4`, else its one interface
+   address in 100.64.0.0/10, as under WSL's mirrored networking), port `nova_openssh_probe_port`; from the
    control node, a new connection logs in with the record's login and key, and one as root with only the post-quantum
    identity (`nova_openssh_proof_secret` from nova-secrets, into a throwaway agent, `-F none`, `IdentitiesOnly`); both
    must negotiate a post-quantum kex. The listener stops.
