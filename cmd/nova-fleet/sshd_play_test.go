@@ -109,8 +109,9 @@ func TestSSHDPlayChecksAFreshConnectionAndRollsBack(t *testing.T) {
 	require.NotNil(t, verdict)
 	that := anyList(verdict["ansible.builtin.assert"].(map[string]any)["that"])
 	assert.Contains(t, that, "sshd_pq.rc == 0")
-	assert.Contains(t, that, "sshd_classic.rc != 0")
-	assert.Contains(t, that, "'no matching key exchange method' in sshd_classic.stderr")
+	assert.Contains(t, that, "(sshd_classic.rc == 0) if sshd_pubkey_only | bool else (sshd_classic.rc != 0)",
+		"refused, or under nova_sshd_pubkey_only still let in")
+	assert.Contains(t, that, "sshd_pubkey_only | bool or 'no matching key exchange method' in sshd_classic.stderr")
 	for _, name := range []string{"the files that were there before, back (the switch disarmed first)", "rolled back"} {
 		assert.NotNil(t, rescue[name], name)
 	}
@@ -416,4 +417,30 @@ func TestSSHNamesRevokesKeysOnlyAfterTheControlNodeProvesItsWayIn(t *testing.T) 
 	assert.Contains(t, s, `REVOKED: "{{ nova_ssh_revoked_keys[inventory_hostname] | default([]) | join(' ') }}"`)
 	assert.Contains(t, s, `if [ -z "$out" ] || [ -n "$CHECK" ]; then rm -f "$t"`)
 	assert.Contains(t, s, "SSH-NAMES REVOKE REFUSED")
+}
+
+// nova_sshd_pubkey_only (for the control node, whose person's devices may lack post-quantum kex) adds the
+// post-quantum user key types and nothing else: no key exchange, cipher or host key line, no host key made, and the
+// kex and cipher lists are not required of sshd's answer.
+func TestSSHDPubkeyOnlyAddsOnlyTheUserKeyTypes(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile("group_vars/all.yml")
+	require.NoError(t, err)
+	var d map[string]any
+	require.NoError(t, yaml.Unmarshal(b, &d))
+	assert.Equal(t, false, d["nova_sshd_pubkey_only"], "off unless asked for")
+	vars := sshdPlay(t)["vars"].(map[string]any)
+	content := asText(vars["sshd_crypto_content"])
+	only, rest, found := strings.Cut(content, "{% else %}")
+	require.True(t, found)
+	assert.Contains(t, only, "{% if sshd_pubkey_only | bool %}")
+	assert.NotContains(t, only, "KexAlgorithms")
+	assert.NotContains(t, only, "Ciphers")
+	assert.Contains(t, rest, "KexAlgorithms {{ sshd_kex | join(',') }}")
+	wrong := asText(vars["sshd_wrong"])
+	assert.Contains(t, wrong, "not sshd_pubkey_only | bool and r.kexalgorithms")
+	assert.Contains(t, wrong, "not sshd_pubkey_only | bool and r.ciphers")
+	s, err := os.ReadFile("sshd.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(s), `sshd_hostkey_add: "{{ [] if sshd_pubkey_only | bool else`, "no host key type offered or made")
 }
