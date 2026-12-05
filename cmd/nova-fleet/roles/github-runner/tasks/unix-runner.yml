@@ -146,6 +146,9 @@
 - name: the move, and the registration here
   when: not ansible_check_mode
   block:
+    - name: GitHub is assumed to have the moving runner's registration until wait-idle reads otherwise
+      ansible.builtin.set_fact: { github_runner_idle_gone: false }
+
     - name: the moving runner's job ends first
       ansible.builtin.include_tasks: wait-idle.yml
       vars: { github_runner_idle_dir: "{{ github_runner_old_dir }}" }
@@ -182,16 +185,16 @@
       become: true
       register: github_runner_carried_here
       changed_when: "'CARRIED' in github_runner_carried_here.stdout"
-      when: github_runner_old_dir != '' and runner_index in github_runner_carry | default([])
+      when: github_runner_old_dir != '' and runner_index in github_runner_carry | default([]) and not (github_runner_idle_gone | default(false) | bool)
 
     # the wait above can outlast the hour a registration token lives
     - name: a fresh token for the moving runner
       ansible.builtin.include_tasks: token.yml
-      when: github_runner_old_dir != '' and runner_index in github_runner_need
+      when: github_runner_old_dir != '' and (runner_index in github_runner_need or (github_runner_idle_gone | default(false) | bool))
 
     - name: register with GitHub
       ansible.builtin.include_tasks: unix-register.yml
-      when: runner_index in github_runner_need
+      when: runner_index in github_runner_need or (github_runner_idle_gone | default(false) | bool)
   rescue:
     # the registration stays in one directory only: a later run finds this one unregistered and carries it again
     - name: a failed move leaves no copy of the registration here

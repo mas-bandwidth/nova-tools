@@ -9,10 +9,12 @@
     set -eu
     d={{ sdk_in_use_dir | quote }}
     [ -d "$d" ] && [ ! -L "$d" ] || exit 0
+    anc=" $$ "; q=$$
+    while [ "$q" -gt 1 ]; do q=$(awk '/^PPid:/ {print $2}' "/proc/$q/status" 2>/dev/null) || break; [ -n "$q" ] || break; anc="$anc$q "; done
     # the kernel names resolved paths in /proc, so the directory is compared by its own (a home under a linked /home)
     d=$(cd "$d" && pwd -P)
     for p in /proc/[0-9]*; do
-      [ "${p#/proc/}" = "$$" ] && continue
+      case "$anc" in *" ${p#/proc/} "*) continue ;; esac
       hit=
       for f in "$p/exe" "$p/cwd" "$p"/fd/*; do
         t=$(readlink "$f" 2>/dev/null) || continue
