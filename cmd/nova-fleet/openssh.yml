@@ -223,9 +223,15 @@
         quiet: true
 
     # ---- 2. installed beside the distro's, and its config ----
+    # The tailnet address: tailscale's own answer, else the machine's one address in the tailnet's range (100.64.0.0/10).
+    # Under WSL's mirrored networking the Windows host's tailscaled holds the address and WSL sees it on an interface,
+    # while a tailscaled inside WSL (if any) is logged out and answers nothing (captain, 2026-12-05).
     - name: the tailnet address and the distro units' state, as they are
       ansible.builtin.shell: |
-        echo "addr=$(tailscale ip -4 2>/dev/null | head -1)"
+        a=$(tailscale ip -4 2>/dev/null | head -1)
+        [ -n "$a" ] || a=$(ip -4 -o addr show 2>/dev/null | awk '{ sub(/\/.*/, "", $4); print $4 }' \
+          | grep -E '^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.' | head -1)
+        echo "addr=$a"
         echo "socket=$(systemctl is-enabled ssh.socket 2>/dev/null || true)"
         echo "service=$(systemctl is-enabled ssh.service 2>/dev/null || true)"
         echo "nova=$(systemctl is-active nova-sshd.service 2>/dev/null || true)"
@@ -243,7 +249,7 @@
     - name: the machine has a tailnet address for the second listener
       ansible.builtin.assert:
         that: openssh_addr is match('^100\.')
-        fail_msg: "OPENSSH STOP {{ inventory_hostname }}: no tailnet IPv4 address (tailscale ip -4); nothing was changed"
+        fail_msg: "OPENSSH STOP {{ inventory_hostname }}: no tailnet IPv4 address (tailscale ip -4, nor one in 100.64.0.0/10 on an interface); nothing was changed"
         quiet: true
 
     # copy's checksum is SHA-1 (the transfer is checked against the control node's file); the build itself was checked
