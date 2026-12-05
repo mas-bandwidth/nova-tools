@@ -54,6 +54,34 @@
   loop_control: { label: "{{ item.socket }}" }
   when: not ansible_check_mode
 
+# A snap that leaves a world-writable directory too (cups: /var/snap/cups/<rev>/tmp is 1777, beside its 0777 socket) cannot
+# be made safe by stopping it: marked remove: true in github_runner_snaps_off it is removed with its data (snap remove
+# --purge) after its services are stopped. Printing is not something a bench or runner does.
+- name: each snap marked remove is removed with its data
+  ansible.builtin.command: { argv: [snap, remove, --purge, "{{ item.item.snap }}"] }
+  become: true
+  loop: "{{ github_runner_snaps.results }}"
+  loop_control: { label: "{{ item.item.snap }}" }
+  when: (item.stdout | trim) != 'ABSENT' and (item.item.remove | default(false) | bool) and not ansible_check_mode
+
+# Directories of the fleet's own that an earlier setup made world-writable (github_runner_dirs_closed): the metrics
+# textfile directory of hulk's old loops, 0777 since September. Closed with chmod go-w, not recursive; absent is left as it is.
+- name: each such directory is closed to other logins' writes
+  ansible.builtin.shell: |
+    set -eu
+    d={{ item | quote }}
+    [ -d "$d" ] || { echo ABSENT; exit 0; }
+    m=$(stat -c %a "$d")
+    [ $(( 0$m & 22 )) -eq 0 ] && { echo CLOSED; exit 0; }
+    chmod go-w "$d"
+    echo SET
+  args: { executable: /bin/sh }
+  become: true
+  register: github_runner_dirs_closed_out
+  changed_when: "'SET' in github_runner_dirs_closed_out.stdout"
+  loop: "{{ github_runner_dirs_closed }}"
+  when: not ansible_check_mode
+
 # cloud-init (cloud images: EC2's Ubuntu among them) keeps root's temporary files in /run/cloud-init/tmp, and when it
 # finds that directory missing at boot it makes it 1777 (temp_utils._tempfile_dir_arg: makedirs, then chmod 0o1777); it
 # never changes one that is there. Every login could then plant files a root process reads, which the scan below

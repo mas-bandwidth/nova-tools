@@ -75,3 +75,17 @@ func readSDKDefaultsMap(t *testing.T) map[string]any {
 	require.NotEmpty(t, m)
 	return m
 }
+
+// The in-use scripts skip their own ancestors: the Ansible module process that starts them runs from the SDK's own
+// Python when the play's interpreter is <sdk>/bin/python3, and counting it made every aside or move refuse
+// (hulk, 2026-12-03: SDK-IN-USE naming the play's own python3.15).
+func TestSdkInUseScriptsSkipTheirOwnAncestors(t *testing.T) {
+	t.Parallel()
+	for _, f := range []string{"roles/sdk-toolchain/tasks/aside.yml", "roles/sdk-toolchain/tasks/in-use.yml"} {
+		b, err := os.ReadFile(f)
+		require.NoError(t, err)
+		s := string(b)
+		assert.Contains(t, s, `/^PPid:/`, f)
+		assert.Contains(t, s, `case "$anc" in *" ${p#/proc/} "*) continue ;; esac`, f)
+	}
+}

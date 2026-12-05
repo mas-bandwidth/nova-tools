@@ -32,6 +32,34 @@
       {{ (('repos/' if '/' in p else 'orgs/') ~ p ~ '/actions/runners') if p else '' }}
   when: not ansible_check_mode
 
+# GitHub deletes the registration of a runner that has been offline too long (its journal then says "The runner
+# registration has been deleted from the server"). Such a runner can take no job, and its id answers 404, which would
+# fail the label and idle steps below. It is gone only when the scope's list answers (this login can see the scope) and the
+# id is not found; any other failure (no access to the scope also answers 404) goes on to the steps below, which fail by name.
+- name: GitHub still has this registration (a deleted one takes no job)
+  ansible.builtin.shell: |
+    e=$(mktemp)
+    trap 'rm -f "$e"' EXIT
+    {{ github_runner_gh | quote }} api {{ (github_runner_idle_api ~ '?per_page=1') | quote }} -q .total_count >/dev/null 2>&1 || { echo NOACCESS; exit 0; }
+    if {{ github_runner_gh | quote }} api {{ (github_runner_idle_api ~ '/' ~ github_runner_idle_id) | quote }} -q .id >/dev/null 2>"$e"; then echo KNOWN
+    elif grep -q 'Not Found' "$e"; then echo GONE
+    else echo ERROR; fi
+  args: { executable: /bin/sh }
+  delegate_to: localhost
+  become: false
+  register: github_runner_idle_known
+  changed_when: false
+  when: not ansible_check_mode and github_runner_idle_id | default('') != '' and github_runner_idle_api | default('') != ''
+
+- name: whether its registration is gone from GitHub
+  ansible.builtin.set_fact:
+    github_runner_idle_gone: "{{ github_runner_idle_known.stdout | default('') | trim == 'GONE' }}"
+
+- name: its registration is gone from GitHub (named)
+  ansible.builtin.debug:
+    msg: "RUNNER-GONE {{ github_runner_name | default(github_runner_dir | basename) }}: GitHub no longer has {{ github_runner_idle_api }}/{{ github_runner_idle_id }}; it takes no job, so nothing is waited for or taken off, and a move registers it anew"
+  when: github_runner_idle_gone | bool
+
 - name: no new job is dispatched to it (its custom labels off on GitHub, kept beside it)
   ansible.builtin.shell: |
     set -eu
@@ -46,7 +74,7 @@
   become: false
   register: github_runner_idle_off
   changed_when: "github_runner_idle_off.stdout_lines | select('match', '^custom=.+') | list | length > 0"
-  when: not ansible_check_mode and github_runner_idle_id | default('') != '' and github_runner_idle_api | default('') != ''
+  when: not ansible_check_mode and github_runner_idle_id | default('') != '' and github_runner_idle_api | default('') != '' and not (github_runner_idle_gone | bool)
 
 # The labels to put back: the custom ones GitHub held; when it held none (an earlier run stopped between taking them
 # off and putting them back), those the runner was registered with (<dir>/.labels) less GitHub's read-only ones.
@@ -80,7 +108,7 @@
   until: github_runner_idle_busy.rc == 0 and github_runner_idle_busy.stdout | trim == 'false'
   retries: "{{ github_runner_idle_retries }}"
   delay: "{{ github_runner_idle_delay }}"
-  when: not ansible_check_mode and github_runner_idle_id | default('') != '' and github_runner_idle_api | default('') != ''
+  when: not ansible_check_mode and github_runner_idle_id | default('') != '' and github_runner_idle_api | default('') != '' and not (github_runner_idle_gone | bool)
 
 - name: the runner's job ends first ({{ github_runner_idle_dir | default(github_runner_dir) | basename }})
   ansible.builtin.command:
