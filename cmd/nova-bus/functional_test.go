@@ -4,11 +4,13 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -99,6 +101,7 @@ func (h *hookProc) nextWithin(t *testing.T, d time.Duration) string {
 // printed again, the acked ones are not.
 func TestAHookKilledAndRestarted(t *testing.T) {
 	t.Parallel()
+	needIdentity(t)
 	addr := startRedis(t)
 	bin := filepath.Join(t.TempDir(), "nova-bus")
 	build := exec.Command("go", "build", "-o", bin, ".")
@@ -154,6 +157,68 @@ func TestAHookKilledAndRestarted(t *testing.T) {
 	n, err := c.XLen(ctx, "bus:beta").Result()
 	require.NoError(t, err)
 	assert.Zero(t, n, "each acked entry is deleted: the inbox holds only what waits")
+}
+
+// TestAKilledHooksExecIsNotRunAgainBesideIt kills a hook while its --exec
+// command runs for an entry, and hooks back in at once: the entry, unacked,
+// is run again, but never while the first run goes on. The first run, and
+// the sleep it started, die with the hook (its process group's leader kills
+// the group; on Linux the kernel kills the command too), and the name, held
+// until the group is empty, is taken over within a poll or two.
+func TestAKilledHooksExecIsNotRunAgainBesideIt(t *testing.T) {
+	t.Parallel()
+	needIdentity(t)
+	addr := startRedis(t)
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "nova-bus")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	build.Stderr = os.Stderr
+	require.NoError(t, build.Run())
+	c := redis.NewClient(&redis.Options{Addr: addr})
+	t.Cleanup(func() { _ = c.Close() }) // ignored: closing a test client
+	hookIn(t, c, "alpha")
+	log := filepath.Join(dir, "runs")
+	command := `echo "start $$" >> ` + log + `; sleep 3; echo "end $$" >> ` + log
+	start := func(name string) (*exec.Cmd, string) {
+		t.Helper()
+		errs := filepath.Join(dir, name+".stderr")
+		f, err := os.Create(errs)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = f.Close() }) // ignored: a test's file
+		cmd := exec.Command(bin, "hook", "--as", "beta", "--exec", command)
+		cmd.Env = append(os.Environ(), "NOVA_BUS_REDIS="+addr)
+		cmd.Stdout, cmd.Stderr = f, f
+		require.NoError(t, cmd.Start())
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }) // ignored: may already be dead
+		return cmd, errs
+	}
+	runs := func() []string {
+		b, _ := os.ReadFile(log) // ignored: absent is no run yet
+		return strings.Fields(strings.ReplaceAll(string(b), "\n", " "))
+	}
+	first, _ := start("first")
+	send := exec.Command(bin, "send", "--as", "alpha", "--to", "beta", "--new", "s", "b")
+	send.Env = append(os.Environ(), "NOVA_BUS_REDIS="+addr)
+	out, err := send.CombinedOutput()
+	require.NoError(t, err, string(out))
+	require.Eventually(t, func() bool { return len(runs()) == 2 }, wait, 20*time.Millisecond, "the first run started")
+	firstPid := runs()[1]
+	require.NoError(t, first.Process.Kill())
+	_ = first.Wait() // ignored: killed
+
+	killed := time.Now()
+	_, errs := start("second")
+	require.Eventually(t, func() bool { return len(runs()) >= 6 || (len(runs()) >= 4 && runs()[2] == "start") }, wait, 20*time.Millisecond, "run again")
+	again := time.Since(killed)
+	time.Sleep(4 * time.Second) // every run that will end has ended
+	r := strings.Join(runs(), " ")
+	b, err := os.ReadFile(errs)
+	require.NoError(t, err)
+	assert.Contains(t, string(b), "HOOK TAKEOVER name=beta", "taken over, not waited out")
+	assert.NotContains(t, r, "end "+firstPid, "the first run died with its hook")
+	assert.True(t, strings.HasPrefix(r, "start "+firstPid+" start "), r)
+	assert.Less(t, again, 3*time.Second, "taken over, never waited out, nor waited for the first run's sleep")
+	assert.Equal(t, 2, strings.Count(r, "start "), r)
 }
 
 // TestPresenceWhoAndPending runs who and pending against a real Redis while a
@@ -486,4 +551,66 @@ func TestFunctionalNexusNames(t *testing.T) {
 	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
 	require.NoError(t, cmd.Wait())
 	assert.Equal(t, int64(0), c.Exists(ctx, "bus:presence:nexus/alice").Val(), "released on a clean exit")
+}
+
+// The machine's identity is read here, and is not the host name.
+func TestMachineIdentityIsReadable(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "darwin" || (runtime.GOOS == "linux" && hasMachineID()) {
+		m, ok := machineIdentity()
+		require.True(t, ok, "the machine's identity is readable here")
+		host, _ := os.Hostname() // ignored: "" is in no identity
+		for _, part := range strings.Split(m, "/") {
+			assert.NotEqual(t, host, part, "%s holds no host name", m)
+		}
+		assert.True(t, ownerField(m), m)
+		assert.Equal(t, map[string]int{"linux": 2, "darwin": 1}[runtime.GOOS], strings.Count(m, "/"), m)
+	}
+}
+
+// A hook's owner is this process and a process group its children join; the
+// group's leader ends when the hook stops, and a child left running keeps it.
+// Not parallel: the group is the process's own, and every child joins it.
+func TestHookOwnerStartsAGroupItsChildrenJoin(t *testing.T) {
+	needIdentity(t)
+	own, stop := hookOwner()
+	require.NotEmpty(t, own.machine)
+	require.Positive(t, own.group)
+	assert.Equal(t, os.Getpid(), own.pid)
+	assert.True(t, own.alive(os.Getpid()), "this process runs")
+	assert.True(t, own.alive(-own.group), "the group has its leader")
+	assert.False(t, own.dead("s\tt"+own.suffix()), "this process is never dead to itself")
+	var b bytes.Buffer
+	code, err := realShell(context.Background(), nil, "", "ps -o pgid= -p $$", &b)
+	require.NoError(t, err)
+	require.Equal(t, 0, code)
+	assert.Equal(t, strconv.Itoa(own.group), strings.TrimSpace(b.String()), "an --exec command runs in the group")
+	out, err := realExec(context.Background(), nil, "/bin/sh", "-c", "ps -o pgid= -p $$")
+	require.NoError(t, err)
+	assert.Equal(t, strconv.Itoa(own.group), strings.TrimSpace(string(out)), "a codex queue, an agentapi runs in the group")
+	b.Reset()
+	_, err = realShell(context.Background(), nil, "", "sleep 2 >/dev/null 2>&1 & echo $!", &b) // a child left running
+	require.NoError(t, err)
+	stop()
+	assert.True(t, own.alive(-own.group), "the left child keeps the group")
+	assert.Eventually(t, func() bool { return !own.alive(-own.group) }, 10*time.Second, 50*time.Millisecond, "the group ends with its last member")
+	out, err = realExec(context.Background(), nil, "/bin/sh", "-c", "ps -o pgid= -p $$")
+	require.NoError(t, err)
+	assert.NotEqual(t, strconv.Itoa(own.group), strings.TrimSpace(string(out)), "after stop, no child joins")
+}
+
+// hasMachineID is whether this Linux host has a machine id (a minimal
+// container image may have none).
+func hasMachineID() bool {
+	_, ok := machineID("/etc/machine-id", "/var/lib/dbus/machine-id")
+	return ok
+}
+
+// needIdentity skips a test of the take-over where no hook can name its
+// machine: there, every key is waited out.
+func needIdentity(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "linux" && !hasMachineID() || runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("no machine identity here: no hook is taken over")
+	}
 }
