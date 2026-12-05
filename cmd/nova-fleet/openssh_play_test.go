@@ -213,7 +213,7 @@ func TestSSHDPostQuantumHostKeyWhereKnown(t *testing.T) {
 	b, err := os.ReadFile("sshd.yml")
 	require.NoError(t, err)
 	s := string(b)
-	assert.Contains(t, s, `sshd_hostkey_add: "{{ nova_sshd_hostkey_spellings | select('in', sshd_q_key.stdout_lines) | list }}"`)
+	assert.Contains(t, s, `sshd_hostkey_add: "{{ [] if sshd_pubkey_only | bool else (nova_sshd_hostkey_spellings | select('in', sshd_q_key.stdout_lines) | list) }}"`)
 	assert.Contains(t, s, "HostKeyAlgorithms ^{{ sshd_hostkey_add | join(',') }}")
 	assert.Contains(t, s, "{% if sshd_hostkey_add | length > 0 %}")
 	assert.Contains(t, s, "not (sshd_hostkey_provable | bool) or sshd_pq_hostkey.rc == 0")

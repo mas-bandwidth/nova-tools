@@ -69,6 +69,9 @@
     sshd_aside: [/etc/ssh/00-nova-crypto.conf.disabled, /etc/ssh/00-nova-crypto.conf.invalid]
     sshd_bin: /usr/sbin/sshd
     sshd_is_control: "{{ (ansible_connection | default('ssh')) == 'local' }}"
+    # -e nova_sshd_pubkey_only=true: the crypto drop-in adds the post-quantum user key types and nothing else; key
+    # exchange, ciphers and host keys stay as the machine has them, and a classical-only connection must still get in
+    sshd_pubkey_only: "{{ nova_sshd_pubkey_only | default(false) | bool }}"
     sshd_target: "{{ ansible_host | default(inventory_hostname) }}"
     sshd_login: "{{ ansible_user | default(ansible_facts['user_id']) }}"
     sshd_hostkey: "/etc/ssh/ssh_host_{{ nova_openssh_hostkey_type | replace('-', '_') }}_key"
@@ -80,10 +83,15 @@
     sshd_keep: "{{ sshd_run_dir }}/keep"
     sshd_revert: "{{ sshd_run_dir }}/revert"
     sshd_crypto_content: |
+      {% if sshd_pubkey_only | bool %}
+      # managed by nova-fleet (sshd.yml, nova_sshd_pubkey_only): the post-quantum user key types added, key exchange,
+      # ciphers and host keys left as the machine has them. Every name is one this machine's OpenSSH lists (ssh -Q).
+      {% else %}
       # managed by nova-fleet (sshd.yml): post-quantum key exchange only, 256-bit ciphers. sshd takes the first
       # value it reads, and this file is read first. Every name is one this machine's OpenSSH lists (ssh -Q).
       KexAlgorithms {{ sshd_kex | join(',') }}
       Ciphers {{ sshd_ciphers | join(',') }}
+      {% endif %}
       {{ ('PubkeyAcceptedAlgorithms +' ~ (sshd_pubkey_add | join(','))) if sshd_pubkey_add | length > 0 else ('# this OpenSSH knows none of ' ~ (nova_sshd_pubkey_spellings | join(','))) }}
       {% if sshd_hostkey_add | length > 0 %}
       HostKeyAlgorithms ^{{ sshd_hostkey_add | join(',') }}
@@ -108,8 +116,8 @@
       {%-   if p | length == 2 -%}{%- set _ = r.update({p[0] | lower: p[1]}) -%}{%- endif -%}
       {%- endfor -%}
       {%- set bad = [] -%}
-      {%- if r.kexalgorithms | default('') != sshd_kex | join(',') -%}{%- set _ = bad.append('kexalgorithms ' ~ r.kexalgorithms | default('-')) -%}{%- endif -%}
-      {%- if r.ciphers | default('') != sshd_ciphers | join(',') -%}{%- set _ = bad.append('ciphers ' ~ r.ciphers | default('-')) -%}{%- endif -%}
+      {%- if not sshd_pubkey_only | bool and r.kexalgorithms | default('') != sshd_kex | join(',') -%}{%- set _ = bad.append('kexalgorithms ' ~ r.kexalgorithms | default('-')) -%}{%- endif -%}
+      {%- if not sshd_pubkey_only | bool and r.ciphers | default('') != sshd_ciphers | join(',') -%}{%- set _ = bad.append('ciphers ' ~ r.ciphers | default('-')) -%}{%- endif -%}
       {%- if sshd_pubkey_add | difference((r.pubkeyacceptedalgorithms | default('')).split(',')) | length > 0 -%}{%- set _ = bad.append('pubkeyacceptedalgorithms lacks ' ~ (sshd_pubkey_add | join(','))) -%}{%- endif -%}
       {%- if ((r.hostkeyalgorithms | default('')).split(','))[:sshd_hostkey_add | length] != sshd_hostkey_add -%}{%- set _ = bad.append('hostkeyalgorithms does not start with ' ~ (sshd_hostkey_add | join(','))) -%}{%- endif -%}
       {%- if r.passwordauthentication | default('') != 'no' -%}{%- set _ = bad.append('passwordauthentication ' ~ r.passwordauthentication | default('-')) -%}{%- endif -%}
@@ -187,7 +195,7 @@
         sshd_kex: "{{ nova_sshd_kex | select('in', sshd_q_kex.stdout_lines) | list }}"
         sshd_ciphers: "{{ nova_sshd_ciphers }}"
         sshd_pubkey_add: "{{ nova_sshd_pubkey_spellings | select('in', sshd_q_key.stdout_lines) | list }}"
-        sshd_hostkey_add: "{{ nova_sshd_hostkey_spellings | select('in', sshd_q_key.stdout_lines) | list }}"
+        sshd_hostkey_add: "{{ [] if sshd_pubkey_only | bool else (nova_sshd_hostkey_spellings | select('in', sshd_q_key.stdout_lines) | list) }}"
         sshd_run_id: "{{ now(utc=true).strftime('%Y%m%dT%H%M%SZ') }}"
 
     # systemctl fails a reload naming a unit that does not exist, so nova-sshd is named only where openssh.yml made it
@@ -439,14 +447,14 @@
             that:
               - sshd_pq.rc == 0
               - sshd_pq_kex in sshd_kex
-              - sshd_classic.rc != 0
-              - "'no matching key exchange method' in sshd_classic.stderr"
+              - (sshd_classic.rc == 0) if sshd_pubkey_only | bool else (sshd_classic.rc != 0)
+              - sshd_pubkey_only | bool or 'no matching key exchange method' in sshd_classic.stderr
               - sshd_nokey.rc != 0
               - "'Permission denied (publickey)' in sshd_nokey.stderr"
               - not (sshd_hostkey_provable | bool) or sshd_pq_hostkey.rc == 0
             fail_msg: >-
               SSHD STOP {{ inventory_hostname }}: post-quantum login rc={{ sshd_pq.rc }} kex={{ sshd_pq_kex or 'none' }}
-              ({{ sshd_pq.stderr_lines | default([]) | last | default('') }}); classical-only rc={{ sshd_classic.rc }}
+              ({{ sshd_pq.stderr_lines | default([]) | last | default('') }}); classical-only (want {{ 'in' if sshd_pubkey_only | bool else 'refused' }}) rc={{ sshd_classic.rc }}
               ({{ sshd_classic.stderr_lines | default([]) | last | default('') }}); no-key rc={{ sshd_nokey.rc }}
               ({{ sshd_nokey.stderr_lines | default([]) | select('search', 'Permission denied') | first | default(sshd_nokey.stderr_lines | default([]) | last | default('')) }});
               post-quantum host key rc={{ sshd_pq_hostkey.rc | default('-') }}; rolling back
@@ -640,7 +648,7 @@
       vars:
         sshd_outcome: >-
           {{ ('WOULD-SET ' ~ (([sshd_dropin] if sshd_file is changed else []) + ([sshd_keys_dropin] if sshd_keys_file is changed else [])) | join(' ')) if (ansible_check_mode and (sshd_file is changed or sshd_keys_file is changed)) else
-             ('kex=' ~ (sshd_pq_kex | default('-', true)) ~ ' classical=refused password=refused file=' ~ ('set' if (sshd_file is changed or sshd_keys_file is changed) else 'as declared')) }}
+             ('kex=' ~ (sshd_pq_kex | default('-', true)) ~ ' classical=' ~ ('kept' if sshd_pubkey_only | bool else 'refused') ~ ' password=refused file=' ~ ('set' if (sshd_file is changed or sshd_keys_file is changed) else 'as declared')) }}
           {{- ' live-was=INVALID' if sshd_live.rc != 0 else '' }}
           {{- ((' pq-hostkey=' ~ ('WOULD-REMAKE' if ansible_check_mode else 'remade') ~ ' (' ~ sshd_hostkey ~ ' unreadable by this OpenSSH, set aside as .unreadable)')) if (sshd_hostkey_read.rc | default(0)) != 0 else '' }}
           {{- (' pq-hostkey=' ~ (sshd_hostkey_add | join(',')) ~ (' checked' if sshd_hostkey_provable | bool else ' not checked (the control node knows no ' ~ (sshd_hostkey_add | join(',')) ~ ')')) if sshd_hostkey_add | length > 0 else '' }}

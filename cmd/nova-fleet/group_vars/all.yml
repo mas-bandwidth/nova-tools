@@ -310,6 +310,10 @@ nova_sshd_hostkey_spellings: "{{ nova_sshd_hostkey_add | map('replace', '@openss
 # play's checks (a fresh post-quantum login by key, a classical one and a password one refused) end and it decides
 # first. Its four ssh checks take at most 15 s each.
 nova_sshd_deadman: 180
+# sshd.yml with -e nova_sshd_pubkey_only=true: the crypto drop-in only adds nova_sshd_pubkey_add (in the machine's
+# spelling); key exchange, ciphers and host keys stay, and a classical-only connection must still log in. For a machine
+# whose own clients (a tablet's, on the control node) may have no post-quantum kex.
+nova_sshd_pubkey_only: false
 # sshd.yml's guard on a Mac (files/nova-sshd-guard): sshd -t at boot and this often, the crypto drop-in set aside
 # when sshd refuses the config, so an OS update that renames an algorithm costs post-quantum kex, not the machine
 nova_sshd_guard_interval: 60

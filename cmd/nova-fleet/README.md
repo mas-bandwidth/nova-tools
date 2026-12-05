@@ -1492,8 +1492,10 @@ Linux and macOS alike, under `--check` too.
 
 The control node is left as it is (`SSHD <machine> LEFT`) unless `-e nova_sshd_control=true`: a person's own devices
 reach it, and a phone or tablet ssh client (libssh2, for one) may have no post-quantum kex. A machine that does not
-answer is `SSHD <machine> OFFLINE`. One line per machine:
-`SSHD <machine> kex=<negotiated> classical=refused password=refused file=<set|as declared>[ live-was=INVALID][ pq-hostkey=<type> checked|not checked (...)]`,
+answer is `SSHD <machine> OFFLINE`. With `-e nova_sshd_pubkey_only=true` (for the control node, with
+`nova_sshd_control`) the crypto drop-in only adds the post-quantum user key types: key exchange, ciphers and host keys
+stay as the machine has them, and the classical-only connection must log in (`classical=kept`). One line per machine:
+`SSHD <machine> kex=<negotiated> classical=<refused|kept> password=refused file=<set|as declared>[ live-was=INVALID][ pq-hostkey=<type> checked|not checked (...)]`,
 or under `--check`, `SSHD <machine> WOULD-SET <files>`.
 
 ```
