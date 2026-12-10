@@ -61,6 +61,8 @@
      ("nexus-939-949-merge" "nexus #939 (fleet plays follow nova-tools main, pin check) and #949 (cache-warm names hetzner2's runners, android per runner) are open and red only from the aws-nexus-ci runners that lack the fleet's packages (2026-12-04); re-run their failed jobs and merge on green once those runners are fixed")
      ("fleet-captain-watchdog-flap" "captain's wsl-watchdog reaches its rung-2 Windows reboot every day 2026-12-01 to 12-04 (Windows tailscale self=False, the rung-1 restart does not recover it), taking captain's Windows runners offline; the root cause is not found")
      ("fleet-amd1-root" "amd-1 root at 84% (~/johnny-reimplc-batch 121 GB, /home/ghrunner 165 GB) and /tmp tmpfs work dirs (/tmp/core-l1-rowan 5.7 GB) driving swap, 2026-12-04; left as the owners' work: their owners clear them, or the health clean ages them out")
+     ("fleet-hulk-cups-writable" "github-runners on hulk stops at its lockdown guard: RUNNER-LOGIN-WRITABLE hulk ghrunner: /var/snap/cups/1277/tmp /var/snap/cups/common/run/cups.sock (2026-12-10); decide whether the cups snap goes or joins the snaps the runner login must not reach (hwctl), then run github-runners on hulk, whose units still lack ~/go/pkg/sumdb")
+     ("fleet-space-runner-python" "github-runners on space fails at \"the runner login's ~/sdk names it\": ansible runs it as the runner login with the discovered interpreter /home/nova/sdk/bin/python3.15, which that login cannot execute (Permission denied, rc 126; 2026-12-10); bound up with fleet-space-home-sdk; then run github-runners on space, whose unit still lacks ~/go/pkg/sumdb")
      )
    :columns (("done" "done"))
    :cells (
@@ -119,6 +121,8 @@
      ("nexus-939-949-merge" "done" "t-nexus-939-949-merge")
      ("fleet-captain-watchdog-flap" "done" "t-fleet-captain-watchdog-flap")
      ("fleet-amd1-root" "done" "t-fleet-amd1-root")
+     ("fleet-hulk-cups-writable" "done" "t-fleet-hulk-cups-writable")
+     ("fleet-space-runner-python" "done" "t-fleet-space-runner-python")
      ))
   (:id "t-reserve-slots-are-cores" :type :task :title "nova-reserve slots bound CPU, so N one-slot jobs cannot saturate a bench" :state :todo)
   (:id "t-fleet-placement" :type :task :title "Place one heavy job on the quietest bench fleet-wide" :state :todo)
@@ -187,6 +191,8 @@
   (:id "t-nexus-939-949-merge" :type :task :title "nexus #939 (fleet plays follow nova-tools main, pin check) and #949 (cache-warm names hetzner2's runners, android per runner) are open and red only from the aws-nexus-ci runners that lack the fleet's packages (2026-12-04); re-run their failed jobs and merge on green once those runners are fixed" :state :todo)
   (:id "t-fleet-captain-watchdog-flap" :type :task :title "captain's wsl-watchdog reaches its rung-2 Windows reboot every day 2026-12-01 to 12-04 (Windows tailscale self=False, the rung-1 restart does not recover it), taking captain's Windows runners offline; the root cause is not found" :state :todo)
   (:id "t-fleet-amd1-root" :type :task :title "amd-1 root at 84% (~/johnny-reimplc-batch 121 GB, /home/ghrunner 165 GB) and /tmp tmpfs work dirs (/tmp/core-l1-rowan 5.7 GB) driving swap, 2026-12-04; left as the owners' work: their owners clear them, or the health clean ages them out" :state :todo)
+  (:id "t-fleet-hulk-cups-writable" :type :task :title "github-runners on hulk stops at its lockdown guard: RUNNER-LOGIN-WRITABLE hulk ghrunner: /var/snap/cups/1277/tmp /var/snap/cups/common/run/cups.sock (2026-12-10); decide whether the cups snap goes or joins the snaps the runner login must not reach (hwctl), then run github-runners on hulk, whose units still lack ~/go/pkg/sumdb" :state :todo)
+  (:id "t-fleet-space-runner-python" :type :task :title "github-runners on space fails at \"the runner login's ~/sdk names it\": ansible runs it as the runner login with the discovered interpreter /home/nova/sdk/bin/python3.15, which that login cannot execute (Permission denied, rc 126; 2026-12-10); bound up with fleet-space-home-sdk; then run github-runners on space, whose unit still lacks ~/go/pkg/sumdb" :state :todo)
   ; The end state (Glenn, 2026-11-29): every nova-tools piece becomes a nexus verb, then nova-tools is frozen and archived.
   (:id "inside-nexus" :type :roadmap :title "End state: nova-tools moves into Nexus"
    :rows (

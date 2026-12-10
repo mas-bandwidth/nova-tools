@@ -2,8 +2,12 @@ package main
 
 import (
 	"bytes"
+	"cmp"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -11,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// guard_test.go holds commit-guard to its rule on git log output from a fake runner: no git runs here.
+// guard_test.go holds commit-guard to its rule on raw commit objects from a fake runner: no git runs here.
 // guard_functional_test.go runs it on real repositories and through a real pre-push hook.
 
 const guardTestRules = `# the guarded person and the markers
@@ -22,9 +26,17 @@ marker Generated with [Claude Code]
 marker co-authored-by: gpt
 `
 
-// logRecord is one commit as git log -z prints it with guardFormat.
-func logRecord(sha, parents, an, ae, cn, ce, body string) string {
-	return strings.Join([]string{sha, parents, an, ae, cn, ce, body}, "\x1f") + "\x00"
+// fakeObject is one commit as the fake git holds it: its name and its raw object bytes.
+type fakeObject struct{ sha, raw string }
+
+// logRecord is a well-formed commit object with these parents, identities and message.
+func logRecord(sha, parents, an, ae, cn, ce, body string) fakeObject {
+	raw := "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n"
+	for _, p := range strings.Fields(parents) {
+		raw += "parent " + p + "\n"
+	}
+	raw += "author " + an + " <" + ae + "> 1 +0000\ncommitter " + cn + " <" + ce + "> 1 +0000\n\n" + body
+	return fakeObject{sha, raw}
 }
 
 const (
@@ -35,16 +47,54 @@ const (
 	markedBody = "fleet: add a package\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n"
 )
 
-// guardGit answers every call with out, stderr and code, and keeps the arguments of each.
+// guardGit is a repository of objects, newest first: rev-list lists them, rev-list --count counts them (or says
+// count when it is set), cat-file --batch prints them. A code fails every call with err. It keeps each call's
+// arguments.
 type guardGit struct {
-	out, err string
-	code     int
-	calls    [][]string
+	objects   []fakeObject
+	count     string
+	err       string
+	code      int
+	calls     [][]string
+	catStdins []string
 }
 
-func (f *guardGit) run(bin string, args, _ []string) (string, string, int) {
-	f.calls = append(f.calls, append([]string{bin}, args...))
-	return f.out, f.err, f.code
+func (f *guardGit) run(args []string, stdin string) (string, string, int) {
+	f.calls = append(f.calls, append([]string{"git"}, args...))
+	if f.code != 0 {
+		return "", f.err, f.code
+	}
+	var out strings.Builder
+	switch {
+	case slices.Contains(args, "cat-file"):
+		f.catStdins = append(f.catStdins, stdin)
+		for _, sha := range strings.Fields(stdin) {
+			for _, o := range f.objects {
+				if o.sha == sha {
+					fmt.Fprintf(&out, "%s commit %d\n%s\n", sha, len(o.raw), o.raw)
+				}
+			}
+		}
+	case slices.Contains(args, "--count"):
+		fmt.Fprintf(&out, "%s\n", cmp.Or(f.count, strconv.Itoa(len(f.objects))))
+	default:
+		for _, o := range f.objects {
+			out.WriteString(o.sha + "\n")
+		}
+	}
+	return out.String(), "", 0
+}
+
+// guardCalls are the calls commit-guard makes on revs at at (the --no-replace-objects and -C prefix) for shas.
+func guardCalls(at, revs []string, shas ...string) [][]string {
+	calls := [][]string{
+		slices.Concat([]string{"git"}, at, []string{"rev-list"}, revs),
+		slices.Concat([]string{"git"}, at, []string{"rev-list", "--count"}, revs),
+	}
+	if len(shas) > 0 {
+		calls = append(calls, slices.Concat([]string{"git"}, at, []string{"cat-file", "--batch"}))
+	}
+	return calls
 }
 
 func guardRun(t *testing.T, git *guardGit, stdin string, args ...string) (int, string, string) {
@@ -61,34 +111,35 @@ func guardRun(t *testing.T, git *guardGit, stdin string, args ...string) (int, s
 // under the seat's own address pass.
 func TestCommitGuardRefusesOnlyTheMarkedGuardedCommit(t *testing.T) {
 	t.Parallel()
-	git := &guardGit{out: logRecord(shaMarked, shaPlain, "Alice", "alice@example.com", "Alice", "alice@example.com", markedBody) +
-		logRecord(shaPlain, shaSeat, "Alice", "alice@example.com", "Alice", "alice@example.com", "docs: a typo\n") +
-		logRecord(shaSeat, shaParent, "bench-1", "bench-1@example.com", "bench-1", "bench-1@example.com", markedBody)}
+	git := &guardGit{objects: []fakeObject{logRecord(shaMarked, shaPlain, "Alice", "alice@example.com", "Alice", "alice@example.com", markedBody),
+		logRecord(shaPlain, shaSeat, "Alice", "alice@example.com", "Alice", "alice@example.com", "docs: a typo\n"),
+		logRecord(shaSeat, shaParent, "bench-1", "bench-1@example.com", "bench-1", "bench-1@example.com", markedBody)}}
 	code, out, errs := guardRun(t, git, "", "--repo", "/r", "origin/main..HEAD")
 	assert.Equal(t, 1, code)
 	assert.Empty(t, out)
 	assert.Equal(t, "nova-fleet commit-guard: commit "+shaMarked+" (author Alice <alice@example.com>, committer Alice <alice@example.com>) "+
 		`carries the AI marker "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>" under a guarded address; `+
 		"amend it as the seat's own identity (git config user.email <the seat's address>), run: git rebase --exec 'git commit --amend --no-edit --reset-author' "+shaMarked+"~1\n", errs)
-	assert.Equal(t, [][]string{{"git", "--no-replace-objects", "-C", "/r", "log", "-z", guardFormat, "origin/main..HEAD"}}, git.calls)
+	assert.Equal(t, guardCalls([]string{"--no-replace-objects", "-C", "/r"}, []string{"origin/main..HEAD"}, shaMarked), git.calls)
+	assert.Equal(t, []string{shaMarked + "\n" + shaPlain + "\n" + shaSeat + "\n"}, git.catStdins)
 }
 
 func TestCommitGuardPassesPlainAndOtherIdentities(t *testing.T) {
 	t.Parallel()
-	git := &guardGit{out: logRecord(shaPlain, shaSeat, "Alice", "alice@example.com", "Alice", "alice@example.com", "docs: a typo\n\nCo-Authored-By: Bob <bob@example.com>\n") +
-		logRecord(shaSeat, shaParent, "bench-1", "bench-1@example.com", "GitHub", "noreply@github.com", markedBody)}
+	git := &guardGit{objects: []fakeObject{logRecord(shaPlain, shaSeat, "Alice", "alice@example.com", "Alice", "alice@example.com", "docs: a typo\n\nCo-Authored-By: Bob <bob@example.com>\n"),
+		logRecord(shaSeat, shaParent, "bench-1", "bench-1@example.com", "GitHub", "noreply@github.com", markedBody)}}
 	code, out, errs := guardRun(t, git, "", "HEAD~2..HEAD")
 	assert.Equal(t, 0, code, errs)
 	assert.Equal(t, "COMMIT-GUARD OK commits=2\n", out)
 	assert.Empty(t, errs)
-	assert.Equal(t, [][]string{{"git", "--no-replace-objects", "log", "-z", guardFormat, "HEAD~2..HEAD"}}, git.calls, "no --repo: git finds the repository as a hook's would")
+	assert.Equal(t, guardCalls([]string{"--no-replace-objects"}, []string{"HEAD~2..HEAD"}, shaPlain), git.calls, "no --repo: git finds the repository as a hook's would")
 }
 
 // The address may be the committer's alone, either address and the marker match without case, a marker may sit
 // anywhere on its line, and a root commit's rebase is --root.
 func TestCommitGuardCommitterCaseAndRoot(t *testing.T) {
 	t.Parallel()
-	git := &guardGit{out: logRecord(shaMarked, "", "bench-1", "bench-1@example.com", "Alice", "ALICE@example.org", "init\n\n🤖 generated with [claude code](https://claude.com/claude-code)\n")}
+	git := &guardGit{objects: []fakeObject{logRecord(shaMarked, "", "bench-1", "bench-1@example.com", "Alice", "ALICE@example.org", "init\n\n🤖 generated with [claude code](https://claude.com/claude-code)\n")}}
 	code, _, errs := guardRun(t, git, "", "HEAD")
 	assert.Equal(t, 1, code)
 	assert.Contains(t, errs, "(author bench-1 <bench-1@example.com>, committer Alice <ALICE@example.org>)")
@@ -131,11 +182,11 @@ func TestPrePushRevs(t *testing.T) {
 // --pre-push reads git's lines from stdin and logs what they send; a push of deletions alone runs no git.
 func TestCommitGuardPrePush(t *testing.T) {
 	t.Parallel()
-	git := &guardGit{out: logRecord(shaMarked, shaParent, "Alice", "alice@example.com", "Alice", "alice@example.com", markedBody)}
+	git := &guardGit{objects: []fakeObject{logRecord(shaMarked, shaParent, "Alice", "alice@example.com", "Alice", "alice@example.com", markedBody)}}
 	code, _, errs := guardRun(t, git, "refs/heads/a "+shaMarked+" refs/heads/a "+zeroSHA+"\n", "--pre-push", "origin", "git@example.com:o/r.git")
 	assert.Equal(t, 1, code)
 	assert.Contains(t, errs, "commit "+shaMarked+" (author Alice <alice@example.com>")
-	assert.Equal(t, [][]string{{"git", "--no-replace-objects", "log", "-z", guardFormat, "--ignore-missing", shaMarked, "--not", "--remotes"}}, git.calls)
+	assert.Equal(t, guardCalls([]string{"--no-replace-objects"}, []string{"--ignore-missing", shaMarked, "--not", "--remotes"}, shaMarked), git.calls)
 
 	git = &guardGit{}
 	code, out, errs := guardRun(t, git, "(delete) "+zeroSHA+" refs/heads/c "+shaSeat+"\n", "--pre-push", "origin")
@@ -175,5 +226,42 @@ func TestCommitGuardGitFails(t *testing.T) {
 	git := &guardGit{err: "fatal: ambiguous argument 'nope': unknown revision\n", code: 128}
 	code, _, errs := guardRun(t, git, "", "--repo", "/a b", "nope")
 	assert.Equal(t, 2, code)
-	assert.Equal(t, "nova-fleet commit-guard: git log exit 128: fatal: ambiguous argument 'nope': unknown revision; run: git --no-replace-objects -C '/a b' log --oneline nope\n", errs)
+	assert.Equal(t, "nova-fleet commit-guard: git rev-list exit 128: fatal: ambiguous argument 'nope': unknown revision; run: git --no-replace-objects -C '/a b' log --oneline nope\n", errs)
+}
+
+// Every shared case (guardraw_test.go) through the whole verb, its object served raw: a pass is COMMIT-GUARD OK, a
+// refusal by the rule names the commit and the fix, and a header that does not parse names the commit and why.
+func TestCommitGuardRawCases(t *testing.T) {
+	t.Parallel()
+	rules := filepath.Join(t.TempDir(), "rules")
+	require.NoError(t, os.WriteFile(rules, []byte(rawCaseRules), 0o600))
+	for _, c := range rawCases {
+		git := &guardGit{objects: []fakeObject{{shaMarked, c.raw}}}
+		var out, errb bytes.Buffer
+		code := commitGuard([]string{"--rules", rules, "HEAD"}, strings.NewReader(""), git.run, &out, &errb)
+		switch c.want {
+		case "pass":
+			assert.Equal(t, 0, code, c.name+": "+errb.String())
+			assert.Equal(t, "COMMIT-GUARD OK commits=1\n", out.String(), c.name)
+		case "malformed":
+			assert.Equal(t, 1, code, c.name)
+			assert.Contains(t, errb.String(), "nova-fleet commit-guard: commit "+shaMarked, c.name)
+			assert.Contains(t, errb.String(), "the guard reads only a well-formed UTF-8 commit", c.name)
+		case "trailer":
+			assert.Equal(t, 1, code, c.name)
+			assert.Contains(t, errb.String(), "trailer naming a guarded address; drop the trailer", c.name)
+		default:
+			assert.Equal(t, 1, code, c.name)
+			assert.Contains(t, errb.String(), "under a guarded address; amend it as the seat's own identity", c.name)
+		}
+	}
+}
+
+// Commits read must be as many as rev-list --count says.
+func TestCommitGuardRefusesShortReads(t *testing.T) {
+	t.Parallel()
+	git := &guardGit{objects: []fakeObject{logRecord(shaPlain, shaParent, "Bob", "bob@example.com", "Bob", "bob@example.com", "x\n")}, count: "2"}
+	code, _, errs := guardRun(t, git, "", "HEAD")
+	assert.Equal(t, 2, code)
+	assert.Contains(t, errs, "read 1 commits but git rev-list --count says 2")
 }

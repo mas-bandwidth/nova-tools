@@ -203,8 +203,12 @@ rented rows has no `rented` verb, and its refusal is passed on, never read as a 
 ## Commit guard
 
 `commit-guard` refuses a commit an AI made under a person's identity: its author or committer address is one the
-rules guard, and its message carries an AI marker. The person's own commits, with no marker, pass, and so does every
-commit under any other identity. It reads the commits through `git log`, so it runs wherever git does, with no store:
+rules guard (or a `Co-authored-by` trailer names that address), and its message carries an AI marker. The person's own
+commits, with no marker, pass, and so does every commit under any other identity. It lists the commits with
+`git rev-list` and reads each raw object with `git cat-file --batch`, never `git log`'s formatting, which re-encodes a
+commit from its `encoding` header (under IBM037 `%ae` comes back empty); a commit whose headers do not parse (a second
+author or committer line, two mails in one, an encoding other than UTF-8) is refused. It runs wherever git does, with
+no store:
 
 ```sh
 nova-fleet commit-guard --rules ~/.config/nova-fleet/commit-guard origin/main..HEAD
