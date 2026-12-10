@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,7 +72,7 @@ func TestFunctionalCommitGuardRange(t *testing.T) {
 	require.NoError(t, os.WriteFile(rules, []byte(guardTestRules), 0o600))
 
 	var out, errb bytes.Buffer
-	code := commitGuard([]string{"--rules", rules, "--repo", repo, base + "..HEAD"}, strings.NewReader(""), outCmd, &out, &errb)
+	code := commitGuard([]string{"--rules", rules, "--repo", repo, base + "..HEAD"}, strings.NewReader(""), runGit, &out, &errb)
 	assert.Equal(t, 1, code)
 	assert.Empty(t, out.String())
 	assert.Equal(t, "nova-fleet commit-guard: commit "+marked+" (author Alice <Alice@Example.com>, committer Alice <Alice@Example.com>) "+
@@ -80,9 +81,80 @@ func TestFunctionalCommitGuardRange(t *testing.T) {
 
 	out.Reset()
 	errb.Reset()
-	code = commitGuard([]string{"--rules", rules, "--repo", repo, base + ".." + plain}, strings.NewReader(""), outCmd, &out, &errb)
+	code = commitGuard([]string{"--rules", rules, "--repo", repo, base + ".." + plain}, strings.NewReader(""), runGit, &out, &errb)
 	assert.Equal(t, 0, code, errb.String())
 	assert.Equal(t, "COMMIT-GUARD OK commits=2\n", out.String())
+}
+
+// On a real repository, the commits git log reads as another identity than their raw bytes hold are refused: one made
+// under i18n.commitEncoding=IBM037 (git log's %ae comes back empty for it), one whose author line is written twice
+// with the guarded address first (git log shows the last), and a seat's commit with a Co-authored-by trailer naming
+// the guarded person. A range of over a thousand commits behind a 70 KB author name is read whole.
+func TestFunctionalCommitGuardRawHeaders(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	env := gitEnv(home)
+	rules := filepath.Join(home, "rules")
+	require.NoError(t, os.WriteFile(rules, []byte(guardTestRules), 0o600))
+	guard := func(repo, rev string) (int, string) {
+		var out, errb bytes.Buffer
+		code := commitGuard([]string{"--rules", rules, "--repo", repo, rev}, strings.NewReader(""), runGit, &out, &errb)
+		return code, out.String() + errb.String()
+	}
+	fresh := func() (string, string) {
+		repo := t.TempDir()
+		gitOK(t, repo, env, "init", "-q", "-b", "main")
+		return repo, commitAs(t, repo, env, "bench-1", "bench-1@example.com", "init")
+	}
+
+	repo, base := fresh()
+	ibm := commitAs(t, repo, append(env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=i18n.commitEncoding", "GIT_CONFIG_VALUE_0=IBM037"), "Alice", "alice@example.com", guardMarked)
+	require.Contains(t, gitOK(t, repo, env, "cat-file", "commit", ibm), "\nencoding IBM037\n")
+	require.NotEqual(t, "alice@example.com", gitOK(t, repo, env, "log", "-1", "--format=%ae", ibm), "this git does not re-encode %ae: the witness shows nothing")
+	code, got := guard(repo, base+"..HEAD")
+	assert.Equal(t, 1, code, got)
+	assert.Contains(t, got, "commit "+ibm+`: encoding "IBM037", which the guard does not read`)
+
+	repo, base = fresh()
+	tree := gitOK(t, repo, env, "rev-parse", "HEAD^{tree}")
+	raw := "tree " + tree + "\nparent " + base + "\nauthor Alice <alice@example.com> 1 +0000\nauthor bench-1 <bench-1@example.com> 1 +0000\n" +
+		"committer bench-1 <bench-1@example.com> 1 +0000\n\n" + guardMarked + "\n"
+	cmd := exec.Command("git", "hash-object", "-t", "commit", "-w", "--literally", "--stdin")
+	cmd.Dir, cmd.Env, cmd.Stdin = repo, env, strings.NewReader(raw)
+	sha, err := cmd.Output()
+	require.NoError(t, err)
+	dup := strings.TrimSpace(string(sha))
+	gitOK(t, repo, env, "update-ref", "refs/heads/main", dup)
+	require.Equal(t, "bench-1@example.com", gitOK(t, repo, env, "log", "-1", "--format=%ae", dup), "git log shows the last author line")
+	code, got = guard(repo, base+"..HEAD")
+	assert.Equal(t, 1, code, got)
+	assert.Contains(t, got, "commit "+dup+" has 2 author lines, want 1")
+
+	repo, base = fresh()
+	co := commitAs(t, repo, env, "bench-1", "bench-1@example.com", guardMarked+"\nCo-authored-by: Alice <alice@example.com>")
+	code, got = guard(repo, base+"..HEAD")
+	assert.Equal(t, 1, code, got)
+	assert.Contains(t, got, "commit "+co+" (author bench-1 <bench-1@example.com>")
+
+	repo, base = fresh()
+	marked := commitAs(t, repo, env, "Alice", "alice@example.com", guardMarked)
+	commitAs(t, repo, env, strings.Repeat("x", 70000), "bench-1@example.com", "padded")
+	var stream strings.Builder
+	for i := range 1100 {
+		from := "main^0"
+		if i > 0 {
+			from = fmt.Sprintf(":%d", i)
+		}
+		fmt.Fprintf(&stream, "commit refs/heads/main\nmark :%d\ncommitter bench-1 <bench-1@example.com> %d +0000\ndata 3\nc%d\nfrom %s\n\n", i+1, i+1, i%10, from)
+	}
+	cmd = exec.Command("git", "fast-import", "--quiet", "--force")
+	cmd.Dir, cmd.Env, cmd.Stdin = repo, env, strings.NewReader(stream.String())
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	code, got = guard(repo, base+"..HEAD")
+	assert.Equal(t, 1, code, got)
+	assert.Contains(t, got, "nova-fleet commit-guard: commit "+marked+" (author Alice <alice@example.com>")
+	assert.Equal(t, 1, strings.Count(got, "nova-fleet commit-guard: commit "), got)
 }
 
 var (
