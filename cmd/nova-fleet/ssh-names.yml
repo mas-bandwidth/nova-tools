@@ -66,6 +66,19 @@
     ssh_names_dir: "{{ nova_home }}/.ssh/config.d"
     ssh_names_known_file: "{{ nova_home }}/.ssh/nova-fleet.known_hosts"
     ssh_names_include: "Include ~/.ssh/config.d/nova-fleet"
+    # The fleet config goes into place only when every ssh client here reads it: Ansible writes it to a temporary file,
+    # runs this with that file's path, and renames it over the old one on exit 0; on any other exit the old file stays
+    # and the task fails with the client's own error. OpenSSH refuses a whole config over one name it does not know (the
+    # Studio, OpenSSH 10.6 over a file written under 10.5, 2026-12-10). No percent sign: Ansible formats this with %.
+    ssh_names_validate_script: >-
+      f=$1; h=$2; shift 2;
+      for c do
+      case "$c" in */*) [ -x "$c" ] || continue ;; esac;
+      e=$("$c" -G -F "$f" "$h" 2>&1 >/dev/null) || {
+      echo "SSH-NAMES REFUSED $c cannot read the new fleet ssh config ($e); the file that was there is kept.
+      Run nova-fleet ssh-names again once every client of nova_ssh_names_clients reads it." >&2; exit 1; };
+      done
+    ssh_names_validate: "sh -c {{ ssh_names_validate_script | quote }} ssh-names-validate %s {{ ssh_names_hosts | first | quote }}"
     ssh_names_host_key_default: /etc/ssh/ssh_host_ed25519_key.pub   # a machine's ssh_names_host_key overrides it
     ssh_names_pq_host_key_default: "/etc/ssh/ssh_host_{{ nova_openssh_hostkey_type | replace('-', '_') }}_key.pub"   # a machine's ssh_names_pq_host_key overrides it
     # the machines of the inventory, those in this run, and those that answered this run's fact gathering
@@ -228,10 +241,13 @@
           {%- endfor -%}
           {{ kept }}
 
-    # an ssh_config naming a key type a client does not know fails every ssh of that client on the machine, even in a
-    # block that does not apply, so only the types every client of nova_ssh_names_clients knows (a path absent here is
-    # skipped; a client that cannot answer leaves the list empty, so no post-quantum line is written)
-    - name: the key types every ssh client on this machine knows
+    # an ssh_config naming an algorithm a client does not know fails every ssh of that client on the machine, even in a
+    # block that does not apply, and OpenSSH renames them (10.6, macOS 27.3: ssh-mldsa44-ed25519@openssh.com became
+    # ssh-mldsa44-ed25519), so the names written are those every client of nova_ssh_names_clients lists now: `-Q key`
+    # for the user key types, `-Q HostKeyAlgorithms` for the host key types, `-Q kex` for key exchange (a path absent
+    # here is skipped; a client that cannot answer leaves the post-quantum types out and the kex names as the template
+    # has them, and the written file must still pass `ssh -G` under every client before it goes into place, below)
+    - name: the algorithms every ssh client on this machine knows
       ansible.builtin.command:
         argv: "{{ ['sh', '-c', ssh_names_qkey_script, 'ssh-names-qkey'] + nova_ssh_names_clients }}"
         expand_argument_vars: false   # the script's $c, $n and $all are the shell's, never the environment's
@@ -242,12 +258,17 @@
           for c in "$@"; do
             case "$c" in */*) [ -x "$c" ] || continue ;; esac
             k=$("$c" -Q key 2>/dev/null) || exit 0
+            h=$("$c" -Q HostKeyAlgorithms 2>/dev/null) || h=$k
+            x=$("$c" -Q kex 2>/dev/null) || exit 0
             n=$((n + 1))
-            all="$all$(printf '%s\n' "$k" | sort -u)
+            all="$all$(printf '%s\n' "$k" | sort -u | sed 's/^/key /')
+          $(printf '%s\n' "$h" | sort -u | sed 's/^/hostkey /')
+          $(printf '%s\n' "$x" | sort -u | sed 's/^/kex /')
           "
           done
           [ "$n" -gt 0 ] || exit 0
-          printf '%s' "$all" | grep . | sort | uniq -c | awk -v n="$n" '$1 == n { print $2 }'
+          echo answered
+          printf '%s' "$all" | grep -v ' $' | grep . | sort | uniq -c | awk -v n="$n" '$1 == n { print $2, $3 }'
       register: ssh_names_q_key
       changed_when: false
       failed_when: false
@@ -255,9 +276,16 @@
 
     - name: the post-quantum user key types it offers to fleet machines, and the control node's key for root
       ansible.builtin.set_fact:
-        ssh_names_pubkey_add: "{{ nova_sshd_pubkey_spellings | select('in', ssh_names_q_key.stdout_lines | default([])) | list }}"
-        ssh_names_hostkey_add: "{{ nova_sshd_hostkey_spellings | select('in', ssh_names_q_key.stdout_lines | default([])) | list }}"
+        ssh_names_pubkey_add: "{{ nova_sshd_pubkey_spellings | select('in', ssh_names_q.key) | list }}"
+        ssh_names_hostkey_add: "{{ nova_sshd_hostkey_spellings | select('in', ssh_names_q.hostkey) | list }}"
+        ssh_names_kex_known: "{{ ssh_names_q.kex }}"
+        ssh_names_kex_answered: "{{ 'answered' in (ssh_names_q_key.stdout_lines | default([])) }}"
         ssh_names_root_identity: "{{ (nova_ssh_names_root_identity | default('') | string) if inventory_hostname in ssh_names_control else '' }}"
+      vars:
+        ssh_names_q:
+          key: "{{ ssh_names_q_key.stdout_lines | default([]) | select('match', '^key ') | map('regex_replace', '^key ', '') | list }}"
+          hostkey: "{{ ssh_names_q_key.stdout_lines | default([]) | select('match', '^hostkey ') | map('regex_replace', '^hostkey ', '') | list }}"
+          kex: "{{ ssh_names_q_key.stdout_lines | default([]) | select('match', '^kex ') | map('regex_replace', '^kex ', '') | list }}"
 
     # A Host block of the login's own (on the control node, its ~/.ssh/config, only read) may give a fleet name a
     # HostKeyAlias: its keys are then checked under the alias, in that login's own known hosts, never against this
@@ -292,8 +320,21 @@
         quiet: true
       when: ssh_names_root_identity | length > 0
 
-    - name: the ssh config of the fleet
-      ansible.builtin.template: { src: templates/ssh-names.config.j2, dest: "{{ ssh_names_dir }}/nova-fleet", mode: "0600" }
+    - name: a key exchange the fleet's sshd takes, known to every ssh client here
+      ansible.builtin.assert:
+        that: not (ssh_names_kex_answered | bool) or ('mlkem768x25519-sha256' in ssh_names_kex_known or 'sntrup761x25519-sha512@openssh.com' in ssh_names_kex_known)
+        fail_msg: >-
+          SSH-NAMES REFUSED {{ inventory_hostname }}: no ssh client of nova_ssh_names_clients ({{ nova_ssh_names_clients | join(' ') }})
+          lists mlkem768x25519-sha256 or sntrup761x25519-sha512@openssh.com in `ssh -Q kex`, and a fleet machine's sshd takes
+          no other; nothing was written. Update OpenSSH here, or leave the old client out of nova_ssh_names_clients.
+        quiet: true
+
+    - name: the ssh config of the fleet (into place only when every ssh client here reads it)
+      ansible.builtin.template:
+        src: templates/ssh-names.config.j2
+        dest: "{{ ssh_names_dir }}/nova-fleet"
+        mode: "0600"
+        validate: "{{ ssh_names_validate }} {{ nova_ssh_names_clients | map('quote') | join(' ') }}"
       register: ssh_names_config
 
     - name: the fleet's host keys
@@ -369,6 +410,7 @@
         ssh_names_ais: "{{ (ssh_names_ai_read.stdout_lines | default([])) | reject('match', '^(CLIENT|KEY) ') | select('match', '^[a-z][a-z0-9-]*$') | sort }}"
         ssh_names_ai_pubkey_add: "{{ nova_sshd_pubkey_spellings | select('in', (ssh_names_ai_read.stdout_lines | default([])) | select('match', '^KEY ') | map('regex_replace', '^KEY ', '') | list) | list }}"
         ssh_names_ai_hostkey_add: "{{ nova_sshd_hostkey_spellings | select('in', (ssh_names_ai_read.stdout_lines | default([])) | select('match', '^KEY ') | map('regex_replace', '^KEY ', '') | list) | list }}"
+        ssh_names_ai_client: "{{ (ssh_names_ai_read.stdout_lines | default([])) | select('match', '^CLIENT ') | map('regex_replace', '^CLIENT ', '') | first | default('ssh') }}"
 
     - name: each AI's ~/.ssh/config.d (0700)
       ansible.builtin.file: { path: "/home/{{ item }}/.ssh/config.d", state: directory, owner: "{{ item }}", group: "{{ item }}", mode: "0700" }
@@ -376,7 +418,13 @@
       become: true
 
     - name: each AI's fleet config (User the AI, its agent forwarded to fleet machines)
-      ansible.builtin.template: { src: templates/ssh-names.config.j2, dest: "/home/{{ item }}/.ssh/config.d/nova-fleet", owner: "{{ item }}", group: "{{ item }}", mode: "0600" }
+      ansible.builtin.template:
+        src: templates/ssh-names.config.j2
+        dest: "/home/{{ item }}/.ssh/config.d/nova-fleet"
+        owner: "{{ item }}"
+        group: "{{ item }}"
+        mode: "0600"
+        validate: "{{ ssh_names_validate }} {{ ssh_names_ai_client | quote }}"
       vars:
         ssh_names_as: "{{ item }}"
         ssh_names_as_pubkey_add: "{{ ssh_names_ai_pubkey_add }}"

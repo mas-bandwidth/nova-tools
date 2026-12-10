@@ -6,6 +6,13 @@
 {% set pubkey_add = ssh_names_as_pubkey_add if ssh_names_as is defined else ssh_names_pubkey_add %}
 {% set hostkey_add = ssh_names_as_hostkey_add if ssh_names_as is defined else ssh_names_hostkey_add %}
 {% set aliased = [] if ssh_names_as is defined else ssh_names_aliased | default([]) %}
+{# The key exchange names this machine's ssh clients list now (ssh-names.yml asks them); as written here when none answered. #}
+{% set fleet_kex = ['mlkem768x25519-sha256', 'sntrup761x25519-sha512@openssh.com'] %}
+{% set other_kex = fleet_kex + ['curve25519-sha256'] %}
+{% if ssh_names_kex_answered | default(false) | bool %}
+{%   set fleet_kex = fleet_kex | select('in', ssh_names_kex_known) | list %}
+{%   set other_kex = other_kex | select('in', ssh_names_kex_known) | list %}
+{% endif %}
 {% for h in ssh_names_hosts %}
 {%   set address = hostvars[h].ansible_host %}
 
@@ -16,7 +23,7 @@ Host {{ h }}{{ (' ' ~ address) if address != h else '' }}
   ForwardAgent yes
 {%   endif %}
   UserKnownHostsFile ~/.ssh/known_hosts ~/.ssh/nova-fleet.known_hosts
-  KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com
+  KexAlgorithms {{ fleet_kex | join(',') }}
 {%   if pubkey_add | length > 0 %}
   PubkeyAcceptedAlgorithms +{{ pubkey_add | join(',') }}
 {%   endif %}
@@ -43,5 +50,7 @@ Match originalhost {{ ((ssh_names_hosts | map('extract', hostvars, 'ansible_host
 # /etc/ssh/crypto.conf (which puts ecdh-sha2-nistp256 and aes128-gcm first). curve25519-sha256 is the fallback for an
 # sshd with no PQ kex.
 Host *
-  KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256
+{% if other_kex | length > 0 %}
+  KexAlgorithms {{ other_kex | join(',') }}
+{% endif %}
   Ciphers aes256-gcm@openssh.com,chacha20-poly1305@openssh.com

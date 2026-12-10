@@ -260,8 +260,8 @@ func TestSSHDNamesOnlyTypesTheMachineKnowsInEitherSpelling(t *testing.T) {
 		assert.NotContains(t, text, "nova_sshd_pubkey_add | select(", f)
 		assert.NotContains(t, text, "nova_sshd_hostkey_add | select(", f)
 	}
-	assert.Contains(t, string(n), `ssh_names_pubkey_add: "{{ nova_sshd_pubkey_spellings | select('in', ssh_names_q_key.stdout_lines | default([])) | list }}"`)
-	assert.Contains(t, string(n), `ssh_names_hostkey_add: "{{ nova_sshd_hostkey_spellings | select('in', ssh_names_q_key.stdout_lines | default([])) | list }}"`)
+	assert.Contains(t, string(n), `ssh_names_pubkey_add: "{{ nova_sshd_pubkey_spellings | select('in', ssh_names_q.key) | list }}"`)
+	assert.Contains(t, string(n), `ssh_names_hostkey_add: "{{ nova_sshd_hostkey_spellings | select('in', ssh_names_q.hostkey) | list }}"`)
 }
 
 // Nothing is installed before the whole candidate config is read by the machine's own sshd (sshd -t -f and -T -f

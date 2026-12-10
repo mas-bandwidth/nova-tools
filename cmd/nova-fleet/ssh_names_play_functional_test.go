@@ -645,6 +645,14 @@ func TestSSHNamesOffersPostQuantumKeysAndTheControlNodesRootKey(t *testing.T) {
 // not know, even in a block that does not apply (the distro's /usr/bin/ssh 10.2p1 beside the fleet's 10.5p1 on
 // amd-1: "30 bad configuration options", 2026-12-04). So the post-quantum lines are written only where every client
 // of nova_ssh_names_clients knows the type; an absent path is skipped, and a client that cannot answer leaves them out.
+// oldSSH is a second ssh client knowing the key types given (and OpenSSH 10.2's key exchanges), reading any config.
+func oldSSH(keys string) string {
+	return "#!/bin/sh\ncase \"$1 $2\" in\n" +
+		"'-Q key'|'-Q HostKeyAlgorithms') for k in " + keys + "; do echo $k; done;;\n" +
+		"'-Q kex') for k in mlkem768x25519-sha256 sntrup761x25519-sha512@openssh.com curve25519-sha256; do echo $k; done;;\n" +
+		"esac\nexit 0\n"
+}
+
 func TestSSHNamesWritesOnlyTypesEveryClientKnows(t *testing.T) {
 	t.Parallel()
 	pqLines := []string{"PubkeyAcceptedAlgorithms", "HostKeyAlgorithms"}
@@ -652,9 +660,9 @@ func TestSSHNamesWritesOnlyTypesEveryClientKnows(t *testing.T) {
 		name, old string
 		want      bool
 	}{
-		{"both know it", "#!/bin/sh\nprintf '%s\\n' ssh-ed25519 ssh-mldsa44-ed25519@openssh.com\n", true},
-		{"the old one does not", "#!/bin/sh\nprintf '%s\\n' ssh-ed25519 ssh-rsa\n", false},
-		{"the old one cannot answer", "#!/bin/sh\nexit 1\n", false},
+		{"both know it", oldSSH("ssh-ed25519 ssh-mldsa44-ed25519@openssh.com"), true},
+		{"the old one does not", oldSSH("ssh-ed25519 ssh-rsa"), false},
+		{"the old one cannot answer (it reads a config)", "#!/bin/sh\n[ \"$1\" = -G ] && exit 0\nexit 1\n", false},
 	} {
 		f := newSSHNamesFleet(t, nil)
 		require.NoError(t, os.WriteFile(filepath.Join(f.dir, "pqkey-mac-1.pub"), []byte("ssh-mldsa44-ed25519@openssh.com AAAAmac1 root@mac-1\n"), 0o644))
