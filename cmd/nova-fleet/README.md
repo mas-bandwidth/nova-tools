@@ -1595,7 +1595,9 @@ three things there:
   `nova_ssh_names_clients` lists now (`-Q key`, `-Q HostKeyAlgorithms`, `-Q kex`; OpenSSH 10.6 renamed
   `ssh-mldsa44-ed25519@openssh.com` to `ssh-mldsa44-ed25519`), and the file goes into place only after each of those
   clients reads it (`ssh -G -F <new file> <name>`, exit 0): otherwise the run fails with `SSH-NAMES REFUSED` and the
-  client's own error, and the file that was there stays. After an OpenSSH update (a macOS update) run `nova-fleet
+  client's own error, and the file that was there stays (`--check` does not run that read, so it can show a change
+  the run then refuses). A post-quantum host key is preferred only where its stored type is spelled as the client
+  spells it. After an OpenSSH update (a macOS update) run `nova-fleet
   ssh-names` again: a file written before it names what the old client knew.
 - `~/.ssh/nova-fleet.known_hosts`: each machine's ed25519 host key, as `<name>,<address> ssh-ed25519 ...`, read from
   the machine itself (`/etc/ssh/ssh_host_ed25519_key.pub`) over the play's own connection, whose host key the control

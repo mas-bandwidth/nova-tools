@@ -32,7 +32,13 @@ Host {{ h }}{{ (' ' ~ address) if address != h else '' }}
      so a machine that offers the type before its key is published would fail the host key check; and a name this
      login's own config checks under a HostKeyAlias keeps OpenSSH's own choice (ssh-names.yml). #}
 {%   set kept = (ssh_names_kept[h] | default('')) if h not in ssh_names_online else '' %}
-{%   set pq_known = (hostvars[h].ssh_names_pq_key | default('') | length > 0) if h in ssh_names_online else (hostkey_add | select('in', kept) | list | length > 0) %}
+{#   the key's type, spelled as this client spells it: a key known only under the other spelling is skipped by it #}
+{%   set pq = namespace(known=false) %}
+{%   for l in ([hostvars[h].ssh_names_pq_key | default('')] if h in ssh_names_online else kept.splitlines()) %}
+{%     set f = l.split() %}
+{%     if (f[1] if h not in ssh_names_online and f | length > 1 else f[0] | default('')) in hostkey_add %}{% set pq.known = true %}{% endif %}
+{%   endfor %}
+{%   set pq_known = pq.known %}
 {%   if hostkey_add | length > 0 and pq_known and h not in aliased %}
   HostKeyAlgorithms ^{{ hostkey_add | join(',') }}
 {%   endif %}

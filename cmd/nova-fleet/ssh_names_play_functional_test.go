@@ -751,23 +751,26 @@ func TestSSHNamesWritesTheNamesThisMachinesSSHListsNow(t *testing.T) {
 	t.Parallel()
 	const pq105, pq106 = "ssh-mldsa44-ed25519@openssh.com", "ssh-mldsa44-ed25519"
 	for _, tc := range []struct {
-		name, was string
-		env       []string
-		want      []string
-		wantNot   []string
+		name, was, key string
+		env            []string
+		want           []string
+		wantNot        []string
 	}{
-		{"OpenSSH 10.5", pq106, []string{"FAKE_SSH_QKEY=ssh-ed25519 " + pq105},
+		{"OpenSSH 10.5", pq106, pq105, []string{"FAKE_SSH_QKEY=ssh-ed25519 " + pq105},
 			[]string{"  PubkeyAcceptedAlgorithms +" + pq105 + "\n", "  HostKeyAlgorithms ^" + pq105 + "\n", "  KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com\n"},
 			[]string{"+" + pq106 + "\n", "^" + pq106 + "\n"}},
-		{"OpenSSH 10.6", pq105, []string{"FAKE_SSH_QKEY=ssh-ed25519 " + pq106},
+		{"OpenSSH 10.6", pq105, pq106, []string{"FAKE_SSH_QKEY=ssh-ed25519 " + pq106},
 			[]string{"  PubkeyAcceptedAlgorithms +" + pq106 + "\n", "  HostKeyAlgorithms ^" + pq106 + "\n"},
 			[]string{pq105}},
-		{"a client without sntrup761's pq105 name", pq105, []string{"FAKE_SSH_QKEY=ssh-ed25519 " + pq106, "FAKE_SSH_QKEX=mlkem768x25519-sha256 sntrup761x25519-sha512 curve25519-sha256"},
+		{"a host key published under the other spelling is not preferred", pq105, pq105, []string{"FAKE_SSH_QKEY=ssh-ed25519 " + pq106},
+			[]string{"  PubkeyAcceptedAlgorithms +" + pq106 + "\n"},
+			[]string{"HostKeyAlgorithms"}},
+		{"a client without sntrup761's old name", pq105, pq106, []string{"FAKE_SSH_QKEY=ssh-ed25519 " + pq106, "FAKE_SSH_QKEX=mlkem768x25519-sha256 sntrup761x25519-sha512 curve25519-sha256"},
 			[]string{"  KexAlgorithms mlkem768x25519-sha256\n", "  KexAlgorithms mlkem768x25519-sha256,curve25519-sha256\n"},
 			[]string{"sntrup761x25519-sha512@openssh.com"}},
 	} {
 		f := newSSHNamesFleet(t, nil)
-		require.NoError(t, os.WriteFile(filepath.Join(f.dir, "pqkey-mac-1.pub"), []byte(pq106+" AAAAmac1 root@mac-1\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(f.dir, "pqkey-mac-1.pub"), []byte(tc.key+" AAAAmac1 root@mac-1\n"), 0o644))
 		conf := filepath.Join(f.home["bench-1"], ".ssh", "config.d", "nova-fleet")
 		require.NoError(t, os.MkdirAll(filepath.Dir(conf), 0o700))
 		require.NoError(t, os.WriteFile(conf, []byte("Host mac-1\n  PubkeyAcceptedAlgorithms +"+tc.was+"\n"), 0o600))
@@ -799,4 +802,17 @@ func TestSSHNamesKeepsTheOldConfigWhenSSHRefusesTheNewOne(t *testing.T) {
 	assert.Contains(t, out, "SSH-NAMES REFUSED")
 	assert.Contains(t, out, "Bad key types 'ssh-future-type'")
 	assert.Equal(t, "# the file as it was\n", f.read(t, "bench-1", ".ssh/config.d/nova-fleet"))
+
+	// the same when the client refusing it is the second one (the distro's /usr/bin/ssh beside the fleet's)
+	g := newSSHNamesFleet(t, nil)
+	conf = filepath.Join(g.home["bench-1"], ".ssh", "config.d", "nova-fleet")
+	require.NoError(t, os.MkdirAll(filepath.Dir(conf), 0o700))
+	require.NoError(t, os.WriteFile(conf, []byte("# the file as it was\n"), 0o600))
+	refusing := filepath.Join(g.dir, "old-ssh")
+	script := strings.Replace(oldSSH("ssh-ed25519"), "esac\n", "'-G -F') echo \"$3 line 9: Bad configuration option: old\" >&2; exit 255;;\nesac\n", 1)
+	require.NoError(t, os.WriteFile(refusing, []byte(script), 0o755))
+	out, err = g.run(t, "", "-e", fmt.Sprintf(`{"nova_ssh_names_clients": ["ssh", %q]}`, refusing))
+	require.Error(t, err, out)
+	assert.Contains(t, out, "SSH-NAMES REFUSED "+refusing)
+	assert.Equal(t, "# the file as it was\n", g.read(t, "bench-1", ".ssh/config.d/nova-fleet"))
 }
