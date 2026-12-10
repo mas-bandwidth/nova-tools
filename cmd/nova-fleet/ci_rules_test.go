@@ -13,7 +13,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -431,16 +433,17 @@ func TestCIRulesStartedForgetsAnEarlierVerdict(t *testing.T) {
 	}
 }
 
-// A refused job-started hook ends Runner.Worker inside a real runner (or NOVA_CI_WORKER_PID in tests) so workflow
-// steps with if: always() cannot run, while preserving a chained hook's exit code and never touching processes outside
-// a runner's .nova-ci-rules directory.
+// A refused push leaves Runner.Worker (NOVA_CI_WORKER_PID in tests) up, so the runner reports the hook's ::error:: line,
+// and ends what runs under it (an if: always() step); a failing chained hook still ends the worker, keeping its exit
+// code; nothing outside a runner's .nova-ci-rules directory is touched.
 func TestCIRulesStartedRefusalKillsScopedRunnerWorker(t *testing.T) {
 	for _, sh := range ciShells(t) {
 		dir := ciCopy(t, "")
-		// 1. Disallowed push kills NOVA_CI_WORKER_PID.
-		w1 := exec.Command("sleep", "60")
+		// 1. A disallowed push fails the hook, keeps the worker, and ends a step process under it.
+		w1 := exec.Command("sh", "-c", "sleep 60 & wait")
+		w1.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // cleanup ends the sleep too, never an orphan
 		require.NoError(t, w1.Start())
-		t.Cleanup(func() { _ = w1.Process.Kill(); _ = w1.Wait() })
+		t.Cleanup(func() { _ = syscall.Kill(-w1.Process.Pid, syscall.SIGKILL); _ = w1.Wait() })
 		code, out := ciRun(t, sh, dir, "", []string{
 			"GITHUB_EVENT_NAME=push",
 			"GITHUB_REF=refs/heads/sprint/v2-review/c1",
@@ -448,7 +451,37 @@ func TestCIRulesStartedRefusalKillsScopedRunnerWorker(t *testing.T) {
 			"NOVA_CI_WORKER_PID=" + strconv.Itoa(w1.Process.Pid),
 		}, "started")
 		assert.Equal(t, 1, code, "%s: %s", sh.name, out)
-		assert.Error(t, w1.Wait(), "%s: disallowed push must kill Runner.Worker", sh.name)
+		assert.Contains(t, out, "::error::CI rule: push CI runs only on")
+		assert.FileExists(t, filepath.Join(dir, "state", "refused"))
+		// the watchdog finds the step through ps; where this test's own ps cannot list the worker's children (a sandboxed
+		// CI job), it cannot either, and only the worker's survival is checked
+		psSees := false
+		if ps, err := exec.Command("ps", "-A", "-o", "ppid=").Output(); err == nil {
+			for _, f := range strings.Fields(string(ps)) {
+				psSees = psSees || f == strconv.Itoa(w1.Process.Pid)
+			}
+		}
+		if !psSees {
+			t.Logf("%s: ps here lists no child of the worker, so the step-ended check is not run", sh.name)
+		}
+		if sh.name == "sh" && psSees {
+			done := make(chan error, 1)
+			go func() { done <- w1.Wait() }()
+			select {
+			case err := <-done: // the shell's wait returns once its sleep is ended
+				assert.NoError(t, err, "%s: the worker itself must survive a refused push", sh.name)
+			case <-time.After(20 * time.Second):
+				log, _ := os.ReadFile(filepath.Join(dir, "state", "watchdog.log"))
+				t.Errorf("%s: the step process under the worker was not ended; watchdog.log: %q", sh.name, log)
+			}
+		} else {
+			// the .ps1 watchdog lists processes through Win32_Process, so off Windows only the worker's survival is seen
+			assert.NoError(t, w1.Process.Signal(syscall.Signal(0)), "%s: the worker itself must survive a refused push", sh.name)
+		}
+		code, out = ciRun(t, sh, dir, "", []string{"NOVA_CI_CHAIN_JOB_COMPLETED="}, "completed")
+		assert.Equal(t, 0, code, "%s: %s", sh.name, out)
+		assert.NotContains(t, out, "per-commit jobs finish in", "%s: a refusal is no time-limit stop", sh.name)
+		assert.NoFileExists(t, filepath.Join(dir, "state", "refused"))
 
 		// 2. Failing chained hook kills NOVA_CI_WORKER_PID and preserves its exit code.
 		w2 := exec.Command("sleep", "60")

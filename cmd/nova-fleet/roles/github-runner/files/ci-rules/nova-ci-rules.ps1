@@ -296,6 +296,21 @@ function Get-MyWorker {
     return Find-Ancestor $PID 'Runner.Worker' (Get-Rows 'name')
 }
 
+# Invoke-Refuse WORKER: a refused push ends with its runner still up, so the hook's ::error:: line reaches GitHub. The
+# hook's exit 1 fails the job, every step with the default success() is skipped, and a watchdog with a deadline already
+# passed ends every process an if: always() or failure() step starts under WORKER until the job ends. (An administrator
+# runner's refusal still ends Runner.Worker itself: there no step may start at all.) state\refused tells the completed
+# hook this was no time-limit stop.
+function Invoke-Refuse([long]$worker) {
+    New-Item -ItemType Directory -Force -Path $state | Out-Null
+    Set-Content -Path (Join-Path $state 'refused') -Value 'refused'
+    $shell = (Get-Process -Id $PID).Path
+    $w = Start-Process -FilePath $shell -WindowStyle Hidden -PassThru -ArgumentList @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $here 'nova-ci-rules.ps1'), 'watchdog', $worker, 0)
+    Set-Content -Path (Join-Path $state 'watchdog.pid') -Value $w.Id
+    "CI rule: the job is refused: no step of it runs, and any if: always() or failure() step is ended as it starts"
+}
+
 function Invoke-Started {
     $inRealRunner = [bool]$env:NOVA_CI_WORKER_PID -or (((Split-Path -Leaf $here) -eq '.nova-ci-rules') -and (Test-Path -LiteralPath (Join-Path (Split-Path $here) 'bin\Runner.Worker.exe')))
     # a check that throws is a refusal, never a pass
@@ -318,7 +333,7 @@ function Invoke-Started {
         exit 1
     }
     Invoke-Disarm
-    Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $state 'fired')
+    Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $state 'fired'), (Join-Path $state 'refused')
     $event = "$env:GITHUB_EVENT_NAME"; $ref = "$env:GITHUB_REF"
     if ($event -eq 'push' -and -not (Test-PushOk $ref)) {
         $list = @($branches -split '\s+' | Where-Object { $_ })
@@ -328,8 +343,8 @@ function Invoke-Started {
             for ($i = 0; $i -lt 3 -and -not $worker; $i++) {
                 try { $worker = Get-MyWorker } catch { $worker = $null }
             }
-            if ($worker) { Stop-Process -Id $worker -Force -ErrorAction SilentlyContinue }
-            else { "::error::CI rule: no Runner.Worker above this hook was found to end, so the job's always() steps may still run; the fleet admin looks" }
+            if ($worker) { Invoke-Refuse $worker }
+            else { "::error::CI rule: no Runner.Worker above this hook was found, so the job's always() steps may still run; the fleet admin looks" }
         }
         exit 1
     }
@@ -367,6 +382,12 @@ function Invoke-Completed {
     Invoke-Disarm
     $rc = Invoke-Chain "$env:NOVA_CI_CHAIN_JOB_COMPLETED"
     $fired = Join-Path $state 'fired'
+    # a refused job already failed, with its reason, at the started hook
+    $refused = Join-Path $state 'refused'
+    if (Test-Path $refused) {
+        Remove-Item -Force -ErrorAction SilentlyContinue $refused, $fired
+        exit $rc
+    }
     if (Test-Path $fired) {
         Remove-Item -Force $fired
         "::error::CI rule: per-commit jobs finish in $(Get-LimitText $limit); move longer work to a nightly (schedule) workflow"
