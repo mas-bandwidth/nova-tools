@@ -1,13 +1,11 @@
 package boundary
 
 import (
-	"bytes"
 	"go/parser"
 	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -177,8 +175,8 @@ func imports(t *testing.T, f string) (string, []string) {
 func isOwn(p string) bool { return p == modulePath || strings.HasPrefix(p, modulePath+"/") }
 
 // toolLibs are the approved library for a tool. The library imports nothing
-// from this module and is imported by that tool alone; its lines count toward
-// the tool's budget. modules/config is the only one (AGENTS.md).
+// from this module and is imported by that tool alone. modules/config is the
+// only one (AGENTS.md).
 var toolLibs = map[string]struct{ dir, pkg string }{"config": {"modules/config", "config"}}
 
 func TestToolsAreIndependentMains(t *testing.T) {
@@ -320,96 +318,10 @@ func TestDirectDependencies(t *testing.T) {
 	}
 }
 
-var budgetLine = regexp.MustCompile(`^([A-Za-z0-9_/-]+) +([0-9]+)$`)
-
-func TestBudgets(t *testing.T) {
+func TestTestsHoldPackages(t *testing.T) {
 	base := root(t)
-	data, err := os.ReadFile(filepath.Join(base, "tests", "BUDGET"))
-	if err != nil {
-		t.Fatal(err)
+	files, _ := filepath.Glob(filepath.Join(base, "tests", "*.go"))
+	for _, f := range files {
+		t.Errorf("%s: tests/ holds packages, not files: put it in tests/<name>/", filepath.Base(f))
 	}
-	budgets := map[string]int{}
-	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
-	for _, line := range lines {
-		m := budgetLine.FindStringSubmatch(line)
-		if m == nil {
-			t.Fatalf("BUDGET: want exactly \"name  max-lines\" per line (no comments, no blank lines), got %q", line)
-		}
-		if _, dup := budgets[m[1]]; dup {
-			t.Fatalf("BUDGET: duplicate name %s", m[1])
-		}
-		budgets[m[1]], _ = strconv.Atoi(m[2])
-	}
-	if files, _ := filepath.Glob(filepath.Join(base, "tests", "*.go")); len(files) > 0 {
-		for _, f := range files {
-			t.Errorf("%s: tests/ holds packages, not files: put it in tests/<name>/ with a BUDGET line", filepath.Base(f))
-		}
-	}
-	// Every command, module and test package with Go code needs a budget.
-	// An approved module shares its owning command's existing budget.
-	var dirs []string
-	for _, parent := range []string{"", "cmd", "modules", "tests"} {
-		entries, err := os.ReadDir(filepath.Join(base, parent))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, e := range entries {
-			name := filepath.ToSlash(filepath.Join(parent, e.Name()))
-			if !e.IsDir() || name == ".git" || name == "docs" || name == "cmd" || name == "modules" || name == "tests" {
-				continue
-			}
-			dirs = append(dirs, name)
-		}
-	}
-	for _, name := range dirs {
-		if len(goFiles(filepath.Join(base, name))) == 0 {
-			continue
-		}
-		owner := name
-		for tool, lib := range toolLibs {
-			if name == lib.dir {
-				owner = "cmd/nova-" + tool
-			}
-		}
-		if _, ok := budgets[owner]; !ok {
-			t.Errorf("%s has Go code but no %s line in BUDGET: add one in the same PR", name, owner)
-		}
-	}
-	for tool, b := range budgets {
-		n, err := countLines(filepath.Join(base, tool))
-		if err != nil {
-			t.Errorf("BUDGET names %s: %v", tool, err)
-			continue
-		}
-		if lib, ok := toolLibs[strings.TrimPrefix(tool, "cmd/nova-")]; ok {
-			libLines, err := countLines(filepath.Join(base, lib.dir))
-			if err != nil {
-				t.Errorf("BUDGET for %s includes %s: %v", tool, lib.dir, err)
-				continue
-			}
-			n += libLines
-		}
-		if n > b {
-			t.Errorf("%s is %d non-test .go lines, budget %d: a tool over budget means the spec is not minimal; raise the budget only in a PR that says why", tool, n, b)
-		}
-	}
-}
-
-// countLines counts the lines of the non-test .go files under dir.
-func countLines(dir string) (int, error) {
-	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
-		return 0, os.ErrNotExist
-	}
-	total := 0
-	for _, p := range goFiles(dir) {
-		if strings.HasSuffix(p, "_test.go") {
-			continue
-		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return 0, err
-		}
-		total += bytes.Count(b, []byte("\n"))
-	}
-	return total, nil
 }

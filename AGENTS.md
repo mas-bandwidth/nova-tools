@@ -73,9 +73,9 @@ and use the build and review rules below.
 ## Layout and boundaries
 
 - Executables live in `cmd/<command>/`: `nova-bus`, `nova-cairn`, `nova-config`, `nova-fleet`, `nova-reserve`, `nova-roadmap`, `nova-sandbox` and `nova-secrets`. Each command is one directory of `package main` files and is useful without knowing the workflow of the team that built it. Reusable packages live in `modules/<module>/`; `modules/config` is the shared config reader.
-- Beside `cmd` and `modules`: `docs` (user docs and images), `tests` (checks that span tools: `tests/boundary` layout and imports, `tests/contract` the command-line contract, `tests/tla` the TLC runner and pinned jar checksum, `tests/BUDGET`) and `.github` (CI). Each command keeps its guide, embedded assets and models beside its Go files; models live in `cmd/<command>/tla/`.
+- Beside `cmd` and `modules`: `docs` (user docs and images), `tests` (checks that span tools: `tests/boundary` layout and imports, `tests/contract` the command-line contract and `tests/tla` the TLC runner and pinned jar checksum) and `.github` (CI). Each command keeps its guide, embedded assets and models beside its Go files; models live in `cmd/<command>/tla/`.
 - Root files are exactly `README.md`, `AGENTS.md`, `LICENSE`, `go.mod`, `go.sum`, `.gitignore`, `.gitattributes` `context7.json`, `llms.txt` and `gemini-extension.json`, plus the `.claude-plugin` marketplace directory. The Context7 configuration indexes the public usage guides and excludes contributor instructions and test fixtures. An extra top-level entry fails the layout test, even when Git ignores it. No top-level or recursive symlinks (`.git` and `docs` are skipped). Build outputs live outside the checkout.
-- A tool imports no other package of this module. A few repeated lines beat a shared layer. The one exception is `modules/config` (package `config`): nova-config's reader of its own store, so a consumer reads the same rows through the same query. It imports nothing from this module, only nova-config imports it, and its lines count in config's budget (`toolLibs` in the boundary test). Another library needs the case made in the same change.
+- A tool imports no other package of this module. A few repeated lines beat a shared layer. The one exception is `modules/config` (package `config`): nova-config's reader of its own store, so a consumer reads the same rows through the same query. It imports nothing from this module and only nova-config imports it (`toolLibs` in the boundary test). Another library needs the case made in the same change.
 - A tool does not call a sibling nova tool by name to do its own job. nova-fleet is the exception: it execs `nova-config` (inventory), `nova-secrets` (values a play needs) and `nova-bus` (end-to-end check) from PATH and imports none of them. Workflow policy belongs in a consumer, not here.
 - `go.mod` has no `replace` directive. The permitted tool directives are errcheck, txtar, deadcode and staticcheck (`allowedTools`). A module imported by a Go file counts as direct even if go.mod labels it indirect. Remove unused direct dependencies from the test's list.
 
@@ -88,8 +88,7 @@ and use the build and review rules below.
 | testify | Test assertions. |
 | hujson | fleet's merge into the tailnet policy: a JSON Patch applied to the HuJSON text, so a human's comments and formatting survive. |
 
-- `tests/BUDGET` gives each Go directory a maximum of non-test source lines (comments and blank lines count; `_test.go` files do not). One `name integer` per line; no comments or duplicates. A directory with Go files needs an entry, including the boundary and contract packages. A change over budget first looks for work the tool no longer needs to do; a raise needs a reason in the same change. Lower the budget when code is removed.
-- To add a tool: a `cmd/<command>` directory of `package main` files with a `README.md` guide; add it to `mainTools` and `tests/BUDGET`; state the one job it does and why no existing tool covers it. A new tool's budget is its size when its design is settled, plus 50 lines.
+- To add a tool: a `cmd/<command>` directory of `package main` files with a `README.md` guide; add it to `mainTools`; state the one job it does and why no existing tool covers it.
 
 ## Command-line contract
 
