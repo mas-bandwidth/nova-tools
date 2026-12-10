@@ -17,7 +17,7 @@
 #   push-ok REF, limited EVENT, overdue NOW DEADLINE, limit-text SECONDS, on-battery < `pmset -g batt` output,
 #   cgroup-of < /proc/self/cgroup, sample PEAK ANON DIR (a cgroup directory: memory.current, memory.stat),
 #   ancestor PID NAME < "pid ppid comm" lines, tree ROOT EXCLUDE < "pid ppid command" lines,
-#   env-edit HOOKDIR < .env
+#   env-edit HOOKDIR < .env, inside DIR < paths
 set -u
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -192,11 +192,57 @@ unseal() {
 	find -H "$1" -type d ! -perm -u+rwx -exec chmod u+rwx {} \; || echo "::warning::CI rule: could not make every directory of $1 writable; actions/checkout may fail to empty it"
 }
 
+# inside DIR < paths, one a line: true when one of them is DIR or under it.
+inside() {
+	awk -v d="${1%/}" '$0 == d || substr($0, 1, length(d) + 1) == d "/" { found = 1 } END { exit !found }'
+}
+
+# git_cwds: the working directory of each git process (git, git-*) this login can see, one a line. Linux reads /proc;
+# elsewhere lsof. Fails when neither can say, so nothing is taken for idle unseen.
+git_cwds() {
+	if [ -d /proc/self ]; then
+		for p in /proc/[0-9]*; do
+			case $(cat "$p/comm" 2>/dev/null) in git | git-*) readlink "$p/cwd" 2>/dev/null ;; esac
+		done
+		return 0
+	fi
+	command -v lsof >/dev/null 2>&1 || return 1
+	lsof -a -c git -d cwd -Fn 2>/dev/null | sed -n 's/^n//p'
+	return 0
+}
+
+# unlock DIR: remove the lock files (*.lock) git left in the .git directories of DIR (DIR/.git, and those of
+# repositories actions/checkout put two levels down with path:) when no git process works in DIR. A git killed mid-write
+# leaves its lock: amd-2 robotgamedevelopers-1, 2026-12-10, a Linux Release job cancelled at 16:17 left
+# .git/info/sparse-checkout.lock, and every later job of that repository on the runner exited 128 at its checkout, a few
+# seconds each, for four hours; the watchdog's kill at the limit leaves the same. The hook runs before the checkout,
+# and no other runner works in this directory, so a lock with no git behind it is stale. Each removal is said; a lock
+# held, or a git that cannot be seen, is a warning; neither fails the job (the checkout then reports the real cause).
+# find follows no symlink below DIR.
+unlock() {
+	[ -n "${1:-}" ] && [ -d "$1" ] || return 0
+	locks=$(find -H "$1" -maxdepth 3 -type d -name .git -prune -exec find {} -type f -name '*.lock' \; 2>/dev/null)
+	[ -n "$locks" ] || return 0
+	if ! cwds=$(git_cwds); then
+		echo "::warning::CI rule: git lock files are in $1 and no process listing says whether a git holds them; actions/checkout may fail on them"
+		return 0
+	fi
+	# a process's working directory is its physical path (/proc, lsof), so DIR is compared as one too
+	if printf '%s\n' "$cwds" | inside "$(cd -P "$1" && pwd -P)"; then
+		echo "::warning::CI rule: git lock files are in $1 and a git process works there, so they are left"
+		return 0
+	fi
+	printf '%s\n' "$locks" | while IFS= read -r f; do
+		rm -f "$f" && echo "CI rule: removed $f, a lock left by a git that was killed (no git works in $1)"
+	done
+}
+
 started() {
 	# whatever an earlier job left (a runner that died before its completed hook) never touches this one
 	disarm
 	rm -f "$state/fired"
 	unseal "${GITHUB_WORKSPACE:-}"
+	unlock "${GITHUB_WORKSPACE:-}"
 	event=${GITHUB_EVENT_NAME:-} ref=${GITHUB_REF:-}
 	if [ "$event" = push ] && ! push_ok "$ref"; then
 		set -f
@@ -573,9 +619,10 @@ limit-text) limit_text "$1" ;;
 ancestor) ancestor "$1" "$2" ;;
 tree) tree "$1" "$2" ;;
 env-edit) env_edit "$1" ;;
+inside) inside "$1" ;;
 env-apply) env_apply "$1" "$2" ;;
 *)
-	echo "nova-ci-rules: want started, completed, watchdog, sampler, apply, push-ok, limited, overdue, on-battery, cgroup-of, sample, limit-text, ancestor, tree, env-edit or env-apply" >&2
+	echo "nova-ci-rules: want started, completed, watchdog, sampler, apply, push-ok, limited, overdue, on-battery, cgroup-of, sample, limit-text, ancestor, tree, env-edit, env-apply or inside" >&2
 	exit 2
 	;;
 esac

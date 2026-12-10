@@ -1078,6 +1078,14 @@ the checkout. It follows no symlink below the workspace, so nothing outside it c
 never fails the job. The `ci-rules` play does the same at once over every Linux runner's `_work` and prints
 `UNSEALED <dir> dirs=<n>` for each one it fixed (`UNSEAL-LEFT <dir>` where a directory is another owner's).
 
+**A stale git lock is removed** (`.sh` hooks: Linux and macOS). A git killed mid-write (a cancelled job, or the
+watchdog at the limit) leaves its `*.lock` file in `.git`, and every later job of that repository on the runner exits
+128 at `actions/checkout` ("Another git process seems to be running in this repository"). The job-started hook
+removes the `*.lock` files in the `.git` directories of `GITHUB_WORKSPACE` (its own and those up to two levels down),
+before the checkout, when no git process (`git`, `git-*`, from `/proc` or `lsof`) has its working directory there,
+and prints a `removed <file>` line for each. A lock with a git behind it, or no way to see the processes, is a
+`::warning::` line and the lock stays; neither fails the job.
+
 The hooks enforce only these rows. That unit tests use no real time, sleep or network, and that unit and functional jobs
 run in parallel, is the rule repositories follow; no hook checks it.
 

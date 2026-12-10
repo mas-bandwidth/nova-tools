@@ -301,6 +301,51 @@ func TestCIRulesStartedUnsealsTheWorkspace(t *testing.T) {
 	assert.Equal(t, 0, code, "a workspace not there yet is no failure: %s", out)
 }
 
+// inside says whether a path list holds the directory or a path under it, and not a sibling that shares its prefix.
+func TestCIRulesInsideTheWorkspace(t *testing.T) {
+	t.Parallel()
+	sh := ciShells(t)[0]
+	for _, tc := range []struct {
+		in   string
+		want int
+	}{
+		{"", 1},
+		{"/w/repo\n", 0},
+		{"/tmp\n/w/repo/sub\n", 0},
+		{"/w/repo2\n/w\n", 1},
+	} {
+		code, _ := ciRun(t, sh, ciRulesDir, tc.in, nil, "inside", "/w/repo/")
+		assert.Equal(t, tc.want, code, "inside /w/repo/ < %q", tc.in)
+	}
+}
+
+// The lock files a killed git left in the workspace's .git directories (its own, and a repository checked out two
+// levels down) are removed before the job's checkout, with a line each; a lock outside any .git is not git's and stays.
+func TestCIRulesStartedRemovesStaleGitLocks(t *testing.T) {
+	t.Parallel()
+	dir := ciCopy(t, "")
+	ws := filepath.Join(t.TempDir(), "ws")
+	stale := []string{
+		filepath.Join(ws, ".git", "info", "sparse-checkout.lock"),
+		filepath.Join(ws, ".git", "index.lock"),
+		filepath.Join(ws, "libs", "dep", ".git", "refs", "heads", "main.lock"),
+	}
+	kept := filepath.Join(ws, "build", "cargo.lock")
+	for _, f := range append(slices.Clone(stale), kept) {
+		require.NoError(t, os.MkdirAll(filepath.Dir(f), 0o755))
+		require.NoError(t, os.WriteFile(f, nil, 0o644))
+	}
+
+	code, out := ciRun(t, ciShells(t)[0], dir, "", []string{"GITHUB_EVENT_NAME=schedule", "GITHUB_REF=refs/heads/main", "NOVA_CI_CHAIN_JOB_STARTED=", "GITHUB_WORKSPACE=" + ws}, "started")
+	require.Equal(t, 0, code, out)
+	assert.NotContains(t, out, "::warning::")
+	for _, f := range stale {
+		assert.NoFileExists(t, f)
+		assert.Contains(t, out, "removed "+f)
+	}
+	assert.FileExists(t, kept)
+}
+
 func TestCIRulesChainedHookFailureFailsTheJob(t *testing.T) {
 	sh := ciShells(t)[0]
 	dir := ciCopy(t, "")
