@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -319,31 +320,136 @@ func TestCIRulesInsideTheWorkspace(t *testing.T) {
 	}
 }
 
-// The lock files a killed git left in the workspace's .git directories (its own, and a repository checked out two
-// levels down) are removed before the job's checkout, with a line each; a lock outside any .git is not git's and stays.
+// Lock-file times are fixed instants, never the clock: oldLock is far past any age limit, newLock is in the future, so
+// it is younger than any limit however long the test takes.
+var (
+	oldLock = time.Unix(1000, 0)
+	newLock = time.Unix(4_000_000_000, 0)
+)
+
+// lockFile writes an empty file at path (directories made) with the given modification time.
+func lockFile(t *testing.T, path string, at time.Time) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, nil, 0o644))
+	require.NoError(t, os.Chtimes(path, at, at))
+}
+
+// startedUnlock runs the started hook of a nightly (no watchdog) over ws, with the git process listing replaced by the
+// file listing (a name that is not there is a listing that failed). The real process table is never read.
+func startedUnlock(t *testing.T, ws, listing string) (int, string) {
+	t.Helper()
+	return ciRun(t, ciShells(t)[0], ciCopy(t, ""), "", []string{"GITHUB_EVENT_NAME=schedule", "GITHUB_REF=refs/heads/main",
+		"NOVA_CI_CHAIN_JOB_STARTED=", "GITHUB_WORKSPACE=" + ws, "NOVA_CI_GIT_PATHS=" + listing}, "started")
+}
+
+// noGit is a listing in which no git process works anywhere.
+func noGit(t *testing.T) string {
+	t.Helper()
+	f := filepath.Join(t.TempDir(), "git-paths")
+	require.NoError(t, os.WriteFile(f, []byte("/elsewhere\n"), 0o644))
+	return f
+}
+
+// The stale lock files a killed git left in the workspace's .git directories (its own, and a repository checked out two
+// levels down) are removed before the job's checkout, a line each; a young lock, and the source lock files at the
+// workspace root (Cargo.lock, package-lock.json, yarn.lock, flake.lock), stay.
 func TestCIRulesStartedRemovesStaleGitLocks(t *testing.T) {
 	t.Parallel()
-	dir := ciCopy(t, "")
 	ws := filepath.Join(t.TempDir(), "ws")
 	stale := []string{
 		filepath.Join(ws, ".git", "info", "sparse-checkout.lock"),
 		filepath.Join(ws, ".git", "index.lock"),
 		filepath.Join(ws, "libs", "dep", ".git", "refs", "heads", "main.lock"),
 	}
-	kept := filepath.Join(ws, "build", "cargo.lock")
-	for _, f := range append(slices.Clone(stale), kept) {
-		require.NoError(t, os.MkdirAll(filepath.Dir(f), 0o755))
-		require.NoError(t, os.WriteFile(f, nil, 0o644))
+	for _, f := range stale {
+		lockFile(t, f, oldLock)
+	}
+	young := filepath.Join(ws, ".git", "HEAD.lock")
+	lockFile(t, young, newLock)
+	var source []string
+	for _, n := range []string{"Cargo.lock", "package-lock.json", "yarn.lock", "flake.lock", filepath.Join("build", "cargo.lock")} {
+		source = append(source, filepath.Join(ws, n))
+		lockFile(t, source[len(source)-1], oldLock)
 	}
 
-	code, out := ciRun(t, ciShells(t)[0], dir, "", []string{"GITHUB_EVENT_NAME=schedule", "GITHUB_REF=refs/heads/main", "NOVA_CI_CHAIN_JOB_STARTED=", "GITHUB_WORKSPACE=" + ws}, "started")
+	code, out := startedUnlock(t, ws, noGit(t))
 	require.Equal(t, 0, code, out)
 	assert.NotContains(t, out, "::warning::")
 	for _, f := range stale {
 		assert.NoFileExists(t, f)
-		assert.Contains(t, out, "removed "+f)
+		assert.Contains(t, out, "removed a lock left by a git that was killed: "+f)
 	}
-	assert.FileExists(t, kept)
+	assert.FileExists(t, young, "a lock younger than the age limit stays")
+	assert.NotContains(t, out, young)
+	for _, f := range source {
+		assert.FileExists(t, f, "a source lock file outside .git stays")
+	}
+}
+
+// A lock a git process may be using stays, with a warning: one working in the workspace (by its working directory,
+// a file it holds open, or its GIT_DIR, all of which the listing carries as physical paths), and any lock when the
+// listing fails.
+func TestCIRulesStartedKeepsLocksAGitMayHold(t *testing.T) {
+	t.Parallel()
+	for name, listing := range map[string]func(ws string) string{
+		"a git holds the lock open":     func(ws string) string { return filepath.Join(ws, ".git", "index.lock") },
+		"a git works in a subdirectory": func(ws string) string { return filepath.Join(ws, "src") },
+		"the listing failed":            func(string) string { return "" },
+	} {
+		ws := filepath.Join(t.TempDir(), "ws")
+		lock := filepath.Join(ws, ".git", "index.lock")
+		lockFile(t, lock, oldLock)
+		phys, err := filepath.EvalSymlinks(ws)
+		require.NoError(t, err)
+		f := filepath.Join(t.TempDir(), "git-paths")
+		if p := listing(phys); p != "" {
+			require.NoError(t, os.WriteFile(f, []byte("/elsewhere\n"+p+"\n"), 0o644))
+		}
+
+		code, out := startedUnlock(t, ws, f)
+		require.Equal(t, 0, code, "%s: %s", name, out)
+		assert.FileExists(t, lock, name)
+		assert.Contains(t, out, "::warning::CI rule: stale git lock files are in", name)
+		assert.NotContains(t, out, "removed a lock", name)
+	}
+}
+
+// A path a job chose cannot steer the removal: a newline in a lock's path never names another file, a name that looks
+// like a workflow command is printed harmless, and a symlinked .git or *.lock is neither followed nor removed.
+func TestCIRulesStartedUnlockIsSafeFromCraftedPaths(t *testing.T) {
+	t.Parallel()
+	ws := filepath.Join(t.TempDir(), "ws")
+	outside := t.TempDir()
+	victim := filepath.Join(outside, "victim")
+	require.NoError(t, os.WriteFile(victim, []byte("keep"), 0o644))
+	crafted := filepath.Join(ws, ".git", "a\n"+victim+"\nx.lock") // the lines a split list would read: .../a, victim, x.lock
+	lockFile(t, crafted, oldLock)
+	command := filepath.Join(ws, ".git", "::error::pwned.lock")
+	lockFile(t, command, oldLock)
+
+	linkedDir := filepath.Join(outside, "dotgit")
+	lockFile(t, filepath.Join(linkedDir, "index.lock"), oldLock)
+	require.NoError(t, os.MkdirAll(filepath.Join(ws, "dep"), 0o755))
+	require.NoError(t, os.Symlink(linkedDir, filepath.Join(ws, "dep", ".git")))
+	target := filepath.Join(outside, "target.lock")
+	lockFile(t, target, oldLock)
+	link := filepath.Join(ws, ".git", "link.lock")
+	require.NoError(t, os.Symlink(target, link))
+
+	code, out := startedUnlock(t, ws, noGit(t))
+	require.Equal(t, 0, code, out)
+	assert.FileExists(t, victim, "a newline in a lock's path named no other file")
+	assert.NoFileExists(t, crafted, "the crafted lock itself is a stale lock and goes")
+	assert.NoFileExists(t, command)
+	for _, l := range strings.Split(out, "\n") {
+		assert.False(t, strings.HasPrefix(l, "::") && !strings.HasPrefix(l, "::warning::CI rule: "), "a line the runner reads as a command: %q", l)
+		assert.NotContains(t, l, "::error::", "a file name printed as a workflow command")
+	}
+	assert.FileExists(t, filepath.Join(linkedDir, "index.lock"), "a symlinked .git is not followed")
+	_, err := os.Lstat(link)
+	assert.NoError(t, err, "a *.lock symlink is not removed")
+	assert.FileExists(t, target, "nor is what it names")
 }
 
 func TestCIRulesChainedHookFailureFailsTheJob(t *testing.T) {
