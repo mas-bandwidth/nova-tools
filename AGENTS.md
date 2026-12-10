@@ -105,14 +105,10 @@ and use the build and review rules below.
 - Config writes accept `--dry-run`; fleet plays accept Ansible's `--check`. Read stderr as well as the status: a successful item can precede a later failure.
 - Cairn prints its version with `version`; the other tools are identified by release tag or source commit.
 
-## Release communication
+## Support links
 
-For each published release, prepare a Patreon update with the exact tag,
-user-visible changes, a link to the release and this guide, and a brief support
-invitation. Check the creator dashboard for an existing post before publishing
-through the authorized account. Describe only shipped work and observed results;
-a prepared draft is not a published post. Keep the README credit and support
-links and `.github/FUNDING.yml` pointed at the same verified account.
+Keep the README credit and support links and `.github/FUNDING.yml` pointed at the
+same verified account. A release has no Patreon post of its own.
 
 ## Build and CI checks
 
