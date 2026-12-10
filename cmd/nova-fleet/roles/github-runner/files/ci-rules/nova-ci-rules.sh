@@ -24,7 +24,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 state=$here/state
 limit=120
 [ -r "$here/limit" ] && limit=$(cat "$here/limit")
-branches="main sprint/*"
+branches="main v2 sprint/*"
 [ -r "$here/push-branches" ] && branches=$(cat "$here/push-branches")
 
 # push-ok REF: a push may run CI on a tag and on a branch matching one of the globs in push-branches, where * and ? stop

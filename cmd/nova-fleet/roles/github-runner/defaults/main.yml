@@ -205,8 +205,9 @@ github_runner_gh: gh
 # limit. One value for the fleet; override it in group_vars or with -e, never per repository.
 github_runner_ci_limit_seconds: 120
 # The branches a push may run CI on, as globs (tags always may): * and ? stop at a /, so sprint/* is one segment. Any
-# other branch gets CI through its pull request. One list for the fleet, like the limit.
-github_runner_ci_push_branches: [main, sprint/*]
+# other branch gets CI through its pull request. One list for the fleet, like the limit. v2 is a long-lived integration
+# branch some repositories keep, so its pushes run CI like main.
+github_runner_ci_push_branches: [main, v2, sprint/*]
 
 # Read-only deploy keys the runner login fetches private repositories with (tasks/deploy-keys.yml; cmd/nova-fleet/README.md,
 # "Deploy keys"): a list of {url: <the https clone URL a workflow or .gitmodules names, ending .git>, secret: <the name in
