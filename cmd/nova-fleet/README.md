@@ -206,7 +206,8 @@ rented rows has no `rented` verb, and its refusal is passed on, never read as a 
 rules guard (or a `Co-authored-by` trailer names that address), and its message carries an AI marker. The person's own
 commits, with no marker, pass, and so does every commit under any other identity. A marked commit that adds, changes
 or removes a `.mailmap` (at any depth, in any case, or a merge bringing one in) is refused whoever made it, since a
-`.mailmap` can show one address's commits as another's in `git log`. It lists the commits with
+`.mailmap` can show one address's commits as another's in `git log`. So is a marked commit whose tree holds a `.mailmap`
+that is not a regular file (a symlink, whose target can change unseen, a submodule or a directory). It lists the commits with
 `git rev-list` and reads each raw object with `git cat-file --batch`, never `git log`'s formatting, which re-encodes a
 commit from its `encoding` header (under IBM037 `%ae` comes back empty); a commit whose headers do not parse (a second
 author or committer line, two mails in one, an encoding other than UTF-8) is refused. It runs wherever git does, with
@@ -233,7 +234,7 @@ trailer Harness
 | `person <address>` | a guarded person's commit address |
 | `marker <text>` | a message line that holds the text anywhere marks the commit as an AI's |
 | `trailer <key>` | a message line that begins with the key and a colon (`By: Codex`, `Model: gemini-2.5-pro`) marks the commit |
-| `ai-only` | every commit is an AI's: a guarded address in the author, committer or a credit trailer is refused with no marker needed, and so is any commit that changes a `.mailmap` |
+| `ai-only` | every commit is an AI's: a guarded address in the author, committer or a credit trailer is refused with no marker needed, and so is any commit that changes a `.mailmap` or whose tree holds one that is not a regular file |
 | `seat <address>` | the seat's own address: an author or committer under any other address is refused; implies `ai-only`; a seat may not be a guarded person |
 
 A message line is read as it is and joined with the lines after it that git's trailer parser folds onto it (those

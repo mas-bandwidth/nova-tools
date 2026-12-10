@@ -447,3 +447,54 @@ func TestFunctionalPushGuardSeatMode(t *testing.T) {
 		gitOK(t, repo, env, "reset", "-q", "--hard", "HEAD~1")
 	}
 }
+
+// On a real repository, a marked commit that changes only what a .mailmap symlink points at is refused, as is one
+// on a tree whose .mailmap is a submodule or a directory, each naming the mailmap-kind rule; with a regular .mailmap
+// it passes, and unmarked each passes. The .mailmap is put there by an unmarked commit outside the range.
+func TestFunctionalCommitGuardMailmapKinds(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"symlink", "submodule", "directory", "regular"} {
+		for _, marked := range []bool{true, false} {
+			home, repo := t.TempDir(), t.TempDir()
+			env := append(gitEnv(home), "GIT_AUTHOR_NAME=bench-1", "GIT_AUTHOR_EMAIL=bench-1@example.com", "GIT_COMMITTER_NAME=bench-1", "GIT_COMMITTER_EMAIL=bench-1@example.com")
+			gitOK(t, repo, env, "init", "-q", "-b", "main")
+			base := commitAs(t, repo, env, "bench-1", "bench-1@example.com", "init")
+			require.NoError(t, os.WriteFile(filepath.Join(repo, "people"), []byte("Alice <alice@example.com> <bench-1@example.com>\n"), 0o644))
+			switch kind {
+			case "symlink":
+				require.NoError(t, os.Symlink("people", filepath.Join(repo, ".mailmap")))
+			case "directory":
+				require.NoError(t, os.MkdirAll(filepath.Join(repo, "e", ".MailMap"), 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(repo, "e", ".MailMap", "x"), []byte("x\n"), 0o644))
+			case "regular":
+				require.NoError(t, os.WriteFile(filepath.Join(repo, ".mailmap"), []byte("x\n"), 0o644))
+			}
+			gitOK(t, repo, env, "add", "-A")
+			if kind == "submodule" { // a gitlink has no worktree path, so it goes in after add -A
+				gitOK(t, repo, env, "update-index", "--add", "--cacheinfo", "160000,"+base+",d/.MAILMAP")
+			}
+			gitOK(t, repo, env, "commit", "-q", "-m", "people")
+			setup := gitOK(t, repo, env, "rev-parse", "HEAD")
+			require.NoError(t, os.WriteFile(filepath.Join(repo, "people"), []byte("Alice <alice@example.com> <bench-2@example.com>\n"), 0o644))
+			gitOK(t, repo, env, "add", "people")
+			msg := "people"
+			if marked {
+				msg = guardMarked
+			}
+			gitOK(t, repo, env, "commit", "-q", "-m", msg)
+			sha := gitOK(t, repo, env, "rev-parse", "HEAD")
+			rules := filepath.Join(home, "rules")
+			require.NoError(t, os.WriteFile(rules, []byte(guardTestRules), 0o600))
+			var out, errb bytes.Buffer
+			code := commitGuard([]string{"--rules", rules, "--repo", repo, setup + "..main"}, strings.NewReader(""), runGit, &out, &errb)
+			name := fmt.Sprintf("%s, marked %v", kind, marked)
+			if !marked || kind == "regular" {
+				assert.Equal(t, 0, code, name+": "+errb.String())
+				continue
+			}
+			assert.Equal(t, 1, code, name)
+			assert.Contains(t, errb.String(), "nova-fleet commit-guard: commit "+sha+" ", name)
+			assert.Contains(t, errb.String(), "its tree holds a .mailmap that is not a regular file (a symlink, submodule or directory), whose target can change the mailmap unseen (mailmap-kind rule)", name)
+		}
+	}
+}

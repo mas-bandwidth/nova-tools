@@ -21,7 +21,9 @@ Refuse a commit whose author or committer address is a guarded person's and whos
 an AI marker: an AI made it under that person's identity; a Co-authored-by trailer naming a
 guarded person counts too. The person's own unmarked commits pass, as does every commit under
 another identity. A marked commit that adds, changes or removes a .mailmap (any depth, any case)
-is refused whoever made it: a .mailmap can show one address's commits as another's. Markers
+is refused whoever made it: a .mailmap can show one address's commits as another's; so is a
+marked commit whose tree holds a .mailmap that is not a regular file (a symlink, submodule or
+directory). Markers
 compare as addresses do: every space gone, lower case, a line folded onto the one before it (a
 line beginning with a space, tab or CR, as git's trailer parser folds) joined. Each commit is read as its raw object (git cat-file), never through git log's
 re-encoding, and one whose headers do not parse, or whose encoding is not UTF-8, is refused.
@@ -65,6 +67,10 @@ func (c guardCommit) refusal(g guardRuling) string {
 		return fmt.Sprintf("%s is not under the seat's own address: <%s> is not a seat line of the rules (seat rule); %s", who, g.mail, amend)
 	case g.rule == "mailmap" && g.marker != "":
 		return fmt.Sprintf("%s carries the AI marker %q and adds, changes or removes a .mailmap, which can show one address's commits as another's (mailmap rule); leave the .mailmap to a person: take its change out of the commit", who, g.marker)
+	case g.rule == "mailmap-kind" && g.marker != "":
+		return fmt.Sprintf("%s carries the AI marker %q and its tree holds a .mailmap that is not a regular file (a symlink, submodule or directory), whose target can change the mailmap unseen (mailmap-kind rule); make it a regular file, or leave it to a person", who, g.marker)
+	case g.rule == "mailmap-kind":
+		return fmt.Sprintf("%s has a .mailmap in its tree that is not a regular file (a symlink, submodule or directory), which no commit on an ai-only login may (mailmap-kind rule); make it a regular file, or leave it to a person", who)
 	case g.rule == "mailmap":
 		return fmt.Sprintf("%s adds, changes or removes a .mailmap, which no commit on an ai-only login may (mailmap rule); leave the .mailmap to a person: take its change out of the commit", who)
 	case g.rule == "ai-only" && g.trailer:
@@ -238,6 +244,13 @@ func commitGuard(args []string, stdin io.Reader, git gitFunc, stdout, stderr io.
 				return refuse(2, "git rev-list printed %q, not an object name; run: git --version", sha)
 			}
 		}
+		judge := func(c guardCommit) {
+			if g := r.judge(c); g.refused() {
+				fmt.Fprintln(stderr, c.refusal(g))
+				refused++
+			}
+		}
+		var pending []guardCommit // commits whose tree the rules need (needsTree), judged once git has read the trees
 		if len(shas) > 0 {
 			objects, why, code := git(slices.Concat(at, []string{"cat-file", "--batch"}), strings.Join(shas, "\n")+"\n")
 			if code != 0 {
@@ -247,12 +260,10 @@ func commitGuard(args []string, stdin io.Reader, git gitFunc, stdout, stderr io.
 				if perr != nil {
 					fmt.Fprintf(stderr, "nova-fleet commit-guard: %v; the guard reads only a well-formed UTF-8 commit, so it refuses this one\n", perr)
 					refused++
+				} else if c.mailmap = mailmap[c.sha]; r.needsTree(c) {
+					pending = append(pending, c)
 				} else {
-					c.mailmap = mailmap[c.sha]
-					if g := r.judge(c); g.refused() {
-						fmt.Fprintln(stderr, c.refusal(g))
-						refused++
-					}
+					judge(c)
 				}
 				return nil
 			}); err != nil {
@@ -261,6 +272,27 @@ func commitGuard(args []string, stdin io.Reader, git gitFunc, stdout, stderr io.
 		}
 		if n := strings.TrimSpace(count); n != strconv.Itoa(checked) {
 			return refuse(2, "read %d commits but git rev-list --count says %s; run: git --version", checked, n)
+		}
+		if len(pending) > 0 {
+			var trees []string
+			for _, c := range pending {
+				if !slices.Contains(trees, c.tree) {
+					trees = append(trees, c.tree)
+				}
+			}
+			args, in := mailmapTreesArgs(trees)
+			out, why, code := git(slices.Concat(at, args), in)
+			if code != 0 {
+				return refuse(2, "git diff-tree exit %d: %s; run: git --version", code, cmp.Or(oneLine(why), "(nothing on stderr)"))
+			}
+			odd, err := oddMailmapTrees(out, trees)
+			if err != nil {
+				return refuse(2, "%v; run: git --version", err)
+			}
+			for _, c := range pending {
+				c.mailmapKind = odd[c.tree]
+				judge(c)
+			}
 		}
 	}
 	if refused > 0 {

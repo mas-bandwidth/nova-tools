@@ -49,10 +49,12 @@ const (
 
 // guardGit is a repository of objects, newest first: rev-list lists them, rev-list --count counts them (or says
 // count when it is set), rev-list --full-history lists mailmap (those that change a .mailmap), cat-file --batch
-// prints them. A code fails every call with err. It keeps each call's arguments.
+// prints them, diff-tree --stdin prints each tree's header and its entries in trees. A code fails every call with
+// err. It keeps each call's arguments.
 type guardGit struct {
 	objects   []fakeObject
 	mailmap   []string
+	trees     map[string]string
 	count     string
 	err       string
 	code      int
@@ -75,6 +77,10 @@ func (f *guardGit) run(args []string, stdin string) (string, string, int) {
 					fmt.Fprintf(&out, "%s commit %d\n%s\n", sha, len(o.raw), o.raw)
 				}
 			}
+		}
+	case slices.Contains(args, "diff-tree"):
+		for line := range strings.Lines(stdin) {
+			out.WriteString(line + f.trees[strings.Fields(line)[1]])
 		}
 	case slices.Contains(args, "--full-history"):
 		for _, sha := range f.mailmap {
@@ -103,6 +109,12 @@ func guardCalls(at, revs []string, shas ...string) [][]string {
 	return calls
 }
 
+// plusTrees is calls and the diff-tree that reads the trees of marked commits (mailmapTreesArgs) at at.
+func plusTrees(calls [][]string, at []string) [][]string {
+	args, _ := mailmapTreesArgs(nil)
+	return append(calls, slices.Concat([]string{"git"}, at, args))
+}
+
 func guardRun(t *testing.T, git *guardGit, stdin string, args ...string) (int, string, string) {
 	t.Helper()
 	rules := filepath.Join(t.TempDir(), "rules")
@@ -126,7 +138,7 @@ func TestCommitGuardRefusesOnlyTheMarkedGuardedCommit(t *testing.T) {
 	assert.Equal(t, "nova-fleet commit-guard: commit "+shaMarked+" (author Alice <alice@example.com>, committer Alice <alice@example.com>) "+
 		`carries the AI marker "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>" under a guarded address; `+
 		"amend it as the seat's own identity (git config user.email <the seat's address>), run: git rebase --exec 'git commit --amend --no-edit --reset-author' "+shaMarked+"~1\n", errs)
-	assert.Equal(t, guardCalls([]string{"--no-replace-objects", "-C", "/r"}, []string{"origin/main..HEAD"}, shaMarked), git.calls)
+	assert.Equal(t, plusTrees(guardCalls([]string{"--no-replace-objects", "-C", "/r"}, []string{"origin/main..HEAD"}, shaMarked), []string{"--no-replace-objects", "-C", "/r"}), git.calls)
 	assert.Equal(t, []string{shaMarked + "\n" + shaPlain + "\n" + shaSeat + "\n"}, git.catStdins)
 }
 
@@ -138,7 +150,7 @@ func TestCommitGuardPassesPlainAndOtherIdentities(t *testing.T) {
 	assert.Equal(t, 0, code, errs)
 	assert.Equal(t, "COMMIT-GUARD OK commits=2\n", out)
 	assert.Empty(t, errs)
-	assert.Equal(t, guardCalls([]string{"--no-replace-objects"}, []string{"HEAD~2..HEAD"}, shaPlain), git.calls, "no --repo: git finds the repository as a hook's would")
+	assert.Equal(t, plusTrees(guardCalls([]string{"--no-replace-objects"}, []string{"HEAD~2..HEAD"}, shaPlain), []string{"--no-replace-objects"}), git.calls, "no --repo: git finds the repository as a hook's would")
 }
 
 // The address may be the committer's alone, either address and the marker match without case, a marker may sit
@@ -192,7 +204,7 @@ func TestCommitGuardPrePush(t *testing.T) {
 	code, _, errs := guardRun(t, git, "refs/heads/a "+shaMarked+" refs/heads/a "+zeroSHA+"\n", "--pre-push", "origin", "git@example.com:o/r.git")
 	assert.Equal(t, 1, code)
 	assert.Contains(t, errs, "commit "+shaMarked+" (author Alice <alice@example.com>")
-	assert.Equal(t, guardCalls([]string{"--no-replace-objects"}, []string{"--ignore-missing", shaMarked, "--not", "--remotes"}, shaMarked), git.calls)
+	assert.Equal(t, plusTrees(guardCalls([]string{"--no-replace-objects"}, []string{"--ignore-missing", shaMarked, "--not", "--remotes"}, shaMarked), []string{"--no-replace-objects"}), git.calls)
 
 	git = &guardGit{}
 	code, out, errs := guardRun(t, git, "(delete) "+zeroSHA+" refs/heads/c "+shaSeat+"\n", "--pre-push", "origin")
@@ -297,6 +309,38 @@ func TestCommitGuardMailmap(t *testing.T) {
 		git := &guardGit{objects: []fakeObject{logRecord(shaSeat, shaParent, "Bench", "bench-1@example.com", "Bench", "bench-1@example.com", c.body)}, mailmap: []string{shaSeat}}
 		var out, errb bytes.Buffer
 		code := commitGuard([]string{"--rules", rules, "HEAD~1..HEAD"}, strings.NewReader(""), git.run, &out, &errb)
+		if c.want == "" {
+			assert.Equal(t, 0, code, c.name+": "+errb.String())
+			continue
+		}
+		assert.Equal(t, 1, code, c.name)
+		assert.Contains(t, errb.String(), "nova-fleet commit-guard: commit "+shaSeat, c.name)
+		assert.Contains(t, errb.String(), c.want, c.name)
+	}
+}
+
+// A marked commit whose tree holds a .mailmap that is not a regular file is refused, naming the mailmap-kind rule;
+// unmarked it passes, and under ai-only it is refused; git is asked for the trees of those commits alone.
+func TestCommitGuardMailmapKind(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	link := ":000000 120000 " + strings.Repeat("0", 40) + " " + strings.Repeat("e", 40) + " A\x00.mailmap\x00"
+	for _, c := range []struct {
+		name, rules, body, want string
+		asked                   bool
+	}{
+		{"marked", guardTestRules, markedBody, "carries the AI marker \"Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\" and its tree holds a .mailmap that is not a regular file", true},
+		{"unmarked", guardTestRules, "people\n", "", false},
+		{"unmarked, ai-only", "person alice@example.com\nai-only\n", "people\n", "has a .mailmap in its tree that is not a regular file (a symlink, submodule or directory), which no commit on an ai-only login may (mailmap-kind rule)", true},
+	} {
+		rules := filepath.Join(dir, c.name)
+		require.NoError(t, os.WriteFile(rules, []byte(c.rules), 0o600))
+		git := &guardGit{objects: []fakeObject{logRecord(shaSeat, shaParent, "Bench", "bench-1@example.com", "Bench", "bench-1@example.com", c.body)},
+			trees: map[string]string{"4b825dc642cb6eb9a060e54bf8d69288fbee4904": link}}
+		var out, errb bytes.Buffer
+		code := commitGuard([]string{"--rules", rules, "HEAD~1..HEAD"}, strings.NewReader(""), git.run, &out, &errb)
+		asked := slices.ContainsFunc(git.calls, func(call []string) bool { return slices.Contains(call, "diff-tree") })
+		assert.Equal(t, c.asked, asked, c.name+": git asked for the trees")
 		if c.want == "" {
 			assert.Equal(t, 0, code, c.name+": "+errb.String())
 			continue
