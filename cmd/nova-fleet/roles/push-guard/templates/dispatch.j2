@@ -1,0 +1,11 @@
+#!/bin/sh
+# nova-fleet push-guard (nova-tools cmd/nova-fleet push-guard.yml): git's system core.hooksPath names this directory.
+# This runs the hook of this file's name the play wrote for the login running git, when it has one, else the
+# repository's own hook of that name; a login the play never hooked keeps its repositories' hooks as before.
+login=$(/usr/bin/id -un) || exit
+mine={{ (nova_push_guard_dir ~ '/logins') | quote }}/"$login"/git-hooks/"${0##*/}"
+[ -x "$mine" ] && exec "$mine" "$@"
+common=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0
+own="$common/hooks/${0##*/}"
+[ -x "$own" ] || exit 0
+exec "$own" "$@"

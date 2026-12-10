@@ -204,7 +204,10 @@ rented rows has no `rented` verb, and its refusal is passed on, never read as a 
 
 `commit-guard` refuses a commit an AI made under a person's identity: its author or committer address is one the
 rules guard (or a `Co-authored-by` trailer names that address), and its message carries an AI marker. The person's own
-commits, with no marker, pass, and so does every commit under any other identity. It lists the commits with
+commits, with no marker, pass, and so does every commit under any other identity. A marked commit that adds, changes
+or removes a `.mailmap` (at any depth, in any case, or a merge bringing one in) is refused whoever made it, since a
+`.mailmap` can show one address's commits as another's in `git log`. So is a marked commit whose tree holds a `.mailmap`
+that is not a regular file (a symlink, whose target can change unseen, a submodule or a directory). It lists the commits with
 `git rev-list` and reads each raw object with `git cat-file --batch`, never `git log`'s formatting, which re-encodes a
 commit from its `encoding` header (under IBM037 `%ae` comes back empty); a commit whose headers do not parse (a second
 author or committer line, two mails in one, an encoding other than UTF-8) is refused. It runs wherever git does, with
@@ -214,15 +217,31 @@ no store:
 nova-fleet commit-guard --rules ~/.config/nova-fleet/commit-guard origin/main..HEAD
 ```
 
-The rules file holds one rule a line, `#` a comment, at least one of each kind, both compared without case:
+The rules file holds one rule a line, `#` a comment; it needs a `person` line, and a `marker` or `trailer` line unless
+`ai-only` or `seat` is given. Every value is compared as an address is: in lower case, with every space gone.
 
 ```text
 person alice@example.com
 marker Co-Authored-By: Claude
 marker Generated with [Claude Code]
+trailer By
+trailer Model
+trailer Harness
 ```
 
-A `marker` matches a message line that holds its text anywhere. Each refused commit is one line on stderr, then exit 1:
+| Rule | Meaning |
+|---|---|
+| `person <address>` | a guarded person's commit address |
+| `marker <text>` | a message line that holds the text anywhere marks the commit as an AI's |
+| `trailer <key>` | a message line that begins with the key and a colon (`By: Codex`, `Model: gemini-2.5-pro`) marks the commit |
+| `ai-only` | every commit is an AI's: a guarded address in the author, committer or a credit trailer is refused with no marker needed, and so is any commit that changes a `.mailmap` or whose tree holds one that is not a regular file |
+| `seat <address>` | the seat's own address: an author or committer under any other address is refused; implies `ai-only`; a seat may not be a guarded person |
+
+A message line is read as it is and joined with the lines after it that git's trailer parser folds onto it (those
+beginning with a space, a tab or a CR), so `Co-Authored-By:  Claude`, `Co-Authored-By:Claude` and a marker folded onto
+the next line all mark. `ai-only` and `seat` are for logins only AIs use (the `push-guard` play's
+`nova_push_guard_mode`); never for the workflow below, whose ranges hold people's commits. Each refused commit is one
+line on stderr, then exit 1, such as:
 
 ```text
 nova-fleet commit-guard: commit <sha> (author <name> <address>, committer <name> <address>) carries the AI marker "<line>" under a guarded address; amend it as the seat's own identity (git config user.email <the seat's address>), run: git rebase --exec 'git commit --amend --no-edit --reset-author' <sha>~1
@@ -234,8 +253,13 @@ seat's own branch; the commit at `HEAD` alone needs only `git commit --amend --n
 is rules missing or malformed, a bad argument or a failed `git log`, named on one line.
 
 `--pre-push <remote> [<url>]` is the form a pre-push hook runs: it reads the hook's stdin lines and checks what the push
-sends, each pushed commit less what the remote's old commit or any remote-tracking branch reaches (a deletion sends
-nothing). It reads commits with `git --no-replace-objects`, so a local replacement cannot hide what is pushed. The `push-guard` play installs that hook for each seat login. For a repository on GitHub, the reusable
+sends, each pushed commit less what the remote itself says it has: each updated ref's old commit, and what `git
+ls-remote <url>` lists, asked before the push in the hook's own environment (a deletion sends nothing). It never
+trusts the login's own `refs/remotes`, which `git update-ref` can write and a fetch from a sibling clone fills with
+commits no remote has; a remote that cannot be asked refuses the push. A merge counts as changing a `.mailmap` only
+when its `.mailmap` differs from every parent's, so merging in a person's change passes, judged in its own commit;
+and every value is compared with Unicode format characters (zero-width space, joiners, BOM, soft hyphen) dropped as
+spaces are. It reads commits with `git --no-replace-objects`, so a local replacement cannot hide what is pushed. The `push-guard` play installs that hook for each seat login. For a repository on GitHub, the reusable
 workflow `.github/workflows/commit-guard.yml` of nova-tools runs it over a pull request's commits (a merge group's, or a
 push's), built from the nova-tools commit it is called at:
 
@@ -2637,18 +2661,34 @@ ones in `/etc/apparmor.d` whose first line says "nexus: lets nexus's own bubblew
 
 Each seat login's git pre-push hook, so a push that sends a commit an AI made under a guarded person's address is
 refused before it leaves the machine (`commit-guard`, above). On each machine of the bench, runner and services groups
-(where `install` puts `nova-fleet`), as its login and never root:
+(where `install` puts `nova-fleet`), for the login the play runs as. By default (`nova_push_guard_root`) the files are
+root's, written with `become`, so the login cannot change or move its own rules; `<dir>` is `/etc/nova-fleet` and
+`<login dir>` is `<dir>/logins/<login>`:
 
 | Written | What |
 |---|---|
-| `~/.config/nova-fleet/commit-guard` | the rules: a `person` line for each of `nova_push_guard_people`, a `marker` line for each of `nova_push_guard_markers` |
-| `~/.config/nova-fleet/git-hooks/pre-push` | reads git's lines, runs `nova-fleet commit-guard --pre-push` from `nova_bin_dir` on them, and on a pass runs the repository's own `pre-push` with the same lines |
-| `~/.config/nova-fleet/git-hooks/<name>` | for each of `nova_push_guard_chain`, the repository's own hook of that name, when it has one: `core.hooksPath` hides `.git/hooks` |
-| `git config --global core.hooksPath` | that directory |
+| `<login dir>/commit-guard` | the rules, root's, 0644: a `person` line for each of `nova_push_guard_people`, a `marker` line for each of `nova_push_guard_markers`, a `trailer` line for each of `nova_push_guard_marker_keys`, and `ai-only` or a `seat` line for each seat address under those modes |
+| `<login dir>/git-hooks/pre-push` | root's, 0755: reads git's lines, runs `nova-fleet commit-guard --pre-push` from `nova_bin_dir` on them, and on a pass runs the repository's own `pre-push` with the same lines |
+| `<login dir>/git-hooks/<name>` | for each of `nova_push_guard_chain`, the repository's own hook of that name, when it has one: `core.hooksPath` hides `.git/hooks` |
+| `<dir>/git-hooks/<name>` | root's, for `pre-push` and each of the chain: runs the hook of that name in the `<login dir>` of the login running git, when the play hooked it, else the repository's own |
+| `git config --global core.hooksPath` | `<login dir>/git-hooks` |
+| `git config --system core.hooksPath` | `<dir>/git-hooks`, so a login that unsets its own still runs the guard |
+
+With `nova_push_guard_root: false`, for a machine where no root is to be had, the rules and hooks are the login's own
+under `~/.config/nova-fleet` and the system configuration is left alone. A root install takes over a login-owned one
+and removes it.
+
+**A seatbelt, not a wall.** A client hook stops an AI's mistake, not an AI that means to get past it: `git push
+--no-verify`, a `core.hooksPath` of the login's own (`-c core.hooksPath=` or `--global`) or a `nova-fleet` the login
+replaced in its own `nova_bin_dir` each skip it. What binds is a server-side required check: the pull-request workflow
+below, made required by a branch ruleset.
 
 A machine in `nova_push_guard_skip` (one whose login is a person's own) is left as it is. Before anything is written,
-a login whose `core.hooksPath` already names another directory fails (`HOOKS-PATH-TAKEN`, naming it), and so does one
-whose `nova-fleet` has no `commit-guard` (`NO-VERB`, with the `install` line), since its hook would refuse every push. A
+a login whose `core.hooksPath` already names another directory fails (`HOOKS-PATH-TAKEN`, naming it), so does a
+machine whose system `core.hooksPath` does (`SYSTEM-HOOKS-PATH-TAKEN`), and so does one
+whose `nova-fleet` has no `commit-guard` that reads `trailer` rules (`NO-VERB`, with the `install` line), since its
+hook would refuse every push, and so does an unknown `nova_push_guard_mode`, a marker key of more than one word, or a
+`seat` mode with no seat address or one that is a guarded person's (`MODE`). A
 repository whose own config sets `core.hooksPath` (husky does) runs its own hooks and not these, and a tool that refuses
 a global `core.hooksPath` (`pre-commit install`) needs its hook put in the repository by hand; `git push --no-verify`
 skips any hook. The pull-request workflow is the check a hook cannot be. A second run changes nothing.
@@ -2662,15 +2702,20 @@ nova-fleet push-guard -- -e @<vars file>
 |---|---|---|
 | `nova_push_guard_people` | `[]` (required) | the guarded people's commit addresses |
 | `nova_push_guard_markers` | `[]` (required) | the AI markers, each one line |
+| `nova_push_guard_marker_keys` | `[By, Model, Harness]` | the marker keys: a message line beginning with one and a colon marks a commit |
+| `nova_push_guard_mode` | `marked` | `marked`: an AI-marked commit under a guarded address is refused; `ai-only`, for logins only AIs use: any commit naming a guarded address, or changing a `.mailmap`, is refused, marked or not; `seat`: `ai-only`, and only the seat's own addresses may author or commit |
+| `nova_push_guard_seats` | `[]` | under `seat`, the seat's addresses; none is the login's own `git config --global user.email` as the run reads it |
 | `nova_push_guard_skip` | `[]` | machines left unhooked, by inventory name |
 | `nova_push_guard_chain` | the client hooks and `pre-receive`, `update`, `post-receive`, `post-update` | the hook names that run the repository's own; never `push-to-checkout` or `proc-receive`, whose presence alone changes what git does |
-| `nova_push_guard_dir` | `~/.config/nova-fleet` | where the rules and `git-hooks` go |
+| `nova_push_guard_root` | `true` | the rules and hooks are root's, under `/etc/nova-fleet`, and git's system configuration names the dispatcher; `false` keeps them the login's own under `~/.config/nova-fleet` |
+| `nova_push_guard_dir` | `/etc/nova-fleet`, or `~/.config/nova-fleet` when not root | where the rules and `git-hooks` go |
 
 **Check.** `PUSH-GUARD host=<machine> login=<login> identity=<its user.email|unset> <changed|unchanged>`, one line per
 machine (`would-change` under `--check`), with a `WARN` when the login's own `user.email` is a guarded address (its
 AI-marked commits are refused until it commits as itself); `PUSH-GUARD host=<machine> SKIPPED` for a skipped one.
-**Rollback.** `git config --global --unset core.hooksPath`, then remove `~/.config/nova-fleet/git-hooks` and
-`~/.config/nova-fleet/commit-guard`; the repositories' own hooks run as before.
+**Rollback.** `git config --global --unset core.hooksPath` and `sudo git config --system --unset core.hooksPath`, then
+`sudo rm -r /etc/nova-fleet` (or, when not root, remove `~/.config/nova-fleet/git-hooks` and
+`~/.config/nova-fleet/commit-guard`); the repositories' own hooks run as before.
 
 ## trial-users
 

@@ -34,9 +34,9 @@
   ansible.builtin.fail:
     msg: >-
       PUSH-GUARD host={{ inventory_hostname }} NO-VERB: {{ nova_bin_dir }}/nova-fleet has no commit-guard
-      (exit {{ push_guard_verb.rc | default('-') }}), so the hook would refuse every push; nothing written;
+      that reads trailer rules (exit {{ push_guard_verb.rc | default('-') }}), so the hook would refuse every push; nothing written;
       run: nova-fleet install -- -e nova_tools_version=<a release with commit-guard> -l {{ inventory_hostname }}
-  when: push_guard_verb.rc | default(1) != 0
+  when: push_guard_verb.rc | default(1) != 0 or 'trailer <key>' not in push_guard_verb.stdout | default('')
 
 - name: the login's core.hooksPath and user.email
   ansible.builtin.command:
@@ -46,6 +46,15 @@
   changed_when: false
   failed_when: push_guard_git.rc not in [0, 1]
   check_mode: false
+
+- name: git's system core.hooksPath
+  ansible.builtin.command:
+    argv: [git, config, --system, --get, core.hooksPath]
+  register: push_guard_sys
+  changed_when: false
+  failed_when: push_guard_sys.rc not in [0, 1]
+  check_mode: false
+  when: nova_push_guard_root | bool
 
 - name: the login's settings
   ansible.builtin.set_fact:
@@ -58,13 +67,54 @@
       PUSH-GUARD host={{ inventory_hostname }} HOOKS-PATH-TAKEN: core.hooksPath is {{ push_guard_path }}, not
       {{ nova_push_guard_hooks }}; nothing written; move its hooks into the repositories and run: git config --global
       --unset core.hooksPath, then nova-fleet push-guard -- -l {{ inventory_hostname }}
-  when: push_guard_path not in ['', nova_push_guard_hooks]
+  when: push_guard_path not in ['', nova_push_guard_hooks, nova_push_guard_legacy_dir ~ '/git-hooks']
 
-- name: the hooks directory
+- name: refuse a machine whose system core.hooksPath names another directory
+  ansible.builtin.fail:
+    msg: >-
+      PUSH-GUARD host={{ inventory_hostname }} SYSTEM-HOOKS-PATH-TAKEN: git config --system core.hooksPath is
+      {{ push_guard_sys.stdout | trim }}, not {{ nova_push_guard_system_hooks }}; nothing written; move its hooks into
+      the repositories and run: sudo git config --system --unset core.hooksPath, then nova-fleet push-guard -- -l
+      {{ inventory_hostname }}
+  when: nova_push_guard_root | bool and (push_guard_sys.stdout | default('') | trim) not in ['', nova_push_guard_system_hooks]
+
+# under root each login's files sit at logins/<login>, a path the login's name must not leave
+- name: the login's name is one path part
+  ansible.builtin.assert:
+    that:
+      - not (nova_push_guard_root | bool) or ansible_facts['user_id'] is match('^[A-Za-z0-9_][A-Za-z0-9_.-]*$')
+    fail_msg: "PUSH-GUARD host={{ inventory_hostname }} LOGIN: {{ ansible_facts['user_id'] }} is not a name the guard keeps files under; nothing written"
+    quiet: true
+
+- name: the seat's addresses
+  ansible.builtin.set_fact:
+    push_guard_seats: "{{ nova_push_guard_seats if nova_push_guard_seats | length > 0 else ([push_guard_identity] if push_guard_identity else []) }}"
+
+# seat is the strongest mode: a login's own addresses alone, so a seat that is a guarded person would let it through
+- name: the mode is known, each marker key is one word, and a seat has addresses of its own, none guarded
+  ansible.builtin.assert:
+    that:
+      - nova_push_guard_mode in ['marked', 'ai-only', 'seat']
+      - nova_push_guard_marker_keys | select('match', '^[A-Za-z0-9-]+$') | list | length == nova_push_guard_marker_keys | length
+      - nova_push_guard_mode != 'seat' or push_guard_seats | length > 0
+      - nova_push_guard_mode != 'seat' or push_guard_seats | select('match', '^[^\s@]+@[^\s@]+$') | list | length == push_guard_seats | length
+      - nova_push_guard_mode != 'seat' or push_guard_seats | map('lower') | intersect(nova_push_guard_people | map('lower')) | list | length == 0
+    fail_msg: >-
+      PUSH-GUARD host={{ inventory_hostname }} MODE: want nova_push_guard_mode marked, ai-only or seat (have
+      {{ nova_push_guard_mode }}), nova_push_guard_marker_keys single words, and under seat the seat's own addresses,
+      none a guarded person's (have {{ push_guard_seats | join(', ') or 'none: set git config --global user.email' }});
+      nothing written; run: nova-fleet push-guard -- -e @<vars file> -e nova_push_guard_mode=<mode>
+    quiet: true
+
+- name: the directories
   ansible.builtin.file:
-    path: "{{ nova_push_guard_hooks }}"
+    path: "{{ item }}"
     state: directory
     mode: "0755"
+    owner: "{{ 'root' if nova_push_guard_root | bool else omit }}"
+    group: "{{ '0' if nova_push_guard_root | bool else omit }}"
+  become: "{{ nova_push_guard_root | bool }}"
+  loop: "{{ [nova_push_guard_dir, nova_push_guard_dir ~ '/logins', nova_push_guard_login_dir, nova_push_guard_hooks, nova_push_guard_system_hooks] if nova_push_guard_root | bool else [nova_push_guard_hooks] }}"
   register: push_guard_d
 
 - name: the rules commit-guard reads
@@ -72,6 +122,9 @@
     src: commit-guard.j2
     dest: "{{ nova_push_guard_rules }}"
     mode: "0644"
+    owner: "{{ 'root' if nova_push_guard_root | bool else omit }}"
+    group: "{{ '0' if nova_push_guard_root | bool else omit }}"
+  become: "{{ nova_push_guard_root | bool }}"
   register: push_guard_r
 
 - name: the pre-push hook
@@ -79,6 +132,9 @@
     src: pre-push.j2
     dest: "{{ nova_push_guard_hooks }}/pre-push"
     mode: "0755"
+    owner: "{{ 'root' if nova_push_guard_root | bool else omit }}"
+    group: "{{ '0' if nova_push_guard_root | bool else omit }}"
+  become: "{{ nova_push_guard_root | bool }}"
   register: push_guard_p
 
 - name: each other hook runs the repository's own
@@ -86,8 +142,23 @@
     src: chain
     dest: "{{ nova_push_guard_hooks }}/{{ item }}"
     mode: "0755"
+    owner: "{{ 'root' if nova_push_guard_root | bool else omit }}"
+    group: "{{ '0' if nova_push_guard_root | bool else omit }}"
+  become: "{{ nova_push_guard_root | bool }}"
   loop: "{{ nova_push_guard_chain }}"
   register: push_guard_c
+
+- name: the dispatcher git's system core.hooksPath names
+  ansible.builtin.template:
+    src: dispatch.j2
+    dest: "{{ nova_push_guard_system_hooks }}/{{ item }}"
+    mode: "0755"
+    owner: "{{ 'root' if nova_push_guard_root | bool else omit }}"
+    group: "{{ '0' if nova_push_guard_root | bool else omit }}"
+  become: "{{ nova_push_guard_root | bool }}"
+  loop: "{{ ['pre-push'] + nova_push_guard_chain }}"
+  when: nova_push_guard_root | bool
+  register: push_guard_s
 
 - name: core.hooksPath names the hooks directory
   ansible.builtin.command:
@@ -95,13 +166,31 @@
   when: push_guard_path != nova_push_guard_hooks
   register: push_guard_k
 
+- name: git's system core.hooksPath names the dispatcher
+  ansible.builtin.command:
+    argv: [git, config, --system, core.hooksPath, "{{ nova_push_guard_system_hooks }}"]
+  environment:
+    PATH: "{{ ansible_facts['env']['PATH'] }}"
+  become: true
+  when: nova_push_guard_root | bool and (push_guard_sys.stdout | default('') | trim) != nova_push_guard_system_hooks
+  register: push_guard_y
+
+- name: a login-owned install taken over is gone
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: ["{{ nova_push_guard_legacy_dir }}/git-hooks", "{{ nova_push_guard_legacy_dir }}/commit-guard"]
+  when: nova_push_guard_root | bool and nova_push_guard_legacy_dir != nova_push_guard_dir
+  register: push_guard_l
+
 - name: the receipt
   ansible.builtin.debug:
     msg: >-
       PUSH-GUARD host={{ inventory_hostname }} login={{ ansible_facts['user_id'] }}
       identity={{ push_guard_identity or 'unset' }}
       {{ (('would-change' if ansible_check_mode else 'changed') if (push_guard_d is changed or push_guard_r is changed
-          or push_guard_p is changed or push_guard_c is changed or push_guard_path != nova_push_guard_hooks) else 'unchanged') }}
+          or push_guard_p is changed or push_guard_c is changed or push_guard_s is changed or push_guard_y is changed
+          or push_guard_l is changed or push_guard_path != nova_push_guard_hooks) else 'unchanged') }}
       {{ ('WARN this login commits as a guarded address, so the hook refuses its own AI-marked commits; set its own: git config --global user.email <the seat address>'
           if (push_guard_identity | lower) in (nova_push_guard_people | map('lower') | list) else '') }}
   changed_when: false

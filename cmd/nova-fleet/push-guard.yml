@@ -1,17 +1,23 @@
 # purpose: each seat login's git pre-push hook: a push sending a commit an AI made under a guarded person's address is refused (bench, runner and services groups, but nova_push_guard_skip)
 #
-# push-guard.yml (cmd/nova-fleet/README.md, "push-guard"). On each machine, as its login and never root:
+# push-guard.yml (cmd/nova-fleet/README.md, "push-guard"). On each machine, for the login the play runs as; by default
+# (nova_push_guard_root) every file is root's, written with become, under /etc/nova-fleet, so the login cannot change it:
 #
-#   ~/.config/nova-fleet/commit-guard    the rules nova-fleet commit-guard reads: a person line for each address of
-#                                        nova_push_guard_people, a marker line for each of nova_push_guard_markers
-#   ~/.config/nova-fleet/git-hooks/      pre-push runs nova-fleet commit-guard --pre-push on what the push sends,
+#   logins/<login>/commit-guard          the rules nova-fleet commit-guard reads: person, marker and trailer lines, and
+#                                        ai-only or seat lines under those modes
+#   logins/<login>/git-hooks/            pre-push runs nova-fleet commit-guard --pre-push on what the push sends,
 #                                        then the repository's own pre-push hook; each other hook name runs the
 #                                        repository's own hook of that name, so its hooks keep working
-#   git config --global core.hooksPath   that directory
+#   git-hooks/                           the dispatcher: each hook runs the login's own, else the repository's
+#   git config --global core.hooksPath   logins/<login>/git-hooks
+#   git config --system core.hooksPath   git-hooks
 #
-# A machine named in nova_push_guard_skip (one whose login is a person's own) is left as it is. A login whose
-# core.hooksPath already names another directory, or whose nova-fleet has no commit-guard verb, fails before anything
-# is written. A second run changes nothing. One line per machine:
+# nova_push_guard_root=false keeps them the login's own under ~/.config/nova-fleet, where no root is to be had. A client
+# hook is a seatbelt, not a wall (--no-verify skips it); a server-side required check is the wall.
+#
+# A machine named in nova_push_guard_skip (one whose login is a person's own) is left as it is. A login or machine
+# whose core.hooksPath already names another directory, or whose nova-fleet has no commit-guard that reads trailer
+# rules, fails before anything is written. A second run changes nothing. One line per machine:
 # PUSH-GUARD host=<machine> login=<login> identity=<its user.email|unset> <changed|unchanged|would-change>.
 #
 #   nova-fleet push-guard --check --diff -- -e @<vars file>

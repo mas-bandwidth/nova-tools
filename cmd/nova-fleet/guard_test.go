@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -48,10 +49,15 @@ const (
 )
 
 // guardGit is a repository of objects, newest first: rev-list lists them, rev-list --count counts them (or says
-// count when it is set), cat-file --batch prints them. A code fails every call with err. It keeps each call's
-// arguments.
+// count when it is set), rev-list --full-history lists mailmap (those that change a .mailmap), cat-file --batch
+// prints them, diff-tree --stdin prints each pair's header and the entries trees holds for its to tree, ls-remote
+// prints remote. A code fails every call with err. It keeps each call's arguments, and rev-list's stdin.
 type guardGit struct {
 	objects   []fakeObject
+	mailmap   []string
+	trees     map[string]string
+	remote    string
+	revStdins []string
 	count     string
 	err       string
 	code      int
@@ -75,6 +81,21 @@ func (f *guardGit) run(args []string, stdin string) (string, string, int) {
 				}
 			}
 		}
+	case slices.Contains(args, "ls-remote"):
+		out.WriteString(f.remote)
+	case slices.Contains(args, "diff-tree"):
+		for line := range strings.Lines(stdin) {
+			out.WriteString(line + f.trees[strings.Fields(line)[1]])
+		}
+	case slices.Contains(args, "--stdin") && slices.Contains(args, "rev-list") && !slices.Contains(args, "--count") && !slices.Contains(args, "--full-history"):
+		f.revStdins = append(f.revStdins, stdin)
+		for _, o := range f.objects {
+			out.WriteString(o.sha + "\n")
+		}
+	case slices.Contains(args, "--full-history"):
+		for _, sha := range f.mailmap {
+			out.WriteString(sha + "\n")
+		}
 	case slices.Contains(args, "--count"):
 		fmt.Fprintf(&out, "%s\n", cmp.Or(f.count, strconv.Itoa(len(f.objects))))
 	default:
@@ -90,11 +111,18 @@ func guardCalls(at, revs []string, shas ...string) [][]string {
 	calls := [][]string{
 		slices.Concat([]string{"git"}, at, []string{"rev-list"}, revs),
 		slices.Concat([]string{"git"}, at, []string{"rev-list", "--count"}, revs),
+		slices.Concat([]string{"git"}, at, []string{"rev-list", "--full-history"}, revs, []string{"--", mailmapPathspec}),
 	}
 	if len(shas) > 0 {
 		calls = append(calls, slices.Concat([]string{"git"}, at, []string{"cat-file", "--batch"}))
 	}
 	return calls
+}
+
+// plusTrees is calls and the diff-tree that reads the trees of marked commits (diffTreeArgs) at at.
+func plusTrees(calls [][]string, at []string) [][]string {
+	args, _ := diffTreeArgs(nil)
+	return append(calls, slices.Concat([]string{"git"}, at, args))
 }
 
 func guardRun(t *testing.T, git *guardGit, stdin string, args ...string) (int, string, string) {
@@ -120,7 +148,7 @@ func TestCommitGuardRefusesOnlyTheMarkedGuardedCommit(t *testing.T) {
 	assert.Equal(t, "nova-fleet commit-guard: commit "+shaMarked+" (author Alice <alice@example.com>, committer Alice <alice@example.com>) "+
 		`carries the AI marker "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>" under a guarded address; `+
 		"amend it as the seat's own identity (git config user.email <the seat's address>), run: git rebase --exec 'git commit --amend --no-edit --reset-author' "+shaMarked+"~1\n", errs)
-	assert.Equal(t, guardCalls([]string{"--no-replace-objects", "-C", "/r"}, []string{"origin/main..HEAD"}, shaMarked), git.calls)
+	assert.Equal(t, plusTrees(guardCalls([]string{"--no-replace-objects", "-C", "/r"}, []string{"origin/main..HEAD"}, shaMarked), []string{"--no-replace-objects", "-C", "/r"}), git.calls)
 	assert.Equal(t, []string{shaMarked + "\n" + shaPlain + "\n" + shaSeat + "\n"}, git.catStdins)
 }
 
@@ -132,7 +160,7 @@ func TestCommitGuardPassesPlainAndOtherIdentities(t *testing.T) {
 	assert.Equal(t, 0, code, errs)
 	assert.Equal(t, "COMMIT-GUARD OK commits=2\n", out)
 	assert.Empty(t, errs)
-	assert.Equal(t, guardCalls([]string{"--no-replace-objects"}, []string{"HEAD~2..HEAD"}, shaPlain), git.calls, "no --repo: git finds the repository as a hook's would")
+	assert.Equal(t, plusTrees(guardCalls([]string{"--no-replace-objects"}, []string{"HEAD~2..HEAD"}, shaPlain), []string{"--no-replace-objects"}), git.calls, "no --repo: git finds the repository as a hook's would")
 }
 
 // The address may be the committer's alone, either address and the marker match without case, a marker may sit
@@ -150,9 +178,9 @@ func TestCommitGuardCommitterCaseAndRoot(t *testing.T) {
 func TestCommitGuardRulesRefused(t *testing.T) {
 	t.Parallel()
 	for text, want := range map[string]string{
-		"person a@example.com\n": "want at least one person and one marker line, have 1 and 0",
-		"marker x\n":             "want at least one person and one marker line, have 0 and 1",
-		"person a@example.com\nmarker x\nauthor y\n": `line 3: "author" is neither person nor marker`,
+		"person a@example.com\n": "want at least one person line, and a marker or trailer line unless ai-only or seat; have 1 people, 0 markers, 0 trailers",
+		"marker x\n":             "want at least one person line, and a marker or trailer line unless ai-only or seat; have 0 people, 1 markers, 0 trailers",
+		"person a@example.com\nmarker x\nauthor y\n": `line 3: "author" is not person, marker, trailer, ai-only or seat`,
 		"person\nmarker x\n":                         "line 1: person has no value",
 	} {
 		_, err := parseRules(text)
@@ -162,37 +190,80 @@ func TestCommitGuardRulesRefused(t *testing.T) {
 	r, err := parseRules(guardTestRules)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]bool{"alice@example.com": true, "alice@example.org": true}, r.people)
-	assert.Equal(t, []string{"co-authored-by: claude", "generated with [claude code]", "co-authored-by: gpt"}, r.markers)
+	assert.Equal(t, []string{"co-authored-by:claude", "generatedwith[claudecode]", "co-authored-by:gpt"}, r.markers, "compared as addresses are: no spaces, lower case")
 }
 
 // A push sends each local sha, less what the remote had (its old sha) and what any remote-tracking branch reaches. A
 // deletion sends nothing.
 func TestPrePushRevs(t *testing.T) {
 	t.Parallel()
-	revs, err := prePushRevs("refs/heads/a " + shaMarked + " refs/heads/a " + shaParent + "\nrefs/heads/b " + shaPlain + " refs/heads/b " + zeroSHA + "\n(delete) " + zeroSHA + " refs/heads/c " + shaSeat + "\n")
+	tips, old, err := prePushRevs("refs/heads/a " + shaMarked + " refs/heads/a " + shaParent + "\nrefs/heads/b " + shaPlain + " refs/heads/b " + zeroSHA + "\n(delete) " + zeroSHA + " refs/heads/c " + shaSeat + "\n")
 	require.NoError(t, err)
-	assert.Equal(t, []string{"--ignore-missing", shaMarked, shaPlain, "^" + shaParent, "--not", "--remotes"}, revs)
-	revs, err = prePushRevs("(delete) " + zeroSHA + " refs/heads/c " + shaSeat + "\n")
+	assert.Equal(t, []string{shaMarked, shaPlain}, tips)
+	assert.Equal(t, []string{shaParent}, old)
+	tips, old, err = prePushRevs("(delete) " + zeroSHA + " refs/heads/c " + shaSeat + "\n")
 	require.NoError(t, err)
-	assert.Nil(t, revs)
-	_, err = prePushRevs("refs/heads/a " + shaMarked + "\n")
+	assert.Nil(t, tips)
+	assert.Nil(t, old)
+	_, _, err = prePushRevs("refs/heads/a " + shaMarked + "\n")
 	assert.EqualError(t, err, `pre-push line "refs/heads/a `+shaMarked+`" has 2 fields, want 4`)
 }
 
-// --pre-push reads git's lines from stdin and logs what they send; a push of deletions alone runs no git.
+// A push is checked against what the remote says it has: git ls-remote of the hook's URL first, then rev-list of the
+// tips with the remote's objects and the old shas left out on its stdin, never --remotes. A deletion asks nothing; a
+// remote that cannot be asked, or answers what the guard cannot read, refuses the push.
 func TestCommitGuardPrePush(t *testing.T) {
 	t.Parallel()
-	git := &guardGit{objects: []fakeObject{logRecord(shaMarked, shaParent, "Alice", "alice@example.com", "Alice", "alice@example.com", markedBody)}}
-	code, _, errs := guardRun(t, git, "refs/heads/a "+shaMarked+" refs/heads/a "+zeroSHA+"\n", "--pre-push", "origin", "git@example.com:o/r.git")
+	shaHave := strings.Repeat("7", 40)
+	git := &guardGit{objects: []fakeObject{logRecord(shaMarked, shaParent, "Alice", "alice@example.com", "Alice", "alice@example.com", markedBody)}, remote: shaHave + "\trefs/heads/main\n"}
+	code, _, errs := guardRun(t, git, "refs/heads/a "+shaMarked+" refs/heads/a "+shaParent+"\n", "--pre-push", "origin", "git@example.com:o/r.git")
 	assert.Equal(t, 1, code)
 	assert.Contains(t, errs, "commit "+shaMarked+" (author Alice <alice@example.com>")
-	assert.Equal(t, guardCalls([]string{"--no-replace-objects"}, []string{"--ignore-missing", shaMarked, "--not", "--remotes"}, shaMarked), git.calls)
+	at := []string{"--no-replace-objects"}
+	assert.Equal(t, plusTrees(append([][]string{slices.Concat([]string{"git"}, at, []string{"ls-remote", "--", "git@example.com:o/r.git"})},
+		guardCalls(at, []string{"--ignore-missing", "--stdin", shaMarked}, shaMarked)...), at), git.calls)
+	assert.Equal(t, []string{"^" + shaParent + "\n^" + shaHave + "\n"}, git.revStdins)
+	for _, c := range git.calls {
+		assert.NotContains(t, c, "--remotes")
+	}
+
+	git = &guardGit{objects: []fakeObject{logRecord(shaPlain, shaParent, "Bob", "bob@example.com", "Bob", "bob@example.com", "x\n")}}
+	code, _, _ = guardRun(t, git, "refs/heads/a "+shaPlain+" refs/heads/a "+zeroSHA+"\n", "--pre-push", "origin")
+	assert.Equal(t, 0, code)
+	assert.Equal(t, []string{"git", "--no-replace-objects", "ls-remote", "--", "origin"}, git.calls[0], "no URL: the remote's name")
 
 	git = &guardGit{}
 	code, out, errs := guardRun(t, git, "(delete) "+zeroSHA+" refs/heads/c "+shaSeat+"\n", "--pre-push", "origin")
 	assert.Equal(t, 0, code, errs)
 	assert.Equal(t, "COMMIT-GUARD OK commits=0\n", out)
 	assert.Empty(t, git.calls)
+
+	git = &guardGit{remote: "not a line\n"}
+	code, _, errs = guardRun(t, git, "refs/heads/a "+shaMarked+" refs/heads/a "+zeroSHA+"\n", "--pre-push", "origin")
+	assert.Equal(t, 2, code)
+	assert.Contains(t, errs, `git ls-remote printed "not a line"`)
+	git = &guardGit{err: "fatal: could not read from remote repository\n", code: 128}
+	code, _, errs = guardRun(t, git, "refs/heads/a "+shaMarked+" refs/heads/a "+zeroSHA+"\n", "--pre-push", "origin")
+	assert.Equal(t, 2, code)
+	assert.Contains(t, errs, "git ls-remote exit 128: fatal: could not read from remote repository")
+}
+
+// The guard reads every trailer git reads (trailerDifferential, guardraw_test.go), against this machine's git
+// interpret-trailers with no configuration; skipped where there is no git.
+func TestGuardTrailersMatchGit(t *testing.T) {
+	t.Parallel()
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("no git on this machine")
+	}
+	dir := t.TempDir()
+	trailerDifferential(t, func(msg string) (string, error) {
+		cmd := exec.Command(gitPath, "interpret-trailers", "--parse")
+		cmd.Dir, cmd.Stdin = dir, strings.NewReader(msg)
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		out, err := cmd.Output()
+		return string(out), err
+	})
 }
 
 func TestCommitGuardRefusesItsInvocation(t *testing.T) {
@@ -229,13 +300,24 @@ func TestCommitGuardGitFails(t *testing.T) {
 	assert.Equal(t, "nova-fleet commit-guard: git rev-list exit 128: fatal: ambiguous argument 'nope': unknown revision; run: git --no-replace-objects -C '/a b' log --oneline nope\n", errs)
 }
 
-// Every shared case (guardraw_test.go) through the whole verb, its object served raw: a pass is COMMIT-GUARD OK, a
-// refusal by the rule names the commit and the fix, and a header that does not parse names the commit and why.
+// rawCaseRefusals are the words of the stderr line for each refusal a shared case wants.
+var rawCaseRefusals = map[string]string{
+	"refuse":          "under a guarded address; amend it as the seat's own identity",
+	"trailer":         "trailer naming a guarded address; drop the trailer",
+	"ai-only":         "is under a guarded address, which no commit on an ai-only login may be, marked or not (ai-only rule); amend it",
+	"ai-only trailer": "trailer naming a guarded address, which no commit on an ai-only login may, marked or not (ai-only rule); drop the trailer",
+	"seat":            "is not a seat line of the rules (seat rule); amend it as the seat's own identity",
+}
+
+// Every shared case (guardraw_test.go) through the whole verb, under its rules, its object served raw: a pass is
+// COMMIT-GUARD OK, a refusal by a rule names the commit, the rule and the fix, and a header that does not parse
+// names the commit and why.
 func TestCommitGuardRawCases(t *testing.T) {
 	t.Parallel()
-	rules := filepath.Join(t.TempDir(), "rules")
-	require.NoError(t, os.WriteFile(rules, []byte(rawCaseRules), 0o600))
-	for _, c := range rawCases {
+	dir := t.TempDir()
+	for i, c := range rawCases {
+		rules := filepath.Join(dir, strconv.Itoa(i))
+		require.NoError(t, os.WriteFile(rules, []byte(rawCaseRulesOf(c.rules)), 0o600))
 		git := &guardGit{objects: []fakeObject{{shaMarked, c.raw}}}
 		var out, errb bytes.Buffer
 		code := commitGuard([]string{"--rules", rules, "HEAD"}, strings.NewReader(""), git.run, &out, &errb)
@@ -247,12 +329,9 @@ func TestCommitGuardRawCases(t *testing.T) {
 			assert.Equal(t, 1, code, c.name)
 			assert.Contains(t, errb.String(), "nova-fleet commit-guard: commit "+shaMarked, c.name)
 			assert.Contains(t, errb.String(), "the guard reads only a well-formed UTF-8 commit", c.name)
-		case "trailer":
-			assert.Equal(t, 1, code, c.name)
-			assert.Contains(t, errb.String(), "trailer naming a guarded address; drop the trailer", c.name)
 		default:
 			assert.Equal(t, 1, code, c.name)
-			assert.Contains(t, errb.String(), "under a guarded address; amend it as the seat's own identity", c.name)
+			assert.Contains(t, errb.String(), rawCaseRefusals[c.want], c.name)
 		}
 	}
 }
@@ -264,4 +343,63 @@ func TestCommitGuardRefusesShortReads(t *testing.T) {
 	code, _, errs := guardRun(t, git, "", "HEAD")
 	assert.Equal(t, 2, code)
 	assert.Contains(t, errs, "read 1 commits but git rev-list --count says 2")
+}
+
+// A commit git lists as changing a .mailmap is refused when marked, whoever made it, naming the mailmap rule; the
+// same commit unmarked passes under marker rules and is refused under ai-only rules.
+func TestCommitGuardMailmap(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, c := range []struct {
+		name, rules, body, want string
+	}{
+		{"marked", guardTestRules, markedBody, "carries the AI marker \"Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\" and adds, changes or removes a .mailmap"},
+		{"unmarked", guardTestRules, "people\n", ""},
+		{"unmarked, ai-only", "person alice@example.com\nai-only\n", "people\n", "adds, changes or removes a .mailmap, which no commit on an ai-only login may (mailmap rule)"},
+	} {
+		rules := filepath.Join(dir, c.name)
+		require.NoError(t, os.WriteFile(rules, []byte(c.rules), 0o600))
+		git := &guardGit{objects: []fakeObject{logRecord(shaSeat, shaParent, "Bench", "bench-1@example.com", "Bench", "bench-1@example.com", c.body)}, mailmap: []string{shaSeat}}
+		var out, errb bytes.Buffer
+		code := commitGuard([]string{"--rules", rules, "HEAD~1..HEAD"}, strings.NewReader(""), git.run, &out, &errb)
+		if c.want == "" {
+			assert.Equal(t, 0, code, c.name+": "+errb.String())
+			continue
+		}
+		assert.Equal(t, 1, code, c.name)
+		assert.Contains(t, errb.String(), "nova-fleet commit-guard: commit "+shaSeat, c.name)
+		assert.Contains(t, errb.String(), c.want, c.name)
+	}
+}
+
+// A marked commit whose tree holds a .mailmap that is not a regular file is refused, naming the mailmap-kind rule;
+// unmarked it passes, and under ai-only it is refused; git is asked for the trees of those commits alone.
+func TestCommitGuardMailmapKind(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	link := ":000000 120000 " + strings.Repeat("0", 40) + " " + strings.Repeat("e", 40) + " A\x00.mailmap\x00"
+	for _, c := range []struct {
+		name, rules, body, want string
+		asked                   bool
+	}{
+		{"marked", guardTestRules, markedBody, "carries the AI marker \"Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\" and its tree holds a .mailmap that is not a regular file", true},
+		{"unmarked", guardTestRules, "people\n", "", false},
+		{"unmarked, ai-only", "person alice@example.com\nai-only\n", "people\n", "has a .mailmap in its tree that is not a regular file (a symlink, submodule or directory), which no commit on an ai-only login may (mailmap-kind rule)", true},
+	} {
+		rules := filepath.Join(dir, c.name)
+		require.NoError(t, os.WriteFile(rules, []byte(c.rules), 0o600))
+		git := &guardGit{objects: []fakeObject{logRecord(shaSeat, shaParent, "Bench", "bench-1@example.com", "Bench", "bench-1@example.com", c.body)},
+			trees: map[string]string{"4b825dc642cb6eb9a060e54bf8d69288fbee4904": link}}
+		var out, errb bytes.Buffer
+		code := commitGuard([]string{"--rules", rules, "HEAD~1..HEAD"}, strings.NewReader(""), git.run, &out, &errb)
+		asked := slices.ContainsFunc(git.calls, func(call []string) bool { return slices.Contains(call, "diff-tree") })
+		assert.Equal(t, c.asked, asked, c.name+": git asked for the trees")
+		if c.want == "" {
+			assert.Equal(t, 0, code, c.name+": "+errb.String())
+			continue
+		}
+		assert.Equal(t, 1, code, c.name)
+		assert.Contains(t, errb.String(), "nova-fleet commit-guard: commit "+shaSeat, c.name)
+		assert.Contains(t, errb.String(), c.want, c.name)
+	}
 }

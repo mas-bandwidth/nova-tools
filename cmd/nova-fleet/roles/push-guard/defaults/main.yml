@@ -5,12 +5,32 @@
 nova_push_guard_people: []
 # The AI markers: a message line holding one of these, compared without case, marks a commit; required.
 nova_push_guard_markers: []
+# The AI marker keys: a message line that begins with one of these and a colon marks a commit (trailer lines).
+nova_push_guard_marker_keys: [By, Model, Harness]
+# How the hook judges a commit: marked (an AI-marked commit under a guarded address, or changing a .mailmap, is
+# refused), ai-only (for logins only AIs use: any commit naming a guarded address or changing a .mailmap is refused,
+# marked or not) or seat (ai-only, and an author or committer under any address but the seat's own is refused).
+nova_push_guard_mode: marked
+# Under seat, the seat's own addresses; none given is the login's git user.email as the run reads it.
+nova_push_guard_seats: []
 # The machines left unhooked, by inventory name: one whose login is a person's own.
 nova_push_guard_skip: []
 
-nova_push_guard_dir: "{{ nova_home }}/.config/nova-fleet"
-nova_push_guard_rules: "{{ nova_push_guard_dir }}/commit-guard"
-nova_push_guard_hooks: "{{ nova_push_guard_dir }}/git-hooks"
+# Who owns the rules and hooks. true (the default): root, 0644 and 0755, under a root-owned directory the login
+# cannot change, each login's under logins/<login>, and git's system configuration names a dispatcher there too
+# (become: true). false: the login's own, under its home, for a machine where no root is to be had. Either way a
+# client hook is a seatbelt, not a wall: git push --no-verify, or a core.hooksPath of the login's own, skips it, and
+# only a server-side required check binds an AI that means to get past it.
+nova_push_guard_root: true
+nova_push_guard_dir: "{{ '/etc/nova-fleet' if nova_push_guard_root | bool else nova_home ~ '/.config/nova-fleet' }}"
+nova_push_guard_login_dir: "{{ (nova_push_guard_dir ~ '/logins/' ~ ansible_facts['user_id']) if nova_push_guard_root | bool else nova_push_guard_dir }}"
+nova_push_guard_rules: "{{ nova_push_guard_login_dir }}/commit-guard"
+nova_push_guard_hooks: "{{ nova_push_guard_login_dir }}/git-hooks"
+# Under root, the dispatcher git's system core.hooksPath names: each hook runs the login's own of that name, when the
+# play hooked that login, else the repository's own.
+nova_push_guard_system_hooks: "{{ nova_push_guard_dir }}/git-hooks"
+# Where a login-owned install put its rules and hooks, which a root install takes over and removes.
+nova_push_guard_legacy_dir: "{{ nova_home }}/.config/nova-fleet"
 # The hook names besides pre-push that run the repository's own hook: core.hooksPath hides .git/hooks. Left out are
 # push-to-checkout and proc-receive, whose mere presence changes what git does.
 nova_push_guard_chain: [applypatch-msg, pre-applypatch, post-applypatch, pre-commit, pre-merge-commit,
