@@ -61,6 +61,8 @@ Ideas and future work for nova-tools. Nothing here is scheduled; the owner decid
 | nexus #939 (fleet plays follow nova-tools main, pin check) and #949 (cache-warm names hetzner2's runners, android per runner) are open and red only from the aws-nexus-ci runners that lack the fleet's packages (2026-12-04); re-run their failed jobs and merge on green once those runners are fixed | ❌ |
 | captain's wsl-watchdog reaches its rung-2 Windows reboot every day 2026-12-01 to 12-04 (Windows tailscale self=False, the rung-1 restart does not recover it), taking captain's Windows runners offline; the root cause is not found | ❌ |
 | amd-1 root at 84% (~/johnny-reimplc-batch 121 GB, /home/ghrunner 165 GB) and /tmp tmpfs work dirs (/tmp/core-l1-rowan 5.7 GB) driving swap, 2026-12-04; left as the owners' work: their owners clear them, or the health clean ages them out | ❌ |
+| github-runners on hulk stops at its lockdown guard: RUNNER-LOGIN-WRITABLE hulk ghrunner: /var/snap/cups/1277/tmp /var/snap/cups/common/run/cups.sock (2026-12-10); decide whether the cups snap goes or joins the snaps the runner login must not reach (hwctl), then run github-runners on hulk, whose units still lack ~/go/pkg/sumdb | ❌ |
+| github-runners on space fails at "the runner login's ~/sdk names it": ansible runs it as the runner login with the discovered interpreter /home/nova/sdk/bin/python3.15, which that login cannot execute (Permission denied, rc 126; 2026-12-10); bound up with fleet-space-home-sdk; then run github-runners on space, whose unit still lacks ~/go/pkg/sumdb | ❌ |
 | complete | 0% |
 
 [Source data](roadmap.sexp)
