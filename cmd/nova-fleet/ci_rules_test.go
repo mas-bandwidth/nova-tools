@@ -441,8 +441,9 @@ func TestCIRulesStartedRefusalKillsScopedRunnerWorker(t *testing.T) {
 		dir := ciCopy(t, "")
 		// 1. A disallowed push fails the hook, keeps the worker, and ends a step process under it.
 		w1 := exec.Command("sh", "-c", "sleep 60 & wait")
+		w1.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // cleanup ends the sleep too, never an orphan
 		require.NoError(t, w1.Start())
-		t.Cleanup(func() { _ = w1.Process.Kill(); _ = w1.Wait() })
+		t.Cleanup(func() { _ = syscall.Kill(-w1.Process.Pid, syscall.SIGKILL); _ = w1.Wait() })
 		code, out := ciRun(t, sh, dir, "", []string{
 			"GITHUB_EVENT_NAME=push",
 			"GITHUB_REF=refs/heads/sprint/v2-review/c1",
@@ -452,14 +453,26 @@ func TestCIRulesStartedRefusalKillsScopedRunnerWorker(t *testing.T) {
 		assert.Equal(t, 1, code, "%s: %s", sh.name, out)
 		assert.Contains(t, out, "::error::CI rule: push CI runs only on")
 		assert.FileExists(t, filepath.Join(dir, "state", "refused"))
-		if sh.name == "sh" {
+		// the watchdog finds the step through ps; where this test's own ps cannot list the worker's children (a sandboxed
+		// CI job), it cannot either, and only the worker's survival is checked
+		psSees := false
+		if ps, err := exec.Command("ps", "-A", "-o", "ppid=").Output(); err == nil {
+			for _, f := range strings.Fields(string(ps)) {
+				psSees = psSees || f == strconv.Itoa(w1.Process.Pid)
+			}
+		}
+		if !psSees {
+			t.Logf("%s: ps here lists no child of the worker, so the step-ended check is not run", sh.name)
+		}
+		if sh.name == "sh" && psSees {
 			done := make(chan error, 1)
 			go func() { done <- w1.Wait() }()
 			select {
 			case err := <-done: // the shell's wait returns once its sleep is ended
 				assert.NoError(t, err, "%s: the worker itself must survive a refused push", sh.name)
 			case <-time.After(20 * time.Second):
-				t.Errorf("%s: the step process under the worker was not ended", sh.name)
+				log, _ := os.ReadFile(filepath.Join(dir, "state", "watchdog.log"))
+				t.Errorf("%s: the step process under the worker was not ended; watchdog.log: %q", sh.name, log)
 			}
 		} else {
 			// the .ps1 watchdog lists processes through Win32_Process, so off Windows only the worker's survival is seen
