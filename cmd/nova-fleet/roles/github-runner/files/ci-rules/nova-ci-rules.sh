@@ -197,44 +197,89 @@ inside() {
 	awk -v d="${1%/}" '$0 == d || substr($0, 1, length(d) + 1) == d "/" { found = 1 } END { exit !found }'
 }
 
-# git_cwds: the working directory of each git process (git, git-*) this login can see, one a line. Linux reads /proc;
-# elsewhere lsof. Fails when neither can say, so nothing is taken for idle unseen.
-git_cwds() {
-	if [ -d /proc/self ]; then
+# git_paths: every path a git process (git, git-*) is working on, one a line: its working directory, its open files and
+# the GIT_* directories in its environment, so `git -C DIR`, GIT_DIR and a lock file held open are all seen. Linux reads
+# /proc; elsewhere pgrep and lsof. Fails when any git process cannot be read whole (another login's, or one that ended
+# mid-read), or no listing is there: what cannot be seen is never taken for idle. NOVA_CI_GIT_PATHS names a file that
+# stands in for the listing (tests); a name that is not there is a failed listing.
+git_paths() {
+	if [ -n "${NOVA_CI_GIT_PATHS:-}" ]; then
+		[ -r "$NOVA_CI_GIT_PATHS" ] && cat "$NOVA_CI_GIT_PATHS"
+		return
+	fi
+	if [ -d /proc/self/fd ]; then
 		for p in /proc/[0-9]*; do
-			case $(cat "$p/comm" 2>/dev/null) in git | git-*) readlink "$p/cwd" 2>/dev/null ;; esac
+			c=$(cat "$p/comm" 2>/dev/null) || continue # ended before it was read: not working on anything now
+			case $c in git | git-*) ;; *) continue ;; esac
+			cwd=$(readlink "$p/cwd") && [ -r "$p/fd" ] && [ -r "$p/environ" ] || return 1
+			echo "$cwd"
+			for f in "$p"/fd/*; do readlink "$f" || return 1; done
+			tr '\0' '\n' <"$p/environ" | sed -n -e 's/^GIT_DIR=//p' -e 's/^GIT_WORK_TREE=//p' -e 's/^GIT_COMMON_DIR=//p' -e 's/^GIT_INDEX_FILE=//p' |
+				while IFS= read -r g; do case $g in /*) echo "$g" ;; *) echo "$cwd/$g" ;; esac; done
 		done
 		return 0
 	fi
+	pids=$(pgrep '^git')
+	case $? in 1) return 0 ;; 0) ;; *) return 1 ;; esac
 	command -v lsof >/dev/null 2>&1 || return 1
-	lsof -a -c git -d cwd -Fn 2>/dev/null | sed -n 's/^n//p'
-	return 0
+	# shellcheck disable=SC2086 # the pid list splits into words on purpose
+	open=$(lsof -w -a -p "$(echo $pids | tr ' ' ,)" -Fn) || return 1 # lsof's failure is the listing's, never "no git"
+	printf '%s\n' "$open" | sed -n 's/^n//p'
 }
 
-# unlock DIR: remove the lock files (*.lock) git left in the .git directories of DIR (DIR/.git, and those of
-# repositories actions/checkout put two levels down with path:) when no git process works in DIR. A git killed mid-write
-# leaves its lock: amd-2 robotgamedevelopers-1, 2026-12-10, a Linux Release job cancelled at 16:17 left
-# .git/info/sparse-checkout.lock, and every later job of that repository on the runner exited 128 at its checkout, a few
-# seconds each, for four hours; the watchdog's kill at the limit leaves the same. The hook runs before the checkout,
-# and no other runner works in this directory, so a lock with no git behind it is stale. Each removal is said; a lock
-# held, or a git that cannot be seen, is a warning; neither fails the job (the checkout then reports the real cause).
-# find follows no symlink below DIR.
+# printable PREFIX < NUL-terminated names: one line per name, PREFIX first, a newline or any other control character in
+# the name made ?, and every :: made :?, so a file name a job chose can neither start a line nor be read by the runner as
+# a workflow command (::error::, ::add-mask::).
+printable() {
+	tr '\n\0' '?\n' | tr -c '[:print:]\n' '?' | sed -e 's/::/:?/g' -e "s/^/$1/"
+}
+
+# lock_age: a lock younger than this many minutes is left, whatever the process listing says: a guard beside it, and a
+# git that has just begun is never raced (a guess: a killed job's lock is minutes old by the next job's start).
+lock_age=${NOVA_CI_LOCK_AGE_MIN:-2}
+
+# stale_locks DIR PRIMARY..: find, in the .git directories of DIR (DIR/.git, and those of repositories actions/checkout
+# put up to two levels down with path:), each regular *.lock file older than lock_age minutes, and apply PRIMARY.. to it.
+# The walk is physical (-P), so a symlinked .git or *.lock is neither followed nor matched, and each file is handed to
+# PRIMARY.. by find itself, never through a list split at newlines. Source lock files (Cargo.lock, package-lock.json) sit
+# outside .git and are never matched.
+stale_locks() {
+	d=$1
+	shift
+	find -P "$d" -maxdepth 3 -type d -name .git -prune -exec find -P {} -type f -name '*.lock' -mmin +"$lock_age" "$@" \;
+}
+
+# unlock DIR: remove the stale lock files git left in the .git directories of DIR (stale_locks) when the process
+# listing shows no git working there. A git killed mid-write leaves its lock: amd-2 robotgamedevelopers-1, 2026-12-10,
+# a Linux Release job cancelled at 16:17 left .git/info/sparse-checkout.lock, and every later job of that repository on
+# the runner exited 128 at its checkout, a few seconds each, for four hours; the watchdog's kill at the limit leaves the
+# same. The hook runs before the checkout and no other runner works in this directory. Each file removed is said (and
+# only one removed); a lock a git may hold, a listing that cannot say, or a find error is a warning and removes nothing
+# further; none fails the job (the checkout then reports the real cause).
 unlock() {
 	[ -n "${1:-}" ] && [ -d "$1" ] || return 0
-	locks=$(find -H "$1" -maxdepth 3 -type d -name .git -prune -exec find {} -type f -name '*.lock' \; 2>/dev/null)
-	[ -n "$locks" ] || return 0
-	if ! cwds=$(git_cwds); then
-		echo "::warning::CI rule: git lock files are in $1 and no process listing says whether a git holds them; actions/checkout may fail on them"
-		return 0
+	err=$(mktemp "${TMPDIR:-/tmp}/nova-ci-unlock.XXXXXX") || return 0
+	found=$(stale_locks "$1" -print -quit 2>"$err")
+	if [ -s "$err" ]; then
+		echo "::warning::CI rule: find could not read all of $1's .git directories; their locks are left"
+		tr -c '[:print:]\n' '?' <"$err" | sed -e 's/::/:?/g' -e 's/^/CI rule: /'
+		found=
 	fi
-	# a process's working directory is its physical path (/proc, lsof), so DIR is compared as one too
-	if printf '%s\n' "$cwds" | inside "$(cd -P "$1" && pwd -P)"; then
-		echo "::warning::CI rule: git lock files are in $1 and a git process works there, so they are left"
-		return 0
+	if [ -n "$found" ]; then
+		ws=$(cd -P "$1" && pwd -P)
+		if ! paths=$(git_paths); then
+			echo "::warning::CI rule: stale git lock files are in $1 and no process listing says whether a git holds them, so they are left"
+		elif printf '%s\n' "$paths" | inside "$ws"; then
+			echo "::warning::CI rule: stale git lock files are in $1 and a git process works there, so they are left"
+		else
+			stale_locks "$1" -delete -print0 2>"$err" | printable "CI rule: removed a lock left by a git that was killed: "
+			if [ -s "$err" ]; then
+				echo "::warning::CI rule: some lock files in $1 could not be removed"
+				tr -c '[:print:]\n' '?' <"$err" | sed -e 's/::/:?/g' -e 's/^/CI rule: /'
+			fi
+		fi
 	fi
-	printf '%s\n' "$locks" | while IFS= read -r f; do
-		rm -f "$f" && echo "CI rule: removed $f, a lock left by a git that was killed (no git works in $1)"
-	done
+	rm -f "$err"
 }
 
 started() {
