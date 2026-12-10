@@ -613,6 +613,7 @@ func TestFunctionalPushGuardRootMode(t *testing.T) {
 	assert.Equal(t, "/etc/nova-fleet/git-hooks", gitOK(t, home, env, "config", "--system", "core.hooksPath"))
 
 	gitOK(t, home, env, "config", "--global", "--unset", "core.hooksPath")
+	env = slices.DeleteFunc(slices.Clone(env), func(v string) bool { return v == "GIT_CONFIG_NOSYSTEM=1" }) // the system configuration is the point here
 	remote, repo := filepath.Join(t.TempDir(), "remote.git"), t.TempDir()
 	gitOK(t, home, env, "init", "-q", "--bare", remote)
 	gitOK(t, repo, env, "init", "-q", "-b", "main")
