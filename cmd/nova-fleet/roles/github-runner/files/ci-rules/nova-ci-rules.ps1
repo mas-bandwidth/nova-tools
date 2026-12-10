@@ -23,7 +23,7 @@ $here = $PSScriptRoot
 $state = Join-Path $here 'state'
 $limit = 120
 if (Test-Path (Join-Path $here 'limit')) { $limit = [int](Get-Content -Raw (Join-Path $here 'limit')).Trim() }
-$branches = 'main sprint/*'
+$branches = 'main v2 sprint/*'
 if (Test-Path (Join-Path $here 'push-branches')) { $branches = (Get-Content -Raw (Join-Path $here 'push-branches')).Trim() }
 
 # Test-PushOk REF: a tag, or a branch matching one of the globs in push-branches, where * and ? stop at a / and no

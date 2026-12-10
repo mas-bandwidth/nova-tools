@@ -104,6 +104,9 @@ func TestCIRulesPushScope(t *testing.T) {
 	for _, sh := range ciShells(t) {
 		for ref, want := range map[string]int{
 			"refs/heads/main":                     0,
+			"refs/heads/v2":                       0,
+			"refs/heads/v2/x":                     1,
+			"refs/heads/v20":                      1,
 			"refs/heads/sprint/v2":                0,
 			"refs/tags/v1.2.3":                    0,
 			"refs/heads/sprint/v2-review/card-12": 1,
@@ -238,7 +241,7 @@ func TestCIRulesStartedRefusesAPushOutsideTheScope(t *testing.T) {
 	for _, sh := range ciShells(t) {
 		dir := ciCopy(t, "")
 		code, out := ciRun(t, sh, dir, "", []string{"GITHUB_EVENT_NAME=push", "GITHUB_REF=refs/heads/sprint/v2-review/c1", "NOVA_CI_CHAIN_JOB_STARTED="}, "started")
-		if code == 0 || !strings.Contains(out, "::error::CI rule: push CI runs only on main, sprint/* and tags, not refs/heads/sprint/v2-review/c1") {
+		if code == 0 || !strings.Contains(out, "::error::CI rule: push CI runs only on main, v2, sprint/* and tags, not refs/heads/sprint/v2-review/c1") {
 			t.Errorf("%s started on a card branch push = %d %q, want a refusal naming the ref", sh.name, code, out)
 		}
 	}
