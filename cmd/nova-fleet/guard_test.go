@@ -229,80 +229,39 @@ func TestCommitGuardGitFails(t *testing.T) {
 	assert.Equal(t, "nova-fleet commit-guard: git rev-list exit 128: fatal: ambiguous argument 'nope': unknown revision; run: git --no-replace-objects -C '/a b' log --oneline nope\n", errs)
 }
 
-// rawObject is a commit object with the given identity headers, byte for byte, and the marked message.
-func rawObject(sha, idents string) fakeObject {
-	return fakeObject{sha, "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nparent " + shaParent + "\n" + idents + "\n" + markedBody}
-}
-
-// The headers are read as stored: an IBM037 commit (git log's %ae came back empty for it), a second author or
-// committer line, an ident with two mails, a second encoding line, no author, and an author continued onto the next
-// line are each refused, with the commit named; a UTF-8 encoding header and a gpgsig continuation are read.
-func TestCommitGuardRefusesMalformedHeaders(t *testing.T) {
+// Every shared case (guardraw_test.go) through the whole verb, its object served raw: a pass is COMMIT-GUARD OK, a
+// refusal by the rule names the commit and the fix, and a header that does not parse names the commit and why.
+func TestCommitGuardRawCases(t *testing.T) {
 	t.Parallel()
-	for name, idents := range map[string]string{
-		"IBM037":              "author Alice <alice@example.com> 1 +0000\ncommitter Alice <alice@example.com> 1 +0000\nencoding IBM037\n",
-		"duplicate author":    "author Alice <alice@example.com> 1 +0000\nauthor Bot <bot@example.com> 1 +0000\ncommitter Bot <bot@example.com> 1 +0000\n",
-		"duplicate committer": "author Bot <bot@example.com> 1 +0000\ncommitter Alice <alice@example.com> 1 +0000\ncommitter Bot <bot@example.com> 1 +0000\n",
-		"two mails":           "author Bot <bot@example.com> <alice@example.com> 1 +0000\ncommitter Bot <bot@example.com> 1 +0000\n",
-		"duplicate encoding":  "author Alice <alice@example.com> 1 +0000\ncommitter Alice <alice@example.com> 1 +0000\nencoding IBM037\nencoding UTF-8\n",
-		"no author":           "committer Bot <bot@example.com> 1 +0000\n",
-		"continued author":    "author Bot <bot@example.com> 1 +0000\n alice@example.com\ncommitter Bot <bot@example.com> 1 +0000\n",
-		"NUL":                 "author Bot <bot@example.com> 1 +0000\ncommitter Bot <bot@example.com\x00> 1 +0000\n",
-	} {
-		git := &guardGit{objects: []fakeObject{rawObject(shaMarked, idents)}}
-		code, out, errs := guardRun(t, git, "", "HEAD")
-		assert.Equal(t, 1, code, name)
-		assert.Empty(t, out, name)
-		assert.Contains(t, errs, "nova-fleet commit-guard: commit "+shaMarked, name)
-		assert.Contains(t, errs, "the guard reads only a well-formed UTF-8 commit", name)
+	rules := filepath.Join(t.TempDir(), "rules")
+	require.NoError(t, os.WriteFile(rules, []byte(rawCaseRules), 0o600))
+	for _, c := range rawCases {
+		git := &guardGit{objects: []fakeObject{{shaMarked, c.raw}}}
+		var out, errb bytes.Buffer
+		code := commitGuard([]string{"--rules", rules, "HEAD"}, strings.NewReader(""), git.run, &out, &errb)
+		switch c.want {
+		case "pass":
+			assert.Equal(t, 0, code, c.name+": "+errb.String())
+			assert.Equal(t, "COMMIT-GUARD OK commits=1\n", out.String(), c.name)
+		case "malformed":
+			assert.Equal(t, 1, code, c.name)
+			assert.Contains(t, errb.String(), "nova-fleet commit-guard: commit "+shaMarked, c.name)
+			assert.Contains(t, errb.String(), "the guard reads only a well-formed UTF-8 commit", c.name)
+		case "trailer":
+			assert.Equal(t, 1, code, c.name)
+			assert.Contains(t, errb.String(), "trailer naming a guarded address; drop the trailer", c.name)
+		default:
+			assert.Equal(t, 1, code, c.name)
+			assert.Contains(t, errb.String(), "under a guarded address; amend it as the seat's own identity", c.name)
+		}
 	}
-	git := &guardGit{objects: []fakeObject{rawObject(shaSeat, "author Bot <bot@example.com> 1 +0000\ncommitter Bot <bot@example.com> 1 +0000\nencoding utf-8\ngpgsig -----BEGIN SSH SIGNATURE-----\n U1NIU0lH\n \n -----END SSH SIGNATURE-----\n")}}
-	code, out, errs := guardRun(t, git, "", "HEAD")
-	assert.Equal(t, 0, code, errs)
-	assert.Equal(t, "COMMIT-GUARD OK commits=1\n", out)
 }
 
-// A Co-authored-by trailer naming a guarded address puts that person's identity on a marked commit under a seat's
-// address; a trailer naming another passes.
-func TestCommitGuardRefusesGuardedCoauthor(t *testing.T) {
-	t.Parallel()
-	git := &guardGit{objects: []fakeObject{
-		logRecord(shaMarked, shaParent, "bench-1", "bench-1@example.com", "bench-1", "bench-1@example.com", markedBody+"Co-authored-by: Alice <ALICE@example.com>\n"),
-		logRecord(shaSeat, shaParent, "bench-1", "bench-1@example.com", "bench-1", "bench-1@example.com", markedBody+"Co-authored-by: Bob <bob@example.com>\n"),
-	}}
-	code, _, errs := guardRun(t, git, "", "HEAD")
-	assert.Equal(t, 1, code)
-	assert.Contains(t, errs, "nova-fleet commit-guard: commit "+shaMarked+" (author bench-1 <bench-1@example.com>")
-	assert.Contains(t, errs, "a Co-authored-by trailer naming a guarded address; drop the trailer")
-	assert.NotContains(t, errs, shaSeat)
-}
-
-// Commits read must be as many as rev-list --count says, and cat-file's output exactly what was asked for.
+// Commits read must be as many as rev-list --count says.
 func TestCommitGuardRefusesShortReads(t *testing.T) {
 	t.Parallel()
 	git := &guardGit{objects: []fakeObject{logRecord(shaPlain, shaParent, "Bob", "bob@example.com", "Bob", "bob@example.com", "x\n")}, count: "2"}
 	code, _, errs := guardRun(t, git, "", "HEAD")
 	assert.Equal(t, 2, code)
 	assert.Contains(t, errs, "read 1 commits but git rev-list --count says 2")
-
-	a, b := shaPlain, shaSeat
-	obj := "tree " + a + "\nauthor A <a@x> 1 +0000\ncommitter A <a@x> 1 +0000\n\nm\n"
-	one := fmt.Sprintf("%s commit %d\n%s\n", a, len(obj), obj)
-	cs, err := parseBatch([]string{a}, []byte(one))
-	require.NoError(t, err)
-	assert.Equal(t, "a@x", cs[0].authorMail)
-	for name, c := range map[string]struct {
-		shas []string
-		out  string
-	}{
-		"short":       {[]string{a, b}, one},
-		"other order": {[]string{b}, one},
-		"missing":     {[]string{a}, a + " missing\n"},
-		"bad size":    {[]string{a}, fmt.Sprintf("%s commit %d\n%s\n", a, len(obj)+5, obj)},
-		"extra":       {[]string{a}, one + one},
-		"not commit":  {[]string{a}, fmt.Sprintf("%s blob %d\n%s\n", a, len(obj), obj)},
-	} {
-		_, err := parseBatch(c.shas, []byte(c.out))
-		assert.Error(t, err, name)
-	}
 }

@@ -157,6 +157,36 @@ func TestFunctionalCommitGuardRawHeaders(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(got, "nova-fleet commit-guard: commit "), got)
 }
 
+// Every shared case (guardraw_test.go) on a real repository, its object written byte for byte: a pass passes, and a
+// refusal, by the rule or a header that does not parse, is exit 1 naming the commit.
+func TestFunctionalCommitGuardRawCases(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	env := gitEnv(home)
+	rules := filepath.Join(home, "rules")
+	require.NoError(t, os.WriteFile(rules, []byte(rawCaseRules), 0o600))
+	for _, c := range rawCases {
+		repo := t.TempDir()
+		gitOK(t, repo, env, "init", "-q", "-b", "main")
+		base := commitAs(t, repo, env, "bench-1", "bench-1@example.com", "init")
+		cmd := exec.Command("git", "hash-object", "-t", "commit", "-w", "--literally", "--stdin")
+		cmd.Dir, cmd.Env, cmd.Stdin = repo, env, strings.NewReader(strings.Replace(c.raw, "parent "+strings.Repeat("9", 40), "parent "+base, 1))
+		out, err := cmd.Output()
+		require.NoError(t, err, c.name)
+		sha := strings.TrimSpace(string(out))
+		gitOK(t, repo, env, "update-ref", "refs/heads/main", sha)
+		var stdout, stderr bytes.Buffer
+		code := commitGuard([]string{"--rules", rules, "--repo", repo, base + "..HEAD"}, strings.NewReader(""), runGit, &stdout, &stderr)
+		if c.want == "pass" {
+			assert.Equal(t, 0, code, c.name+": "+stderr.String())
+			assert.Equal(t, "COMMIT-GUARD OK commits=1\n", stdout.String(), c.name)
+		} else {
+			assert.Equal(t, 1, code, c.name+": "+stdout.String())
+			assert.Contains(t, stderr.String(), "nova-fleet commit-guard: commit "+sha, c.name)
+		}
+	}
+}
+
 var (
 	fleetBuild     sync.Once
 	fleetBuildPath string
