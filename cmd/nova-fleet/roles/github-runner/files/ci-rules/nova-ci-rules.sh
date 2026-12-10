@@ -4,7 +4,8 @@
 # The runner runs job-started.sh before each job and job-completed.sh after it (ACTIONS_RUNNER_HOOK_JOB_STARTED and
 # _COMPLETED in its .env); both call this script, which lives beside them in <runner dir>/.nova-ci-rules/.
 #
-#   started             a push outside the allowed branches (push-branches) and tags is refused; then the hook the .env held before
+#   started             a push outside the allowed branches (push-branches) and tags is refused (refuse: the job fails
+#                       with the reason, the runner stays up to report it); then the hook the .env held before
 #                       (NOVA_CI_CHAIN_JOB_STARTED) runs; then a push, pull_request or merge_group job gets a watchdog
 #   completed           the watchdog is stopped; NOVA_CI_CHAIN_JOB_COMPLETED runs; a job the watchdog stopped fails
 #   watchdog W DEADLINE (internal) at DEADLINE (unix seconds) kills every process under Runner.Worker W but the hooks
@@ -172,12 +173,26 @@ fail_started() {
 			worker=
 		done
 		if [ -n "$worker" ]; then
-			kill -9 "$worker" 2>/dev/null || true
+			refuse "$worker"
 		else
-			echo "::error::CI rule: no Runner.Worker above this hook was found to end, so the job's always() steps may still run; the fleet admin looks"
+			echo "::error::CI rule: no Runner.Worker above this hook was found, so the job's always() steps may still run; the fleet admin looks"
 		fi
 	fi
 	exit 1
+}
+
+# refuse WORKER: the refused job ends with its runner still up, so the hook's ::error:: line reaches GitHub. The hook's
+# exit 1 fails the job (actions/runner runs it as the "Set up runner" step), every step with the default success() is
+# skipped, and a watchdog with a deadline already passed ends every process an if: always() or failure() step starts
+# under WORKER, each second until the job ends. Killing WORKER instead kept those steps from running too, but the job
+# then died in "Set up runner" with no log and no annotation. state/refused tells the completed hook this was no
+# time-limit stop.
+refuse() {
+	mkdir -p "$state"
+	echo refused >"$state/refused"
+	nohup sh "$here/nova-ci-rules.sh" watchdog "$1" 0 </dev/null >>"$state/watchdog.log" 2>&1 &
+	echo $! >"$state/watchdog.pid"
+	echo "CI rule: the job is refused: no step of it runs, and any if: always() or failure() step is ended as it starts"
 }
 
 # unseal DIR: make every directory under DIR writable by its owner. A job that leaves a read-only (mode 555) tree in its
@@ -195,7 +210,7 @@ unseal() {
 started() {
 	# whatever an earlier job left (a runner that died before its completed hook) never touches this one
 	disarm
-	rm -f "$state/fired"
+	rm -f "$state/fired" "$state/refused"
 	unseal "${GITHUB_WORKSPACE:-}"
 	event=${GITHUB_EVENT_NAME:-} ref=${GITHUB_REF:-}
 	if [ "$event" = push ] && ! push_ok "$ref"; then
@@ -234,6 +249,11 @@ completed() {
 	# the job's measurement lines; measuring never changes the job's result
 	(measure_end) 2>/dev/null || true
 	chain "${NOVA_CI_CHAIN_JOB_COMPLETED:-}" || rc=$?
+	# a refused job already failed, with its reason, at the started hook
+	if [ -e "$state/refused" ]; then
+		rm -f "$state/refused" "$state/fired"
+		exit $rc
+	fi
 	if [ -e "$state/fired" ]; then
 		rm -f "$state/fired"
 		echo "::error::CI rule: per-commit jobs finish in $(limit_text "$limit"); move longer work to a nightly (schedule) workflow"
