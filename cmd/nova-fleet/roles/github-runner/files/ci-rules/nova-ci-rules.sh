@@ -145,6 +145,16 @@ chain() {
 	esac
 }
 
+# detach CMD..: CMD in the background, SIGHUP ignored ($! is its pid, as exec keeps it). Not nohup: macOS nohup with no
+# console session (a runner's LaunchDaemon) prints "can't detach from console" and never runs CMD, so on the Mac runners
+# the watchdog and the sampler had never started.
+detach() {
+	(
+		trap '' HUP
+		exec "$@"
+	) &
+}
+
 # disarm: stop a watchdog left from an earlier job (pid checked against its command line) and forget its verdict.
 disarm() {
 	if [ -r "$state/watchdog.pid" ]; then
@@ -190,7 +200,7 @@ fail_started() {
 refuse() {
 	mkdir -p "$state"
 	echo refused >"$state/refused"
-	nohup sh "$here/nova-ci-rules.sh" watchdog "$1" 0 </dev/null >>"$state/watchdog.log" 2>&1 &
+	detach sh "$here/nova-ci-rules.sh" watchdog "$1" 0 </dev/null >>"$state/watchdog.log" 2>&1
 	echo $! >"$state/watchdog.pid"
 	echo "CI rule: the job is refused: no step of it runs, and any if: always() or failure() step is ended as it starts"
 }
@@ -238,7 +248,7 @@ started() {
 	}
 	mkdir -p "$state"
 	deadline=$(($(date +%s) + limit))
-	nohup sh "$here/nova-ci-rules.sh" watchdog "$worker" "$deadline" </dev/null >>"$state/watchdog.log" 2>&1 &
+	detach sh "$here/nova-ci-rules.sh" watchdog "$worker" "$deadline" </dev/null >>"$state/watchdog.log" 2>&1
 	echo $! >"$state/watchdog.pid"
 	echo "CI rule: a $event job finishes in $(limit_text "$limit"); longer work belongs in a nightly (schedule) workflow"
 }
@@ -313,7 +323,7 @@ measure_start() {
 	# only inside a job: the sampler ends with the job's Runner.Worker
 	w=$(my_worker) || w=
 	if [ -n "$w" ] && [ -n "$cg" ] && [ -r "$cg/memory.current" ]; then
-		nohup sh "$here/nova-ci-rules.sh" sampler "$cg" "$state/mem" "$w" </dev/null >/dev/null 2>&1 &
+		detach sh "$here/nova-ci-rules.sh" sampler "$cg" "$state/mem" "$w" </dev/null >/dev/null 2>&1
 		echo $! >"$state/sampler.pid"
 	fi
 }
