@@ -1080,11 +1080,23 @@ never fails the job. The `ci-rules` play does the same at once over every Linux 
 
 **A stale git lock is removed** (`.sh` hooks: Linux and macOS). A git killed mid-write (a cancelled job, or the
 watchdog at the limit) leaves its `*.lock` file in `.git`, and every later job of that repository on the runner exits
-128 at `actions/checkout` ("Another git process seems to be running in this repository"). The job-started hook
-removes the `*.lock` files in the `.git` directories of `GITHUB_WORKSPACE` (its own and those up to two levels down),
-before the checkout, when no git process (`git`, `git-*`, from `/proc` or `lsof`) has its working directory there,
-and prints a `removed <file>` line for each. A lock with a git behind it, or no way to see the processes, is a
-`::warning::` line and the lock stays; neither fails the job.
+128 at `actions/checkout` ("Another git process seems to be running in this repository"). Before the checkout the
+job-started hook looks in the `.git` directories of `GITHUB_WORKSPACE` (its own and those up to two levels down) for
+regular `*.lock` files older than `NOVA_CI_LOCK_AGE_MIN` minutes (default 2). It removes them only when the process
+listing shows no git process (`git`, `git-*`) working in the workspace: by its working directory, a file it holds
+open, or its `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR` or `GIT_INDEX_FILE` (`/proc` on Linux; `pgrep` and `lsof`
+elsewhere, which see the working directory and open files only). A git process it cannot read whole, or no listing,
+counts as a git working there. `find -P` removes each file itself (`-delete`), so no name is split at a newline and
+no symlinked `.git` or `*.lock` is followed or removed; source lock files (`Cargo.lock`, `package-lock.json`) sit
+outside `.git` and are never touched. Each file removed is printed as `CI rule: removed a lock left by a git that was
+killed: <file>`, with control characters and `::` in the name made harmless so it cannot act as a workflow command. A
+lock a git may hold, a listing that cannot say, or a `find` error is a `::warning::` line and the locks stay; none
+fails the job.
+
+Windows runners (`.ps1` hooks) do not remove stale locks. Every lock failure seen so far (amd-2, 2026-12-10) was on a
+Linux runner. The `.ps1` hooks are a separate implementation with their own process model (no `/proc` or `lsof`;
+open handles instead), and that guard would need its own tests on a Windows runner. A sealed workspace is likewise
+`.sh` only. Port it when a Windows runner shows the failure.
 
 The hooks enforce only these rows. That unit tests use no real time, sleep or network, and that unit and functional jobs
 run in parallel, is the rule repositories follow; no hook checks it.
