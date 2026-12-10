@@ -17,7 +17,7 @@
 #   push-ok REF, limited EVENT, overdue NOW DEADLINE, limit-text SECONDS, on-battery < `pmset -g batt` output,
 #   cgroup-of < /proc/self/cgroup, sample PEAK ANON DIR (a cgroup directory: memory.current, memory.stat),
 #   ancestor PID NAME < "pid ppid comm" lines, tree ROOT EXCLUDE < "pid ppid command" lines,
-#   env-edit HOOKDIR < .env, inside DIR < paths
+#   env-edit HOOKDIR < .env, inside DIR < paths, unlock DIR LISTING (LISTING: a file of git_paths's lines, or none)
 set -u
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -200,13 +200,8 @@ inside() {
 # git_paths: every path a git process (git, git-*) is working on, one a line: its working directory, its open files and
 # the GIT_* directories in its environment, so `git -C DIR`, GIT_DIR and a lock file held open are all seen. Linux reads
 # /proc; elsewhere pgrep and lsof. Fails when any git process cannot be read whole (another login's, or one that ended
-# mid-read), or no listing is there: what cannot be seen is never taken for idle. NOVA_CI_GIT_PATHS names a file that
-# stands in for the listing (tests); a name that is not there is a failed listing.
+# mid-read), or no listing is there: what cannot be seen is never taken for idle.
 git_paths() {
-	if [ -n "${NOVA_CI_GIT_PATHS:-}" ]; then
-		[ -r "$NOVA_CI_GIT_PATHS" ] && cat "$NOVA_CI_GIT_PATHS"
-		return
-	fi
 	if [ -d /proc/self/fd ]; then
 		for p in /proc/[0-9]*; do
 			c=$(cat "$p/comm" 2>/dev/null) || continue # ended before it was read: not working on anything now
@@ -234,9 +229,13 @@ printable() {
 	tr '\n\0' '?\n' | tr -c '[:print:]\n' '?' | sed -e 's/::/:?/g' -e "s/^/$1/"
 }
 
+# listed FILE: a process listing read from FILE, failing when it is not there (the unlock verb's stand-in for git_paths).
+listed() { [ -r "$1" ] && cat "$1"; }
+
 # lock_age: a lock younger than this many minutes is left, whatever the process listing says: a guard beside it, and a
-# git that has just begun is never raced (a guess: a killed job's lock is minutes old by the next job's start).
-lock_age=${NOVA_CI_LOCK_AGE_MIN:-2}
+# git that has just begun is never raced (a guess: a killed job's lock is minutes old by the next job's start). Set by
+# unlock from NOVA_CI_LOCK_AGE_MIN, whole minutes only.
+lock_age=2
 
 # stale_locks DIR PRIMARY..: find, in the .git directories of DIR (DIR/.git, and those of repositories actions/checkout
 # put up to two levels down with path:), each regular *.lock file older than lock_age minutes, and apply PRIMARY.. to it.
@@ -244,13 +243,15 @@ lock_age=${NOVA_CI_LOCK_AGE_MIN:-2}
 # PRIMARY.. by find itself, never through a list split at newlines. Source lock files (Cargo.lock, package-lock.json) sit
 # outside .git and are never matched.
 stale_locks() {
-	d=$1
+	top=$1
 	shift
-	find -P "$d" -maxdepth 3 -type d -name .git -prune -exec find -P {} -type f -name '*.lock' -mmin +"$lock_age" "$@" \;
+	find -P "$top" -maxdepth 3 -type d -name .git -prune -exec find -P {} -type f -name '*.lock' -mmin +"$lock_age" "$@" \;
 }
 
-# unlock DIR: remove the stale lock files git left in the .git directories of DIR (stale_locks) when the process
-# listing shows no git working there. A git killed mid-write leaves its lock: amd-2 robotgamedevelopers-1, 2026-12-10,
+# unlock DIR LISTER..: remove the stale lock files git left in the .git directories of DIR (stale_locks) when the
+# process listing LISTER.. prints (git_paths, from started; run only once a stale lock is found) shows no git working
+# there, and LISTER.. succeeded. NOVA_CI_LOCK_AGE_MIN (whole minutes) sets lock_age; anything else is warned and the
+# default kept, so no value (-5 on BSD find) turns the age guard off. A git killed mid-write leaves its lock: amd-2 robotgamedevelopers-1, 2026-12-10,
 # a Linux Release job cancelled at 16:17 left .git/info/sparse-checkout.lock, and every later job of that repository on
 # the runner exited 128 at its checkout, a few seconds each, for four hours; the watchdog's kill at the limit leaves the
 # same. The hook runs before the checkout and no other runner works in this directory. Each file removed is said (and
@@ -258,23 +259,32 @@ stale_locks() {
 # further; none fails the job (the checkout then reports the real cause).
 unlock() {
 	[ -n "${1:-}" ] && [ -d "$1" ] || return 0
-	err=$(mktemp "${TMPDIR:-/tmp}/nova-ci-unlock.XXXXXX") || return 0
-	found=$(stale_locks "$1" -print -quit 2>"$err")
+	d=$1
+	shift
+	case ${NOVA_CI_LOCK_AGE_MIN:-2} in
+	*[!0-9]*) echo "::warning::CI rule: NOVA_CI_LOCK_AGE_MIN=$(printf %s "$NOVA_CI_LOCK_AGE_MIN" | tr -c '[:print:]' '?' | sed 's/::/:?/g') is not a whole number of minutes; $lock_age is used" ;;
+	*) lock_age=${NOVA_CI_LOCK_AGE_MIN:-2} ;;
+	esac
+	err=$(mktemp "${TMPDIR:-/tmp}/nova-ci-unlock.XXXXXX") || {
+		echo "::warning::CI rule: no temporary file for the stale-lock check (mktemp in ${TMPDIR:-/tmp}), so no lock in $d is looked at"
+		return 0
+	}
+	found=$(stale_locks "$d" -print -quit 2>"$err")
 	if [ -s "$err" ]; then
-		echo "::warning::CI rule: find could not read all of $1's .git directories; their locks are left"
+		echo "::warning::CI rule: find could not read all of $d's .git directories; their locks are left"
 		tr -c '[:print:]\n' '?' <"$err" | sed -e 's/::/:?/g' -e 's/^/CI rule: /'
 		found=
 	fi
 	if [ -n "$found" ]; then
-		ws=$(cd -P "$1" && pwd -P)
-		if ! paths=$(git_paths); then
-			echo "::warning::CI rule: stale git lock files are in $1 and no process listing says whether a git holds them, so they are left"
+		ws=$(cd -P "$d" && pwd -P)
+		if ! paths=$("$@"); then
+			echo "::warning::CI rule: stale git lock files are in $d and no process listing says whether a git holds them, so they are left"
 		elif printf '%s\n' "$paths" | inside "$ws"; then
-			echo "::warning::CI rule: stale git lock files are in $1 and a git process works there, so they are left"
+			echo "::warning::CI rule: stale git lock files are in $d and a git process works there, so they are left"
 		else
-			stale_locks "$1" -delete -print0 2>"$err" | printable "CI rule: removed a lock left by a git that was killed: "
+			stale_locks "$d" -delete -print0 2>"$err" | printable "CI rule: removed a lock left by a git that was killed: "
 			if [ -s "$err" ]; then
-				echo "::warning::CI rule: some lock files in $1 could not be removed"
+				echo "::warning::CI rule: some lock files in $d could not be removed"
 				tr -c '[:print:]\n' '?' <"$err" | sed -e 's/::/:?/g' -e 's/^/CI rule: /'
 			fi
 		fi
@@ -287,7 +297,7 @@ started() {
 	disarm
 	rm -f "$state/fired"
 	unseal "${GITHUB_WORKSPACE:-}"
-	unlock "${GITHUB_WORKSPACE:-}"
+	unlock "${GITHUB_WORKSPACE:-}" git_paths
 	event=${GITHUB_EVENT_NAME:-} ref=${GITHUB_REF:-}
 	if [ "$event" = push ] && ! push_ok "$ref"; then
 		set -f
@@ -665,9 +675,10 @@ ancestor) ancestor "$1" "$2" ;;
 tree) tree "$1" "$2" ;;
 env-edit) env_edit "$1" ;;
 inside) inside "$1" ;;
+unlock) unlock "$1" listed "$2" ;;
 env-apply) env_apply "$1" "$2" ;;
 *)
-	echo "nova-ci-rules: want started, completed, watchdog, sampler, apply, push-ok, limited, overdue, on-battery, cgroup-of, sample, limit-text, ancestor, tree, env-edit, env-apply or inside" >&2
+	echo "nova-ci-rules: want started, completed, watchdog, sampler, apply, push-ok, limited, overdue, on-battery, cgroup-of, sample, limit-text, ancestor, tree, env-edit, env-apply, inside or unlock" >&2
 	exit 2
 	;;
 esac
