@@ -30,7 +30,8 @@ re-encoding, and one whose headers do not parse, or whose encoding is not UTF-8,
 The commits are git rev-list <revision>... in --repo
 (default the current directory), such as origin/main..HEAD; with --pre-push, those a push sends:
 stdin is the pre-push hook's "<local ref> <local sha> <remote ref> <remote sha>" lines, less what
-the remote's old sha or any remote-tracking branch reaches. The push-guard play installs
+the remote itself says it has: each old sha, and git ls-remote of the hook's URL (never the
+login's refs/remotes, which it can write). The push-guard play installs
 the hook (nova-fleet help push-guard).
 
 --rules FILE (default ~/.config/nova-fleet/commit-guard, which push-guard writes), one rule a line,
@@ -88,34 +89,26 @@ var objectName = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
 const zeroSHA = "0000000000000000000000000000000000000000"
 
-// prePushRevs turns the pre-push hook's stdin into git rev-list arguments: every pushed sha, less what the remote had
-// (each old sha) and what any remote-tracking branch reaches, so a push to a URL or a remote never fetched does not
-// check history already published elsewhere. A deletion pushes nothing; none left is nil.
-func prePushRevs(lines string) ([]string, error) {
-	var want, have []string
+// prePushRevs reads the pre-push hook's stdin: the tips the push sends and the objects the remote said each ref it
+// updates holds (its old shas). A deletion pushes nothing.
+func prePushRevs(lines string) (tips, old []string, err error) {
 	for line := range strings.SplitSeq(lines, "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
 		f := strings.Fields(line)
 		if len(f) != 4 {
-			return nil, fmt.Errorf("pre-push line %q has %d fields, want 4", line, len(f))
+			return nil, nil, fmt.Errorf("pre-push line %q has %d fields, want 4", line, len(f))
 		}
-		local, old := f[1], f[3]
-		if strings.Trim(local, "0") == "" {
+		if strings.Trim(f[1], "0") == "" {
 			continue
 		}
-		want = append(want, local)
-		if strings.Trim(old, "0") != "" {
-			have = append(have, "^"+old)
+		tips = append(tips, f[1])
+		if strings.Trim(f[3], "0") != "" {
+			old = append(old, f[3])
 		}
 	}
-	if len(want) == 0 {
-		return nil, nil
-	}
-	revs := append([]string{"--ignore-missing"}, want...)
-	revs = append(revs, have...)
-	return append(revs, "--not", "--remotes"), nil
+	return tips, old, nil
 }
 
 // gitFunc runs git with args and stdin to its end: its stdout, stderr and exit code (127 when it could not start).
@@ -147,7 +140,7 @@ func commitGuard(args []string, stdin io.Reader, git gitFunc, stdout, stderr io.
 		fmt.Fprintf(stderr, "nova-fleet commit-guard: %s\n", fmt.Sprintf(format, a...))
 		return code
 	}
-	var rules, repo string
+	var rules, repo, remote, revIn string
 	var revs []string
 	prePush := false
 	for i := 0; i < len(args); i++ {
@@ -167,7 +160,7 @@ func commitGuard(args []string, stdin io.Reader, git gitFunc, stdout, stderr io.
 			case "--repo":
 				repo = args[i]
 			default:
-				prePush = true
+				prePush, remote = true, args[i]
 			}
 		default:
 			if strings.HasPrefix(a, "-") {
@@ -197,25 +190,49 @@ func commitGuard(args []string, stdin io.Reader, git gitFunc, stdout, stderr io.
 	if err != nil {
 		return refuse(2, "rules %s: %v; run: nova-fleet commit-guard -h", rules, err)
 	}
+	at := []string{"--no-replace-objects"}
+	if repo != "" {
+		at = append(at, "-C", repo)
+	}
 	if prePush {
+		// What the push sends: each tip, less what the remote itself says it has (the hook's old shas, and git
+		// ls-remote of the URL it pushes to), never the login's own refs/remotes, which it can write (update-ref) and
+		// which a fetch from a sibling clone fills with commits no remote has.
 		in, err := io.ReadAll(stdin)
 		if err != nil {
 			return refuse(2, "reading the pre-push lines from stdin: %v; run: nova-fleet commit-guard -h", err)
 		}
-		if revs, err = prePushRevs(string(in)); err != nil {
+		tips, old, err := prePushRevs(string(in))
+		if err != nil {
 			return refuse(2, "%v; run: nova-fleet commit-guard -h", err)
+		}
+		target := remote
+		if len(revs) == 1 {
+			target = revs[0] // the hook's URL
+		}
+		revs = nil
+		if len(tips) > 0 {
+			out, why, code := git(slices.Concat(at, []string{"ls-remote", "--", target}), "")
+			if code != 0 {
+				return refuse(2, "git ls-remote exit %d: %s; the guard asks the remote what it has before a push, run: git ls-remote %s", code, cmp.Or(oneLine(why), "(nothing on stderr)"), shellJoin([]string{target}))
+			}
+			have, err := remoteHas(out)
+			if err != nil {
+				return refuse(2, "%v; run: git ls-remote %s", err, shellJoin([]string{target}))
+			}
+			var b strings.Builder
+			for _, sha := range append(old, have...) {
+				b.WriteString("^" + sha + "\n")
+			}
+			revs, revIn = append([]string{"--ignore-missing", "--stdin"}, tips...), b.String()
 		}
 	}
 	checked, refused := 0, 0
 	if len(revs) > 0 {
-		at := []string{"--no-replace-objects"}
-		if repo != "" {
-			at = append(at, "-C", repo)
-		}
 		// The commits come from plain rev-list and are read as raw objects: no git formatting, so no re-encoding of
 		// an encoding header's charset, sits between the object and the rule.
 		gitOut := func(verb []string, in string) (string, bool) {
-			out, why, code := git(slices.Concat(at, verb, revs), in)
+			out, why, code := git(slices.Concat(at, verb, revs), in+revIn)
 			if code != 0 {
 				refuse(2, "git %s exit %d: %s; run: %s", verb[0], code, cmp.Or(oneLine(why), "(nothing on stderr)"), shellJoin(slices.Concat([]string{"git"}, at, []string{"log", "--oneline"}, revs)))
 			}
@@ -230,7 +247,7 @@ func commitGuard(args []string, stdin io.Reader, git gitFunc, stdout, stderr io.
 			return 2
 		}
 		// The commits of the range that change a .mailmap against any parent (mailmapPathspec).
-		mailmaps, why, code := git(slices.Concat(at, []string{"rev-list", "--full-history"}, revs, []string{"--", mailmapPathspec}), "")
+		mailmaps, why, code := git(slices.Concat(at, []string{"rev-list", "--full-history"}, revs, []string{"--", mailmapPathspec}), revIn)
 		if code != 0 {
 			return refuse(2, "git rev-list --full-history exit %d: %s; run: %s", code, cmp.Or(oneLine(why), "(nothing on stderr)"), shellJoin(slices.Concat([]string{"git"}, at, []string{"log", "--oneline", "--full-history"}, revs, []string{"--", mailmapPathspec})))
 		}
@@ -274,23 +291,16 @@ func commitGuard(args []string, stdin io.Reader, git gitFunc, stdout, stderr io.
 			return refuse(2, "read %d commits but git rev-list --count says %s; run: git --version", checked, n)
 		}
 		if len(pending) > 0 {
-			var trees []string
-			for _, c := range pending {
-				if !slices.Contains(trees, c.tree) {
-					trees = append(trees, c.tree)
+			if err := settleTrees(pending, func(args []string, in string) (string, error) {
+				out, why, code := git(slices.Concat(at, args), in)
+				if code != 0 {
+					return "", fmt.Errorf("git %s exit %d: %s", args[0], code, cmp.Or(oneLine(why), "(nothing on stderr)"))
 				}
-			}
-			args, in := mailmapTreesArgs(trees)
-			out, why, code := git(slices.Concat(at, args), in)
-			if code != 0 {
-				return refuse(2, "git diff-tree exit %d: %s; run: git --version", code, cmp.Or(oneLine(why), "(nothing on stderr)"))
-			}
-			odd, err := oddMailmapTrees(out, trees)
-			if err != nil {
+				return out, nil
+			}); err != nil {
 				return refuse(2, "%v; run: git --version", err)
 			}
 			for _, c := range pending {
-				c.mailmapKind = odd[c.tree]
 				judge(c)
 			}
 		}

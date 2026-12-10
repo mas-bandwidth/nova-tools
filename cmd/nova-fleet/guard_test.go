@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -49,12 +50,14 @@ const (
 
 // guardGit is a repository of objects, newest first: rev-list lists them, rev-list --count counts them (or says
 // count when it is set), rev-list --full-history lists mailmap (those that change a .mailmap), cat-file --batch
-// prints them, diff-tree --stdin prints each tree's header and its entries in trees. A code fails every call with
-// err. It keeps each call's arguments.
+// prints them, diff-tree --stdin prints each pair's header and the entries trees holds for its to tree, ls-remote
+// prints remote. A code fails every call with err. It keeps each call's arguments, and rev-list's stdin.
 type guardGit struct {
 	objects   []fakeObject
 	mailmap   []string
 	trees     map[string]string
+	remote    string
+	revStdins []string
 	count     string
 	err       string
 	code      int
@@ -78,9 +81,16 @@ func (f *guardGit) run(args []string, stdin string) (string, string, int) {
 				}
 			}
 		}
+	case slices.Contains(args, "ls-remote"):
+		out.WriteString(f.remote)
 	case slices.Contains(args, "diff-tree"):
 		for line := range strings.Lines(stdin) {
 			out.WriteString(line + f.trees[strings.Fields(line)[1]])
+		}
+	case slices.Contains(args, "--stdin") && slices.Contains(args, "rev-list") && !slices.Contains(args, "--count") && !slices.Contains(args, "--full-history"):
+		f.revStdins = append(f.revStdins, stdin)
+		for _, o := range f.objects {
+			out.WriteString(o.sha + "\n")
 		}
 	case slices.Contains(args, "--full-history"):
 		for _, sha := range f.mailmap {
@@ -109,9 +119,9 @@ func guardCalls(at, revs []string, shas ...string) [][]string {
 	return calls
 }
 
-// plusTrees is calls and the diff-tree that reads the trees of marked commits (mailmapTreesArgs) at at.
+// plusTrees is calls and the diff-tree that reads the trees of marked commits (diffTreeArgs) at at.
 func plusTrees(calls [][]string, at []string) [][]string {
-	args, _ := mailmapTreesArgs(nil)
+	args, _ := diffTreeArgs(nil)
 	return append(calls, slices.Concat([]string{"git"}, at, args))
 }
 
@@ -187,30 +197,73 @@ func TestCommitGuardRulesRefused(t *testing.T) {
 // deletion sends nothing.
 func TestPrePushRevs(t *testing.T) {
 	t.Parallel()
-	revs, err := prePushRevs("refs/heads/a " + shaMarked + " refs/heads/a " + shaParent + "\nrefs/heads/b " + shaPlain + " refs/heads/b " + zeroSHA + "\n(delete) " + zeroSHA + " refs/heads/c " + shaSeat + "\n")
+	tips, old, err := prePushRevs("refs/heads/a " + shaMarked + " refs/heads/a " + shaParent + "\nrefs/heads/b " + shaPlain + " refs/heads/b " + zeroSHA + "\n(delete) " + zeroSHA + " refs/heads/c " + shaSeat + "\n")
 	require.NoError(t, err)
-	assert.Equal(t, []string{"--ignore-missing", shaMarked, shaPlain, "^" + shaParent, "--not", "--remotes"}, revs)
-	revs, err = prePushRevs("(delete) " + zeroSHA + " refs/heads/c " + shaSeat + "\n")
+	assert.Equal(t, []string{shaMarked, shaPlain}, tips)
+	assert.Equal(t, []string{shaParent}, old)
+	tips, old, err = prePushRevs("(delete) " + zeroSHA + " refs/heads/c " + shaSeat + "\n")
 	require.NoError(t, err)
-	assert.Nil(t, revs)
-	_, err = prePushRevs("refs/heads/a " + shaMarked + "\n")
+	assert.Nil(t, tips)
+	assert.Nil(t, old)
+	_, _, err = prePushRevs("refs/heads/a " + shaMarked + "\n")
 	assert.EqualError(t, err, `pre-push line "refs/heads/a `+shaMarked+`" has 2 fields, want 4`)
 }
 
-// --pre-push reads git's lines from stdin and logs what they send; a push of deletions alone runs no git.
+// A push is checked against what the remote says it has: git ls-remote of the hook's URL first, then rev-list of the
+// tips with the remote's objects and the old shas left out on its stdin, never --remotes. A deletion asks nothing; a
+// remote that cannot be asked, or answers what the guard cannot read, refuses the push.
 func TestCommitGuardPrePush(t *testing.T) {
 	t.Parallel()
-	git := &guardGit{objects: []fakeObject{logRecord(shaMarked, shaParent, "Alice", "alice@example.com", "Alice", "alice@example.com", markedBody)}}
-	code, _, errs := guardRun(t, git, "refs/heads/a "+shaMarked+" refs/heads/a "+zeroSHA+"\n", "--pre-push", "origin", "git@example.com:o/r.git")
+	shaHave := strings.Repeat("7", 40)
+	git := &guardGit{objects: []fakeObject{logRecord(shaMarked, shaParent, "Alice", "alice@example.com", "Alice", "alice@example.com", markedBody)}, remote: shaHave + "\trefs/heads/main\n"}
+	code, _, errs := guardRun(t, git, "refs/heads/a "+shaMarked+" refs/heads/a "+shaParent+"\n", "--pre-push", "origin", "git@example.com:o/r.git")
 	assert.Equal(t, 1, code)
 	assert.Contains(t, errs, "commit "+shaMarked+" (author Alice <alice@example.com>")
-	assert.Equal(t, plusTrees(guardCalls([]string{"--no-replace-objects"}, []string{"--ignore-missing", shaMarked, "--not", "--remotes"}, shaMarked), []string{"--no-replace-objects"}), git.calls)
+	at := []string{"--no-replace-objects"}
+	assert.Equal(t, plusTrees(append([][]string{slices.Concat([]string{"git"}, at, []string{"ls-remote", "--", "git@example.com:o/r.git"})},
+		guardCalls(at, []string{"--ignore-missing", "--stdin", shaMarked}, shaMarked)...), at), git.calls)
+	assert.Equal(t, []string{"^" + shaParent + "\n^" + shaHave + "\n"}, git.revStdins)
+	for _, c := range git.calls {
+		assert.NotContains(t, c, "--remotes")
+	}
+
+	git = &guardGit{objects: []fakeObject{logRecord(shaPlain, shaParent, "Bob", "bob@example.com", "Bob", "bob@example.com", "x\n")}}
+	code, _, _ = guardRun(t, git, "refs/heads/a "+shaPlain+" refs/heads/a "+zeroSHA+"\n", "--pre-push", "origin")
+	assert.Equal(t, 0, code)
+	assert.Equal(t, []string{"git", "--no-replace-objects", "ls-remote", "--", "origin"}, git.calls[0], "no URL: the remote's name")
 
 	git = &guardGit{}
 	code, out, errs := guardRun(t, git, "(delete) "+zeroSHA+" refs/heads/c "+shaSeat+"\n", "--pre-push", "origin")
 	assert.Equal(t, 0, code, errs)
 	assert.Equal(t, "COMMIT-GUARD OK commits=0\n", out)
 	assert.Empty(t, git.calls)
+
+	git = &guardGit{remote: "not a line\n"}
+	code, _, errs = guardRun(t, git, "refs/heads/a "+shaMarked+" refs/heads/a "+zeroSHA+"\n", "--pre-push", "origin")
+	assert.Equal(t, 2, code)
+	assert.Contains(t, errs, `git ls-remote printed "not a line"`)
+	git = &guardGit{err: "fatal: could not read from remote repository\n", code: 128}
+	code, _, errs = guardRun(t, git, "refs/heads/a "+shaMarked+" refs/heads/a "+zeroSHA+"\n", "--pre-push", "origin")
+	assert.Equal(t, 2, code)
+	assert.Contains(t, errs, "git ls-remote exit 128: fatal: could not read from remote repository")
+}
+
+// The guard reads every trailer git reads (trailerDifferential, guardraw_test.go), against this machine's git
+// interpret-trailers with no configuration; skipped where there is no git.
+func TestGuardTrailersMatchGit(t *testing.T) {
+	t.Parallel()
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("no git on this machine")
+	}
+	dir := t.TempDir()
+	trailerDifferential(t, func(msg string) (string, error) {
+		cmd := exec.Command(gitPath, "interpret-trailers", "--parse")
+		cmd.Dir, cmd.Stdin = dir, strings.NewReader(msg)
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		out, err := cmd.Output()
+		return string(out), err
+	})
 }
 
 func TestCommitGuardRefusesItsInvocation(t *testing.T) {

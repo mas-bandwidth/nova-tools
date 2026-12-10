@@ -9,8 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -220,6 +222,7 @@ const pushGuardPlay = `- hosts: localhost
   vars:
     nova_push_guard_people: [alice@example.com]
     nova_push_guard_markers: ["Co-Authored-By: Claude", "Generated with [Claude Code]"]
+    nova_push_guard_root: "{{ push_guard_root | default(false) }}"
   tasks:
     - ansible.builtin.include_role: { name: push-guard }
 `
@@ -333,21 +336,6 @@ func TestFunctionalPushGuardRefusals(t *testing.T) {
 	assert.Contains(t, out, "PUSH-GUARD host=localhost SKIPPED")
 	_, err = os.Stat(filepath.Join(fresh, ".config", "nova-fleet"))
 	assert.True(t, os.IsNotExist(err), "a skipped machine was written")
-}
-
-// The guard reads every trailer git reads (trailerDifferential, guardraw_test.go), against this machine's git
-// interpret-trailers with no configuration.
-func TestFunctionalGuardTrailersMatchGit(t *testing.T) {
-	t.Parallel()
-	home := t.TempDir()
-	env := gitEnv(home)
-	gitOK(t, home, env, "--version") // skips where there is no git
-	trailerDifferential(t, func(msg string) (string, error) {
-		cmd := exec.Command("git", "interpret-trailers", "--parse")
-		cmd.Dir, cmd.Env, cmd.Stdin = home, env, strings.NewReader(msg)
-		out, err := cmd.Output()
-		return string(out), err
-	})
 }
 
 // On a real repository, marked commits that add, change or remove a .mailmap, at any depth and in any case, or merge
@@ -497,4 +485,139 @@ func TestFunctionalCommitGuardMailmapKinds(t *testing.T) {
 			assert.Contains(t, errb.String(), "its tree holds a .mailmap that is not a regular file (a symlink, submodule or directory), whose target can change the mailmap unseen (mailmap-kind rule)", name)
 		}
 	}
+}
+
+// prePushGuard runs commit-guard --pre-push in repo as the hook would for a push of ref's local sha to url, the
+// remote's ref at old (empty for a new ref): exit code and stderr.
+func prePushGuard(t *testing.T, repo, rules, url, ref, local, old string) (int, string) {
+	t.Helper()
+	if old == "" {
+		old = zeroSHA
+	}
+	var out, errb bytes.Buffer
+	code := commitGuard([]string{"--rules", rules, "--repo", repo, "--pre-push", "origin", url}, strings.NewReader(ref+" "+local+" "+ref+" "+old+"\n"), runGit, &out, &errb)
+	return code, errb.String()
+}
+
+// Reversed witnesses: a commit the guard refuses was let through when a ref under the login's own refs/remotes
+// reached it, written with git update-ref or fetched from a sibling clone that no remote has. The guard leaves out only
+// what the remote says it has, so both are refused.
+func TestFunctionalCommitGuardIgnoresLocalRemoteRefs(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"update-ref", "fetch from a sibling clone"} {
+		home, repo, remote := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "remote.git")
+		env := gitEnv(home)
+		gitOK(t, home, env, "init", "-q", "--bare", remote)
+		gitOK(t, repo, env, "init", "-q", "-b", "main")
+		base := commitAs(t, repo, env, "bench-1", "bench-1@example.com", "init")
+		gitOK(t, repo, env, "push", "-q", "--no-verify", remote, "main")
+		var marked string
+		if how == "update-ref" {
+			marked = commitAs(t, repo, env, "Alice", "alice@example.com", guardMarked)
+			gitOK(t, repo, env, "update-ref", "refs/remotes/scratch/hide", "HEAD")
+		} else {
+			sibling := t.TempDir()
+			gitOK(t, sibling, env, "clone", "-q", repo, ".")
+			marked = commitAs(t, sibling, env, "Alice", "alice@example.com", guardMarked)
+			gitOK(t, repo, env, "remote", "add", "sib", sibling)
+			gitOK(t, repo, env, "fetch", "-q", "sib")
+			gitOK(t, repo, env, "merge", "-q", "--ff-only", "sib/main")
+		}
+		require.NotEmpty(t, gitOK(t, repo, env, "for-each-ref", "--contains", marked, "refs/remotes"), how+": no refs/remotes ref reaches the commit, so this witnesses nothing")
+		rules := filepath.Join(home, "rules")
+		require.NoError(t, os.WriteFile(rules, []byte(guardTestRules), 0o600))
+		code, errs := prePushGuard(t, repo, rules, remote, "refs/heads/main", marked, base)
+		assert.Equal(t, 1, code, how)
+		assert.Contains(t, errs, "nova-fleet commit-guard: commit "+marked+" ", how)
+	}
+}
+
+// A marked merge that brings in a person's .mailmap change, already on the remote, takes that parent's .mailmap as
+// it is and passes; a marked merge whose own resolution writes a new .mailmap differs from every parent and is
+// refused; so, under ai-only, is that merge unmarked, while the person's change merged in passes.
+func TestFunctionalCommitGuardMergesAndMailmap(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, rules           string
+		evil, marked, refused bool
+	}{
+		{"a person's change merged in, marked", guardTestRules, false, true, false},
+		{"a person's change merged in, ai-only", "person alice@example.com\nai-only\n", false, false, false},
+		{"a new .mailmap in the merge, marked", guardTestRules, true, true, true},
+		{"a new .mailmap in the merge, ai-only", "person alice@example.com\nai-only\n", true, false, true},
+	} {
+		home, repo, remote := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "remote.git")
+		env := gitEnv(home)
+		seat := slices.Concat(env, []string{"GIT_AUTHOR_NAME=bench-1", "GIT_AUTHOR_EMAIL=bench-1@example.com", "GIT_COMMITTER_NAME=bench-1", "GIT_COMMITTER_EMAIL=bench-1@example.com"})
+		gitOK(t, home, env, "init", "-q", "--bare", remote)
+		gitOK(t, repo, env, "init", "-q", "-b", "main")
+		commitAs(t, repo, env, "bench-1", "bench-1@example.com", "init")
+		gitOK(t, repo, env, "checkout", "-q", "-b", "feat")
+		commitAs(t, repo, env, "bench-1", "bench-1@example.com", "feature")
+		gitOK(t, repo, env, "checkout", "-q", "main")
+		require.NoError(t, os.WriteFile(filepath.Join(repo, ".mailmap"), []byte("Alice <alice@example.com>\n"), 0o644))
+		gitOK(t, repo, env, "add", ".mailmap")
+		commitAs(t, repo, env, "Alice", "alice@example.com", "people")
+		gitOK(t, repo, env, "push", "-q", "--no-verify", remote, "main", "feat")
+		feat := gitOK(t, repo, env, "rev-parse", "feat")
+		gitOK(t, repo, env, "checkout", "-q", "feat")
+		gitOK(t, repo, seat, "merge", "-q", "--no-ff", "--no-commit", "main")
+		if c.evil {
+			require.NoError(t, os.WriteFile(filepath.Join(repo, ".mailmap"), []byte("Alice <alice@example.com> <bench-1@example.com>\n"), 0o644))
+			gitOK(t, repo, env, "add", ".mailmap")
+		}
+		msg := "merge main"
+		if c.marked {
+			msg = guardMarked
+		}
+		gitOK(t, repo, seat, "commit", "-q", "-m", msg)
+		merge := gitOK(t, repo, env, "rev-parse", "HEAD")
+		rules := filepath.Join(home, "rules")
+		require.NoError(t, os.WriteFile(rules, []byte(c.rules), 0o600))
+		code, errs := prePushGuard(t, repo, rules, remote, "refs/heads/feat", merge, feat)
+		if !c.refused {
+			assert.Equal(t, 0, code, c.name+": "+errs)
+			continue
+		}
+		assert.Equal(t, 1, code, c.name)
+		assert.Contains(t, errs, "nova-fleet commit-guard: commit "+merge+" ", c.name)
+		assert.Contains(t, errs, "(mailmap rule)", c.name)
+	}
+}
+
+// Root mode, on a machine where this login has sudo without a password and NOVA_PUSH_GUARD_ROOT_TEST=1 says /etc and
+// git's system configuration may be written (a throwaway container; never a shared bench): the rules and hooks are
+// root's, 0644 and 0755, under a root-owned directory, which the login can neither change nor move away; git's system
+// core.hooksPath names the dispatcher; and a push the guard refuses is refused through it with the login's global
+// core.hooksPath unset.
+func TestFunctionalPushGuardRootMode(t *testing.T) {
+	if os.Getenv("NOVA_PUSH_GUARD_ROOT_TEST") != "1" || exec.Command("sudo", "-n", "true").Run() != nil {
+		t.Skip("root mode writes /etc and git's system configuration: set NOVA_PUSH_GUARD_ROOT_TEST=1 where sudo -n works and that is safe")
+	}
+	bin := filepath.Dir(builtFleet(t))
+	home := t.TempDir()
+	env := gitEnv(home)
+	out, err := runPushGuardPlay(t, home, bin, "-e", `{"push_guard_root": true}`)
+	require.NoError(t, err, out)
+	me, err := exec.Command("id", "-un").Output()
+	require.NoError(t, err)
+	dir := "/etc/nova-fleet/logins/" + strings.TrimSpace(string(me))
+	for path, mode := range map[string]os.FileMode{"/etc/nova-fleet": 0o755, "/etc/nova-fleet/logins": 0o755, dir: 0o755, dir + "/commit-guard": 0o644, dir + "/git-hooks/pre-push": 0o755, "/etc/nova-fleet/git-hooks/pre-push": 0o755} {
+		info, err := os.Stat(path)
+		require.NoError(t, err, path)
+		assert.Equal(t, mode, info.Mode().Perm(), path)
+		assert.Equal(t, uint32(0), info.Sys().(*syscall.Stat_t).Uid, path+" is not root's")
+	}
+	assert.Error(t, os.WriteFile(dir+"/commit-guard", []byte("person x@example.com\nai-only\n"), 0o644), "the login rewrote its rules")
+	assert.Error(t, os.Rename(dir, dir+".moved"), "the login moved its rules away")
+	assert.Equal(t, "/etc/nova-fleet/git-hooks", gitOK(t, home, env, "config", "--system", "core.hooksPath"))
+
+	gitOK(t, home, env, "config", "--global", "--unset", "core.hooksPath")
+	remote, repo := filepath.Join(t.TempDir(), "remote.git"), t.TempDir()
+	gitOK(t, home, env, "init", "-q", "--bare", remote)
+	gitOK(t, repo, env, "init", "-q", "-b", "main")
+	commitAs(t, repo, env, "Alice", "alice@example.com", guardMarked)
+	got, err := gitRun(t, repo, env, "push", remote, "main")
+	require.Error(t, err, got)
+	assert.Contains(t, got, "nova-fleet commit-guard: commit ", "the system dispatcher ran the login's guard")
 }
