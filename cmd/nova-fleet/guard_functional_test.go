@@ -157,15 +157,15 @@ func TestFunctionalCommitGuardRawHeaders(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(got, "nova-fleet commit-guard: commit "), got)
 }
 
-// Every shared case (guardraw_test.go) on a real repository, its object written byte for byte: a pass passes, and a
+// Every shared case (guardraw_test.go) on a real repository, under its rules, its object written byte for byte: a pass passes, and a
 // refusal, by the rule or a header that does not parse, is exit 1 naming the commit.
 func TestFunctionalCommitGuardRawCases(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	env := gitEnv(home)
-	rules := filepath.Join(home, "rules")
-	require.NoError(t, os.WriteFile(rules, []byte(rawCaseRules), 0o600))
-	for _, c := range rawCases {
+	for i, c := range rawCases {
+		rules := filepath.Join(home, fmt.Sprint("rules", i))
+		require.NoError(t, os.WriteFile(rules, []byte(rawCaseRulesOf(c.rules)), 0o600))
 		repo := t.TempDir()
 		gitOK(t, repo, env, "init", "-q", "-b", "main")
 		base := commitAs(t, repo, env, "bench-1", "bench-1@example.com", "init")
@@ -260,7 +260,8 @@ func TestFunctionalPushGuardRefusesAtPush(t *testing.T) {
 	assert.Equal(t, hooks, gitOK(t, home, env, "config", "--global", "core.hooksPath"))
 	rules, err := os.ReadFile(filepath.Join(home, ".config", "nova-fleet", "commit-guard"))
 	require.NoError(t, err)
-	assert.Contains(t, string(rules), "\nperson alice@example.com\nmarker Co-Authored-By: Claude\nmarker Generated with [Claude Code]\n")
+	assert.Contains(t, string(rules), "\nperson alice@example.com\nmarker Co-Authored-By: Claude\nmarker Generated with [Claude Code]\ntrailer By\ntrailer Model\ntrailer Harness\n")
+	assert.NotContains(t, string(rules), "ai-only", "marked is the default mode")
 
 	remote, repo := filepath.Join(t.TempDir(), "remote.git"), t.TempDir()
 	assert.Empty(t, gitOK(t, home, env, "init", "-q", "--bare", remote), "the hooks print nothing while a repository is made")
@@ -332,4 +333,117 @@ func TestFunctionalPushGuardRefusals(t *testing.T) {
 	assert.Contains(t, out, "PUSH-GUARD host=localhost SKIPPED")
 	_, err = os.Stat(filepath.Join(fresh, ".config", "nova-fleet"))
 	assert.True(t, os.IsNotExist(err), "a skipped machine was written")
+}
+
+// The guard reads every trailer git reads (trailerDifferential, guardraw_test.go), against this machine's git
+// interpret-trailers with no configuration.
+func TestFunctionalGuardTrailersMatchGit(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	env := gitEnv(home)
+	gitOK(t, home, env, "--version") // skips where there is no git
+	trailerDifferential(t, func(msg string) (string, error) {
+		cmd := exec.Command("git", "interpret-trailers", "--parse")
+		cmd.Dir, cmd.Env, cmd.Stdin = home, env, strings.NewReader(msg)
+		out, err := cmd.Output()
+		return string(out), err
+	})
+}
+
+// On a real repository, marked commits that add, change or remove a .mailmap, at any depth and in any case, or merge
+// one in, are refused, each naming the mailmap rule; the same commits unmarked pass.
+func TestFunctionalCommitGuardMailmap(t *testing.T) {
+	t.Parallel()
+	for _, marked := range []bool{true, false} {
+		home, repo := t.TempDir(), t.TempDir()
+		env := append(gitEnv(home), "GIT_AUTHOR_NAME=bench-1", "GIT_AUTHOR_EMAIL=bench-1@example.com", "GIT_COMMITTER_NAME=bench-1", "GIT_COMMITTER_EMAIL=bench-1@example.com")
+		msg := "people"
+		if marked {
+			msg = guardMarked
+		}
+		gitOK(t, repo, env, "init", "-q", "-b", "main")
+		base := commitAs(t, repo, env, "bench-1", "bench-1@example.com", "init")
+		write := func(path, text string) string {
+			t.Helper()
+			require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(repo, path)), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(repo, path), []byte(text), 0o644))
+			gitOK(t, repo, env, "add", "-A")
+			gitOK(t, repo, env, "commit", "-q", "-m", msg)
+			return gitOK(t, repo, env, "rev-parse", "HEAD")
+		}
+		want := []string{
+			write(".mailmap", "Alice <alice@example.com> <bench-1@example.com>\n"),
+			write(".mailmap", "Alice <alice@example.com> <bench-2@example.com>\n"),
+			write("docs/.MailMap", "x\n"),
+		}
+		require.NoError(t, os.Remove(filepath.Join(repo, ".mailmap")))
+		want = append(want, write("unrelated", "y\n"))
+		gitOK(t, repo, env, "checkout", "-q", "-b", "side", base)
+		want = append(want, write(".mailmap", "z\n"))
+		gitOK(t, repo, env, "checkout", "-q", "main")
+		gitOK(t, repo, env, "merge", "-q", "--no-ff", "-m", msg, "side")
+		want = append(want, gitOK(t, repo, env, "rev-parse", "HEAD"))
+		rules := filepath.Join(home, "rules")
+		require.NoError(t, os.WriteFile(rules, []byte(guardTestRules), 0o600))
+		var out, errb bytes.Buffer
+		code := commitGuard([]string{"--rules", rules, "--repo", repo, base + "..main"}, strings.NewReader(""), runGit, &out, &errb)
+		if !marked {
+			assert.Equal(t, 0, code, errb.String())
+			assert.Equal(t, "COMMIT-GUARD OK commits=6\n", out.String())
+			continue
+		}
+		assert.Equal(t, 1, code)
+		assert.Equal(t, 6, strings.Count(errb.String(), "(mailmap rule)"), errb.String())
+		for _, sha := range want {
+			assert.Contains(t, errb.String(), "nova-fleet commit-guard: commit "+sha+" ", sha)
+		}
+	}
+}
+
+// The seat mode through the play and the hook: the rules name the login's own user.email as the seat, its commit
+// pushes, and the guarded person's plain commit and another seat's are each refused at the push naming the seat rule.
+// The play refuses, before it writes, an unknown mode, a seat mode with no address, and a seat that is guarded.
+func TestFunctionalPushGuardSeatMode(t *testing.T) {
+	t.Parallel()
+	bin := filepath.Dir(builtFleet(t))
+	for name, c := range map[string]struct{ identity, extra string }{
+		"unknown mode":   {"bench-1@example.com", `{"nova_push_guard_mode": "strict"}`},
+		"no seat":        {"", `{"nova_push_guard_mode": "seat"}`},
+		"guarded seat":   {"Alice@example.com", `{"nova_push_guard_mode": "seat"}`},
+		"a key of words": {"bench-1@example.com", `{"nova_push_guard_marker_keys": ["Made by"]}`},
+	} {
+		home := t.TempDir()
+		if c.identity != "" {
+			gitOK(t, home, gitEnv(home), "config", "--global", "user.email", c.identity)
+		}
+		out, err := runPushGuardPlay(t, home, bin, "-e", c.extra)
+		require.Error(t, err, name+": "+out)
+		assert.Contains(t, out, "PUSH-GUARD host=localhost MODE:", name)
+		_, err = os.Stat(filepath.Join(home, ".config", "nova-fleet"))
+		assert.True(t, os.IsNotExist(err), name+": a refused run wrote the hooks")
+	}
+
+	home := t.TempDir()
+	env := gitEnv(home)
+	gitOK(t, home, env, "config", "--global", "user.email", "bench-1@example.com")
+	out, err := runPushGuardPlay(t, home, bin, "-e", `{"nova_push_guard_mode": "seat"}`)
+	require.NoError(t, err, out)
+	rules, err := os.ReadFile(filepath.Join(home, ".config", "nova-fleet", "commit-guard"))
+	require.NoError(t, err)
+	assert.True(t, strings.HasSuffix(string(rules), "trailer Harness\nseat bench-1@example.com\n"), string(rules))
+
+	remote, repo := filepath.Join(t.TempDir(), "remote.git"), t.TempDir()
+	gitOK(t, home, env, "init", "-q", "--bare", remote)
+	gitOK(t, repo, env, "init", "-q", "-b", "main")
+	gitOK(t, repo, env, "remote", "add", "origin", remote)
+	commitAs(t, repo, env, "bench-1", "bench-1@example.com", "the seat's own, unmarked")
+	gitOK(t, repo, env, "push", "origin", "main")
+	for _, who := range []string{"alice@example.com", "bench-2@example.com"} {
+		sha := commitAs(t, repo, env, "Someone", who, "docs: a typo")
+		got, err := gitRun(t, repo, env, "push", "origin", "main")
+		require.Error(t, err, got)
+		assert.Contains(t, got, "nova-fleet commit-guard: commit "+sha+" ", who)
+		assert.Contains(t, got, "<"+who+"> is not a seat line of the rules (seat rule)", who)
+		gitOK(t, repo, env, "reset", "-q", "--hard", "HEAD~1")
+	}
 }

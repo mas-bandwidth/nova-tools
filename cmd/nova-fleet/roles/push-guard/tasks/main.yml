@@ -34,9 +34,9 @@
   ansible.builtin.fail:
     msg: >-
       PUSH-GUARD host={{ inventory_hostname }} NO-VERB: {{ nova_bin_dir }}/nova-fleet has no commit-guard
-      (exit {{ push_guard_verb.rc | default('-') }}), so the hook would refuse every push; nothing written;
+      that reads trailer rules (exit {{ push_guard_verb.rc | default('-') }}), so the hook would refuse every push; nothing written;
       run: nova-fleet install -- -e nova_tools_version=<a release with commit-guard> -l {{ inventory_hostname }}
-  when: push_guard_verb.rc | default(1) != 0
+  when: push_guard_verb.rc | default(1) != 0 or 'trailer <key>' not in push_guard_verb.stdout | default('')
 
 - name: the login's core.hooksPath and user.email
   ansible.builtin.command:
@@ -59,6 +59,26 @@
       {{ nova_push_guard_hooks }}; nothing written; move its hooks into the repositories and run: git config --global
       --unset core.hooksPath, then nova-fleet push-guard -- -l {{ inventory_hostname }}
   when: push_guard_path not in ['', nova_push_guard_hooks]
+
+- name: the seat's addresses
+  ansible.builtin.set_fact:
+    push_guard_seats: "{{ nova_push_guard_seats if nova_push_guard_seats | length > 0 else ([push_guard_identity] if push_guard_identity else []) }}"
+
+# seat is the strongest mode: a login's own addresses alone, so a seat that is a guarded person would let it through
+- name: the mode is known, each marker key is one word, and a seat has addresses of its own, none guarded
+  ansible.builtin.assert:
+    that:
+      - nova_push_guard_mode in ['marked', 'ai-only', 'seat']
+      - nova_push_guard_marker_keys | select('match', '^[A-Za-z0-9-]+$') | list | length == nova_push_guard_marker_keys | length
+      - nova_push_guard_mode != 'seat' or push_guard_seats | length > 0
+      - nova_push_guard_mode != 'seat' or push_guard_seats | select('match', '^[^\s@]+@[^\s@]+$') | list | length == push_guard_seats | length
+      - nova_push_guard_mode != 'seat' or push_guard_seats | map('lower') | intersect(nova_push_guard_people | map('lower')) | list | length == 0
+    fail_msg: >-
+      PUSH-GUARD host={{ inventory_hostname }} MODE: want nova_push_guard_mode marked, ai-only or seat (have
+      {{ nova_push_guard_mode }}), nova_push_guard_marker_keys single words, and under seat the seat's own addresses,
+      none a guarded person's (have {{ push_guard_seats | join(', ') or 'none: set git config --global user.email' }});
+      nothing written; run: nova-fleet push-guard -- -e @<vars file> -e nova_push_guard_mode=<mode>
+    quiet: true
 
 - name: the hooks directory
   ansible.builtin.file:

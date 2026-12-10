@@ -5,6 +5,14 @@
 nova_push_guard_people: []
 # The AI markers: a message line holding one of these, compared without case, marks a commit; required.
 nova_push_guard_markers: []
+# The AI marker keys: a message line that begins with one of these and a colon marks a commit (trailer lines).
+nova_push_guard_marker_keys: [By, Model, Harness]
+# How the hook judges a commit: marked (an AI-marked commit under a guarded address, or changing a .mailmap, is
+# refused), ai-only (for logins only AIs use: any commit naming a guarded address or changing a .mailmap is refused,
+# marked or not) or seat (ai-only, and an author or committer under any address but the seat's own is refused).
+nova_push_guard_mode: marked
+# Under seat, the seat's own addresses; none given is the login's git user.email as the run reads it.
+nova_push_guard_seats: []
 # The machines left unhooked, by inventory name: one whose login is a person's own.
 nova_push_guard_skip: []
 

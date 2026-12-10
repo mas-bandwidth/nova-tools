@@ -5,3 +5,13 @@ person {{ p }}
 {% for m in nova_push_guard_markers %}
 marker {{ m }}
 {% endfor %}
+{% for k in nova_push_guard_marker_keys %}
+trailer {{ k }}
+{% endfor %}
+{% if nova_push_guard_mode == 'ai-only' %}
+ai-only
+{% elif nova_push_guard_mode == 'seat' %}
+{% for s in push_guard_seats %}
+seat {{ s }}
+{% endfor %}
+{% endif %}

@@ -48,10 +48,11 @@ const (
 )
 
 // guardGit is a repository of objects, newest first: rev-list lists them, rev-list --count counts them (or says
-// count when it is set), cat-file --batch prints them. A code fails every call with err. It keeps each call's
-// arguments.
+// count when it is set), rev-list --full-history lists mailmap (those that change a .mailmap), cat-file --batch
+// prints them. A code fails every call with err. It keeps each call's arguments.
 type guardGit struct {
 	objects   []fakeObject
+	mailmap   []string
 	count     string
 	err       string
 	code      int
@@ -75,6 +76,10 @@ func (f *guardGit) run(args []string, stdin string) (string, string, int) {
 				}
 			}
 		}
+	case slices.Contains(args, "--full-history"):
+		for _, sha := range f.mailmap {
+			out.WriteString(sha + "\n")
+		}
 	case slices.Contains(args, "--count"):
 		fmt.Fprintf(&out, "%s\n", cmp.Or(f.count, strconv.Itoa(len(f.objects))))
 	default:
@@ -90,6 +95,7 @@ func guardCalls(at, revs []string, shas ...string) [][]string {
 	calls := [][]string{
 		slices.Concat([]string{"git"}, at, []string{"rev-list"}, revs),
 		slices.Concat([]string{"git"}, at, []string{"rev-list", "--count"}, revs),
+		slices.Concat([]string{"git"}, at, []string{"rev-list", "--full-history"}, revs, []string{"--", mailmapPathspec}),
 	}
 	if len(shas) > 0 {
 		calls = append(calls, slices.Concat([]string{"git"}, at, []string{"cat-file", "--batch"}))
@@ -150,9 +156,9 @@ func TestCommitGuardCommitterCaseAndRoot(t *testing.T) {
 func TestCommitGuardRulesRefused(t *testing.T) {
 	t.Parallel()
 	for text, want := range map[string]string{
-		"person a@example.com\n": "want at least one person and one marker line, have 1 and 0",
-		"marker x\n":             "want at least one person and one marker line, have 0 and 1",
-		"person a@example.com\nmarker x\nauthor y\n": `line 3: "author" is neither person nor marker`,
+		"person a@example.com\n": "want at least one person line, and a marker or trailer line unless ai-only or seat; have 1 people, 0 markers, 0 trailers",
+		"marker x\n":             "want at least one person line, and a marker or trailer line unless ai-only or seat; have 0 people, 1 markers, 0 trailers",
+		"person a@example.com\nmarker x\nauthor y\n": `line 3: "author" is not person, marker, trailer, ai-only or seat`,
 		"person\nmarker x\n":                         "line 1: person has no value",
 	} {
 		_, err := parseRules(text)
@@ -162,7 +168,7 @@ func TestCommitGuardRulesRefused(t *testing.T) {
 	r, err := parseRules(guardTestRules)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]bool{"alice@example.com": true, "alice@example.org": true}, r.people)
-	assert.Equal(t, []string{"co-authored-by: claude", "generated with [claude code]", "co-authored-by: gpt"}, r.markers)
+	assert.Equal(t, []string{"co-authored-by:claude", "generatedwith[claudecode]", "co-authored-by:gpt"}, r.markers, "compared as addresses are: no spaces, lower case")
 }
 
 // A push sends each local sha, less what the remote had (its old sha) and what any remote-tracking branch reaches. A
@@ -229,13 +235,24 @@ func TestCommitGuardGitFails(t *testing.T) {
 	assert.Equal(t, "nova-fleet commit-guard: git rev-list exit 128: fatal: ambiguous argument 'nope': unknown revision; run: git --no-replace-objects -C '/a b' log --oneline nope\n", errs)
 }
 
-// Every shared case (guardraw_test.go) through the whole verb, its object served raw: a pass is COMMIT-GUARD OK, a
-// refusal by the rule names the commit and the fix, and a header that does not parse names the commit and why.
+// rawCaseRefusals are the words of the stderr line for each refusal a shared case wants.
+var rawCaseRefusals = map[string]string{
+	"refuse":          "under a guarded address; amend it as the seat's own identity",
+	"trailer":         "trailer naming a guarded address; drop the trailer",
+	"ai-only":         "is under a guarded address, which no commit on an ai-only login may be, marked or not (ai-only rule); amend it",
+	"ai-only trailer": "trailer naming a guarded address, which no commit on an ai-only login may, marked or not (ai-only rule); drop the trailer",
+	"seat":            "is not a seat line of the rules (seat rule); amend it as the seat's own identity",
+}
+
+// Every shared case (guardraw_test.go) through the whole verb, under its rules, its object served raw: a pass is
+// COMMIT-GUARD OK, a refusal by a rule names the commit, the rule and the fix, and a header that does not parse
+// names the commit and why.
 func TestCommitGuardRawCases(t *testing.T) {
 	t.Parallel()
-	rules := filepath.Join(t.TempDir(), "rules")
-	require.NoError(t, os.WriteFile(rules, []byte(rawCaseRules), 0o600))
-	for _, c := range rawCases {
+	dir := t.TempDir()
+	for i, c := range rawCases {
+		rules := filepath.Join(dir, strconv.Itoa(i))
+		require.NoError(t, os.WriteFile(rules, []byte(rawCaseRulesOf(c.rules)), 0o600))
 		git := &guardGit{objects: []fakeObject{{shaMarked, c.raw}}}
 		var out, errb bytes.Buffer
 		code := commitGuard([]string{"--rules", rules, "HEAD"}, strings.NewReader(""), git.run, &out, &errb)
@@ -247,12 +264,9 @@ func TestCommitGuardRawCases(t *testing.T) {
 			assert.Equal(t, 1, code, c.name)
 			assert.Contains(t, errb.String(), "nova-fleet commit-guard: commit "+shaMarked, c.name)
 			assert.Contains(t, errb.String(), "the guard reads only a well-formed UTF-8 commit", c.name)
-		case "trailer":
-			assert.Equal(t, 1, code, c.name)
-			assert.Contains(t, errb.String(), "trailer naming a guarded address; drop the trailer", c.name)
 		default:
 			assert.Equal(t, 1, code, c.name)
-			assert.Contains(t, errb.String(), "under a guarded address; amend it as the seat's own identity", c.name)
+			assert.Contains(t, errb.String(), rawCaseRefusals[c.want], c.name)
 		}
 	}
 }
@@ -264,4 +278,31 @@ func TestCommitGuardRefusesShortReads(t *testing.T) {
 	code, _, errs := guardRun(t, git, "", "HEAD")
 	assert.Equal(t, 2, code)
 	assert.Contains(t, errs, "read 1 commits but git rev-list --count says 2")
+}
+
+// A commit git lists as changing a .mailmap is refused when marked, whoever made it, naming the mailmap rule; the
+// same commit unmarked passes under marker rules and is refused under ai-only rules.
+func TestCommitGuardMailmap(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, c := range []struct {
+		name, rules, body, want string
+	}{
+		{"marked", guardTestRules, markedBody, "carries the AI marker \"Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\" and adds, changes or removes a .mailmap"},
+		{"unmarked", guardTestRules, "people\n", ""},
+		{"unmarked, ai-only", "person alice@example.com\nai-only\n", "people\n", "adds, changes or removes a .mailmap, which no commit on an ai-only login may (mailmap rule)"},
+	} {
+		rules := filepath.Join(dir, c.name)
+		require.NoError(t, os.WriteFile(rules, []byte(c.rules), 0o600))
+		git := &guardGit{objects: []fakeObject{logRecord(shaSeat, shaParent, "Bench", "bench-1@example.com", "Bench", "bench-1@example.com", c.body)}, mailmap: []string{shaSeat}}
+		var out, errb bytes.Buffer
+		code := commitGuard([]string{"--rules", rules, "HEAD~1..HEAD"}, strings.NewReader(""), git.run, &out, &errb)
+		if c.want == "" {
+			assert.Equal(t, 0, code, c.name+": "+errb.String())
+			continue
+		}
+		assert.Equal(t, 1, code, c.name)
+		assert.Contains(t, errb.String(), "nova-fleet commit-guard: commit "+shaSeat, c.name)
+		assert.Contains(t, errb.String(), c.want, c.name)
+	}
 }
