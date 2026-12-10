@@ -26,14 +26,29 @@ import (
 // fakeSSH logs its arguments. A target named in $FAKE_SSH_OPEN lets the login in, one in $FAKE_SSH_TIMEOUT times out,
 // one in $FAKE_SSH_POLICY is refused by Tailscale SSH's policy, one in $FAKE_SSH_HOSTKEY presents another host key,
 // one in $FAKE_SSH_LOCAL fails on a local file with a "Permission denied" of its own (the lists are blank-separated
-// names or addresses); `ssh -Q key` lists the types in $FAKE_SSH_QKEY; `ssh -G -F <copy> <name>` gives the HostKeyAlias of
-// <name>=<alias> in $FAKE_SSH_ALIAS, and refuses a copy that still includes the fleet's file (as OpenSSH 10.6 refuses
-// one naming the old post-quantum type). Otherwise the control node's login (-l) gets in, and a machine's login is refused by sshd.
+// names or addresses); `ssh -Q key` lists the types in $FAKE_SSH_QKEY, `ssh -Q HostKeyAlgorithms` those in $FAKE_SSH_QHKA
+// (unset: $FAKE_SSH_QKEY) and `ssh -Q kex` those in $FAKE_SSH_QKEX (unset: OpenSSH 10.5's post-quantum and curve25519
+// ones); `ssh -G -F <file> <name>` gives the HostKeyAlias of <name>=<alias> in $FAKE_SSH_ALIAS, and refuses, as OpenSSH
+// does, a file naming an algorithm it does not list (OpenSSH 10.6 refusing the old post-quantum name), a copy that still
+// includes the fleet's file, and any file at all when $FAKE_SSH_GREFUSE is set (its text the error). Otherwise the
+// control node's login (-l) gets in, and a machine's login is refused by sshd.
 const fakeSSH = `#!/bin/sh
-if [ "$1" = "-Q" ]; then for k in $FAKE_SSH_QKEY; do echo "$k"; done; exit 0; fi
+kex=${FAKE_SSH_QKEX-mlkem768x25519-sha256 sntrup761x25519-sha512 sntrup761x25519-sha512@openssh.com curve25519-sha256}
+hka=${FAKE_SSH_QHKA-$FAKE_SSH_QKEY}
+if [ "$1" = "-Q" ]; then
+  case "$2" in key) l=$FAKE_SSH_QKEY;; HostKeyAlgorithms) l=$hka;; kex) l=$kex;; *) echo "ssh: unknown -Q $2" >&2; exit 1;; esac
+  for k in $l; do echo "$k"; done; exit 0
+fi
 if [ "$1" = "-G" ]; then
   [ "$2" = "-F" ] || { echo "ssh -G without -F reads the fleet's own file" >&2; exit 255; }
   if grep -q 'config.d/nova-fleet' "$3"; then echo "$3 line 1: Bad key types '+ssh-mldsa44-ed25519@openssh.com'." >&2; exit 255; fi
+  [ -z "$FAKE_SSH_GREFUSE" ] || { echo "$3 line 1: $FAKE_SSH_GREFUSE" >&2; exit 255; }
+  while read -r k v; do
+    case "$k" in PubkeyAcceptedAlgorithms) l=$FAKE_SSH_QKEY;; HostKeyAlgorithms) l=$hka;; KexAlgorithms) l=$kex;; *) continue;; esac
+    for n in $(printf '%s' "${v#[+^-]}" | tr ',' ' '); do
+      case " $(echo $l) " in *" $n "*) ;; *) echo "$3: Bad $k '$v'" >&2; exit 255;; esac
+    done
+  done < "$3"
   echo "hostname $4"; for p in $FAKE_SSH_ALIAS; do case "$p" in "$4="*) echo "hostkeyalias ${p#*=}";; esac; done; exit 0
 fi
 echo "$*" >> "$FAKE_SSH_LOG"
@@ -707,4 +722,73 @@ func TestSSHNamesPublishesPostQuantumHostKeys(t *testing.T) {
 	assert.Contains(t, out, "machine mac-1 post-quantum host key in")
 	_, err = os.Stat(filepath.Join(g.home["mac-1"], ".ssh", "config.d", "nova-fleet"))
 	assert.True(t, os.IsNotExist(err), "nothing written")
+}
+
+// fakeSSHG runs the fake ssh's `-G -F file name` under a client's lists, as OpenSSH reads the file the play wrote.
+func (f *sshNamesFleet) fakeSSHG(t *testing.T, env []string, file string) (string, error) {
+	t.Helper()
+	cmd := exec.Command(filepath.Join(f.bin, "ssh"), "-G", "-F", file, "mac-1")
+	cmd.Env = append(os.Environ(), "FAKE_SSH_ALIAS=", "FAKE_SSH_GREFUSE=")
+	cmd.Env = append(cmd.Env, env...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// The names written are the ones this machine's ssh lists now (`ssh -Q key`, `-Q HostKeyAlgorithms`, `-Q kex`): the
+// Studio's macOS 27.3 update (OpenSSH 10.6, 2026-12-10) renamed ssh-mldsa44-ed25519@openssh.com to ssh-mldsa44-ed25519,
+// and a file written under 10.5 left every ssh there refusing its whole config. A run under 10.6 rewrites a 10.5 file
+// with 10.6's names, a run under 10.5 the other way, and a kex name the client no longer lists is left out; each file
+// written reads under that client's `ssh -G`.
+func TestSSHNamesWritesTheNamesThisMachinesSSHListsNow(t *testing.T) {
+	t.Parallel()
+	const pq105, pq106 = "ssh-mldsa44-ed25519@openssh.com", "ssh-mldsa44-ed25519"
+	for _, tc := range []struct {
+		name, was string
+		env       []string
+		want      []string
+		wantNot   []string
+	}{
+		{"OpenSSH 10.5", pq106, []string{"FAKE_SSH_QKEY=ssh-ed25519 " + pq105},
+			[]string{"  PubkeyAcceptedAlgorithms +" + pq105 + "\n", "  HostKeyAlgorithms ^" + pq105 + "\n", "  KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com\n"},
+			[]string{"+" + pq106 + "\n", "^" + pq106 + "\n"}},
+		{"OpenSSH 10.6", pq105, []string{"FAKE_SSH_QKEY=ssh-ed25519 " + pq106},
+			[]string{"  PubkeyAcceptedAlgorithms +" + pq106 + "\n", "  HostKeyAlgorithms ^" + pq106 + "\n"},
+			[]string{pq105}},
+		{"a client without sntrup761's pq105 name", pq105, []string{"FAKE_SSH_QKEY=ssh-ed25519 " + pq106, "FAKE_SSH_QKEX=mlkem768x25519-sha256 sntrup761x25519-sha512 curve25519-sha256"},
+			[]string{"  KexAlgorithms mlkem768x25519-sha256\n", "  KexAlgorithms mlkem768x25519-sha256,curve25519-sha256\n"},
+			[]string{"sntrup761x25519-sha512@openssh.com"}},
+	} {
+		f := newSSHNamesFleet(t, nil)
+		require.NoError(t, os.WriteFile(filepath.Join(f.dir, "pqkey-mac-1.pub"), []byte(pq106+" AAAAmac1 root@mac-1\n"), 0o644))
+		conf := filepath.Join(f.home["bench-1"], ".ssh", "config.d", "nova-fleet")
+		require.NoError(t, os.MkdirAll(filepath.Dir(conf), 0o700))
+		require.NoError(t, os.WriteFile(conf, []byte("Host mac-1\n  PubkeyAcceptedAlgorithms +"+tc.was+"\n"), 0o600))
+		out, err := f.run(t, strings.Join(tc.env, "\n"))
+		require.NoError(t, err, "%s: %s", tc.name, out)
+		got := f.read(t, "bench-1", ".ssh/config.d/nova-fleet")
+		for _, w := range tc.want {
+			assert.Contains(t, got, w, tc.name)
+		}
+		for _, w := range tc.wantNot {
+			assert.NotContains(t, got, w, tc.name)
+		}
+		g, err := f.fakeSSHG(t, tc.env, conf)
+		assert.NoError(t, err, "%s: ssh -G refuses the file written: %s", tc.name, g)
+	}
+}
+
+// The file is written to a temporary one first and goes into place only when every ssh client on the machine reads it
+// (`ssh -G -F <new> <name>`); one that refuses it fails the run with its own error and leaves the file that was there
+// as it was, so a run can never leave a login whose ssh refuses its config.
+func TestSSHNamesKeepsTheOldConfigWhenSSHRefusesTheNewOne(t *testing.T) {
+	t.Parallel()
+	f := newSSHNamesFleet(t, nil)
+	conf := filepath.Join(f.home["bench-1"], ".ssh", "config.d", "nova-fleet")
+	require.NoError(t, os.MkdirAll(filepath.Dir(conf), 0o700))
+	require.NoError(t, os.WriteFile(conf, []byte("# the file as it was\n"), 0o600))
+	out, err := f.run(t, "FAKE_SSH_GREFUSE=Bad key types 'ssh-future-type'.")
+	require.Error(t, err, out)
+	assert.Contains(t, out, "SSH-NAMES REFUSED")
+	assert.Contains(t, out, "Bad key types 'ssh-future-type'")
+	assert.Equal(t, "# the file as it was\n", f.read(t, "bench-1", ".ssh/config.d/nova-fleet"))
 }
