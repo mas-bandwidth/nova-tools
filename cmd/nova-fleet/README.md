@@ -1718,9 +1718,11 @@ address>`.
 ## openssh
 
 Ubuntu 26.04's OpenSSH (10.2p1) knows no post-quantum signature key type. This play builds OpenSSH portable
-`nova_openssh_version` (10.5p1) from the official release and moves a Linux machine's sshd and client to it, leaving
-the distro's package installed and intact as the rollback. 10.5p1 and not 10.6: 10.6 renamed the type (no
-`@openssh.com`) and takes no key of the 10.5 type, which the fleet's keys and the Macs' OpenSSH are.
+`nova_openssh_version` (10.6p2) from the official release and moves a Linux machine's sshd and client to it, leaving
+the distro's package installed and intact as the rollback. 10.6 made the post-quantum signature standard as
+`ssh-mldsa44-ed25519`; 10.5's experimental `ssh-mldsa44-ed25519@openssh.com` is gone from it, and its keys must be made
+again (the 10.6 release notes). macOS 27.3, the control node's, ships 10.6p1 and knows only the new name, so the fleet
+moved from 10.5p1 (2026-12-03) to 10.6p2 on 2026-12-11, and every post-quantum key it issues is 10.6's.
 
 The build, once per OS and architecture (on `nova_openssh_build_host`, default the machine being changed, when the
 control node's `nova_openssh_cache` holds none): the tarball from `cdn.openbsd.org` with the SHA256 of the release
@@ -1731,7 +1733,8 @@ notify, privilege separation user `sshd` in `/run/sshd`, `/etc/ssh` as its confi
 
 Per machine, one at a time:
 
-1. `/etc/ssh/nova-sshd.conf`: `PubkeyAcceptedAlgorithms +ssh-mldsa44-ed25519@openssh.com`, then `Include
+1. The post-quantum host key, made by the new build; one it cannot read (made by 10.5 under the old name) is moved to
+   `<key>.unreadable` and made again. `/etc/ssh/nova-sshd.conf`: `PubkeyAcceptedAlgorithms +ssh-mldsa44-ed25519`, then `Include
    /etc/ssh/sshd_config` (so the distro config and its `sshd_config.d`, the `sshd` play's drop-in included). The
    distro's config never names a type its own sshd lacks (the `sshd` play asks `/usr/bin/ssh -Q key` on Linux).
    Checked with the new sshd (`-t`; `-T` must list the type and only the post-quantum kex).
@@ -1751,12 +1754,19 @@ Per machine, one at a time:
 A failure at any step runs the revert at once (`OPENSSH ROLLED-BACK <machine>`); a machine that stops answering is
 put back by the dead-man's switch. It survives a reboot (the unit is enabled; the distro's are disabled and held by
 their condition file) and a distro `openssh-server` upgrade (nothing of the package is touched; its postinst start is
-refused by the same condition). A machine already on nova-sshd gets its files refreshed, a reload, and the port 22
-proofs. Left: the control node, Macs, and WSL unless `-e nova_openssh_wsl=true`. One line per machine:
-`OPENSSH <machine> <version> probe=<kex> pq-probe=<kex> port22=<kex> pq-port22=<kex> hostkey=<alg> <switched|as declared>`.
+refused by the same condition). A machine already on nova-sshd from the pinned build gets its files refreshed, a reload,
+and the port 22 proofs. A machine on nova-sshd from another build (an upgrade: its running sshd's binary is not
+`nova_openssh_prefix`'s) goes through steps 2 to 4 like a fresh one, except that the new config and unit are written
+beside the running ones (`/etc/ssh/nova-sshd.conf.next`, read only by the second listener, and
+`nova-sshd.service.next`, which systemd does not load) and are moved into place, with `nova-sshd` restarted
+(`KillMode=process`), only at step 3 under the armed dead-man's switch; the revert keeps the distro units' state the
+first switch recorded, so a failed upgrade lands on the distro's sshd, where the login's classical key gets in. The
+proofs need `nova_openssh_proof_secret` to be a key of the new build's type, authorised for root on the machine
+first (`sshd` identities). Left: the control node, Macs, and WSL unless `-e nova_openssh_wsl=true`. One line per machine:
+`OPENSSH <machine> <version> probe=<kex> pq-probe=<kex> port22=<kex> pq-port22=<kex> hostkey=<alg> <switched|upgraded from <build>|as declared>`.
 
 The client's rollback is separate from sshd's: the revert puts back the distro's sshd and leaves the `/usr/local/bin`
-links. `ssh-names` writes the post-quantum types into the login's ssh config only when every client of
+links to any fleet build. `ssh-names` writes the post-quantum types into the login's ssh config only when every client of
 `nova_ssh_names_clients` (default `ssh` on PATH and the distro's `/usr/bin/ssh`) knows them, because an older client
 refuses any config that names them, even in a block that does not apply or in an `Include` (measured: 10.2p1 and
 9.6p1, `Bad key types`; amd-1 2026-12-04, `/usr/bin/ssh` "30 bad configuration options" under nexus's link_e2e tests).
@@ -1972,7 +1982,7 @@ three things there:
   fleet machine the client offers post-quantum key exchange only, as its sshd takes only that (`sshd`). The address is the machine's MagicDNS name (the `tailscale` play records it), so
   `ssh <name>` resolves through MagicDNS and travels over the tailnet whatever `/etc/hosts` maps the short name to.
   Where every client of `nova_ssh_names_clients` (`ssh` on PATH and `/usr/bin/ssh`; an absent path skipped) lists a type of `nova_sshd_pubkey_add` in `-Q key`, each block also has `PubkeyAcceptedAlgorithms
-  +ssh-mldsa44-ed25519@openssh.com`, so a post-quantum key is offered (an unknown type would break every ssh there).
+  +ssh-mldsa44-ed25519` (10.5's `ssh-mldsa44-ed25519@openssh.com` where that is the spelling the clients list), so a post-quantum key is offered (an unknown type would break every ssh there).
   On the control node only, `-e nova_ssh_names_root_identity=~/.ssh/<key>` adds `Match originalhost <every name and
   address> user root` with that `IdentityFile`: `ssh root@<machine>` offers that key, and the record's logins keep theirs.
   Then one `Host *` block for every other connection the login makes: `KexAlgorithms

@@ -156,7 +156,7 @@ func TestSSHDAcceptsPostQuantumUserKeysWhereKnown(t *testing.T) {
 	require.NoError(t, err)
 	var d map[string]any
 	require.NoError(t, yaml.Unmarshal(b, &d))
-	assert.Equal(t, []any{"ssh-mldsa44-ed25519@openssh.com"}, d["nova_sshd_pubkey_add"])
+	assert.Equal(t, []any{"ssh-mldsa44-ed25519"}, d["nova_sshd_pubkey_add"], "the standard name OpenSSH 10.6 released, not 10.5's experimental @openssh.com")
 	all := sshdAllTasks(t)
 	facts := all["the key exchanges and ciphers wanted, and the post-quantum user key types this OpenSSH knows"]
 	require.NotNil(t, facts)
