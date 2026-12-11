@@ -1448,7 +1448,14 @@ one. On a Mac machine, open the Tailscale app once at its console and approve it
    `tailscale0` rule already admits the tailnet, and on every interface the rule admits a packet that only claims a
    tailnet source; `nova_firewall_allow_in` may not add one (`FIREWALL STOP`). It is turned on only when the run itself comes in on the tailnet (or is local),
    so it cannot cut its own connection; otherwise it stops with `FIREWALL HELD` and says why. macOS: the application
-   firewall on (sudo: the login needs passwordless sudo, set at the console). Before the firewall, on every Linux
+   firewall on (sudo: the login needs passwordless sudo, set at the console), and first the programs the Mac serves the
+   tailnet with let through it: `nova_firewall_mac_apps` (absolute paths, or names on `nova_service_path`) and the
+   program of each enabled service record of the machine, written to `/usr/local/etc/nova-firewall-apps`.
+   `/usr/local/sbin/nova-firewall-apps` follows each to the build it names (a Homebrew `opt/` symlink moves with every
+   upgrade, and an ad-hoc signed build is a new program to the firewall) and runs `socketfilterfw --add` and
+   `--unblockapp`; the LaunchDaemon `com.nova.firewall-apps` runs it again at boot and every
+   `nova_firewall_mac_apps_interval` seconds (3600), so an upgrade is let in again without a run. An entry that
+   resolves to nothing stops the run before the firewall goes on (`FIREWALL STOP <machine>: FIREWALL-APP missing <entry>`). Before the firewall, on every Linux
    machine (a WSL one, and one with `nova_firewall` false, too), the IPv6 fragment guard
    (`roles/tailscale/tasks/frag-guard.yml`): the nftables table `ip6 nova_frag_guard` drops every IPv6 packet with a
    fragment header at prerouting priority -450, before conntrack's defrag (-400) reassembles it (CVE-2026-139281;
@@ -1490,6 +1497,7 @@ nova-secrets exec --only NOVA_PG_PASSWORD --store S --key K --as SEAT -- \
 | `nova_tailscale_record_address` | `true` | write the MagicDNS name into nova-config |
 | `nova_firewall` | `true` | ufw on Linux, the application firewall on macOS |
 | `nova_firewall_allow_udp` | `[41641]` | UDP ports open on every interface |
+| `nova_firewall_mac_apps` | `[]` | a Mac's programs let through the application firewall, besides its enabled services' |
 | `nova_firewall_tailnet_cidrs` | `[100.64.0.0/10, fd7a:115c:a1e0::/48]` | the tailnet's ranges: a ufw rule from one on no interface is deleted |
 | `nova_ipv6_frag_guard` | `true` | the IPv6 fragment guard on every Linux machine; `false` leaves it as it is |
 | `nova_ipv6_frag_guard_exempt` | `[lo, tailscale0]` | interfaces whose fragments the guard lets through |

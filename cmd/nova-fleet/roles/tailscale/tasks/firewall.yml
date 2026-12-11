@@ -144,6 +144,87 @@
       changed_when: false
       check_mode: false
 
+    # The programs the Mac serves the tailnet with (nova_firewall_mac_apps, and the program of each enabled service
+    # record of this machine), allowed before the firewall goes on, and again at boot and hourly by a LaunchDaemon, so
+    # a Homebrew upgrade (a new path and ad-hoc signature) is allowed again without a run (files/nova-firewall-apps).
+    - name: the programs the firewall lets in (the list)
+      ansible.builtin.copy:
+        dest: /usr/local/etc/nova-firewall-apps
+        content: |
+          # managed by nova-fleet (tailscale.yml): one program a line, an absolute path or a name on the services' PATH
+          {% for a in fw_mac_apps %}
+          {{ a }}
+          {% endfor %}
+        mode: "0644"
+        owner: root
+        group: wheel
+      become: true
+      register: fw_mac_list
+      vars:
+        fw_mac_apps: >-
+          {{ (nova_firewall_mac_apps + (nova_services | default([]) | selectattr('enabled', 'defined') | selectattr('enabled')
+              | map(attribute='argv') | map('first') | map('string') | list)) | unique | list }}
+
+    - name: the script that allows them
+      ansible.builtin.copy: { src: nova-firewall-apps, dest: /usr/local/sbin/nova-firewall-apps, mode: "0755", owner: root, group: wheel }
+      become: true
+      register: fw_mac_script
+
+    - name: its LaunchDaemon (at boot and hourly)
+      ansible.builtin.copy:
+        dest: /Library/LaunchDaemons/com.nova.firewall-apps.plist
+        mode: "0644"
+        owner: root
+        group: wheel
+        content: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <!-- managed by nova-fleet (tailscale.yml): the programs of /usr/local/etc/nova-firewall-apps let through the application firewall -->
+          <plist version="1.0">
+          <dict>
+            <key>Label</key><string>com.nova.firewall-apps</string>
+            <key>ProgramArguments</key><array><string>/usr/local/sbin/nova-firewall-apps</string></array>
+            <key>EnvironmentVariables</key><dict><key>NOVA_FIREWALL_APPS_PATH</key><string>{{ nova_service_path }}</string></dict>
+            <key>RunAtLoad</key><true/>
+            <key>StartInterval</key><integer>{{ nova_firewall_mac_apps_interval }}</integer>
+          </dict>
+          </plist>
+      become: true
+      register: fw_mac_plist
+
+    - name: its LaunchDaemon, loaded (again when its file changed)
+      ansible.builtin.shell: |
+        l=system/com.nova.firewall-apps
+        if launchctl print "$l" >/dev/null 2>&1; then
+          [ "{{ fw_mac_plist is changed }}" = True ] || { echo LOADED; exit 0; }
+          launchctl bootout "$l"
+          for n in $(seq 1 50); do launchctl print "$l" >/dev/null 2>&1 || break; sleep 0.2; done
+        fi
+        launchctl bootstrap system /Library/LaunchDaemons/com.nova.firewall-apps.plist && echo BOOTSTRAPPED
+      become: true
+      register: fw_mac_load
+      changed_when: "'BOOTSTRAPPED' in fw_mac_load.stdout"
+      when: not ansible_check_mode
+
+    - name: the programs, allowed now (before the firewall goes on)
+      ansible.builtin.command: /usr/local/sbin/nova-firewall-apps
+      environment: { NOVA_FIREWALL_APPS_PATH: "{{ nova_service_path }}" }
+      become: true
+      register: fw_mac_allowed
+      changed_when: false
+      failed_when: false
+      when: not ansible_check_mode
+
+    - name: every program the list names is there
+      ansible.builtin.assert:
+        that: fw_mac_allowed.rc == 0
+        fail_msg: >-
+          FIREWALL STOP {{ inventory_hostname }}: {{ fw_mac_allowed.stdout_lines | reject('match', 'FIREWALL-APP allowed') | join('; ') }};
+          the firewall was not turned on, so nothing the machine serves is cut off; fix nova_firewall_mac_apps or the
+          service, then run: nova-fleet tailscale -- -l {{ inventory_hostname }}
+        quiet: true
+      when: not ansible_check_mode
+
     - name: turned on
       ansible.builtin.command: /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate on
       become: true
@@ -151,4 +232,7 @@
 
     - name: the firewall's receipt (macOS)
       ansible.builtin.debug:
-        msg: "FIREWALL {{ inventory_hostname }} application firewall {{ 'on' if 'enabled' in fw_mac.stdout else ('WOULD-ENABLE' if ansible_check_mode else 'turned on') }}"
+        msg: >-
+          FIREWALL {{ inventory_hostname }} application firewall {{ 'on' if 'enabled' in fw_mac.stdout else ('WOULD-ENABLE' if ansible_check_mode else 'turned on') }}
+          apps={{ (fw_mac_allowed.stdout_lines | default([]) | select('match', 'FIREWALL-APP allowed') | map('regex_replace', '^FIREWALL-APP allowed ', '') | join(','))
+                  if not ansible_check_mode else ('WOULD-SET list' if fw_mac_list is changed else 'list as declared') }}
