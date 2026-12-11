@@ -352,6 +352,52 @@
   changed_when: "' started ' in github_runner_win_service_native.stdout"
   when: not ansible_check_mode and github_runner_win_native | bool
 
+# Each wanted runner's directories (github_runner_win_defender_exclusions, {dir} and {name} filled in) made path
+# exclusions of Defender's scanning (runner-windows.ps1 defender): added where missing, nothing else changed, none ever
+# removed. A machine where policy keeps local exclusions from applying fails here (DEFENDER-POLICY), nothing changed.
+- name: the directories Defender leaves unscanned
+  ansible.builtin.set_fact:
+    github_runner_win_defender_paths: >-
+      {%- set out = [] -%}
+      {%- for r in github_runner_win_want -%}{%- for t in github_runner_win_defender_exclusions | default([]) -%}
+      {%- set _ = out.append(t | replace('{dir}', r.dir) | replace('{name}', r.name)) -%}
+      {%- endfor -%}{%- endfor -%}
+      {{ out | unique | list }}
+
+- name: the plan (Defender)
+  ansible.builtin.debug:
+    msg: "DEFENDER-PLAN {{ inventory_hostname }} exclude={{ github_runner_win_defender_paths | join(';') or '-' }} (check: nothing changed)"
+  when: ansible_check_mode
+
+- name: each runner's directories excluded from Defender's scanning
+  ansible.builtin.shell: >-
+    {{ github_runner_win_stage_check }} &&
+    "{{ github_runner_wsl_powershell }}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {{ github_runner_wsl_script | quote }}
+    -Action defender -Paths {{ github_runner_win_defender_paths | join(';') | quote }} </dev/null
+  args: { executable: /bin/sh }
+  register: github_runner_win_defender
+  changed_when: github_runner_win_defender.stdout is search(' added$', multiline=True)
+  when: not ansible_check_mode and not github_runner_win_native | bool and github_runner_win_defender_paths | length > 0
+
+- name: the stage, proved (plain Windows host; before Defender)
+  ansible.windows.win_command: { argv: "{{ github_runner_win_stage_check_argv }}" }
+  changed_when: false
+  when: not ansible_check_mode and github_runner_win_native | bool and github_runner_win_defender_paths | length > 0
+
+- name: each runner's directories excluded from Defender's scanning (plain Windows host)
+  ansible.windows.win_command:
+    argv: ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "{{ github_runner_wsl_script }}", '-Action', 'defender', '-Paths', "{{ github_runner_win_defender_paths | join(';') }}"]
+  register: github_runner_win_defender_native
+  changed_when: github_runner_win_defender_native.stdout is search(' added$', multiline=True)
+  when: not ansible_check_mode and github_runner_win_native | bool and github_runner_win_defender_paths | length > 0
+
+- name: Defender's receipt
+  ansible.builtin.debug:
+    msg: >-
+      {{ ((github_runner_win_defender_native if github_runner_win_native | bool else github_runner_win_defender).stdout_lines | default([]))
+         | select('match', '^DEFENDER') | map('regex_replace', '^', inventory_hostname ~ ' ') | join('\n') }}
+  when: not ansible_check_mode and github_runner_win_defender_paths | length > 0
+
 # The CI rules on these runners: nova-ci-rules.ps1 apply with their directories (tasks/ci-rules.yml does every runner
 # on the machine; this does the ones set up here). An idle runner whose .env changed is restarted to read it.
 - name: the CI rules on these runners

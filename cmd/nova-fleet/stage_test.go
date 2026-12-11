@@ -254,8 +254,8 @@ func TestNativeStageGuardsEveryElevatedCall(t *testing.T) {
 			}
 		}
 	}
-	if n != 4 {
-		t.Errorf("found %d elevated win_command calls; the plain Windows path has install, register, ensure and apply", n)
+	if n != 5 {
+		t.Errorf("found %d elevated win_command calls; the plain Windows path has install, register, ensure, defender and apply", n)
 	}
 	var hashed, staged string
 	for _, task := range roleTasks(t)["windows-stage.yml"] {

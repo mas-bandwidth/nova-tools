@@ -266,6 +266,16 @@ github_runner_wsl_watchdog_window: 21600
 github_runner_win_native: "{{ (nova_os | default('') | lower) == 'windows' }}"
 github_runner_wsl_base_dir: 'C:\actions-runner'
 github_runner_wsl_cache: 'C:\actions-runner\.cache'
+# The directories of each Windows-side runner (ordinary and admin) made path exclusions of Microsoft Defender's scanning
+# (runner-windows.ps1 defender), one template each: {dir} is the runner's directory and {name} its name. Defender's
+# real-time scan of the files Windows builds write took about 9.5 cores of a 32-core CI host with six build jobs
+# (measured 2026-12-11); a runner's _work is where its checkouts, builds and tests write unless a job builds elsewhere
+# (then the run adds that job's directory, below). Only directories: never a drive, a process or an
+# extension; real-time and tamper protection are left as they are, and the play never removes an exclusion (a retired
+# runner's stays; Remove-MpPreference -ExclusionPath <path> on the machine takes one off). A job that builds outside
+# its runner's directory adds its own template on the run, e.g.
+# -e '{"github_runner_win_defender_exclusions": ["{dir}\\_work", "D:\\builds\\{name}"]}'; [] makes none.
+github_runner_win_defender_exclusions: ['{dir}\_work']
 # Where admin runners live (windows_admin_runners): <dir>\<owner>-<repo>-<account>, the directory and each runner's made
 # sealed by runner-windows.ps1 (SYSTEM and Administrators, and the runner's account on its own). Directly under C:\, not
 # under C:\actions-runner or C:\ProgramData, where every user may add a file to a folder (a Directory.Build.targets or

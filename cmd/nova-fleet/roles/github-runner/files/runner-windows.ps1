@@ -77,8 +77,15 @@
 #             VSCOMPONENT-BUSY (exit 17, nothing changed) while a job runs, VSCOMPONENT-MISSING (exit 16) without the
 #             installer or with not exactly one instance, VSCOMPONENT-FAILED (exit 18) when the installer fails,
 #             VSCOMPONENT-UNSET (exit 15) when vswhere still does not find one.
+#   defender  -Paths                                 each directory in -Paths (';'-separated, each two or more levels
+#             below a drive letter) a path exclusion of Microsoft Defender's scanning, added where it is missing
+#             (Add-MpPreference -ExclusionPath; nothing else is changed: no process or extension exclusion, real-time
+#             protection and tamper protection as they are, and no exclusion is ever removed): DEFENDER <path> ok|added,
+#             then DEFENDER-STATUS realtime=<on> tamper=<on>. DEFENDER-MISSING (exit 19) without Defender's cmdlets;
+#             DEFENDER-POLICY (exit 20, nothing changed) when policy sets DisableLocalAdminMerge, under which a local
+#             exclusion does not apply; DEFENDER-UNSET (exit 15) when an added one is not in Defender's list after.
 param(
-  [Parameter(Mandatory = $true)][ValidateSet('install', 'register', 'ensure', 'keepalive', 'pagefile', 'account', 'logon', 'appverif', 'vscomponents')][string]$Action,
+  [Parameter(Mandatory = $true)][ValidateSet('install', 'register', 'ensure', 'keepalive', 'pagefile', 'account', 'logon', 'appverif', 'vscomponents', 'defender')][string]$Action,
   [string]$Dir = '',
   [string]$Cache = '',
   [string]$Version = '',
@@ -97,6 +104,7 @@ param(
   [string]$Images = '',
   [string]$Layers = '',
   [string]$Components = '',
+  [string]$Paths = '',
   [switch]$Relogon
 )
 $ErrorActionPreference = 'Stop'
@@ -1058,5 +1066,28 @@ switch ($Action) {
       $did = if ($missing -contains $c) { 'added' } else { 'ok' }
       "VSCOMPONENT $c $did version=$($vs.installationVersion) restart=$restart"
     }
+  }
+  'defender' {
+    Need-Admin
+    $want = @($Paths -split ';' | Where-Object { $_ } | Sort-Object -Unique)
+    if ($want.Count -eq 0) { 'BAD-ARGS -Paths'; exit 2 }
+    # a directory, never a drive or a folder straight under one: a drive-wide exclusion is not what this is for
+    foreach ($p in $want) {
+      if ($p -cnotmatch '^[A-Za-z]:\\[^\\/:*?"<>|]+(\\[^\\/:*?"<>|]+)+$' -or $p -match '(^|\\)\.\.?(\\|$)') { "BAD-ARGS -Paths $p"; exit 2 }
+    }
+    if (-not (Get-Command Add-MpPreference -ErrorAction SilentlyContinue)) { 'DEFENDER-MISSING Add-MpPreference'; exit 19 }
+    # under DisableLocalAdminMerge only policy's exclusions apply, so a local one would be listed and do nothing
+    $merge = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender' -Name DisableLocalAdminMerge -ErrorAction SilentlyContinue).DisableLocalAdminMerge
+    if ($merge -eq 1) { 'DEFENDER-POLICY DisableLocalAdminMerge=1: local exclusions do not apply; nothing was changed'; exit 20 }
+    $have = @((Get-MpPreference).ExclusionPath | Where-Object { $_ })
+    foreach ($p in $want) {
+      $did = 'ok'
+      if (-not ($have | Where-Object { $_ -ieq $p })) { Add-MpPreference -ExclusionPath $p; $did = 'added' }
+      "DEFENDER $p $did"
+    }
+    $now = @((Get-MpPreference).ExclusionPath | Where-Object { $_ })
+    foreach ($p in $want) { if (-not ($now | Where-Object { $_ -ieq $p })) { "DEFENDER-UNSET $p"; exit 15 } }
+    $s = Get-MpComputerStatus
+    "DEFENDER-STATUS realtime=$($s.RealTimeProtectionEnabled) tamper=$($s.IsTamperProtected)"
   }
 }

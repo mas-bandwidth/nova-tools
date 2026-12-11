@@ -1127,6 +1127,23 @@ has no field for components, so the run command with its list is the machine's r
 It prints `VSCOMPONENT <machine> <id> ok|added version=<instance version> restart=no|owed` per id; `--check` prints
 `VSCOMPONENT-PLAN`. `restart=owed` is the installer asking for a restart; nothing here restarts the machine.
 
+### Defender exclusions
+
+Every Windows-side runner's build directories are path exclusions of Microsoft Defender's scanning, so its real-time
+scan does not read every file a build writes (it took about 9.5 cores of a 32-core CI host with six Windows build jobs,
+measured 2026-12-11). The role's `github_runner_win_defender_exclusions` holds one template per directory, `{dir}` the
+runner's directory and `{name}` its name; the default is `['{dir}\_work']`. A workflow that builds outside its runner's
+directory names that directory on the run:
+`nova-fleet windows-runners -- -l <machine> -e '{"github_runner_win_defender_exclusions":["{dir}\\_work","D:\\builds\\{name}"]}'`;
+`[]` makes none. nova-config has no field for them, so the run command is the machine's record, kept in its change log.
+
+The verb (`runner-windows.ps1 defender`) adds each path where Defender's list lacks it and changes nothing else: no
+process or extension exclusion, real-time and tamper protection as they are. It refuses a drive or a folder straight
+under one (`BAD-ARGS`), and stops before any change where policy sets `DisableLocalAdminMerge`, under which a local
+exclusion does not apply (`DEFENDER-POLICY`). It prints `<machine> DEFENDER <path> ok|added` per path and
+`DEFENDER-STATUS realtime=<on> tamper=<on>`; `--check` prints `DEFENDER-PLAN`. The play never removes one: a retired
+runner's stays until `Remove-MpPreference -ExclusionPath <path>` on the machine takes it off.
+
 ### WSL held running from boot
 
 WSL starts a distro only when something on Windows asks for one, and stops it when the last `wsl.exe` holding it ends

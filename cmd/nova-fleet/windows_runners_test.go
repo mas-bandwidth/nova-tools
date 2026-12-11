@@ -798,3 +798,54 @@ func TestWindowsAdminRunnerSealed(t *testing.T) {
 		"[ \"$have\" = 'd ./msvc f ./VERSION f ./ccache.exe f ./msvc/cl.exe ' ]",
 		"cmp -s \"$src/ccache.exe\" \"$d/ccache.exe\" && cmp -s \"$src/ccache.exe\" \"$d/msvc/cl.exe\"")
 }
+
+// Defender exclusions are directories only: the verb adds a path exclusion where it is missing and changes nothing
+// else (no process or extension exclusion, no removal, real-time and tamper protection untouched), refuses a drive or
+// a folder straight under one, stops before any change where policy keeps local exclusions from applying, and proves
+// each path after; the role's default is each runner's _work, and the task runs on both kinds of Windows host.
+func TestWindowsDefenderExcludesRunnerDirectoriesOnly(t *testing.T) {
+	t.Parallel()
+	b, err := fs.ReadFile(tree, roleDir+"/files/runner-windows.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps := string(b)
+	at := strings.Index(ps, "  'defender' {")
+	if at < 0 {
+		t.Fatal("runner-windows.ps1 has no defender verb")
+	}
+	verb := ps[at:]
+	for _, want := range []string{`-cnotmatch '^[A-Za-z]:\\[^\\/:*?"<>|]+(\\[^\\/:*?"<>|]+)+$'`, "Add-MpPreference -ExclusionPath $p",
+		"DisableLocalAdminMerge", "\"DEFENDER-UNSET $p\"; exit 15"} {
+		if !strings.Contains(verb, want) {
+			t.Errorf("runner-windows.ps1 defender verb lacks %q", want)
+		}
+	}
+	policy := strings.Index(verb, "DEFENDER-POLICY")
+	add := strings.Index(verb, "Add-MpPreference -ExclusionPath")
+	if policy < 0 || add < 0 || policy > add {
+		t.Error("runner-windows.ps1 defender refuses (DEFENDER-POLICY) before it adds anything")
+	}
+	for _, never := range []string{"Remove-MpPreference", "ExclusionProcess", "ExclusionExtension", "DisableRealtimeMonitoring",
+		"Set-MpPreference", "TamperProtection"} {
+		if strings.Contains(verb, never) {
+			t.Errorf("runner-windows.ps1 defender verb must never use %s", never)
+		}
+	}
+	defaults, err := fs.ReadFile(tree, roleDir+"/defaults/main.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(defaults), `github_runner_win_defender_exclusions: ['{dir}\_work']`) {
+		t.Error("the role's default Defender exclusion is each runner's _work, and nothing else")
+	}
+	task, err := fs.ReadFile(tree, roleDir+"/tasks/wsl-windows.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"-Action defender -Paths", "'-Action', 'defender', '-Paths'", "DEFENDER-PLAN"} {
+		if !strings.Contains(string(task), want) {
+			t.Errorf("wsl-windows.yml lacks %q", want)
+		}
+	}
+}
