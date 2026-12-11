@@ -613,7 +613,7 @@
         {% if h not in ssh_names_unchecked %}
         echo "tailscale-ssh {{ h }}: Tailscale SSH still on (it lets in a node, not a key)"
         {% else %}
-        ( if ssh -n -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -l {{ hostvars[h].ansible_user | quote }} -p {{ hostvars[h].ansible_port | default(22) }} {{ hostvars[h].ansible_host | quote }} true >/dev/null 2>"$d/{{ h }}"; then echo "ok {{ h }}"
+        ( if ssh -n -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -l {{ hostvars[h].ansible_user | quote }} {{ ('-p ' ~ hostvars[h].ansible_port ~ ' ') if (hostvars[h].ansible_port | default(22) | int) != 22 else '' }}{{ hostvars[h].ansible_host | quote }} true >/dev/null 2>"$d/{{ h }}"; then echo "ok {{ h }}"
           else echo "failed {{ h }}: $(tail -n 1 "$d/{{ h }}" | tr -s ' \t' '  ')"; fi ) &
         {% endif %}
         {% endfor %}

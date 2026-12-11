@@ -163,7 +163,7 @@ func TestWSLGuestReachedOnItsPort(t *testing.T) {
 	kh := fileText(t, "templates/ssh-names.known_hosts.j2")
 	assert.Contains(t, kh, "'[' ~ hostvars[h].ansible_host ~ ']:' ~ port")
 	sn := fileText(t, "ssh-names.yml")
-	assert.Contains(t, sn, "-p {{ hostvars[h].ansible_port | default(22) }} {{ hostvars[h].ansible_host | quote }} true")
+	assert.Contains(t, sn, "{{ ('-p ' ~ hostvars[h].ansible_port ~ ' ') if (hostvars[h].ansible_port | default(22) | int) != 22 else '' }}{{ hostvars[h].ansible_host | quote }} true")
 	assert.Contains(t, sn, "hostvars[a].ansible_port | default(22) | string, a, b, deny")
 	assert.Contains(t, fileText(t, "sshd.yml"), `ConnectTimeout=15, -p, "{{ ansible_port | default(22) | string }}"]`)
 }
