@@ -15,6 +15,7 @@
 # claims the decision first (one mkdir: whichever side makes it decides).
 - name: the Windows firewall as it is (WSL's Hyper-V setting, the tailnet rule, the sshd rule)
   ansible.builtin.command:
+    expand_argument_vars: false   # a $ in argv is the program's own, never the module's environment
     argv:
       - "{{ nova_wsl_powershell }}"
       - -NoProfile
@@ -137,6 +138,7 @@
 
     - name: the dead-man's switch, armed (puts the firewall back unless the play claims the decision first)
       ansible.builtin.command:
+        expand_argument_vars: false   # a $ in argv is the program's own, never the module's environment
         argv:
           - sh
           - -c
@@ -150,6 +152,7 @@
 
     - name: Windows, closed to all but the tailnet
       ansible.builtin.command:
+        expand_argument_vars: false   # a $ in argv is the program's own, never the module's environment
         argv:
           - "{{ nova_wsl_powershell }}"
           - -NoProfile
@@ -222,6 +225,7 @@
 
     - name: Windows reaches WSL's sshd on 127.0.0.1, as the watchdog's probe does
       ansible.builtin.command:
+        expand_argument_vars: false   # a $ in argv is the program's own, never the module's environment
         argv:
           - "{{ nova_wsl_powershell }}"
           - -NoProfile

@@ -25,7 +25,7 @@ The [shared guide](../../docs/README.md) covers choosing tools and trying them t
 This installs the command on your control node; the `install` play deploys tools to the inventory machines.
 On Windows, run it under WSL2: ansible-core has no native Windows controller.
 
-The control machine needs ansible-core 2.15 or later on PATH. On macOS `brew install ansible`; on Linux a venv (Debian and Ubuntu ship python3 without it, so there the
+The control machine needs ansible-core 2.16 or later on PATH (the plays turn off `ansible.builtin.command`'s expansion of environment variables in argv, `expand_argument_vars`, new in 2.16). On macOS `brew install ansible`; on Linux a venv (Debian and Ubuntu ship python3 without it, so there the
 line starts `sudo apt-get update -qq && sudo apt-get install -y python3-venv && `; `nova-fleet check` prints the line for this machine, and says so when
 python3 has no venv module):
 

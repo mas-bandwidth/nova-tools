@@ -324,6 +324,7 @@
 
     - name: sshd's settings for this login from the control node (sshd -T -C)
       ansible.builtin.command:
+        expand_argument_vars: false   # a $ in argv is the program's own, never the module's environment
         argv:
           - "{{ nova_sshd }}"
           - -T

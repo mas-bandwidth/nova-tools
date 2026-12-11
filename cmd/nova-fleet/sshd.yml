@@ -344,6 +344,7 @@
 
         - name: the dead-man's switch (the files put back in nova_sshd_deadman s unless the play decides first)
           ansible.builtin.command:
+            expand_argument_vars: false   # a $ in argv is the program's own, never the module's environment
             argv:
               - sh
               - -c
@@ -482,6 +483,7 @@
 
         - name: kept (the decision file, created only if the switch has not created it first)
           ansible.builtin.command:
+            expand_argument_vars: false   # a $ in argv is the program's own, never the module's environment
             argv: [sh, -c, 'set -C; : > "$1"', sh, "{{ sshd_keep }}"]
           become: true
           register: sshd_kept

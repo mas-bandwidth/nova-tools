@@ -19,6 +19,7 @@
 
 - name: Tailscale SSH off, detached (back on at the deadline unless the play claims the decision first)
   ansible.builtin.command:
+    expand_argument_vars: false   # a $ in argv is the program's own, never the module's environment
     argv:
       - sh
       - -c
@@ -79,6 +80,7 @@
 
 - name: kept off (the decision file, created only if the job has not created it at its deadline)
   ansible.builtin.command:
+    expand_argument_vars: false   # a $ in argv is the program's own, never the module's environment
     argv: [sh, -c, 'set -C; : > "$1"', sh, "{{ nova_tailscale_ssh_keep }}"]
   become: true
   register: ts_ssh_kept
