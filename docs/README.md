@@ -29,7 +29,7 @@ and [how our team uses the message bus for reviews across models](https://rowans
 | Share a machine without running too many jobs at once | [nova-reserve](../cmd/nova-reserve/README.md) | Local file locks; no server. Only jobs using the same reservation directory share the limit. |
 | Restrict the files and network a command can access | [nova-sandbox](../cmd/nova-sandbox/README.md) | Linux with Landlock (5.13+) or macOS. Run `probe` on the host; CPU, memory, process count and disk use are not limited. |
 | Give a command only the secrets it needs | [nova-secrets](../cmd/nova-secrets/README.md) | sops, age and git, with a key and encrypted store. Secret values go through stdin or the command's environment. |
-| Keep machines, services, AI friends and the models they call as rows, with change history | [nova-config](../cmd/nova-config/README.md) | PostgreSQL. Rows and Ansible inventory describe machines; writing a row starts no service. |
+| Keep machines, services, AI friends and the models they call as rows, with change history | [nova-config](../cmd/nova-config/README.md) | PostgreSQL. Rows and Ansible inventory describe machines; writing a row starts no service. Read-only web pages of the fleet and its services. |
 | Set up machines, services and GitHub Actions runners together | [nova-fleet](../cmd/nova-fleet/README.md) | Ansible, Tailscale, PostgreSQL, Redis and SSH access to the machines. Applying plays changes those machines. |
 
 Start with `nova-bus` for messaging. If you want a local trial with no server,

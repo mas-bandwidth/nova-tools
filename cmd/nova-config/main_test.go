@@ -164,7 +164,7 @@ func TestListAndShowLines(t *testing.T) {
 	out = h.ok(t, "machine", "show", "bench-b")
 	assert.Contains(t, out, ` ="`+" created=2026-01-01T00:00:00Z updated=2026-01-02T00:00:00Z services=member-b\n", "show does not cut the note")
 	out = h.ok(t, "service", "list")
-	assert.Equal(t, `SERVICE name=member-b machine=bench-b argv=["/usr/bin/env","A=b","prog"] seat=s-b keys=A_KEY,B_KEY every=0 keepalive=true enabled=true env={} log=-`+"\nCONFIG LIST kind=service rows=1\n", out)
+	assert.Equal(t, `SERVICE name=member-b machine=bench-b argv=["/usr/bin/env","A=b","prog"] seat=s-b keys=A_KEY,B_KEY every=0 keepalive=true enabled=true env={} log=- url=- aliases=- description=-`+"\nCONFIG LIST kind=service rows=1\n", out)
 }
 
 func TestJSONShapes(t *testing.T) {

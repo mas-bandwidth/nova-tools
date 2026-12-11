@@ -93,6 +93,8 @@ func run(ctx context.Context, args []string, d deps, stdout, stderr io.Writer) i
 		err = runInventory(ctx, rest, d, stdout)
 	case path[0] == "history":
 		err = runHistory(ctx, rest, d, stdout)
+	case path[0] == "dash":
+		err = runDash(ctx, rest, d, stdout)
 	default:
 		err = unknownVerb(strings.Join(args[:min(2, len(args))], " "))
 	}

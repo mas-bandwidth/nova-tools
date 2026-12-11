@@ -308,8 +308,13 @@ type Service struct {
 	Enabled   bool              `json:"enabled"`
 	Env       map[string]string `json:"env"`
 	Log       string            `json:"log"`
-	Created   string            `json:"created"`
-	Updated   string            `json:"updated"`
+	// URL is where people reach the service, Aliases the other host names that serve it (a comma list), and
+	// Description one line saying what it is; "" when unset.
+	URL         string `json:"url"`
+	Aliases     string `json:"aliases"`
+	Description string `json:"description"`
+	Created     string `json:"created"`
+	Updated     string `json:"updated"`
 }
 
 // Provider is a model API endpoint the fleet can call.

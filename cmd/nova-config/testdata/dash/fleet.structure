@@ -1,0 +1,66 @@
+body data-page=fleet
+header class=top
+div class=brand
+h1 
+img id=logo class=logo-tile src=logo-robot-192.png
+span class=wordmark id=wordmark
+div class=meta
+span class=chip opt-chip id=m-chip
+span class=chip-label
+b id=m-count
+span class=chip opt-chip id=r-chip
+span class=chip-label
+b id=r-count
+span class=chip id=err-chip
+b 
+div class=right
+span class=live id=live
+span id=live-text
+section class=hero
+div class=tile
+div class=label
+div class=big
+span id=online
+small 
+span id=online-of
+div class=sub id=online-sub
+div class=tile
+div class=label
+div class=big id=runners
+div class=sub id=runners-sub
+div class=tile
+div class=label
+div class=big
+span id=healthy
+small 
+span id=healthy-of
+div class=sub id=health-sub
+div class=tile
+div class=label
+div class=big id=rate
+div class=sub id=rate-sub
+div class=tile
+div class=label
+div class=big id=month
+div class=sub id=month-sub
+section class=panel machines
+div class=panel-head
+h2 
+span class=muted id=machines-sub
+div class=scroll
+div class=rows id=machines
+section class=panel rented
+div class=panel-head
+h2 
+span class=muted id=rented-sub
+div class=scroll
+div class=rows id=rented
+section class=panel managed
+div class=panel-head
+h2 
+span class=muted id=managed-sub
+div class=scroll
+div class=rows id=managed
+footer 
+a href=https://github.com/mas-bandwidth/nova-tools
+script src=dash.js?v=BUILD

@@ -1,0 +1,25 @@
+{
+  "at": "2026-03-01T00:16:40Z",
+  "services": [
+    {
+      "name": "board",
+      "description": "the sprint board",
+      "url": "https://board.example.org/",
+      "aliases": [],
+      "machine": "bench-2",
+      "status": "down",
+      "code": 502
+    },
+    {
+      "name": "forge",
+      "description": "the forge: repositories and reviews",
+      "url": "https://git.example.org/",
+      "aliases": [
+        "https://code.example.org/"
+      ],
+      "machine": "edge-1",
+      "status": "up",
+      "code": 200
+    }
+  ]
+}

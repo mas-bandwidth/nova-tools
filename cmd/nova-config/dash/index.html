@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>help</title>
+<!-- Nunito 800 for the page's word (SIL OFL 1.1, OFL.txt beside it), preloaded with font-display: block so no fallback face paints first -->
+<link rel="preload" as="font" type="font/woff2" crossorigin="anonymous" href="nunito-800.woff2">
+<style>@font-face { font-family: "Nunito"; font-style: normal; font-weight: 800; font-display: block; src: url("nunito-800.woff2") format("woff2"); }</style>
+<link rel="icon" type="image/png" sizes="192x192" href="logo-robot-192.png"><link rel="apple-touch-icon" href="logo-robot-192.png">
+<!--CSS-->
+</head>
+<body data-page="index">
+<header class="top">
+  <div class="brand"><h1><img id="logo" class="logo-tile" src="logo-robot-192.png" srcset="logo-robot-192.png 1x, logo-robot-384.png 2x" alt=""><span class="wordmark" id="wordmark">help</span></h1>
+    <div class="meta"><span class="chip opt-chip" id="s-chip"><span class="chip-label">services</span> <b id="s-count">-</b></span><span class="chip" id="err-chip" hidden>store <b>not read</b></span></div>
+  </div>
+  <div class="right"><span class="live" id="live"><span id="live-text">Connecting</span></span></div>
+</header>
+
+<section class="panel services">
+  <div class="panel-head"><h2>Services</h2><span class="muted" id="services-sub"></span></div>
+  <div class="scroll"><div class="rows" id="services"></div></div>
+</section>
+
+<footer><a href="https://github.com/mas-bandwidth/nova-tools">https://github.com/mas-bandwidth/nova-tools</a></footer>
+<script src="dash.js"></script>
+</body>
+</html>

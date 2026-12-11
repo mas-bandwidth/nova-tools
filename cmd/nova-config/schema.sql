@@ -68,7 +68,10 @@ ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS routes text NOT NULL DEFAUL
 ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS runner_deploy_keys text NOT NULL DEFAULT '';
 
 -- A service: a program one machine keeps running; with every n seconds it runs
--- every n seconds instead of staying up.
+-- every n seconds instead of staying up. url is where people reach it (an http or
+-- https URL, '' for none), aliases the other host names that serve the same page
+-- (a comma list, '' for none), and description one line saying what it is: the
+-- three are what an index of the fleet's services shows, and nothing runs them.
 CREATE TABLE IF NOT EXISTS config.services (
     name       text PRIMARY KEY CONSTRAINT services_name_pattern CHECK (name ~ '^[a-z0-9][a-z0-9-]*$'),
     machine    text NOT NULL REFERENCES config.machines (name),
@@ -82,8 +85,15 @@ CREATE TABLE IF NOT EXISTS config.services (
     updated_at timestamptz NOT NULL DEFAULT now(),
     env        text NOT NULL DEFAULT '{}' CHECK (env LIKE '{%}'),
     log        text NOT NULL DEFAULT '',
+    url        text NOT NULL DEFAULT '' CHECK (url ~ '^(https?://[^/?#@[:space:]]+(/[^?#[:space:]]*)?)?$'),
+    aliases    text NOT NULL DEFAULT '' CHECK (aliases ~ '^([a-z0-9][a-z0-9.-]*(,[a-z0-9][a-z0-9.-]*)*)?$'),
+    description text NOT NULL DEFAULT '' CHECK (description !~ '[[:cntrl:]]'),
     CHECK ((every > 0) <> keepalive)
 );
+-- A services table made before the url, aliases and description columns gets them here ('': none); on one that has them this does nothing.
+ALTER TABLE config.services ADD COLUMN IF NOT EXISTS url text NOT NULL DEFAULT '' CHECK (url ~ '^(https?://[^/?#@[:space:]]+(/[^?#[:space:]]*)?)?$');
+ALTER TABLE config.services ADD COLUMN IF NOT EXISTS aliases text NOT NULL DEFAULT '' CHECK (aliases ~ '^([a-z0-9][a-z0-9.-]*(,[a-z0-9][a-z0-9.-]*)*)?$');
+ALTER TABLE config.services ADD COLUMN IF NOT EXISTS description text NOT NULL DEFAULT '' CHECK (description !~ '[[:cntrl:]]');
 CREATE INDEX IF NOT EXISTS services_machine ON config.services (machine, name);
 
 -- A friend: an AI that works on the fleet, named by its bus name. width and

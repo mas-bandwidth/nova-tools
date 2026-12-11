@@ -63,6 +63,7 @@ var (
 	gitName     = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 	roleWord    = regexp.MustCompile(`^(bench|runner|services)$`)
+	hostWord    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+$`)
 	envName     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	tierWord    = regexp.MustCompile(`^(flash|pro|heavy|frontier)$`)
 	apiWord     = regexp.MustCompile(`^(openai|anthropic)$`)
@@ -106,6 +107,9 @@ var kinds = map[string]*kind{
 			{name: "enabled", typ: "bool", def: "true"},
 			{name: "env", typ: "env", def: "{}"},
 			{name: "log", typ: "path"},
+			{name: "url", typ: "url"},
+			{name: "aliases", typ: "list", word: hostWord, hint: "<host,host>"},
+			{name: "description", typ: "text", cut: true, free: true},
 		}},
 	"harness": {name: "harness", table: "harnesses",
 		fields: []field{{name: "display_name", typ: "text", required: true, free: true}}},
