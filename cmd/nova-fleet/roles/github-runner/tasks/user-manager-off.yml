@@ -1,0 +1,208 @@
+---
+# A runner login of its own loses its user manager (README, "The sandbox"): no lingering, user@<uid>.service stopped and
+# masked, no user unit, so no job reaches a systemd of the login's (`systemd-run --user`) outside its unit's sandbox or
+# past a reboot. Run after the units are written (unix.yml), in this order, each step only once the one before held:
+#   1. every runner unit of the login (unit files, so a stopped one counts) is on github_runner_run_dir in its file and
+#      in its running process, with no daemon-reload owed; else the manager stays (USER-MANAGER <machine> <login> kept)
+#      and a later run goes on: a runner not yet restarted would make podman's database again on /run/user/<uid>;
+#   2. podman's database reset, as the login, against the run root it names (github_runner_podman_old_run_dir, which
+#      the user manager still keeps; made as root for the reset when gone, and removed again), when it was never reset
+#      onto the new run dir or names another run root now;
+#   3. podman, as the login in the units' environment (XDG_RUNTIME_DIR, CONTAINERS_CONF_OVERRIDE), says its run root is
+#      <run dir>/containers, else PODMAN-RUNROOT fails the run with the manager still there;
+#   4. lingering off, the manager stopped and masked; a failure of that step alone puts the manager back (unmasked,
+#      lingering, started) and fails the run (USER-MANAGER-RESTORED, each command's own result);
+#   5. no lingering, the manager masked and stopped, no user unit under ~/.config/systemd/user, else
+#      RUNNER-LOGIN-USER-UNITS fails the run, the manager left masked (a planted unit is never started by a restore).
+# amd-1, 2026-12-11: the manager masked before the reset; the reset failed ("RunRoot ... is not writable", "default
+# OCI runtime crun not found") and the runners, not yet rewritten, lost their run dir.
+- name: is every runner unit of the login on its per-boot run dir, file and process
+  ansible.builtin.shell: |
+    set -u
+    want=XDG_RUNTIME_DIR={{ github_runner_run_dir | quote }}
+    for u in $(systemctl list-unit-files --no-legend --plain 'github-runner-*.service' | awk '{print $1}'); do
+      [ "$(systemctl show -p User --value "$u")" = {{ github_runner_user | quote }} ] || continue
+      systemctl show -p Environment --value "$u" | tr ' ' '\n' | grep -qxF "$want" || { echo "$u: unit not rewritten"; continue; }
+      [ "$(systemctl show -p NeedDaemonReload --value "$u")" = no ] || { echo "$u: daemon-reload owed"; continue; }
+      pid=$(systemctl show -p MainPID --value "$u")
+      [ "$pid" = 0 ] && continue
+      tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -qxF "$want" || echo "$u: running on the old run dir (restart owed)"
+    done
+    exit 0
+  args: { executable: /bin/sh }
+  become: true
+  register: github_runner_um_ready
+  changed_when: false
+  check_mode: false
+
+- name: the user manager kept for now
+  ansible.builtin.debug:
+    msg: >-
+      USER-MANAGER {{ inventory_hostname }} {{ github_runner_user }} kept: {{ github_runner_um_ready.stdout_lines | join('; ') }}
+      (a later run takes it once these are done)
+  when: github_runner_um_ready.stdout | length > 0
+
+- name: the database reset onto the new run dir, then the user manager goes
+  when: github_runner_um_ready.stdout | length == 0 and not ansible_check_mode
+  block:
+    - name: is podman here, the marker, and the run root its database names now (as the login, the units' environment)
+      ansible.builtin.shell: |
+        command -v podman >/dev/null 2>&1 || { echo podman=no; exit 0; }
+        echo podman=yes
+        [ -e "$HOME/.local/share/{{ github_runner_podman_marker }}" ] && echo marker=yes || echo marker=no
+        echo "runroot=$(podman info --format '{{ '{{' }}.Store.RunRoot{{ '}}' }}' 2>/dev/null | tail -n 1)"
+        exit 0
+      args: { executable: /bin/sh, chdir: / }
+      environment: "{{ github_runner_um_podman_env }}"
+      register: github_runner_um_podman
+      changed_when: false
+      become: true
+      become_user: "{{ github_runner_user }}"
+      vars: { ansible_pipelining: true }
+
+    - name: the facts of it
+      ansible.builtin.set_fact:
+        github_runner_um_reset: >-
+          {{ 'podman=yes' in github_runner_um_podman.stdout and ('marker=no' in github_runner_um_podman.stdout
+             or ('runroot=' ~ github_runner_run_dir ~ '/containers') not in github_runner_um_podman.stdout_lines) }}
+
+    - name: the run root the database names, there for the reset (made as root when the user manager no longer keeps it)
+      ansible.builtin.shell: |
+        set -eu
+        d={{ github_runner_podman_old_run_dir | quote }}
+        if [ -d "$d" ]; then echo kept; exit 0; fi
+        install -d -m 0700 -o {{ github_runner_user | quote }} -g {{ github_runner_user | quote }} "$d"
+        echo made
+      args: { executable: /bin/sh }
+      become: true
+      register: github_runner_um_old_dir
+      changed_when: github_runner_um_old_dir.stdout == 'made'
+      when: github_runner_um_reset | bool
+
+    - name: podman system reset, as the runner login, against the run root the database names
+      ansible.builtin.shell: |
+        set -eu
+        # a database whose run root is from an earlier boot refuses every command, reset too (boot ID differs, amd-1
+        # 2026-12-04): the run root directories it names, only under the home of the login, are removed and the reset
+        # retried (no apostrophe in this script: Ansible splits the text of a shell task on its quotes)
+        if ! out=$(podman system reset --force 2>&1); then
+          case "$out" in *"boot ID differs"*) ;; *) printf "%s\n" "$out" >&2; exit 1 ;; esac
+          printf "%s\n" "$out" | tr " " "\n" | tr -d "\042" | grep "/storage-run-" | while read -r d; do
+            case "$d" in "$HOME"/*/storage-run-*) rm -rf -- "$d"; echo "PODMAN-STALE-RUNROOT removed $d" ;; *) echo "not a run root under the home: $d" >&2; exit 1 ;; esac
+          done
+          podman system reset --force
+        fi
+        touch "$HOME/.local/share/{{ github_runner_podman_marker }}"
+        mkdir -p -m 0700 "$HOME/.local/share/containers"
+        echo PODMAN-RESET-DONE
+      args: { executable: /bin/sh, chdir: / }
+      environment: "{{ github_runner_um_podman_env | combine({'XDG_RUNTIME_DIR': github_runner_podman_old_run_dir}) }}"
+      register: github_runner_um_reset_run
+      become: true
+      become_user: "{{ github_runner_user }}"
+      vars: { ansible_pipelining: true }
+      when: github_runner_um_reset | bool
+
+    - name: the run root made for the reset, gone again
+      ansible.builtin.file: { path: "{{ github_runner_podman_old_run_dir }}", state: absent }
+      become: true
+      when: github_runner_um_reset | bool and github_runner_um_old_dir.stdout | default('') == 'made'
+
+    - name: the marker, where podman is absent (nothing to reset)
+      ansible.builtin.file:
+        path: "{{ github_runner_home }}/.local/share/{{ github_runner_podman_marker }}"
+        state: touch
+        modification_time: preserve
+        access_time: preserve
+      become: true
+      become_user: "{{ github_runner_user }}"
+      vars: { ansible_pipelining: true }
+      when: "'podman=no' in github_runner_um_podman.stdout"
+
+    - name: podman's run root, as the login in the units' environment
+      ansible.builtin.command:
+        argv: [podman, info, --format, "{{ '{{' }}.Store.RunRoot{{ '}}' }}"]
+        chdir: /
+      environment: "{{ github_runner_um_podman_env }}"
+      register: github_runner_um_runroot
+      changed_when: false
+      become: true
+      become_user: "{{ github_runner_user }}"
+      vars: { ansible_pipelining: true }
+      when: "'podman=yes' in github_runner_um_podman.stdout"
+
+    - name: podman is on the new run dir before the user manager goes
+      ansible.builtin.assert:
+        quiet: true
+        that: (github_runner_um_runroot.stdout_lines | default([]) | last | default('')) == github_runner_run_dir ~ '/containers'
+        fail_msg: >-
+          PODMAN-RUNROOT {{ inventory_hostname }} {{ github_runner_user }}: podman's run root is
+          {{ github_runner_um_runroot.stdout_lines | default([]) | last | default('?') }}, not {{ github_runner_run_dir }}/containers;
+          the user manager stays; nothing else changed; run: nova-fleet github-runners -- -l {{ inventory_hostname }}
+      when: "'podman=yes' in github_runner_um_podman.stdout"
+
+    - name: the user manager goes (lingering off, stopped, masked), put back if this step fails
+      block:
+        - name: the login lingers no longer, and its user manager is stopped and masked
+          ansible.builtin.shell: |
+            set -eu
+            did=
+            if [ -e /var/lib/systemd/linger/{{ github_runner_user | quote }} ]; then loginctl disable-linger {{ github_runner_user | quote }}; did="$did linger-off"; fi
+            u=user@{{ github_runner_uid }}.service
+            if [ "$(systemctl is-enabled "$u" 2>/dev/null || true)" != masked ]; then
+              systemctl stop "$u"
+              systemctl mask "$u" >/dev/null
+              did="$did masked"
+            fi
+            echo "USER-MANAGER {{ inventory_hostname }} {{ github_runner_user }} ${did:-ok}"
+          args: { executable: /bin/sh }
+          become: true
+          register: github_runner_user_manager
+          changed_when: github_runner_user_manager.stdout is search('linger-off|masked')
+      rescue:
+        - name: the user manager put back (unmasked, lingering, started), each command's result read
+          ansible.builtin.shell: |
+            u=user@{{ github_runner_uid }}.service
+            systemctl unmask "$u" >/dev/null 2>&1; echo "unmask=$?"
+            loginctl enable-linger {{ github_runner_user | quote }} >/dev/null 2>&1; echo "enable-linger=$?"
+            systemctl start "$u" >/dev/null 2>&1; echo "start=$?"
+            echo "active=$(systemctl is-active "$u" 2>/dev/null)"
+          args: { executable: /bin/sh }
+          become: true
+          register: github_runner_um_restored
+          changed_when: true
+          failed_when: false
+
+        - name: the run fails, the user manager put back
+          ansible.builtin.fail:
+            msg: >-
+              USER-MANAGER-RESTORED {{ inventory_hostname }} {{ github_runner_user }}: taking the user manager failed
+              ({{ (ansible_failed_result.stderr | default('') or ansible_failed_result.msg | default('')) | truncate(300) }});
+              put back: {{ github_runner_um_restored.stdout_lines | join(' ') }}; fix the cause and run again
+
+# after the block: a user unit found here is never started by a restore, so the manager stays masked and the run fails
+- name: the login has no user manager, no lingering and no user unit
+  ansible.builtin.shell: |
+    set -u
+    [ ! -e /var/lib/systemd/linger/{{ github_runner_user | quote }} ] || echo "lingers (/var/lib/systemd/linger/{{ github_runner_user }})"
+    s=$(systemctl is-enabled user@{{ github_runner_uid }}.service 2>/dev/null || true)
+    [ "$s" = masked ] || echo "user@{{ github_runner_uid }}.service is ${s:-unknown}, not masked"
+    a=$(systemctl is-active user@{{ github_runner_uid }}.service 2>/dev/null || true)
+    [ "$a" != active ] || echo "user@{{ github_runner_uid }}.service is running"
+    d={{ github_runner_home | quote }}/.config/systemd/user
+    runuser -u {{ github_runner_user | quote }} -- sh -c 'd=$1; [ ! -d "$d" ] || find "$d" -mindepth 1 ! -type d -print' sh "$d" 2>/dev/null
+    exit 0
+  args: { executable: /bin/sh }
+  become: true
+  register: github_runner_user_units
+  changed_when: false
+  when: github_runner_um_ready.stdout | length == 0 and not ansible_check_mode
+
+- name: a runner login with a user manager or a user unit fails the run
+  ansible.builtin.fail:
+    msg: >-
+      RUNNER-LOGIN-USER-UNITS {{ inventory_hostname }} {{ github_runner_user }}: {{ github_runner_user_units.stdout_lines | join('; ') }}:
+      a job could start work outside its unit's sandbox that outlives it (systemd-run --user, a unit under
+      ~/.config/systemd/user); the user manager stays masked and nothing found is removed: look, delete it by hand, and
+      run again
+  when: github_runner_um_ready.stdout | length == 0 and not ansible_check_mode and github_runner_user_units.stdout | length > 0

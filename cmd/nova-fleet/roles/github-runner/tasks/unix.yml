@@ -218,6 +218,11 @@
   loop: "{{ github_runner_want }}"
   loop_control: { loop_var: runner_index }
 
+# A runner login of its own loses its user manager once every unit of it runs on the new run dir (user-manager-off.yml)
+- name: the runner login's user manager, once its units no longer use it (Linux)
+  ansible.builtin.include_tasks: user-manager-off.yml
+  when: github_runner_want | length > 0 and ansible_facts['system'] == 'Linux' and github_runner_sandbox | bool and github_runner_other | bool
+
 # On WSL2, a runner login of its own (a guest distro's runners): no job can open AF_VSOCK to the Windows host
 # (wsl-vsock-check.yml), proved once the units are written
 - name: no job reaches the Windows host's vsock services (WSL2)
