@@ -319,6 +319,10 @@ a file containing `exec nova-config inventory "$@"`.
 `dash` serves two read-only web pages over the rows, in the style of the
 nova-sprint dashboard, until a listener fails. It writes nothing.
 
+![The fleet page](../../docs/assets/nova-config-dash-fleet.png)
+
+![The index page](../../docs/assets/nova-config-dash-index.png)
+
 ```sh
 nova-config dash --listen 127.0.0.1:8091 --index-listen 127.0.0.1:8092 --health ~/.local/state/nova/health-last.txt --month-ceiling 1000
 ```

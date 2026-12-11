@@ -139,10 +139,10 @@ img#logo.logo-tile { width: 6rem; height: 6rem; flex: none; border-radius: 22.5%
 
 /* Fleet: machine | status | os | cores | roles | runners | health | disk */
 .machines .row { --name-cap: 15rem; --S: 9.5rem;
-  grid-template-columns: var(--name-w) var(--status-w) minmax(9rem, .9fr) minmax(4.5rem, .5fr) minmax(9rem, .9fr) minmax(16rem, 2.2fr) minmax(11rem, 1.1fr) minmax(9rem, .9fr); }
+  grid-template-columns: var(--name-w) var(--status-w) minmax(8.5rem, .9fr) minmax(4.5rem, .4fr) minmax(8rem, .8fr) minmax(14rem, 2.4fr) minmax(10rem, 1fr) minmax(5.5rem, .5fr); }
 /* Rented: box | status | provider | $/hour | rented | return by | left | month */
 .rented .row { --name-cap: 15rem; --S: 9.5rem;
-  grid-template-columns: var(--name-w) var(--status-w) minmax(9rem, 1fr) minmax(7rem, .8fr) minmax(10rem, 1fr) minmax(10rem, 1fr) minmax(9rem, 1fr) minmax(8rem, .8fr); }
+  grid-template-columns: var(--name-w) var(--status-w) minmax(9rem, 1fr) minmax(7.5rem, .8fr) minmax(10.5rem, 1fr) minmax(10.5rem, 1fr) minmax(9rem, 1fr) minmax(7.5rem, .8fr); }
 /* Managed hosts: host | status | os | public | serves */
 .managed .row { --name-cap: 15rem; --S: 9.5rem;
   grid-template-columns: var(--name-w) var(--status-w) minmax(9rem, 1fr) minmax(12rem, 1.2fr) minmax(12rem, 3fr); }
