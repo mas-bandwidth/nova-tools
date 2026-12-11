@@ -94,6 +94,7 @@ var kinds = map[string]*kind{
 			{name: "windows_admin_runners", typ: "admins"},
 			{name: "runner_env", typ: "env", def: "{}"},
 			{name: "runner_deploy_keys", typ: "deploykeys"},
+			{name: "admin", typ: "word", word: gitUser},
 			{name: "note", typ: "text", cut: true, free: true},
 		}},
 	"service": {name: "service", table: "services", check: checkService,
@@ -798,11 +799,14 @@ func checkService(r Row) error {
 // checkMachine refuses an admin runner whose account is the machine's login, or whose label another runner of the
 // machine carries (adminClashes). A field that does not parse is left to its own refusal.
 func checkMachine(r Row) error {
+	var p []string
+	if a := r.F["admin"]; a != "" && a == r.F["user"] {
+		p = append(p, fmt.Sprintf("machine %s: admin %s is the machine's user; the admin login is the one the plays log in as to change the machine, and the user has no sudo", r.Name, a))
+	}
 	admins, err := parseAdmins(r.F["windows_admin_runners"])
 	if err != nil {
-		return nil
+		return joined(p)
 	}
-	var p []string
 	for _, a := range admins {
 		if strings.EqualFold(a.Account, r.F["user"]) {
 			p = append(p, fmt.Sprintf("machine %s: admin runner account %s is the machine's user; give the runner its own account", r.Name, a.Account))

@@ -263,9 +263,12 @@ type Machine struct {
 	// RunnerDeployKeys is the read-only deploy keys its runner login fetches private repositories with (the
 	// github-runners play): <url>=<SECRET>, comma-separated, SECRET the name in the machine's seat holding the key
 	RunnerDeployKeys string `json:"runner_deploy_keys"`
-	Note             string `json:"note"`
-	Created          string `json:"created"`
-	Updated          string `json:"updated"`
+	// Admin is the login the fleet's plays log in as for a step that needs root, so User needs no sudo; "" for none
+	// (the plays log in as User for everything)
+	Admin   string `json:"admin"`
+	Note    string `json:"note"`
+	Created string `json:"created"`
+	Updated string `json:"updated"`
 }
 
 // Friend is an AI that works on the fleet, named by its bus name.

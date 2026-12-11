@@ -23,6 +23,7 @@ func TestPlaysTargetTheirGroups(t *testing.T) {
 	const toolchain = "{{ ('bench:runner:&' ~ nova_join_host) if nova_join_host is defined else 'bench:runner' }}"
 	want := map[string][]string{
 		"ai-logins":            {"all:!windows"},
+		"admin-login":          {"all:!windows"},
 		"ci-rules":             {workers},
 		"nexus-bwrap-apparmor": {"runner"},
 		"github-runners":       {"runner"},

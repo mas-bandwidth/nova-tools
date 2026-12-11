@@ -151,3 +151,24 @@ func TestInventoryManaged(t *testing.T) {
 	_, out, _ = fleet(t).run(t, "inventory", "--list")
 	assert.Contains(t, out, `"managed": {`+"\n"+`    "hosts": []`, "no managed machine is an empty group, never none")
 }
+
+// TestInventoryAdminLogin: a Linux machine with an admin login is reached through nova-fleet's nova_ssh connection,
+// which logs a become step in as that login; the user stays ansible_user, so a step without become is the user's.
+func TestInventoryAdminLogin(t *testing.T) {
+	t.Parallel()
+	h := fleet(t)
+	h.ok(t, "machine", "set", "bench-b", "--admin", "root", "--actor", "t")
+	_, out, _ := h.run(t, "inventory", "--host", "bench-b")
+	assert.Contains(t, out, `"nova_admin_login": "root"`)
+	assert.Contains(t, out, `"ansible_connection": "nova_ssh"`)
+	assert.Contains(t, out, `"ansible_user": "nova"`, "the user is still the login a step without become runs as")
+	h.ok(t, "machine", "add", "mac", "--user", "me", "--os", "darwin", "--admin", "root", "--actor", "t")
+	_, out, _ = h.run(t, "inventory", "--host", "mac")
+	assert.NotContains(t, out, "nova_admin_login", "a Mac keeps its login: root does not log in there")
+	code, _, errs := h.run(t, "machine", "set", "bench-b", "--admin", "nova", "--actor", "t")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, errs, "admin nova is the machine's user")
+	code, _, errs = h.run(t, "machine", "set", "bench-b", "--admin", "Root;x", "--actor", "t")
+	assert.NotEqual(t, 0, code)
+	assert.Contains(t, errs, "--admin")
+}
