@@ -2228,6 +2228,24 @@ the fork mas-bandwidth/ethernet-linux-i40e is upstream 2.30.18 unchanged). `zc=y
 zero-copy path (`i40e_xsk_wakeup` in `/proc/kallsyms`). **Rollback.** Remove the file of the guard (named above), then `systemctl daemon-reload` and restart the
 daemon it configures (`systemd-journald`, `ssh`) or `sysctl --system`; `systemctl disable --now nova-disk-report.timer`.
 
+### The nightly reboot, drained
+
+On every Linux machine of the play but a WSL one (a reboot inside WSL ends the distribution, not the machine),
+`nova-reboot-drained.timer` runs `/usr/local/sbin/nova-reboot-drained` (`roles/health/files/nova-reboot-drained`)
+once a night at the machine's own minute: `nova_health_reboot_start_hour` (2) local time plus
+`nova_health_reboot_stagger_min` (20) for each machine before it in the play, kept inside the window, so the fleet
+never reboots at once. It does nothing unless `/var/run/reboot-required` exists (unattended-upgrades writes it) and the
+local hour is in [`nova_health_reboot_start_hour`, `nova_health_reboot_end_hour`). Then each `github-runner-*.service`
+running no job (no `Runner.Worker` in its cgroup) is stopped, so it takes no new one; a busy one is stopped the moment
+its job ends; and the machine waits while a file is in `/run/nova-netwatch/hold.d` or `/run/nova-reboot/hold.d`, or a
+process matches a line of `/etc/nova/reboot-busy-patterns` (`nova_health_reboot_busy_patterns`: nova-reserve runs),
+every 30 s. Drained, it reboots; still busy when the window ends, it starts every unit it stopped and waits for the next
+night. Each run writes one journal line (`journalctl -t nova-reboot`): `REBOOT none-required`, `outside-window`,
+`rebooting stopped=<units>` or `gave-up busy=<what> restarted=<units>`. A unit stopped in the second after a job ends can
+lose the job GitHub has just dispatched to it (the play's own restarts take labels off first; this one has no GitHub
+token at night). The play's line: `REBOOT-NIGHTLY <machine> at=<hh:mm> window=2-6 set|as declared|WOULD-SET required=<yes|no>`,
+or `off` (`nova_health_reboot: false`, WSL).
+
 ## netwatch
 
 A Linux machine that loses its network or the tailnet gets itself back, with no person and no power cycle; one that

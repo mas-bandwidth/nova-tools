@@ -92,3 +92,13 @@ nova_reserve_dir: /var/tmp/nova-reserve
 # services row running `nexus-server housekeep-run`): its first line is the HOUSEKEEPING line of the receipt, so every
 # machine's last run is read in one place, `nova-fleet health -- --check --tags housekeeping`. Empty: not read.
 nova_health_housekeeping_status: "{{ nova_home }}/.nexus/server/housekeeping.status"
+
+# The nightly reboot (files/nova-reboot-drained): when /var/run/reboot-required exists, between start and end hour of
+# the machine's local clock, after its runner units and protected jobs are drained; each machine at its own minute,
+# stagger minutes after the one before it in the play. A pattern here (pgrep -f) holds it, as a file in netwatch's or
+# /run/nova-reboot/hold.d does. false turns the timer off.
+nova_health_reboot: true
+nova_health_reboot_start_hour: 2
+nova_health_reboot_end_hour: 6
+nova_health_reboot_stagger_min: 20   # a guess: a drained machine is back well inside it; unmeasured
+nova_health_reboot_busy_patterns: ['nova-reserve(( --dir [^ ]+)? run | .* -- )']

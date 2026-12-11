@@ -1,0 +1,82 @@
+#!/bin/bash
+# nova-reboot-drained (cmd/nova-fleet/README.md, "health"): the nightly reboot a package upgrade asked for, taken only
+# once the machine's work is drained. Run by nova-reboot-drained.timer inside the night window of the machine's own
+# clock; one run per night, no state kept between runs.
+#
+#   1. Nothing to do unless $REQUIRED exists (unattended-upgrades writes /var/run/reboot-required), or outside the
+#      window [START, END) of the local hour.
+#   2. Each GitHub Actions runner unit (github-runner-*.service) that runs no job (no Runner.Worker in its cgroup) is
+#      stopped, so it takes no new one; a busy unit is left to finish its job and is stopped the moment it is idle.
+#   3. Then the machine waits while a hold file is in any of HOLD_DIRS (netwatch's protected jobs) or a process
+#      matches a line of BUSY_PATTERNS (nova-reserve runs), checking every POLL seconds.
+#   4. All drained and nothing held: one journal line, then the reboot. The runner units start again at boot.
+#      Still busy when the window ends: every unit this run stopped is started again, one journal line names what
+#      was busy, and the reboot waits for the next night.
+#
+# Lines go to the journal (logger -t nova-reboot) and stdout: REBOOT none-required | outside-window | rebooting
+# stopped=<units> | gave-up busy=<what> restarted=<units>.
+set -u
+REQUIRED=${NOVA_REBOOT_REQUIRED:-/var/run/reboot-required}
+START=${NOVA_REBOOT_START_HOUR:-2}
+END=${NOVA_REBOOT_END_HOUR:-6}
+POLL=${NOVA_REBOOT_POLL:-30}
+HOLD_DIRS=${NOVA_REBOOT_HOLD_DIRS:-/run/nova-netwatch/hold.d /run/nova-reboot/hold.d}
+BUSY_PATTERNS=${NOVA_REBOOT_BUSY_PATTERNS:-/etc/nova/reboot-busy-patterns}
+SYSTEMCTL=${NOVA_REBOOT_SYSTEMCTL:-systemctl}
+CGROOT=${NOVA_REBOOT_CGROOT:-/sys/fs/cgroup}
+PROC=${NOVA_REBOOT_PROC:-/proc}
+HOUR=${NOVA_REBOOT_HOUR:-date +%H}   # the local hour, as a command
+SLEEP=${NOVA_REBOOT_SLEEP:-sleep}
+
+log() { logger -t nova-reboot -p "user.${2:-info}" -- "$1" 2>/dev/null; echo "$1"; }
+hour() { h=$($HOUR); echo $((10#$h)); }
+inwindow() { h=$(hour); [ "$h" -ge "$START" ] && [ "$h" -lt "$END" ]; }
+
+# a unit is busy while any process of its cgroup (and the cgroups under it) is a Runner.Worker
+busy_unit() {
+  cg=$($SYSTEMCTL show -P ControlGroup "$1" 2>/dev/null)
+  [ -n "$cg" ] || return 1
+  find "$CGROOT$cg" -name cgroup.procs 2>/dev/null | while read -r f; do cat "$f"; done | while read -r pid; do
+    tr '\0' ' ' < "$PROC/$pid/cmdline" 2>/dev/null | grep -q 'Runner\.Worker' && { echo busy; break; }
+  done | grep -q busy
+}
+
+held() {
+  for d in $HOLD_DIRS; do
+    [ -n "$(ls -A "$d" 2>/dev/null)" ] && { echo "hold:$d"; return 0; }
+  done
+  [ -f "$BUSY_PATTERNS" ] || return 1
+  while read -r p; do
+    [ -n "$p" ] && pgrep -f -- "$p" >/dev/null && { echo "process:$p"; return 0; }
+  done < "$BUSY_PATTERNS"
+  return 1
+}
+
+[ -e "$REQUIRED" ] || { log "REBOOT none-required"; exit 0; }
+inwindow || { log "REBOOT outside-window hour=$(hour) window=$START-$END"; exit 0; }
+
+units=$($SYSTEMCTL list-units --type=service --state=active --plain --no-legend 'github-runner-*.service' 2>/dev/null | awk '{print $1}')
+stopped=""
+while :; do
+  pending=""
+  for u in $units; do
+    case " $stopped " in *" $u "*) continue ;; esac
+    if busy_unit "$u"; then
+      pending="$pending $u"
+    elif $SYSTEMCTL stop "$u"; then
+      stopped="$stopped $u"
+    else
+      pending="$pending $u"
+    fi
+  done
+  hold=$(held)
+  [ -z "$pending" ] && [ -z "$hold" ] && break
+  if ! inwindow; then
+    for u in $stopped; do $SYSTEMCTL start "$u"; done
+    log "REBOOT gave-up busy=$(echo $pending $hold | tr ' ' ',') restarted=$(echo $stopped | tr ' ' ',')" warning
+    exit 0
+  fi
+  $SLEEP "$POLL"
+done
+log "REBOOT rebooting stopped=$(echo $stopped | tr ' ' ',')" notice
+exec $SYSTEMCTL reboot
