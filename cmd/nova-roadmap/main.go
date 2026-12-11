@@ -71,8 +71,10 @@ func run(dir string, args []string, stdout, stderr io.Writer) int {
 		return a.render(rest, false)
 	case "check":
 		return a.render(rest, true)
+	case "serve":
+		return a.serve(rest)
 	}
-	return a.refuse("%q is no verb; the verbs are example, render, check, version and help", verb)
+	return a.refuse("%q is no verb; the verbs are example, render, check, serve, version and help", verb)
 }
 
 func versionString() string {
@@ -99,7 +101,7 @@ func (a *app) help(args []string) int {
 	}
 	text, ok := verbHelp[args[0]]
 	if !ok {
-		return a.refuse("help %s: no such topic; the topics are example, render, check and form", args[0])
+		return a.refuse("help %s: no such topic; the topics are example, render, check, serve and form", args[0])
 	}
 	fmt.Fprint(a.stdout, text)
 	return exitOK
@@ -249,8 +251,9 @@ usage:
   nova-roadmap example [--out docs/roadmap.sexp] [--dry-run]
   nova-roadmap render [--file docs/roadmap.sexp] [--out ROADMAP.md] [--evidence DIR] [--dry-run]
   nova-roadmap check [--file docs/roadmap.sexp] [--out ROADMAP.md] [--evidence DIR]
+  nova-roadmap serve --listen ADDR --repos [ORG=]DIR [--repos ...] [--every 1m]
   nova-roadmap version
-  nova-roadmap help [example | render | check | form]
+  nova-roadmap help [example | render | check | serve | form]
 
 The data's shape, with a worked example: nova-roadmap help form
 
@@ -265,6 +268,7 @@ example (a first run, in a repository's root):
 `
 
 var verbHelp = map[string]string{
+	"serve": serveHelp,
 	"example": `usage: nova-roadmap example [--out docs/roadmap.sexp] [--dry-run]
 
 Writes a starter data file (the worked example of nova-roadmap help form), making its
@@ -298,6 +302,28 @@ flags:
   --evidence <dir>   the evidence overlay (default roadmap-evidence/ beside --file, when it exists)
 `,
 }
+
+var serveHelp = `usage: nova-roadmap serve --listen ADDR --repos [ORG=]DIR [--repos [ORG=]DIR ...] [--every 1m]
+
+Serves one read-only web page, in the nova-sprint dashboard's style, of every roadmap in
+the git repositories under each --repos directory (bare or work trees, one level down;
+ORG labels them, default the directory's name): a summary row per repository with each
+area's share of ✅ cells, every area's table on a click, and the progress of them all.
+Each repository is read at its HEAD through git, as render reads files: docs/roadmap.sexp
+and the overlay docs/roadmap-evidence/*.sexp; one without docs/roadmap.sexp is left out.
+It fetches nothing: whoever owns the directories keeps them current.
+
+The page asks for its data once a second and is answered from a copy. The repositories
+are read at most every --every (default 1m, at least 10s), only while the page was asked
+for in the last minute; a repository whose HEAD has not moved is not read again. Plain
+HTTP, GET and HEAD only, no login: put it behind a proxy that adds TLS and access.
+Runs until the listener fails.
+
+flags:
+  --listen <addr>        the address to serve on, such as 127.0.0.1:8093
+  --repos [org=]<dir>    a directory of repositories; give it once for each
+  --every <duration>     how often the repositories are read while the page is open
+`
 
 var formTopic = `The data, docs/roadmap.sexp: one (:key value ...) list. A worked example, two areas,
 the first with one "done" column, the second with an axis (here, languages) as its columns:

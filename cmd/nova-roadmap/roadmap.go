@@ -615,48 +615,79 @@ func (rm *Roadmap) Rows() int {
 	return n
 }
 
-// Table is one area's table, its complete row and its source link: what sits
-// between the area's markers.
-func (rm *Roadmap) Table(id, source string) string {
+// Grid is one area as the tables show it: its columns, each row's ✅ (true) or ❌ per column, and the complete
+// row, the share of ✅ cells in each column rounded down. Table writes it as Markdown; the dashboard (serve) draws it.
+type Grid struct {
+	Title    string
+	Columns  []string
+	Rows     []GridRow
+	Complete []int
+}
+
+// GridRow is one feature of a Grid.
+type GridRow struct {
+	Title string
+	Later bool
+	Marks []bool
+}
+
+// Grid is the area id's grid.
+func (rm *Roadmap) Grid(id string) Grid {
 	n := rm.Nodes[id]
-	var b strings.Builder
 	green := map[[2]string]bool{}
 	for _, c := range n.Cells {
 		green[[2]string{c[0], c[1]}] = rm.Cell(c[2])
 	}
-	b.WriteString("| feature")
+	g := Grid{Title: n.Title}
 	for _, c := range n.Columns {
-		fmt.Fprintf(&b, " | %s", c.Title)
+		g.Columns = append(g.Columns, c.Title)
+	}
+	counts := make([]int, len(n.Columns))
+	for _, r := range n.Rows {
+		row := GridRow{Title: r.Title, Later: r.Later}
+		for i, c := range n.Columns {
+			ok := green[[2]string{r.ID, c.ID}]
+			row.Marks = append(row.Marks, ok)
+			if ok {
+				counts[i]++
+			}
+		}
+		g.Rows = append(g.Rows, row)
+	}
+	for _, k := range counts {
+		g.Complete = append(g.Complete, 100*k/len(n.Rows))
+	}
+	return g
+}
+
+// Table is one area's table, its complete row and its source link: what sits
+// between the area's markers.
+func (rm *Roadmap) Table(id, source string) string {
+	g := rm.Grid(id)
+	var b strings.Builder
+	b.WriteString("| feature")
+	for _, c := range g.Columns {
+		fmt.Fprintf(&b, " | %s", c)
 	}
 	b.WriteString(" |\n|---")
-	for range n.Columns {
+	for range g.Columns {
 		b.WriteString("|:---:")
 	}
 	b.WriteString("|\n")
-	for _, r := range n.Rows {
+	for _, r := range g.Rows {
 		title := r.Title
 		if r.Later {
 			title += " (later)"
 		}
 		fmt.Fprintf(&b, "| %s", title)
-		for _, c := range n.Columns {
-			mark := "❌"
-			if green[[2]string{r.ID, c.ID}] {
-				mark = "✅"
-			}
-			fmt.Fprintf(&b, " | %s", mark)
+		for _, ok := range r.Marks {
+			fmt.Fprintf(&b, " | %s", map[bool]string{true: "✅", false: "❌"}[ok])
 		}
 		b.WriteString(" |\n")
 	}
 	b.WriteString("| complete")
-	for _, c := range n.Columns {
-		g := 0
-		for _, r := range n.Rows {
-			if green[[2]string{r.ID, c.ID}] {
-				g++
-			}
-		}
-		fmt.Fprintf(&b, " | %d%%", 100*g/len(n.Rows))
+	for _, p := range g.Complete {
+		fmt.Fprintf(&b, " | %d%%", p)
 	}
 	fmt.Fprintf(&b, " |\n\n[Source data](%s)\n", source)
 	return b.String()

@@ -1,0 +1,85 @@
+{
+  "build": "BUILD",
+  "data": {
+    "areas": [
+      {
+        "cells": 6,
+        "columns": [
+          "go",
+          "cs"
+        ],
+        "complete": [
+          66,
+          33
+        ],
+        "done": 3,
+        "id": "wire",
+        "rows": [
+          {
+            "Later": false,
+            "Marks": [
+              true,
+              true
+            ],
+            "Title": "integers"
+          },
+          {
+            "Later": false,
+            "Marks": [
+              true,
+              false
+            ],
+            "Title": "floats"
+          },
+          {
+            "Later": true,
+            "Marks": [
+              false,
+              false
+            ],
+            "Title": "tagged unions"
+          }
+        ],
+        "title": "Packet   wire"
+      },
+      {
+        "cells": 2,
+        "columns": [
+          "done"
+        ],
+        "complete": [
+          50
+        ],
+        "done": 1,
+        "id": "tools",
+        "rows": [
+          {
+            "Later": false,
+            "Marks": [
+              true
+            ],
+            "Title": "render a page"
+          },
+          {
+            "Later": false,
+            "Marks": [
+              false
+            ],
+            "Title": "check for drift"
+          }
+        ],
+        "title": "Tools"
+      }
+    ],
+    "cells": 8,
+    "commit": "aaaaaaaaaaaa",
+    "committed_at": "2026-02-28T10:00:00Z",
+    "done": 4,
+    "key": "org-a/app",
+    "later": 2,
+    "name": "app",
+    "org": "org-a"
+  },
+  "fetchedAt": "2026-03-01T00:16:40Z",
+  "ok": true
+}

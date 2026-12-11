@@ -1,0 +1,66 @@
+{
+  "build": "BUILD",
+  "data": {
+    "at": "2026-03-01T00:16:40Z",
+    "repos": [
+      {
+        "areas": [
+          {
+            "cells": 6,
+            "done": 3,
+            "title": "Packet   wire"
+          },
+          {
+            "cells": 2,
+            "done": 1,
+            "title": "Tools"
+          }
+        ],
+        "cells": 8,
+        "commit": "aaaaaaaaaaaa",
+        "committed_at": "2026-02-28T10:00:00Z",
+        "done": 4,
+        "key": "org-a/app",
+        "later": 2,
+        "name": "app",
+        "org": "org-a"
+      },
+      {
+        "areas": [],
+        "cells": 0,
+        "commit": "bbbbbbbbbbbb",
+        "committed_at": "2026-02-27T10:00:00Z",
+        "done": 0,
+        "error": "roadmap: file=docs/roadmap.sexp: unbalanced form; input ended at byte=16",
+        "key": "org-a/bad",
+        "later": 0,
+        "name": "bad",
+        "org": "org-a"
+      },
+      {
+        "areas": [
+          {
+            "cells": 6,
+            "done": 2,
+            "title": "Packet   wire"
+          },
+          {
+            "cells": 2,
+            "done": 1,
+            "title": "Tools"
+          }
+        ],
+        "cells": 8,
+        "commit": "dddddddddddd",
+        "committed_at": "2026-02-25T10:00:00Z",
+        "done": 3,
+        "key": "org-b/lib",
+        "later": 2,
+        "name": "lib",
+        "org": "org-b"
+      }
+    ]
+  },
+  "fetchedAt": "2026-03-01T00:16:40Z",
+  "ok": true
+}

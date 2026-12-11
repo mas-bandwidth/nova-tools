@@ -1,0 +1,201 @@
+/* The sprint dashboard's sheet (nova-sprint modules/dash/page/index.html), cut to what these pages use: always
+   dark, 28 px type to read across a room, a 16 px grid, full-width panels stacked, never two columns and never a
+   sideways scroll. The tokens are the sprint page's, value for value. */
+:root, :root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0d0f12;
+  --surface: #14171b;
+  --border: #23272e;
+  --border-strong: #30353d;
+  --text: #eef0f3;
+  --text-2: #a4aab4;
+  --text-3: #6b727d;
+  --text-4: #30353d;
+  --track: #262a31;
+  --s-working: #3d9bff;
+  --s-landed: #199e70;
+  --good: #22b35e;
+  --warning: #fab219;
+  --critical: #e05252;
+  --good-tint: rgba(34,179,94,.14);
+  --warning-tint: rgba(250,178,25,.14);
+  --critical-tint: rgba(224,82,82,.14);
+  --neutral-tint: rgba(164,170,180,.12);
+  --flash: #7cb4ff;
+  --flash-tint: rgba(57,135,229,.24);
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 1.75rem/2.5rem -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+  padding: 2rem 2rem 4rem;
+}
+.num, .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; letter-spacing: 0; }
+.num { text-align: right; }
+.row.head .num { font-family: inherit; text-align: right; }
+.muted { color: var(--text-2); }
+.faint { color: var(--text-3); }
+a { color: inherit; text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: .25rem; }
+a:hover { text-decoration-color: var(--text-2); }
+
+/* top bar: the robot tile, the page's word in the sprint wordmark's face, chips, the data's clock at the right */
+.top { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; margin-bottom: 2rem; }
+.brand, .meta, .right { display: contents; }
+.brand h1 { margin: 0 1rem 0 0; display: inline-flex; align-items: center; gap: 2rem; font-weight: 650; }
+img#logo.logo-tile { width: 6rem; height: 6rem; flex: none; border-radius: 22.5%; }
+@media (min-width: 1200px) { img#logo.logo-tile { width: 7.5rem; height: 7.5rem; } .wordmark { font-size: 7rem; line-height: 7.5rem; } }
+.wordmark { font-family: ui-rounded, "SF Pro Rounded", "Nunito", system-ui, sans-serif; font-weight: 800; font-size: 5.5rem; line-height: 6rem; letter-spacing: -.02em; color: var(--text); text-transform: lowercase; transform: translateY(-.0795em); display: inline-block; white-space: nowrap; }
+.wordmark.nofit { display: none; }
+.chip[hidden] { display: none; }
+.chip { display: inline-flex; align-items: center; gap: 0.75rem; height: 3rem; padding: 0 1rem .2333em; border: 1px solid var(--border); border-radius: 0.75rem; color: var(--text-2); font-size: 1.5rem; }
+.chip b { color: var(--text); font-weight: 550; }
+.chip.alert { border-color: var(--critical); background: var(--critical-tint); }
+.chip.alert b { color: var(--critical); }
+.opt-chip.nofit { display: none; }
+.live { display: inline-flex; align-items: center; gap: 1rem; font-size: 1.625rem; color: var(--text-2); margin-left: auto; }
+.live .tz { color: var(--text-3); }
+#live-text { display: inline-block; transform: translateY(-.1em); }
+.live .clk { white-space: pre; }
+.sp { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; white-space: pre; }
+.live .hms { display: inline-block; width: 8ch; text-align: right; }
+
+/* hero: five tiles in a row from 2000 px; three and two below that; two per row, the last full width and centred, below 1100 px */
+.hero { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2rem; margin-bottom: 3rem; }
+@media (max-width: 2000px) {
+  .hero { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .hero .tile { grid-column: span 2; }
+  .hero .tile:nth-child(n+4) { grid-column: span 3; }
+}
+@media (max-width: 1100px) {
+  .hero { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hero .tile, .hero .tile:nth-child(n+4) { grid-column: auto; }
+  .hero .tile:last-child { grid-column: 1 / -1; text-align: center; }
+}
+.tile { background: var(--surface); border: 1px solid var(--border); border-radius: 1.5rem; padding: 2rem; min-width: 0; }
+.label { font-size: 1.5rem; line-height: 2rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--text-3); }
+.big { font-size: 4.5rem; line-height: 1.3; font-weight: 600; margin-top: 0.5rem; white-space: nowrap; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+.big small { margin-left: 0.5rem; font-size: .5em; font-weight: 500; color: var(--text-2); }
+.big.good { color: var(--good); } .big.warning { color: var(--warning); } .big.critical { color: color-mix(in srgb, var(--critical) 72%, #000); }
+.sub { font-size: 1.625rem; line-height: 2.25rem; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sub b { color: var(--text); font-weight: 500; }
+
+/* the progress card: a label, a legend, and one bar of cells (the sprint page's Cards by state) */
+.progress-card { background: var(--surface); border: 1px solid var(--border); border-radius: 1.5rem; padding: 2rem 3rem; margin-bottom: 3rem; }
+.progress-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 1rem 2rem; margin-bottom: 1.5rem; }
+.legend { display: flex; gap: 0.5rem 2rem; flex-wrap: wrap; font-size: 1.5rem; color: var(--text-2); }
+.legend span { display: inline-flex; align-items: center; gap: 0.75rem; }
+.sw { width: 1rem; height: 1rem; border-radius: 1px; display: inline-block; flex: none; }
+.cells { display: grid; gap: 0.125rem; grid-auto-rows: 2rem; min-width: 0; }
+.cell { height: 100%; border-radius: 1px; background: var(--track); min-width: 0; }
+.cell.done, .sw.done { background: var(--s-landed); }
+.cell.later, .sw.later { background: #4a4f58; }
+.cell.todo, .sw.todo { background: var(--track); }
+
+/* panels */
+.panel { background: var(--surface); border: 1px solid var(--border); border-radius: 1.5rem; min-width: 0; overflow: hidden; --E: clamp(18.5rem, 45vw, 42rem); }
+.panel + .panel, #areas > .panel:first-child { margin-top: 3rem; }
+.panel[hidden] { display: none; }
+.panel-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.5rem 2rem; padding: 2rem 3rem 1rem; }
+.panel-head h2 { margin: 0; font-size: 2rem; line-height: 3rem; font-weight: 600; }
+.panel-head .muted { font-size: 1.625rem; }
+.panel-head .fold { margin-left: auto; align-self: center; width: 2.25rem; height: 2.25rem; border: 1px solid var(--border); border-radius: 0.5rem; background: transparent; color: var(--text-2); cursor: pointer; font: inherit; line-height: 1; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
+.panel-head .fold:hover { color: var(--text); }
+.panel-head .fold::before { content: "\2303"; font-size: 1.5rem; display: block; transition: transform 160ms ease-out; }
+.panel.folded .panel-head .fold::before { transform: rotate(180deg); }
+.panel.folded > .scroll, .panel.folded > .empty { display: none; }
+.panel.folded .panel-head { padding-bottom: 2rem; }
+.empty { padding: 1rem 3rem 3rem; color: var(--text-2); font-size: 1.625rem; }
+
+/* rows: one CSS grid per row; the status column of every table ends at the same edge (--E) so pills line up down the page */
+.rows { padding: 0 0 1rem; }
+.row { display: grid; align-items: center; column-gap: var(--gap, 2.5rem); padding: 0 var(--pad, 2rem); min-height: 5rem; border-bottom: 1px solid var(--border); }
+.row:last-child { border-bottom: 0; }
+.row > * { min-width: 0; }
+.row.head { min-height: 4rem; border-bottom: 1px solid var(--border-strong); font-size: 1.5rem; line-height: 2rem; font-weight: 600; color: var(--text-3); }
+.row.total { border-top: 1px solid var(--border-strong); border-bottom: 0; font-weight: 600; }
+.panel .row { --name-w: min(var(--name-cap, 15rem), calc(var(--E) - var(--pad, 2rem) - var(--gap, 2.5rem) - var(--S, 9.5rem)));
+  --status-w: calc(var(--E) - var(--pad, 2rem) - var(--gap, 2.5rem) - var(--name-w)); }
+.row > :nth-child(2) { justify-self: end; }
+.name { font-weight: 550; white-space: normal; overflow-wrap: anywhere; }
+.cut { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.zero { color: var(--text-3); }
+.warn { color: var(--warning); }
+.crit { color: var(--critical); }
+.okc { color: var(--good); }
+.small { color: var(--text-2); font-size: .8em; }
+.pill { display: inline-flex; align-items: center; gap: 0.75rem; height: 3rem; padding: 0 1rem; border-radius: 1.5rem; font-size: 1.5rem; font-weight: 550; background: var(--neutral-tint); color: var(--text); white-space: nowrap; }
+.dot { width: 0.75rem; height: 0.75rem; border-radius: 50%; background: var(--text-3); flex: none; }
+.pill.good { background: var(--good-tint); } .pill.good .dot { background: var(--good); }
+.pill.warning { background: var(--warning-tint); } .pill.warning .dot { background: var(--warning); }
+.pill.critical { background: var(--critical-tint); } .pill.critical .dot { background: var(--critical); }
+.pill.done .dot { background: var(--s-landed); }
+.pill.active .dot { background: var(--s-working); }
+.alt { display: none; }
+
+/* Fleet: machine | status | os | cores | roles | runners | health | disk */
+.machines .row { --name-cap: 15rem; --S: 9.5rem;
+  grid-template-columns: var(--name-w) var(--status-w) minmax(8.5rem, .9fr) minmax(4.5rem, .4fr) minmax(8rem, .8fr) minmax(14rem, 2.4fr) minmax(10rem, 1fr) minmax(5.5rem, .5fr); }
+/* Rented: box | status | provider | $/hour | rented | return by | left | month */
+.rented .row { --name-cap: 15rem; --S: 9.5rem;
+  grid-template-columns: var(--name-w) var(--status-w) minmax(9rem, 1fr) minmax(7.5rem, .8fr) minmax(10.5rem, 1fr) minmax(10.5rem, 1fr) minmax(9rem, 1fr) minmax(7.5rem, .8fr); }
+/* Managed hosts: host | status | os | public | serves */
+.managed .row { --name-cap: 15rem; --S: 9.5rem;
+  grid-template-columns: var(--name-w) var(--status-w) minmax(9rem, 1fr) minmax(12rem, 1.2fr) minmax(12rem, 3fr); }
+/* Services: service | status | what it is | link | machine */
+.services .row { --name-cap: 15rem; --S: 8rem;
+  grid-template-columns: var(--name-w) var(--status-w) minmax(14rem, 3fr) minmax(16rem, 2.4fr) minmax(8rem, .8fr); }
+.services .links a { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.services .links a + a { color: var(--text-2); font-size: .85em; }
+/* Roadmap: repo | status | sections | features | complete */
+.repos .row { --name-cap: 20rem; --S: 9.5rem;
+  grid-template-columns: var(--name-w) var(--status-w) minmax(16rem, 3fr) minmax(8rem, .8fr) minmax(8rem, .8fr); }
+.repos .row .name { cursor: pointer; }
+.repos .row .name:hover { text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: .25rem; }
+.repos .row.open .name { color: var(--flash); }
+/* an area's table: feature, then one ✅/❌ cell per column */
+.area .row { --pad: 3rem; grid-template-columns: minmax(14rem, 3fr) repeat(var(--cols, 1), minmax(4.5rem, 1fr)); }
+.area .row > :nth-child(2) { justify-self: center; }
+.area .row > .mark { text-align: center; }
+.area .row.head > :not(:first-child) { text-align: center; }
+
+/* compact forms: name | status (the dot only) | one figure, chosen by measurement when a row would overflow */
+.panel.compact .row { --pad: 1.5rem; --gap: 1.5rem; --S: 3.5rem; }
+.panel.compact .panel-head, .panel.compact .empty { padding-left: 1.5rem; padding-right: 1.5rem; }
+.panel.compact .row { grid-template-columns: minmax(0, 1fr) var(--status-w) minmax(10.5rem, auto); }
+.panel.compact .row > :nth-child(n+3):not(.keep) { display: none; }
+.panel.compact .pill > span:last-child { display: none; }
+.panel.compact .row > :nth-child(2) { margin-right: 1.5rem; }
+.area.compact .row { grid-template-columns: minmax(0, 1fr) repeat(var(--cols, 1), minmax(3rem, auto)); }
+.area.compact .row > :nth-child(n+2) { display: block; }
+
+footer { margin-top: 3rem; font-size: 1.5rem; line-height: 2.25rem; color: var(--text-4); text-align: center; font-weight: 200; }
+footer a { color: var(--text-4); text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 0.25rem; }
+footer a:hover { color: var(--text); }
+
+/* emphasis on change: blue text and a soft tint, fading back over 1.5 s; the first render never flashes */
+@keyframes flash { from { color: var(--flash); background-color: var(--flash-tint); } to { } }
+.fv { display: inline-block; padding: 0 0.375rem; margin: 0 -6px; border-radius: 0.25rem; }
+.flash { animation: flash 1.5s ease-out; }
+@media (prefers-reduced-motion: reduce) { .flash { animation: none; } }
+
+@media (max-width: 600px) {
+  html { font-size: 10.5px; }
+  img#logo.logo-tile { width: 64px; height: 64px; }
+  .wordmark { white-space: normal; }
+  body { padding: 16px 16px 32px; }
+  .hero { gap: 12px; }
+  .hero .tile { padding: 16px; }
+  .big { font-size: 2.75rem; }
+  .panel.compact .row { --pad: 1rem; --gap: 1rem; min-height: 4.5rem; }
+  .panel.compact .panel-head, .panel.compact .empty { padding-left: 1rem; padding-right: 1rem; }
+  .chip-label { display: none; }
+}
+@media (max-width: 400px) {
+  html { font-size: 10px; }
+  .progress-card { padding: 16px; }
+}
