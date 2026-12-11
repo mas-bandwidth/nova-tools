@@ -72,6 +72,12 @@ nova-secrets grant NAME[,NAME] --to <seat> --pins <dir> --store <dir> --key <fil
   --pub and --recovery write one that is absent and refuse one that differs (reason=key-changed), as does a
   seat rule whose key is not the pin. A grant that would change nothing writes nothing. Pushing is yours.
 
+nova-secrets revoke NAME[,NAME] --to <seat> --pins <dir> --store <dir> --key <file> [--as <seat>] [--sops <path>]
+  Take names this node granted out of <seat>.grants.yaml: it is rewritten whole from the --as seat's values, sealed
+  as grant seals it, with the ledger's names less these, and the ledger records it. Refused for a name the ledger
+  does not hold (reason=no-name) and for every name the seat holds (remove the seat: seat remove). The seat's
+  machine still holds the old file until it pulls the store; the value was there, so rotate it. Pushing is yours.
+
 nova-secrets names --store <dir> [--as <seat>]
   List the names in <seat>.yaml and <seat>.grants.yaml, one per line, from the plaintext keys. No key, no value read.
   A key that is no environment variable name is not printed and is counted as refused=<n> on stderr.
@@ -232,7 +238,7 @@ func (t tool) main(args []string) int {
 	}
 	var err error
 	if run, ok := map[string]func(tool, []string) error{"init": tool.initStore, "names": tool.names, "exec": tool.exec, "set": tool.set,
-		"seat add": tool.seatAdd, "seat list": tool.seatList, "seat remove": tool.seatRemove, "grant": tool.grant, "rekey": tool.rekey}[verb]; ok {
+		"seat add": tool.seatAdd, "seat list": tool.seatList, "seat remove": tool.seatRemove, "grant": tool.grant, "revoke": tool.revoke, "rekey": tool.rekey}[verb]; ok {
 		err = run(t, rest)
 	} else if verb == "seat" {
 		verb, err = "seat add", bad("the seat verbs are: seat add <seat> <age-public-key> --store <dir>, seat list --store <dir>, and seat remove <seat> --store <dir>")
@@ -259,7 +265,7 @@ func (t tool) main(args []string) int {
 }
 
 func (t tool) unknownVerb(verb string) int {
-	fmt.Fprintf(t.stderr, "nova-secrets: unknown verb %q (init, seat add, seat list, seat remove, set, grant, names, exec, rekey); run: nova-secrets help\n", verb)
+	fmt.Fprintf(t.stderr, "nova-secrets: unknown verb %q (init, seat add, seat list, seat remove, set, grant, revoke, names, exec, rekey); run: nova-secrets help\n", verb)
 	return 2
 }
 
@@ -286,7 +292,7 @@ func (t tool) parse(verb string, args []string, npos int, needKey bool, also ...
 		return o, nil, bad("%s", msg)
 	}
 	takes := map[string]string{"init": "store recovery pins", "seat add": "store", "seat list": "store", "seat remove": "store pins", "names": "store as",
-		"set": "store key pins as recovery sops", "grant": "to pins store key as pub recovery sops", "exec": "only store key as sops", "rekey": "store key keys verify-key pins sops"}[verb]
+		"set": "store key pins as recovery sops", "grant": "to pins store key as pub recovery sops", "revoke": "to pins store key as sops", "exec": "only store key as sops", "rekey": "store key keys verify-key pins sops"}[verb]
 	fs.Visit(func(f *flag.Flag) {
 		if err == nil && !slices.Contains(strings.Fields(takes), f.Name) {
 			err = bad("unknown flag --%s", f.Name)
@@ -310,13 +316,13 @@ func (t tool) parse(verb string, args []string, npos int, needKey bool, also ...
 	if verb == "init" && o.recovery == "" {
 		missing = append(missing, "--recovery <age-public-key>")
 	}
-	if verb == "grant" && o.to == "" {
+	if (verb == "grant" || verb == "revoke") && o.to == "" {
 		missing = append(missing, "--to <seat>")
 	}
 	if verb == "rekey" && (o.key == "" || o.keys == "" || o.verify == "") { // no default key: it is the recovery key
 		missing = append(missing, "--key <the recovery key now>, --keys <file>, --verify-key <the new recovery key>")
 	}
-	if o.pins == "" && slices.Contains([]string{"grant", "set", "seat remove", "rekey"}, verb) {
+	if o.pins == "" && slices.Contains([]string{"grant", "revoke", "set", "seat remove", "rekey"}, verb) {
 		if o.pins = envValue(t.environ, "NOVA_SECRETS_PINS"); o.pins == "" {
 			o.pins = filepath.Join(t.configDir(), "pins")
 		}
@@ -1556,8 +1562,13 @@ func pinned(dir, name, want string) (string, error) {
 // grant writes <to>.grants.yaml from the --as seat's values, sealed with sops --config /dev/null to the pinned seat
 // key and the pinned recovery key: .sops.yaml, operators and the store's recovery.pub choose nothing, and the
 // granting key is never a recipient. Model: cmd/nova-secrets/tla/Recipients.tla, Grant.
-func (t tool) grant(args []string) error {
-	o, pos, err := t.parse("grant", args, 1, true)
+func (t tool) grant(args []string) error { return t.grantOrRevoke("grant", args) }
+
+// revoke rewrites <to>.grants.yaml as grant does, with the named values taken out of the ledger's names.
+func (t tool) revoke(args []string) error { return t.grantOrRevoke("revoke", args) }
+
+func (t tool) grantOrRevoke(verb string, args []string) error {
+	o, pos, err := t.parse(verb, args, 1, true)
 	if err != nil {
 		return err
 	}
@@ -1621,7 +1632,25 @@ func (t tool) grant(args []string) error {
 	if present && !slices.Equal(slices.Sorted(slices.Values(inFile)), held) { // an absent file is written again from the ledger
 		return deny("grants-changed", "%s names %d value(s), not the %d this node's ledger granted: the store was edited, or the ledger is lost; remove %s from the store, commit, then grant every name again", file, len(inFile), len(held), file)
 	}
-	names = slices.Compact(slices.Sorted(slices.Values(append(names, held...))))
+	var gone []string // revoke: the names taken out
+	if verb == "revoke" {
+		var notHeld []string
+		for _, n := range names {
+			if !slices.Contains(held, n) {
+				notHeld = append(notHeld, n)
+			}
+		}
+		if len(notHeld) > 0 {
+			return deny("no-name", "this node's ledger %s records no %s granted to %s; nothing is written", ledgerPath, strings.Join(notHeld, ", "), o.to)
+		}
+		gone = names
+		names = slices.DeleteFunc(slices.Clone(held), func(n string) bool { return slices.Contains(gone, n) })
+		if len(names) == 0 {
+			return deny("no-name", "revoking %s leaves %s no value; remove the seat instead: nova-secrets seat remove %s (after its ledger and pin)", strings.Join(gone, ","), o.to, o.to)
+		}
+	} else {
+		names = slices.Compact(slices.Sorted(slices.Values(append(names, held...))))
+	}
 	values := map[string]string{}
 	var absent []string
 	for _, n := range names {
@@ -1663,6 +1692,13 @@ func (t tool) grant(args []string) error {
 	if err := writeFile(filepath.Join(o.pins, o.to+".ledger"), []byte(ledger+sealedLine(out)), 0o600); err != nil {
 		undo := map[bool]string{true: next("git", "-C", o.store, "checkout", "--", file), false: next("rm", "--", filepath.Join(o.store, file))}[present]
 		return fmt.Errorf("%w; %s is written but this node's ledger is not, so the next grant would refuse it as edited: put it back: run: %s, then grant again", err, file, undo)
+	}
+	if gone != nil {
+		if err := t.commit(o, "-f", "revoke "+strings.Join(gone, ",")+" from "+file, "the file is written and the ledger records it: commit it:", file); err != nil {
+			return err
+		}
+		fmt.Fprintf(t.stdout, "SECRETS REVOKE OK from=%s to=%s revoked=%s names=%d changed=1 committed; run: git -C %s push; then rotate %s: %s held it\n", o.as, o.to, strings.Join(gone, ","), len(names), o.store, strings.Join(gone, ","), o.to)
+		return nil
 	}
 	if err := t.commitGrant(o, file, names); err != nil {
 		return err
