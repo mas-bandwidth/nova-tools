@@ -271,6 +271,42 @@ nova-roadmap check --file docs/roadmap.sexp --out docs/ROADMAP.md
 
 The same data always renders the same bytes, on any machine.
 
+## A page of every roadmap
+
+`serve` is a read-only web page, in the style of the nova-sprint dashboard, of
+every roadmap in a set of repositories: the progress of all of them, a row per
+repository with each area's share of ✅ cells, and a repository's tables, drawn
+as `render` writes them, when you click its name.
+
+![The roadmap page](../../docs/assets/nova-roadmap-serve.png)
+
+```sh
+nova-roadmap serve --listen 127.0.0.1:8093 --repos org-a=/srv/git/org-a --repos org-b=/srv/git/org-b
+```
+
+```text
+OK: serving 12 roadmaps at http://127.0.0.1:8093/ (read every 1m0s while the page is open)
+```
+
+Each `--repos` directory holds git repositories one level down, bare
+(`name.git`) or work trees; `org=` labels them on the page (default: the
+directory's name). A repository is read at its `HEAD` with git, never its work
+tree: `docs/roadmap.sexp` and the overlay `docs/roadmap-evidence/*.sexp`, decoded
+and checked as `render` checks files. A repository without `docs/roadmap.sexp`
+is left out; one whose data is refused is shown with the refusal, and one git
+will not read (a dubious-ownership refusal, a timeout, an overlay file it could
+not read) is shown with git's words and read again next time. `serve` fetches
+nothing: whoever owns the directories keeps them current, for example a mirror
+or cache updated on push.
+
+The page asks for its data once a second and is answered from a copy; no request
+reaches git or the disk. The repositories are read at most every `--every`
+(default 1m, at least 10s), and only while the page was asked for in the last
+minute; a repository read whole whose `HEAD` has not moved is not read again. `/healthz`
+answers 503 when the page is open and the data is over ten minutes old. It
+speaks plain HTTP, answers only GET and HEAD and has no login: put it behind a
+proxy that adds TLS and limits who reaches it.
+
 ## Reference
 
 | Verb | What it does |
@@ -278,6 +314,7 @@ The same data always renders the same bytes, on any machine.
 | `example` | Writes a starter data file, making its directory. It never writes over a file that is there. Flags: `--out <path>` (default `docs/roadmap.sexp`), `--dry-run`. |
 | `render` | Writes each area's table between its markers, or a starter page when the page does not exist. Flags: `--file <path>` (default `docs/roadmap.sexp`), `--out <path>` (default `ROADMAP.md`), `--evidence <dir>` (default `roadmap-evidence/` beside `--file`, when it exists), `--dry-run`. |
 | `check` | Compares the page with what `render` would write, and writes nothing. Flags: `--file`, `--out` and `--evidence`, as for `render`. |
+| `serve` | Serves a read-only page of every roadmap under the `--repos` directories until the listener fails. Flags: `--listen <addr>` (required), `--repos [<org>=]<dir>` (required; once for each), `--every <duration>` (default `1m`). |
 | `help` | Prints the manual; `help <verb>` prints one verb, and `help form` the data's shape. `<verb> -h` and `<verb> --help` print the verb's help too. |
 | `version` | Prints `nova-roadmap <version>`: the release tag for a release binary. |
 
@@ -293,6 +330,7 @@ on stdout, except `DRIFT` and refusals, which go to stderr:
 | `OK: the tables in <page> are up to date with <file> (...)` | `check` found no drift. |
 | `DRY RUN: would ...; wrote nothing` | `--dry-run`: what would have been written. |
 | `DRIFT: ...; run: nova-roadmap render, then commit <page>` | `check` found a table that differs (naming its areas) or no page. |
+| `OK: serving <n> roadmaps at <url> (...)` | `serve` is listening. |
 
 The counts in parentheses are areas, rows, evidence files and evidence entries.
 
@@ -313,4 +351,4 @@ nothing, and exits 2. A problem in the data names the file.
 | `task "<id>" has state :<state>; want :unknown, :todo, :doing or :done` | 2 | Use one of the four states. |
 | `area "<id>" carries :text; prose lives in ROADMAP.md, written by hand, never in the data` | 2 | Move the text onto the page, outside the markers. |
 | `the page carries marker pairs for [...]; ...` | 2 | Paste the marker lines the refusal prints, in order. |
-| `"<verb>" is no verb; the verbs are example, render, check, version and help` | 2 | Run `nova-roadmap help` for the verbs. |
+| `"<verb>" is no verb; the verbs are example, render, check, serve, version and help` | 2 | Run `nova-roadmap help` for the verbs. |

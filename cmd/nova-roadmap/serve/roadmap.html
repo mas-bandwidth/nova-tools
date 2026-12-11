@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>roadmap</title>
+<!-- Nunito 800 for the page's word (SIL OFL 1.1, OFL.txt beside it), preloaded with font-display: block so no fallback face paints first -->
+<link rel="preload" as="font" type="font/woff2" crossorigin="anonymous" href="nunito-800.woff2">
+<style>@font-face { font-family: "Nunito"; font-style: normal; font-weight: 800; font-display: block; src: url("nunito-800.woff2") format("woff2"); }</style>
+<link rel="icon" type="image/png" sizes="192x192" href="logo-robot-192.png"><link rel="apple-touch-icon" href="logo-robot-192.png">
+<!--CSS-->
+</head>
+<body data-page="roadmap">
+<header class="top">
+  <div class="brand"><h1><img id="logo" class="logo-tile" src="logo-robot-192.png" srcset="logo-robot-192.png 1x, logo-robot-384.png 2x" alt=""><span class="wordmark" id="wordmark">roadmap</span></h1>
+    <div class="meta"><span class="chip opt-chip" id="o-chip"><span class="chip-label">orgs</span> <b id="o-count">-</b></span><span class="chip" id="err-chip" hidden>read <b>failed</b></span></div>
+  </div>
+  <div class="right"><span class="live" id="live"><span id="live-text">Connecting</span></span></div>
+</header>
+
+<section class="hero">
+  <div class="tile"><div class="label">Repositories</div><div class="big" id="repos-n">-</div><div class="sub" id="repos-sub">&nbsp;</div></div>
+  <div class="tile"><div class="label">Areas</div><div class="big" id="areas-n">-</div><div class="sub" id="areas-sub">&nbsp;</div></div>
+  <div class="tile"><div class="label">Done</div><div class="big"><span id="done-n">-</span><small>of <span id="cells-n">-</span></small></div><div class="sub">cells ✅</div></div>
+  <div class="tile"><div class="label">Complete</div><div class="big" id="pct">-</div><div class="sub" id="pct-sub">&nbsp;</div></div>
+  <div class="tile"><div class="label">Last change</div><div class="big" id="last">-</div><div class="sub" id="last-sub">&nbsp;</div></div>
+</section>
+
+<section class="progress-card">
+  <div class="progress-head"><div class="label">Cells by state</div><div class="legend" id="legend"></div></div>
+  <div class="cells" id="overall"></div>
+</section>
+
+<section class="panel repos">
+  <div class="panel-head"><h2>Repositories</h2><span class="muted" id="repos-head"></span></div>
+  <div class="scroll"><div class="rows" id="repos"></div></div>
+</section>
+
+<div id="areas"></div>
+
+<footer><a href="https://github.com/mas-bandwidth/nova-tools">https://github.com/mas-bandwidth/nova-tools</a></footer>
+<script src="dash.js"></script>
+</body>
+</html>
