@@ -107,7 +107,7 @@ ok: [edge-1] => {
 const dashPeersText = `{
   "Self": {"HostName": "bench-1", "DNSName": "bench-1.tail.ts.net.", "Online": false, "LastSeen": "0001-01-01T00:00:00Z"},
   "Peer": {
-    "nodekey:a": {"HostName": "Bench-2", "DNSName": "bench-2.tail.ts.net.", "Online": false, "LastSeen": "2026-03-01T00:10:00Z"},
+    "nodekey:a": {"HostName": "Bench-2", "DNSName": "b2.tail.ts.net.", "Online": false, "LastSeen": "2026-03-01T00:10:00Z"},
     "nodekey:b": {"HostName": "localhost", "DNSName": "edge-1.tail.ts.net.", "Online": true, "LastSeen": "0001-01-01T00:00:00Z"},
     "nodekey:c": {"HostName": "bench-2", "DNSName": "bench-2-1.tail.ts.net.", "Online": false, "LastSeen": "2026-02-01T00:00:00Z"},
     "nodekey:d": {"HostName": "bench-1", "DNSName": "bench-1-1.tail.ts.net.", "Online": false, "LastSeen": "2026-02-15T00:00:00Z"}
