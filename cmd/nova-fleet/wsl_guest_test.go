@@ -1,0 +1,189 @@
+package main
+
+import (
+	"io/fs"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
+)
+
+// Unit tests of a WSL guest distro (README "A WSL guest distro"; record wsl_host): made, set and held from its host
+// distro, which keeps interop; skipped by every play that would touch Windows, the tailnet node or port 22 from the
+// guest; reached on its own port. They read the embedded plays and scripts as data: nothing is run.
+
+// dump is a task's value as YAML text, for a map or list asText leaves empty.
+func dump(v any) string {
+	b, _ := yaml.Marshal(v) // ignored: decoded YAML always marshals
+	return string(b)
+}
+
+func fileText(t *testing.T, name string) string {
+	t.Helper()
+	b, err := fs.ReadFile(tree, name)
+	require.NoError(t, err)
+	return string(b)
+}
+
+// TestWSLGuestMadeFromItsHost: windows-runners ends a guest's own run first, then on the host makes and sets each guest
+// (wsl-guest.yml) before the keepalive holds it; the import is the pinned root file system by its sha256, through the
+// staged, proved runner-windows.ps1; the guest's settings go in as root on stdin, and a change stops it so it comes back
+// on them.
+func TestWSLGuestMadeFromItsHost(t *testing.T) {
+	t.Parallel()
+	var plays []map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(fileText(t, "windows-runners.yml")), &plays))
+	tasks := tasksOf(t, plays[0])
+	end := tasks[0]
+	assert.Contains(t, end, "ansible.builtin.meta")
+	assert.Equal(t, "nova_wsl_host is defined", asText(end["when"]), "a guest's own run sets nothing of Windows")
+	guest := taskIndex(tasks, "the WSL guest distros (interop off) made and set")
+	require.Positive(t, guest)
+	assert.Less(t, guest, taskIndex(tasks, "WSL held running from boot"))
+	assert.Contains(t, asText(tasks[guest]["when"]), "nova_wsl_guests")
+
+	g := roleTaskFile(t, "wsl-guest.yml")
+	imp := asText(runnerTask(t, g, "each guest distro, imported where it is missing")["ansible.builtin.shell"])
+	for _, want := range []string{"{{ github_runner_win_stage_check }} &&", "-Action guest", "-Sha {{ github_runner_wsl_guest_rootfs_sha256 | quote }}"} {
+		assert.Contains(t, imp, want)
+	}
+	setup := runnerTask(t, g, "each guest's own settings (interop off, its login and keys, its sshd port)")
+	argv := dump(setup["ansible.builtin.command"])
+	for _, want := range []string{"github_runner_wsl_exe", "root", "/bin/sh", "-s"} {
+		assert.Contains(t, argv, want)
+	}
+	assert.Contains(t, asText(setup["ansible.builtin.command"].(map[string]any)["stdin"]), "wsl-guest-setup.sh")
+	stop := runnerTask(t, g, "a guest whose settings changed stops, to come back on them (its keepalive starts it)")
+	assert.Contains(t, dump(stop["ansible.builtin.command"]), "--terminate")
+	assert.Contains(t, asText(stop["when"]), "restart=owed")
+
+	d := fileText(t, roleDir+"/defaults/main.yml")
+	assert.Contains(t, d, "github_runner_wsl_guest_rootfs_url: https://cloud-images.ubuntu.com/wsl/releases/24.04/20240423/")
+	assert.Contains(t, d, "github_runner_wsl_guest_rootfs_sha256: 8251e27ffff381a4af5f41dcb94d867de3e0d9774a9241908ab34555d99315ea")
+
+	ps := fileText(t, roleDir+"/files/runner-windows.ps1")
+	i := strings.Index(ps, "  'guest' {")
+	require.Positive(t, i)
+	act := ps[i : i+strings.Index(ps[i:], "\n  'pagefile' {")]
+	for _, want := range []string{"'--list --quiet'", "Seal-Dir $root @()", "Seal-Dir $Dir @()", "Get-FileHash", "GUEST-ROOTFS-SHA", "--import $Distro", "--version 2", "GUEST-IMPORT-FAILED"} {
+		assert.Contains(t, act, want)
+	}
+	assert.Less(t, strings.Index(act, "Seal-Dir $Dir"), strings.Index(act, "Invoke-WebRequest"), "sealed before anything is put in it")
+	assert.Less(t, strings.Index(act, "GUEST-ROOTFS-SHA"), strings.Index(act, "--import"), "checked before it is used")
+}
+
+// TestWSLGuestSetupTurnsInteropOff: the guest's /etc/wsl.conf is written whole with interop, the Windows PATH and the
+// Windows drives off, its sshd on the port it is given (never 22), and its login takes keys added, never taken away.
+func TestWSLGuestSetupTurnsInteropOff(t *testing.T) {
+	t.Parallel()
+	sh := fileText(t, roleDir+"/files/wsl-guest-setup.sh")
+	for _, want := range []string{
+		"[interop]\nenabled=false\nappendWindowsPath=false\n",
+		"[automount]\nenabled=false\nmountFsTab=false\n",
+		"[network]\nhostname=$name\n",
+		"[user]\ndefault=$user\n",
+		"Port $port",
+		"'' | 22) echo \"GUEST-SETUP BAD-ARGS port=$port\"; exit 2",
+		"NOPASSWD:ALL",
+		"visudo -cqf",
+		"grep -qxF \"$k\" \"$ak\" || printf",
+		"systemctl disable ssh.socket",
+		"/usr/sbin/sshd -t",
+	} {
+		assert.Contains(t, sh, want)
+	}
+}
+
+// TestWSLGuestHeldByItsHost: each guest gets its own keepalive task (found by name, since its interop is off), its
+// sshd is waited for on its port, and the host's watchdog is given every guest to watch.
+func TestWSLGuestHeldByItsHost(t *testing.T) {
+	t.Parallel()
+	ka := fileText(t, roleDir+"/tasks/wsl-keepalive.yml")
+	assert.Contains(t, ka, "-Action keepalive -Distro {{ item.name | quote }} -User {{ item.user | quote }}")
+	assert.Contains(t, ka, "ansible.builtin.wait_for: { host: 127.0.0.1, port: \"{{ item.port }}\"")
+	wd := fileText(t, roleDir+"/tasks/wsl-watchdog.yml")
+	assert.Contains(t, wd, "-Guests {{ nova_wsl_guests | default([])")
+	ps := fileText(t, roleDir+"/files/runner-windows.ps1")
+	assert.Contains(t, ps, "$Distro -notmatch '^[A-Za-z0-9._-]+$'")
+	assert.Contains(t, ps, "if ($Distro) { '--list --quiet' } else { '--list --running --quiet' }")
+}
+
+// TestWSLWatchdogWatchesEveryDistro: the tick probes the host distro and every guest of config.json (its keepalive, an
+// exec in it, its sshd's port), WSL2 is up only when all answer (WslUp, WslWatch.tla), and rung 1 ends and starts every
+// distro's keepalive around the one wsl --shutdown; install refuses a guest that is not registered or takes a port
+// already used.
+func TestWSLWatchdogWatchesEveryDistro(t *testing.T) {
+	t.Parallel()
+	ps := fileText(t, roleDir+"/files/wsl-watchdog.ps1")
+	for _, want := range []string{
+		"public static bool WslUp(bool[] distros)",
+		"$wslOk = [NovaWslWatch]::WslUp($oks)",
+		"if ($cfg.PSObject.Properties['guests']) { $watched += @($cfg.guests | Where-Object { $_ }) }",
+		"[NovaWslWatch]::ProbeSshBanner('127.0.0.1', [int]$wd.sshPort, 5000)",
+		"\"`\"$wslExe`\" -d $($wd.distro) -u $($wd.user) --exec /bin/true\"",
+		"\"/End /TN `\"\\WSL2 keepalive ($($wd.distro))`\"\"",
+		"\"/Run /TN `\"\\WSL2 keepalive ($($wd.distro))`\"\"",
+		"guests = @($guestList)",
+		"ConvertTo-Json -Compress -Depth 4",
+		"\"NO-DISTRO guest=$($f[0])",
+		"$ports -contains $gp",
+	} {
+		assert.Contains(t, ps, want)
+	}
+	assert.NotContains(t, ps, "$kaTask", "no keepalive is named for the host distro alone")
+}
+
+// TestWSLGuestSkipsWhatIsItsHosts: on a guest the tailscale role and the firewall do nothing (its node and its network
+// are its host's), the audit leaves its Windows side to the host, openssh leaves its sshd (it switches port 22, the
+// host's), the VM tier sees WSL by its kernel, and its runner login takes a uid of its own.
+func TestWSLGuestSkipsWhatIsItsHosts(t *testing.T) {
+	t.Parallel()
+	ts := fileText(t, "roles/tailscale/tasks/main.yml")
+	assert.Less(t, strings.Index(ts, "when: nova_wsl_host is defined"), strings.Index(ts, "- name: the platform"))
+	assert.Contains(t, fileText(t, "roles/tailscale/tasks/firewall.yml"), "or nova_wsl_host is defined")
+	assert.Contains(t, fileText(t, "audit.yml"), "when: audit_wsl and nova_wsl_host is not defined")
+	assert.Contains(t, fileText(t, "openssh.yml"), "('WSL guest of ' ~ nova_wsl_host ~ ': its sshd keeps port ' ~ ansible_port")
+	login := roleTaskFile(t, "unix-login.yml")
+	user := runnerTask(t, login, "the runner login (locked, its own group and kvm only)")
+	assert.Equal(t, "{{ github_runner_wsl_guest_uid if nova_wsl_host is defined else omit }}", asText(user["ansible.builtin.user"].(map[string]any)["uid"]))
+}
+
+// TestWSLGuestReachedOnItsPort: ssh-names writes a guest's block under its name alone (its address is its host's) with
+// its port, knows its keys at [address]:port, and the control node's check and the AIs' hops use the port; sshd's
+// proofs connect on it.
+func TestWSLGuestReachedOnItsPort(t *testing.T) {
+	t.Parallel()
+	cfg := fileText(t, "templates/ssh-names.config.j2")
+	assert.Contains(t, cfg, "Host {{ h }}{{ (' ' ~ address) if address != h and port == 22 else '' }}")
+	assert.Contains(t, cfg, "  Port {{ port }}")
+	kh := fileText(t, "templates/ssh-names.known_hosts.j2")
+	assert.Contains(t, kh, "'[' ~ hostvars[h].ansible_host ~ ']:' ~ port")
+	sn := fileText(t, "ssh-names.yml")
+	assert.Contains(t, sn, "-p {{ hostvars[h].ansible_port | default(22) }} {{ hostvars[h].ansible_host | quote }} true")
+	assert.Contains(t, sn, "hostvars[a].ansible_port | default(22) | string, a, b, deny")
+	assert.Contains(t, fileText(t, "sshd.yml"), `ConnectTimeout=15, -p, "{{ ansible_port | default(22) | string }}"]`)
+}
+
+// TestTailnetPolicyGrantsGuestSSHFromTheControlNodeOnly: tcp:2022, a guest's sshd, is granted from tag:control to
+// tag:runner and nowhere else (a machine never logs in to another).
+func TestTailnetPolicyGrantsGuestSSHFromTheControlNodeOnly(t *testing.T) {
+	t.Parallel()
+	n := 0
+	for _, r := range fleetPolicy()["grants"].([]any) {
+		g := r.(map[string]any)
+		ip, _ := g["ip"].([]any)
+		if !slices.Contains(ip, any("tcp:2022")) {
+			continue
+		}
+		n++
+		assert.Equal(t, `["tag:control"]`, canon(g["src"]))
+		assert.Equal(t, `["tag:runner"]`, canon(g["dst"]))
+	}
+	assert.Equal(t, 1, n)
+	_, err := os.Stat("tailscale-acl.json")
+	require.NoError(t, err)
+}

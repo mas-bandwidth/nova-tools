@@ -552,7 +552,7 @@ Mac or Windows runner is not this one:
 
 | Host type | What wraps a job | Where it can write |
 |---|---|---|
-| Linux runner (amd-1, amd-2, amd-3, hetzner1, hetzner2, hulk, intel, vision, and captain's WSL2 Linux runners) | the runner's systemd unit: `ProtectSystem=strict`, `BindPaths=` of private `_work/_tmp` and `_work/_var-tmp` over `/tmp` and `/var/tmp`, `ReadWritePaths=` | its own runner directory (with `_work/_temp` as `TMPDIR`), the caches and tool homes listed above; nothing else |
+| Linux runner (amd-1, amd-2, amd-3, hetzner1, hetzner2, hulk, intel, vision, and a WSL guest distro's runners) | the runner's systemd unit: `ProtectSystem=strict`, `BindPaths=` of private `_work/_tmp` and `_work/_var-tmp` over `/tmp` and `/var/tmp`, `ReadWritePaths=` | its own runner directory (with `_work/_temp` as `TMPDIR`), the caches and tool homes listed above; nothing else |
 | mini-m5, macbook, studio (macOS) | none: a LaunchDaemon dropped to the login, `sandbox-exec` is not in its `ProgramArguments`; only a command run through `nova-sandbox` has a wall (Seatbelt, writes only the `--write` dirs) | the login's whole home and the system's temp (`/var/folders`, which macOS cleans; `/tmp` there is on disk, not memory) |
 | captain's Windows runners (WSL machine, Windows side) | none (Windows services run as the login; `windows-runners` play) | the login's whole profile and `C:\` as the login may |
 | a command run through `nova-sandbox` (any host) | Landlock and seccomp on Linux, Seatbelt on macOS | only its `--write` dirs; `TMPDIR` is `.nova-sandbox-tmp` under the first, and `/tmp` is not granted |
@@ -561,8 +561,8 @@ A macOS daemon starts with `/opt/homebrew/bin` on its PATH, before the
 system's, so a job finds Homebrew's formulae and its `python3`.
 
 **The runner login.** The runners run as `github_runner_user`: on Linux `ghrunner`, a login of their own, so
-a CI job has no root and no way to get it; on WSL and macOS the login the play connects as (WSL's interop gives any
-login root). `-e github_runner_user=<the fleet
+a CI job has no root and no way to get it, a WSL guest distro's too ("A WSL guest distro"); on a WSL distro with
+interop on and on macOS the login the play connects as (WSL's interop gives any login root). `-e github_runner_user=<the fleet
 login>` keeps a Linux host's runners as the fleet login for a run (for every run, and every play that reads it, set `github_runner_user` in its `host_vars` file); another name on macOS fails the run. The play makes the login (home
 `/home/<login>`, `github_runner_home`, mode `0750`) with its password locked, in no group but its own and `kvm` (where
 the host has one), refuses an account of that name that is not a runner login already (a uid below 1000, or any other
@@ -572,7 +572,7 @@ its home archived to `/var/backups/<login>-old-home-<date>-<machine>.tgz`, each 
 the home moved to `/var/backups/<login>-old-home-dir-<machine>`), writes `/etc/ssh/sshd_config.d/90-nova-runner-login.conf` (`DenyUsers <login>`, checked with `sshd -t`, then
 with `sshd -T`), refuses the login's own connections to ssh on any tailnet address (Tailscale SSH reads no
 `DenyUsers`: an nftables table, `/etc/nova-runner-login.nft`, loaded at boot by `nova-runner-login-net.service`), and
-fails the run unless `sudo -l -U <login>` says it is not allowed to run sudo. It refuses a WSL host whose interop is on (any login runs `wsl.exe -u root` through it, `RUNNER-LOGIN-WSL-INTEROP`), closes the fleet login's home (`0750`), stops and disables each snap of `github_runner_snaps_off` (hwctl, whose world-writable `hwctl.varlink` fronts a root daemon; `snap start --enable hwctl` undoes it) and removes that socket file once nothing listens on it, and fails the run on any path the login can write or owns outside its home, the kernel's directories, each snap image's /dev (read-only and mounted nodev) and the shared scratch places, on every local filesystem, found by `find` run as the login (`RUNNER-LOGIN-WRITABLE`; nothing found is changed). Where cloud-init is installed, a tmpfiles rule (`/etc/tmpfiles.d/nova-cloud-init-tmp.conf`) makes its root temporary directory `/run/cloud-init/tmp` 0755 root:root at every boot, before cloud-init runs, and corrects it before the scan: cloud-init makes it 1777 only when it finds it missing. The runners'
+fails the run unless `sudo -l -U <login>` says it is not allowed to run sudo. It refuses a WSL distro whose interop is on (any login runs `wsl.exe -u root` through it, `RUNNER-LOGIN-WSL-INTEROP`; read in the distro as it runs, "A WSL guest distro"), closes the fleet login's home (`0750`), stops and disables each snap of `github_runner_snaps_off` (hwctl, whose world-writable `hwctl.varlink` fronts a root daemon; `snap start --enable hwctl` undoes it) and removes that socket file once nothing listens on it, and fails the run on any path the login can write or owns outside its home, the kernel's directories, each snap image's /dev (read-only and mounted nodev) and the shared scratch places, on every local filesystem, found by `find` run as the login (`RUNNER-LOGIN-WRITABLE`; nothing found is changed). Where cloud-init is installed, a tmpfiles rule (`/etc/tmpfiles.d/nova-cloud-init-tmp.conf`) makes its root temporary directory `/run/cloud-init/tmp` 0755 root:root at every boot, before cloud-init runs, and corrects it before the scan: cloud-init makes it 1777 only when it finds it missing. The runners'
 directories, release cache and `TMPDIR` are then in its home, written as the login (root follows no link it could
 plant there; root's only act there is deleting a runner directory by name), and the runners' default `PATH` starts
 with `/opt/nova/bin` (`nova_shared_dir`): root's copies of the fleet login's tools and of join's sops, age and age-keygen, which it runs and cannot change (made here, refreshed by `install` on a runner whose runners are another login's). Its `~/sdk` names `/opt/nova/sdk`, the fleet login's shared SDK, once `sdk-toolchain` has put one there (`nova_sdk_shared`, on for a runner whose runners are another login's), so a workflow's `$HOME/sdk` works for it as for the fleet login. A runner whose unit runs it from another directory (the fleet
@@ -997,7 +997,9 @@ the task elevated at cold boot with nobody signed in and no password stored. Its
 started again within a minute after a WSL update, a `wsl --shutdown` or a reboot inside the distro; inside it systemd
 starts the services as at any boot (a login's units need lingering, which `join` sets). The distro is the running one
 whose `/etc/machine-id` is this machine's (`github_runner_wsl_machine_id_file`), read through `\\wsl.localhost`; none is
-`NO-DISTRO` and fails the run. One line per machine: `KEEPALIVE <machine> <distro> ok|set|started|batch-right task=<name>`.
+`NO-DISTRO` and fails the run. Each of its guest distros (below) gets a task of its own the same way, found by its
+name (`-Distro`), and the run waits up to 2 minutes for each guest's `sshd` to answer on its port. One line per
+distro: `KEEPALIVE <machine> <distro> ok|set|started|batch-right task=<name>`.
 `--check` reads nothing on the Windows side and prints `KEEPALIVE-PLAN <machine> machine-id=<id> user=<login>`.
 
 ### WSL self-heal watchdog and Windows OpenSSH
@@ -1012,12 +1014,13 @@ machine with interop:
    repeating 1-minute timer with a hard `ExecutionTimeLimit` of `PT5M` (never `PT0S`, so a hung OS call cannot wedge the
    task under `IgnoreNew`) and millisecond process and socket timeouts on every `wsl.exe`, `schtasks.exe`, `sc.exe` and
    `tailscale.exe` call. Each tick starts any stopped automatic `actions.runner.*` or `sshd` service, probes WSL2
-   (the keepalive task `Running`, `wsl.exe -d <distro> -u <login> --exec /bin/true` within 10 s under the WSL owner's
-   elevated token—or an LSA `MSV1_0_S4U_LOGON` token with `LoadUserProfileW` when nobody is signed in—plus a 5 s TCP
-   banner check on WSL `sshd`) and Windows Tailscale (classifying local faults versus remote coordination, relay or ISP outages
+   (for this distro and each of its guest distros: its keepalive task `Running`, `wsl.exe -d <distro> -u <login> --exec
+   /bin/true` within 10 s under the WSL owner's elevated token—or an LSA `MSV1_0_S4U_LOGON` token with `LoadUserProfileW`
+   when nobody is signed in—plus a 5 s TCP banner check on its `sshd`'s port; WSL2 is up when every one of them answers,
+   `WslUp` in the model) and Windows Tailscale (classifying local faults versus remote coordination, relay or ISP outages
    as `netwatch` does). After `github_runner_wsl_watchdog_threshold` (2) consecutive misses:
-   - **Rung 1**: stops the keepalive task, runs `wsl.exe --shutdown`, terminates lingering `wsl`/`wslhost`/`wslrelay`
-     processes, restarts `WslService` and starts `WSL2 keepalive (<distro>)` again (when WSL2 itself is healthy and only
+   - **Rung 1**: stops every distro's keepalive task, runs `wsl.exe --shutdown` (all of them run in one VM), terminates
+     lingering `wsl`/`wslhost`/`wslrelay` processes, restarts `WslService` and starts every `WSL2 keepalive (<distro>)` again (when WSL2 itself is healthy and only
      Windows Tailscale missed, Rung 1 restarts only the Windows `Tailscale` service).
    - **Rung 2** (after `github_runner_wsl_watchdog_backoff` ticks when WSL2 or local Windows Tailscale still fails):
      reboots Windows (`shutdown.exe /r /t 5 /f`), bounded by `github_runner_wsl_watchdog_max_reboots` (2) reboots in
@@ -1046,11 +1049,71 @@ machine with interop:
    Reach Windows `sshd` as the Windows Administrator account (`ssh -p <port> <win-admin>@<machine>`; `ssh-names` sets the
    WSL Linux login on port 22).
 
-Receipts: `WATCHDOG <machine> <distro> ok|set task=WSL2 watchdog (<distro>) limit=PT5M dir=C:\nova-watchdog`,
+Receipts: `WATCHDOG <machine> <distro> ok|set task=WSL2 watchdog (<distro>) limit=PT5M dir=C:\nova-watchdog guests=<distro>,...|-`,
 `UNATTENDED <machine> ok|set sleep=off crash_autoreboot=1 wer_noui=1 tailscale_unattended=yes|absent`, and
 `WINSSH <machine> ok|set off service=disabled firewall=closed dsa=absent|deleted` (or, on,
 `WINSSH <machine> ok|set port=<port> auth=key-only keys=<n> firewall=tailscale service=running admin=<win-admin>`). Under `--check`, nothing
 on Windows is touched and the play prints `WATCHDOG-PLAN` and `WINSSH-PLAN`.
+
+### A WSL guest distro
+
+WSL's interop lets any login of a distro run Windows programs as the Windows account that started WSL, `wsl.exe -u root`
+among them, so in a distro with interop on a runner login of its own is no barrier: a CI job there has root and
+Windows. The distro the fleet manages Windows through keeps interop (the keepalive, the watchdog and the Windows
+runners are set through it, since Win32-OpenSSH has no post-quantum key exchange). CI runs in a second distro of the
+same Windows with interop off, a guest, recorded as a machine of its own:
+
+```
+nova-config machine add <machine>-ci --user <login> --address <the host's address> --os linux --arch amd64 --roles '' \
+  --wsl_host <machine>:2022 --runner_scopes '<url>=<count>[:<label>+...],...' --runner_env '<json-object>'
+```
+
+`wsl_host` is `<host>:<port>` (cmd/nova-config/README.md): the machine whose distro has interop on, and the port the
+guest's `sshd` listens on. WSL2 distros share one VM, one kernel and one network (mirrored networking shares the
+Windows host's), so the guest has its host's address and a port of its own; the inventory gives it `ansible_port`, and
+`tailscale-acl.json` grants `tag:control` `tcp:2022` on `tag:runner`, the port a guest takes (another port needs its own
+grant). The guest's name is its distro's name on Windows.
+
+**Made from its host.** `windows-runners` on the host (`tasks/wsl-guest.yml`), before the keepalive:
+1. where no distro of the guest's name is registered, `runner-windows.ps1 -Action guest` downloads Ubuntu's WSL root
+   file system (`github_runner_wsl_guest_rootfs_url`, checked against `github_runner_wsl_guest_rootfs_sha256`) and
+   imports it (`wsl.exe --import`) into `github_runner_wsl_guest_dir\<name>` (`C:\nova-wsl\<name>`), that folder and
+   its parent made sealed to `SYSTEM` and `Administrators` first, so no Windows runner's job (`NETWORK SERVICE`) can
+   change the disk the guest boots from; a registered distro is left as it is;
+2. as root inside it (`wsl.exe -d <name> -u root`, `files/wsl-guest-setup.sh`): `/etc/wsl.conf` written whole, systemd
+   on, the login the default, its hostname its name, `[interop] enabled=false`, `appendWindowsPath=false`,
+   `[automount] enabled=false`; the login with a locked password, `NOPASSWD` sudo (as `join` sets) and the host login's
+   authorized keys; `openssh-server` listening on the port (`/etc/ssh/sshd_config.d/10-nova-wsl-guest.conf`,
+   `ssh.service` rather than `ssh.socket`);
+3. stopped (`wsl.exe --terminate`) when either changed, so it starts again on them.
+
+Lines: `GUEST <host> <name> ok|imported dir=<dir>` and `GUEST-SETUP <host> <name> wslconf=ok|set user=ok|made keys=<n>
+sshd=ok|set restart=owed|no`; `--check` prints `GUEST-PLAN <host> <name> user=<login> sshd_port=<port> ...`. Then the
+keepalive and the watchdog hold it as they hold the host (above), and its Windows side is audited on the host. Every
+play that reaches the guest itself does so over its own `sshd`; on it `windows-runners`, `audit`'s Windows check,
+`tailscale` and the firewall do nothing (its node and its firewall are the host's Windows, and a rule set in it would
+bind the host distro), `openssh` leaves its distro's `sshd` as it is (it switches port 22, the host's), and `ssh-names`
+writes its block as `Host <name>` with `Port <port>` and its keys at `[<address>]:<port>`.
+
+**Its runners.** The guest's record names them like any Linux machine's, and `github-runners` sets them on the guest
+itself as `ghrunner` (`github_runner_record_login`; "The runner login"), with uid `github_runner_wsl_guest_uid` (2101),
+one no login of the host distro may hold: the nftables table that refuses the runner login's ssh to the tailnet
+matches by uid in the network the two share. Before anything is changed, on the guest or on any WSL distro whose
+runners are a login of their own, it proves interop off in the distro as it runs (`tasks/wsl-guest-check.yml`):
+`/etc/wsl.conf` says `[interop] enabled=false`, `appendWindowsPath=false` and `[automount] enabled=false`; no
+`/run/WSL/*_interop` socket (WSL makes none when interop is off); no `WSL_INTEROP`; no Windows drive (`drvfs`) mounted.
+Any of them wrong fails the run, `RUNNER-LOGIN-WSL-INTEROP <machine>: <what>`, naming the play that sets it. The
+kernel's `WSLInterop` binfmt entry is not read: a host distro with interop registers it for the one kernel every distro
+shares, and it runs nothing without the distro's own socket.
+
+**The host's runners.** The host distro keeps interop, so its own runners (`runner_scopes`) run as its login, which
+is the Windows account's equal: give it only jobs that need Windows from Linux, on a label of their own that no other
+job names, registered into a GitHub runner group restricted to that one workflow at `refs/heads/main` (`@<set>/<group>`
+in the scope; the group's workflow list is GitHub's, set with `gh api`), and nothing else.
+
+What the guest does not separate: it shares the host distro's kernel and network. A root exploit of that kernel in a
+job reaches the host distro and through it Windows; a service the host distro listens with on loopback is the guest's
+loopback too (mirrored networking adds Windows' own).
 
 ## CI rules
 
@@ -2277,7 +2340,7 @@ one). A list without the `:s390x` packages goes with the architecture off, `-e '
 | `nova_runner_tla_jar_url` | the TLA+ v1.7.4 release's `tla2tools.jar` | where a missing jar is downloaded from |
 | `nova_runner_msan_libcxx_prefix`, `nova_runner_msan_libcxx_sha256` | `/opt/msan-libcxx-`; the llvm-project source sha256 of clang 18.1.3 and 21.1.8 | Debian/Ubuntu x86_64: **The MemorySanitizer libc++**, below; an empty map skips it |
 
-Both switches apply on Debian and Ubuntu only; another OS skips them. The play reaches every bench as well as every runner: a WSL2 machine (`/proc/sys/fs/binfmt_misc/WSLInterop`) has no `/boot/vmlinuz-<version>` and no `kvm` group, so the VM tier is skipped there.
+Both switches apply on Debian and Ubuntu only; another OS skips them. The play reaches every bench as well as every runner: a WSL2 machine (`/proc/sys/fs/binfmt_misc/WSLInterop`, or a WSL kernel: a guest distro with interop off) has no `/boot/vmlinuz-<version>` and no `kvm` group, so the VM tier is skipped there.
 
 **Foreign architectures.** A cross build that links a library of another architecture (`libsodium-dev:s390x`) needs
 dpkg multiarch. For each architecture the list names, the play runs `dpkg --add-architecture` where
