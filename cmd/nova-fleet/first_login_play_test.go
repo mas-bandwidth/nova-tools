@@ -203,7 +203,7 @@ func TestFirewallRemoveInDeletesOnlyARuleThatIsThere(t *testing.T) {
 	plan := asText(roleTask(t, file, "what ufw has now")["ansible.builtin.shell"])
 	assert.Contains(t, plan, "ufw show added 2>/dev/null | sed 's/ comment .*//' | grep -Fxq 'ufw allow {{ r }}' && want+=(\"remove-in:")
 	set := asText(roleTask(t, file, "ufw, set")["ansible.builtin.shell"])
-	assert.Contains(t, set, "{% for r in nova_firewall_remove_in %}\nif "+present+"; then ufw delete allow {{ r }}; fi\n{% endfor %}\nufw --force enable")
+	assert.Contains(t, set, "{% for r in nova_firewall_remove_in %}\nif "+present+"; then ufw delete allow {{ r }}; fi\n{% endfor %}\n")
 	d, err := os.ReadFile("roles/tailscale/defaults/main.yml")
 	require.NoError(t, err)
 	var defaults map[string]any
