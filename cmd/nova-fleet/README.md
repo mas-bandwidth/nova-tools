@@ -279,7 +279,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `sshd` | sshd's key exchange post-quantum only (ML-KEM and sntrup761 hybrids) and 256-bit ciphers, each machine checked on a fresh connection from the control node and rolled back if it fails (all machines but the control node unless named) | nothing |
 | `windows-runners` | a WSL machine held running from boot with its `SYSTEM` self-heal watchdog, unattended Windows settings, out-of-band Windows OpenSSH, and any Windows-side GitHub Actions runners | the record's `windows_runners` and `windows_admin_runners`; `gh` on the control node logged in with admin on each repository or organization; each admin runner's password in the machine's seat |
 | `trial-users` | one unprivileged trial user per nova-reserve slot on each Linux bench `trial_users_hosts` names (`trial1`..`trialN`, a scratch, input and output directory each, hard limits), root's `nova-sandbox` from the release, `nova-trial-reset` and the pinned opencode (`/opt/nova/trial/bin/opencode`, the trial's harness), and a sudoers rule that lets the login run that `nova-sandbox` as them, only with `--system-roots minimal --net-deny`, and `nova-trial-reset` as root (bench group; `-l` required) | `trial_users_hosts`, `nova_tools_version`, `nova_reserve_slots`, `trial_users_logins` |
-| `ai-users-macos` | each AI its own hidden, password-less, non-admin user on every Mac (`stella`, `johnny`, `emma`, `alex`, `aurora`, uid = gid 451..455, a private group each, all in `nexus-ai` (gid 450) with the login), home `/Users/<name>` its own `0700`, the login's home no looser than `0750`; ssh as itself with its own key only, agent forwarding to fleet machines only and sshd forwarding an agent for the AIs only; on the control node each AI's seat keys copied into its own `~/.config/nova-secrets` (every machine whose row is darwin) | `nova_ai_logins` (ai-logins' vars file) |
+| `ai-users-macos` | each AI its own hidden, password-less, non-admin user on every Mac (`stella`, `johnny`, `emma`, `alex`, `aurora`, uid = gid 451..455, a private group each, all in `nexus-ai` (gid 450) with the login), home `/Users/<name>` its own `0700`, the login's home no looser than `0750`; ssh as itself with its own key only, agent forwarding to fleet machines only and sshd forwarding an agent for the AIs only; the Nexus server's launch-as-user sudo rule (`/etc/sudoers.d/nexus-ai`, the person runs one fixed command as each AI, never as root) and its runtime root; on the control node each AI's seat keys copied into its own `~/.config/nova-secrets` (every machine whose row is darwin) | `nova_ai_logins` (ai-logins' vars file) |
 | `tailscale` | each machine on the tailnet, its address the MagicDNS name, its firewall closed to all but the tailnet | `TAILSCALE_AUTHKEY` in the environment for a machine not on the tailnet (`up` mints it) |
 
 ```
@@ -3200,14 +3200,29 @@ After the drop-in is written, `sshd -T -C user=<each>` must show `AllowAgentForw
 `sshd_config` does not include `/etc/ssh/sshd_config.d/` is refused (`AI-USERS-MACOS-SSHD-NO-INCLUDE`). macOS's sshd
 runs per connection from launchd, so nothing is restarted.
 
+The Nexus server runs as its person (`nexus_person`, the login) and starts each AI's harness as that AI's own user
+through sudo, one fixed command per AI. Right after the users and `nexus-ai` exist:
+
+| Made | What |
+|---|---|
+| `nexus_runtime_root` (`/Users/Shared/nexus-<person>`) and its `bin` | the person's, group `nexus-ai`, `0750`: the server publishes `bin/nexus` there; the AIs read and run it, never write it |
+| `/etc/sudoers.d/nexus-ai` | `templates/nexus-ai.sudoers.j2`, the fleet's copy of `nexus-server ai-user sudoers` byte for byte: for each AI of `nexus_ai_users` (default every AI user), `<person> ALL = (<ai>) NOPASSWD: <root>/bin/nexus server ai-launch <ai>`, under `env_reset, closefrom_override, !use_pty`; `root:wheel` `0440`, checked by `visudo -cf` before it is installed |
+
+The rule's run-as user is always an AI, never root or `ALL`, and no AI gets any rule or a place in `admin`: no AI can
+become root. The shape check refuses, before any write, a person that is root or an AI, an AI in `nexus_ai_users` that
+is not one of the play's users, or a runtime root that is not an absolute path without spaces. `-e
+nexus_ai_sudoers=false` leaves the file as it is; `-e nexus_ai_sudoers_state=absent` removes it (the rollback; the
+runtime root is left). The receipt's `nexus-ai-sudoers=` says `written`, `ok`, `removed`, `absent` or `off`.
+
 ```
-AI-USERS-MACOS host=studio users=stella,johnny,emma,alex,aurora created=none changes=0 nexus-ai=450 ssh-config=0 sshd-forwarding=ok authorized_keys=0 keys=copied:0 home-glenn=700
+AI-USERS-MACOS host=studio users=stella,johnny,emma,alex,aurora created=none changes=0 nexus-ai=450 ssh-config=0 sshd-forwarding=ok authorized_keys=0 keys=copied:0 nexus-ai-sudoers=ok home-glenn=700
 ```
 
 ```
 nova-fleet ai-users-macos --check --diff -- -e @ai-logins.vars.yml
 nova-fleet ai-users-macos -- -e @ai-logins.vars.yml -l mini-m5     # a canary first
 nova-fleet ai-users-macos -- -e @ai-logins.vars.yml
+nova-fleet ai-users-macos -- -e @ai-logins.vars.yml -e nexus_ai_sudoers_state=absent -l mini-m5   # the launch rule, removed
 ```
 
 ## Refusals
