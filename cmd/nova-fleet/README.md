@@ -1553,6 +1553,9 @@ read before any other file there (sshd takes the first value it reads for each o
   PasswordAuthentication no
   KbdInteractiveAuthentication no
   PermitRootLogin prohibit-password
+  MaxAuthTries 3
+  X11Forwarding no
+  PermitEmptyPasswords no
   AllowAgentForwarding no                                (Linux)
   Match Group nova-ai                                    (nova_ai_logins_group; a Match in an included file ends with it)
     AllowAgentForwarding yes
@@ -1560,6 +1563,9 @@ read before any other file there (sshd takes the first value it reads for each o
 
 On Linux an agent is forwarded only into an AI's own login (`ai-logins`), so an AI's key travels hop to hop with it and
 no one else's does; `sshd -T` must read `allowagentforwarding no`. A Mac's is `ai-users-macos`'s own drop-in.
+`sshd -T` must also read `maxauthtries 3`, `x11forwarding no` and `permitemptypasswords no` on every machine, so a
+machine set up apart from the fleet (a provider's image whose own drop-in sorts after these) still comes to the same
+baseline.
 
 (`nova_sshd_kex`, `nova_sshd_ciphers`, `nova_sshd_pubkey_add` and `nova_sshd_hostkey_add` in `group_vars/all.yml`.)
 A client offering only classical key exchange (curve25519, nistp, Diffie-Hellman) is refused, so no session recorded

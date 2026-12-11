@@ -11,6 +11,9 @@
 #     PasswordAuthentication no
 #     KbdInteractiveAuthentication no
 #     PermitRootLogin prohibit-password
+#     MaxAuthTries 3
+#     X11Forwarding no
+#     PermitEmptyPasswords no
 #     AllowAgentForwarding no                   (Linux; a Mac's is ai-users-macos.yml's own drop-in)
 #     Match Group <nova_ai_logins_group>        (a Match in an included file ends with that file)
 #       AllowAgentForwarding yes
@@ -101,6 +104,10 @@
       PasswordAuthentication no
       KbdInteractiveAuthentication no
       PermitRootLogin prohibit-password
+      # three keys offered per connection, then the connection ends; no X11 forwarding, no empty password
+      MaxAuthTries 3
+      X11Forwarding no
+      PermitEmptyPasswords no
       {% if ansible_facts['system'] == 'Linux' %}
       # an agent is forwarded only into an AI's own login (ai-logins.yml): each hop of an AI's ssh carries its own key
       # onward, and no one else's key travels (a Mac's is ai-users-macos.yml's 00-nova-agent-forwarding.conf)
@@ -124,6 +131,9 @@
       {%- if r.kbdinteractiveauthentication | default('') != 'no' -%}{%- set _ = bad.append('kbdinteractiveauthentication ' ~ r.kbdinteractiveauthentication | default('-')) -%}{%- endif -%}
       {%- if ansible_facts['system'] == 'Linux' and r.allowagentforwarding | default('') != 'no' -%}{%- set _ = bad.append('allowagentforwarding ' ~ r.allowagentforwarding | default('-')) -%}{%- endif -%}
       {%- if r.permitrootlogin | default('') not in ['prohibit-password', 'without-password', 'no'] -%}{%- set _ = bad.append('permitrootlogin ' ~ r.permitrootlogin | default('-')) -%}{%- endif -%}
+      {%- if r.maxauthtries | default('') != '3' -%}{%- set _ = bad.append('maxauthtries ' ~ r.maxauthtries | default('-')) -%}{%- endif -%}
+      {%- if r.x11forwarding | default('') != 'no' -%}{%- set _ = bad.append('x11forwarding ' ~ r.x11forwarding | default('-')) -%}{%- endif -%}
+      {%- if r.permitemptypasswords | default('') != 'no' -%}{%- set _ = bad.append('permitemptypasswords ' ~ r.permitemptypasswords | default('-')) -%}{%- endif -%}
       {{ bad }}
   tasks:
     # A machine asleep or away is reported offline, not failed: only this first contact ignores an unreachable

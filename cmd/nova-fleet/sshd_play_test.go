@@ -318,6 +318,27 @@ func TestSSHDKeepsKeysOnly(t *testing.T) {
 	assert.Contains(t, backup, "for f in {{ sshd_dropin | quote }} {{ sshd_keys_dropin | quote }}; do")
 }
 
+// The fleet's hardening baseline lives in the keys-only drop-in, so a machine the play reaches gets it whatever the
+// machine's other drop-ins say, and sshd -T must read every line of it back (a later file cannot win: sshd takes the
+// first value it reads, and 00- sorts first).
+func TestSSHDHardeningBaselineIsWrittenAndReadBack(t *testing.T) {
+	t.Parallel()
+	vars := sshdPlay(t)["vars"].(map[string]any)
+	keys := asText(vars["sshd_keys_content"])
+	wrong := asText(vars["sshd_wrong"])
+	for line, check := range map[string]string{
+		"MaxAuthTries 3\n":          "r.maxauthtries | default('') != '3'",
+		"X11Forwarding no\n":        "r.x11forwarding | default('') != 'no'",
+		"PermitEmptyPasswords no\n": "r.permitemptypasswords | default('') != 'no'",
+	} {
+		assert.Contains(t, keys, line)
+		assert.Contains(t, wrong, check)
+	}
+	linuxOnly := strings.Index(keys, "{% if ansible_facts['system'] == 'Linux' %}")
+	require.Positive(t, linuxOnly)
+	assert.Less(t, strings.Index(keys, "MaxAuthTries 3"), linuxOnly, "on every machine, not Linux only")
+}
+
 // The install runs under a dead-man's switch on the machine: armed (detached, outliving the connection) before the
 // first file is written, it puts the files back at the deadline unless the play's exclusive decision file comes
 // first, which the play creates only after every check passed (the tailscale role's switch, tla/SSHOff.tla).
