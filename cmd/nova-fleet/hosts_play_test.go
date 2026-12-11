@@ -12,7 +12,7 @@ import (
 // hosts_play_test.go pins the hosts each play targets (D13, 2026-11-07: install reached a seat-only machine and the
 // VPN server, machine rows with roles=- and runners=0, because the software plays targeted all). A play that puts
 // software or units on a machine targets the fleet's worker groups, bench, runner and services; only the tailnet, the
-// join, sshd, openssh, the AIs' logins, the prompt and the login's ssh names may reach a managed machine (the inventory group managed),
+// join, sshd, openssh, the AIs' logins, the prompt, the login's ssh names and health's read-only report may reach a managed machine (the inventory group managed),
 // which needs those and nothing else: the seat and the push of the secrets store leave it out, so it never holds the
 // fleet's secrets (2026-12-03). A new play adds its row here.
 func TestPlaysTargetTheirGroups(t *testing.T) {
@@ -29,7 +29,7 @@ func TestPlaysTargetTheirGroups(t *testing.T) {
 		"audit":                {toolchain},
 		"runner-packages":      {toolchain},
 		"sdk-toolchain":        {toolchain},
-		"health":               {workers},
+		"health":               {workers, "managed:!windows"}, // the guards on the workers; on a managed machine a read-only report
 		"netwatch":             {workers},
 		"install":              {workers, "bench"}, // then the pinned opencode, bench only (roles/opencode)
 		"services":             {workers},

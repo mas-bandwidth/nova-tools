@@ -1,0 +1,111 @@
+#!/bin/bash
+# nova-managed-report: the health report of a managed machine (health.yml's second play; cmd/nova-fleet/README.md,
+# "health"), read only, run as root. One line per check, `<PASS|WARN|FAIL|SKIP> <check> <what was read>`; a check that
+# does not apply here (no Forgejo on the machine) is SKIP, never FAIL. The checks:
+#   disk     / in percent used: WARN over MANAGED_DISK_WARN_PCT (85), FAIL at or over MANAGED_DISK_CRIT_PCT (95)
+#   failed   systemctl --failed: FAIL naming each failed unit
+#   alerts   journal lines at priority err or worse matching FORGEJO-(CERT|BACKUP|OFFSITE)-ALERT in the last 24 hours
+#   cert     days left on Forgejo's certificate: WARN under MANAGED_CERT_WARN_DAYS (30), FAIL under MANAGED_CERT_FAIL_DAYS (21)
+#   backup   age of the newest complete local set (one with its MANIFEST, written last): FAIL over MANAGED_BACKUP_MAX_H (30)
+#   offsite  age of the offsite copy's last success (a UTC epoch or ISO time): FAIL over MANAGED_OFFSITE_MAX_H (30)
+#   forgejo  forgejo.service active and its /api/healthz answering 200
+# A backup or offsite job not installed at all is WARN (a Forgejo with no copy), one installed and never done is FAIL.
+set -u
+disk_warn=${MANAGED_DISK_WARN_PCT:-85}
+disk_crit=${MANAGED_DISK_CRIT_PCT:-95}
+cert_warn=${MANAGED_CERT_WARN_DAYS:-30}
+cert_fail=${MANAGED_CERT_FAIL_DAYS:-21}
+backup_max=${MANAGED_BACKUP_MAX_H:-30}
+offsite_max=${MANAGED_OFFSITE_MAX_H:-30}
+fj=${FORGEJO_HOME:-/srv/forgejo}
+backups=${FORGEJO_BACKUP_DIR:-/var/backups/forgejo}
+offsite=${FORGEJO_OFFSITE_STATE:-/var/lib/forgejo-offsite/last-success}
+healthz=${FORGEJO_HEALTHZ:-https://127.0.0.1:3443/api/healthz}
+now=${MANAGED_NOW:-$(date -u +%s)}
+
+loaded() { [ "$(systemctl show -p LoadState --value "$1" 2>/dev/null)" = loaded ]; }
+age_h() { echo $(( (now - $1) / 3600 )); }
+
+# disk
+pct=$(df -P / 2>/dev/null | awk 'NR == 2 {sub("%", "", $5); print $5}')
+if [ -z "$pct" ]; then echo "FAIL disk root=? (df -P / answered nothing)"
+elif [ "$pct" -ge "$disk_crit" ]; then echo "FAIL disk root=${pct}% (at or over ${disk_crit}%)"
+elif [ "$pct" -gt "$disk_warn" ]; then echo "WARN disk root=${pct}% (over ${disk_warn}%)"
+else echo "PASS disk root=${pct}%"; fi
+
+# failed units
+if units=$(systemctl --failed --no-legend --plain 2>&1); then
+  names=$(printf '%s\n' "$units" | awk 'NF {print $1}' | paste -sd, -)
+  if [ -n "$names" ]; then echo "FAIL failed $(printf '%s\n' "$units" | awk 'NF' | wc -l | tr -d ' ') unit(s): $names"
+  else echo "PASS failed 0"; fi
+else echo "FAIL failed systemctl --failed: $(printf '%s' "$units" | tr '\n' ' ')"; fi
+
+# Forgejo or not: the rest is Forgejo's
+forgejo=no
+loaded forgejo.service && forgejo=yes
+if [ $forgejo = no ]; then
+  for c in alerts cert backup offsite forgejo; do echo "SKIP $c no forgejo.service"; done
+  exit 0
+fi
+
+# alert lines, last 24 hours
+if lines=$(journalctl -p err --since -24h --no-pager -o cat 2>&1); then
+  hits=$(printf '%s\n' "$lines" | grep -E 'FORGEJO-(CERT|BACKUP|OFFSITE)-ALERT')
+  if [ -n "$hits" ]; then
+    echo "FAIL alerts $(printf '%s\n' "$hits" | wc -l | tr -d ' ') in 24h, last: $(printf '%s\n' "$hits" | tail -n 1 | cut -c1-200)"
+  else echo "PASS alerts 0 in 24h"; fi
+else echo "FAIL alerts journalctl: $(printf '%s' "$lines" | tr '\n' ' ' | cut -c1-200)"; fi
+
+# certificate
+cert=""
+for f in "$fj/custom/https/current/cert.pem" "$fj/custom/https/cert.pem"; do [ -r "$f" ] && { cert=$f; break; }; done
+if [ -z "$cert" ]; then echo "FAIL cert none at $fj/custom/https/current/cert.pem or $fj/custom/https/cert.pem"
+else
+  end=$(openssl x509 -noout -enddate -in "$cert" 2>/dev/null | sed 's/^notAfter=//')
+  ends=$(date -u -d "$end" +%s 2>/dev/null)
+  if [ -z "$ends" ]; then echo "FAIL cert $cert unreadable"
+  else
+    days=$(( (ends - now) / 86400 ))
+    if [ "$days" -lt "$cert_fail" ]; then echo "FAIL cert ${days}d left (under ${cert_fail}d) $cert"
+    elif [ "$days" -lt "$cert_warn" ]; then echo "WARN cert ${days}d left (under ${cert_warn}d) $cert"
+    else echo "PASS cert ${days}d left $cert"; fi
+  fi
+fi
+
+# the newest complete local backup set
+newest=0 set=""
+for m in "$backups"/*/MANIFEST; do
+  [ -f "$m" ] || continue
+  t=$(stat -c %Y "$m") && [ "$t" -gt "$newest" ] && { newest=$t; set=$(basename "$(dirname "$m")"); }
+done
+if [ "$newest" -gt 0 ]; then
+  h=$(age_h "$newest")
+  if [ "$h" -gt "$backup_max" ]; then echo "FAIL backup newest $set ${h}h old (over ${backup_max}h)"
+  else echo "PASS backup newest $set ${h}h old"; fi
+elif loaded forgejo-backup.timer || loaded forgejo-backup.service || [ -d "$backups" ]; then
+  echo "FAIL backup no complete set (a MANIFEST) in $backups"
+else echo "WARN backup not installed (no forgejo-backup.timer, no $backups)"; fi
+
+# the offsite copy's last success
+if [ -r "$offsite" ]; then
+  v=$(head -n 1 "$offsite" | tr -d '[:space:]')
+  case "$v" in
+    '' ) t="" ;;
+    *[!0-9]* ) t=$(date -u -d "$v" +%s 2>/dev/null) ;;
+    * ) t=$v ;;
+  esac
+  if [ -z "$t" ]; then echo "FAIL offsite $offsite holds no time: $(printf '%s' "$v" | cut -c1-60)"
+  else
+    h=$(age_h "$t")
+    if [ "$h" -gt "$offsite_max" ]; then echo "FAIL offsite last success ${h}h ago (over ${offsite_max}h)"
+    else echo "PASS offsite last success ${h}h ago"; fi
+  fi
+elif loaded forgejo-offsite.service || loaded forgejo-offsite.timer; then
+  echo "FAIL offsite no success yet (no $offsite)"
+else echo "WARN offsite not installed (no forgejo-offsite.service, no $offsite)"; fi
+
+# the service and its health endpoint
+state=$(systemctl is-active forgejo.service 2>/dev/null)
+code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 10 "$healthz" 2>/dev/null)
+if [ "$state" = active ] && [ "$code" = 200 ]; then echo "PASS forgejo active healthz=200"
+else echo "FAIL forgejo ${state:-unknown} healthz=${code:-none}"; fi

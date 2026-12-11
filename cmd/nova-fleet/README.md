@@ -258,7 +258,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `audit` | every Linux bench and runner checked against `runner-requirements.tsv`, as the login CI jobs run as; read-only, a machine with a gap fails naming it | nothing; `-l` the machines |
 | `ci-rules` | the CI rules on every GitHub Actions runner a machine runs, whoever registered it (bench, runner and services groups) | nothing; `-l` the machines |
 | `github-runners` | GitHub Actions runners on every machine of the runner group, as its record's runner_scopes name them | the machine records' `runner_scopes` (or `github_runner_url`, `github_runner_scope` for one url); `gh` on the control node logged in with admin on each repository or organization |
-| `health` | guards that let a Linux machine get itself out of trouble, a disk report and clean, and a Mac's Go build cache trim (bench, runner and services groups); each machine's last housekeeping run, and the rented boxes past due and unattached volumes (the control node, read only) | nothing; `NOVA_PG_PASSWORD` and the AWS keys for the cost lines |
+| `health` | guards that let a Linux machine get itself out of trouble, a disk report and clean, and a Mac's Go build cache trim (bench, runner and services groups); a read-only report on each managed machine (managed group); each machine's last housekeeping run, and the rented boxes past due and unattached volumes (the control node, read only) | nothing; `NOVA_PG_PASSWORD` and the AWS keys for the cost lines |
 | `install` | install one nova-tools release, by tag, on the machines named (bench, runner and services groups) | `nova_tools_version` (a tag `vX.Y.Z`; no default) |
 | `nexus-bwrap-apparmor` | an AppArmor profile for each runner's own nexus bubblewrap (`~ghrunner/.cache/nexus-ci/<runner>/sandbox-build/sandbox/bwrap/bwrap`), allowing user namespaces for that one path and nothing else, so the Claude driver's token wall runs on Ubuntu runners whose login has no sudo (runner group) | nothing; `-l` the machines |
 | `netwatch` | a Linux machine that loses its network or the tailnet recovers by itself, and a hung one resets (bench, runner and services groups) | nothing; `-l` the machines |
@@ -310,7 +310,7 @@ host) is in the group `managed`: a tailnet box with a name to ssh to and nothing
 runner and never a sprint worker. The worker plays never reach it (they target `bench`, `runner` and `services`), and
 neither do `seat` and `secrets-refresh` (they target `all:!windows:!managed`), so it holds no seat and no copy of
 the secrets store. `tailscale`, `sshd`, `openssh`, `prompt` and `ssh-names` do reach it: that is what such a machine
-needs. `join` skips its seat, grant and store, and `up` refuses it.
+needs; so does `health`, but only to read it ("health"). `join` skips its seat, grant and store, and `up` refuses it.
 `NOVA_FLEET_DIR` names the private directory the plays were extracted to, which nova-fleet removes on every exit (it
 passes an interrupt, SIGTERM or hangup on to ansible-playbook and removes it after); a play keeps the control node's
 scratch there (trial-assets).
@@ -2036,6 +2036,28 @@ admin's, by name. The whole fleet's housekeeping and cost in one place, changing
 
 ```
 nova-secrets exec --only NOVA_PG_PASSWORD,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- nova-fleet health -- --check --tags housekeeping
+```
+
+A managed machine (group `managed`, "Inventory": mail, web, models and the git hosts) gets none of the guards: it is
+not the fleet's to tune. The play's second part reads it, as root, changing nothing: `roles/health/files/nova-managed-report`
+is copied to the machine's temp dir, run and removed, under `--check` too. One `HEALTH-MANAGED <PASS|WARN|FAIL|SKIP>
+<machine> <check> <what was read>` line per check; any FAIL makes the run red as `HEALTH FAIL <machine>: ...`, naming each.
+
+| Check | Reads | WARN | FAIL |
+|---|---|---|---|
+| `disk` | `df -P /` | over `nova_health_disk_warn_pct` (85) | at or over `nova_health_disk_crit_pct` (95) |
+| `failed` | `systemctl --failed` | | any unit, named |
+| `alerts` | `journalctl -p err --since -24h`, lines matching `FORGEJO-(CERT\|BACKUP\|OFFSITE)-ALERT` | | any, the last one quoted |
+| `cert` | `/srv/forgejo/custom/https/current/cert.pem`, else `custom/https/cert.pem` | under 30 days left | under 21 days, or none |
+| `backup` | the newest `/var/backups/forgejo/<UTC>/MANIFEST` (written last: a set without one is incomplete) | no backup job or directory at all | over 30 h old, or none with the job installed |
+| `offsite` | `/var/lib/forgejo-offsite/last-success` (a UTC epoch or ISO time) | no offsite job or state at all | over 30 h ago, none with the job installed, or no time in it |
+| `forgejo` | `systemctl is-active forgejo.service`, `https://127.0.0.1:3443/api/healthz` (`curl -k`) | | not active, or not 200 |
+
+`alerts` to `forgejo` are SKIP on a machine without `forgejo.service`. A row whose `ansible_user` is root (models, off the
+tailnet) runs it without sudo; any other as the row's login with `sudo -n`. Only the managed machines:
+
+```
+nova-fleet health -- -l managed
 ```
 
 A Mac also gets the open-files watch: a Mac whose `kern.num_files` reaches `kern.maxfiles` freezes, and the boot after

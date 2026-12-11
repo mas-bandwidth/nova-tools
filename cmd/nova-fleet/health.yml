@@ -1,4 +1,4 @@
-# purpose: guards that let a Linux machine get itself out of trouble, a disk report and clean, a Mac's Go build cache trim, and each machine's last housekeeping run (bench, runner and services groups); rented boxes past due and unattached volumes (control node, read only)
+# purpose: guards that let a Linux machine get itself out of trouble, a disk report and clean, a Mac's Go build cache trim, and each machine's last housekeeping run (bench, runner and services groups); a read-only report on each managed machine: disk, failed units, and Forgejo's alerts, certificate, backups and health where it runs (managed group); rented boxes past due and unattached volumes (control node, read only)
 #
 # health.yml: guards that let a Linux machine get itself out of trouble, and a disk report (cmd/nova-fleet/README.md,
 # "health"): the journal kept on disk, a kernel panic that reboots, ssh sessions the OOM killer may kill, rsyslog's
@@ -76,3 +76,35 @@
           ~ ('' if volumes_read | bool else (' | aws volumes not read: ' ~ ((health_volumes.stderr | default('') | trim) if health_volumes.rc is defined
                else 'no AWS_ACCESS_KEY_ID in the environment') ~ '; run: nova-secrets exec --only NOVA_PG_PASSWORD,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- nova-fleet health -- --check --tags housekeeping'))
           ] }}"
+
+# A managed machine (group managed: a row with no roles and no runners; mail, web, the git hosts) is not ours to tune,
+# and gets none of the guards above: only a report, read only, as root (cmd/nova-fleet/README.md, "health"). One line per
+# check from files/nova-managed-report, which leaves nothing on the machine: the disk, the failed units, then on a
+# machine with Forgejo its alert lines in the journal, its certificate, its newest backup set, its offsite copy and its
+# health endpoint; a check that does not apply is SKIP. A FAIL line makes the run red, naming it; WARN does not.
+- name: the managed machines' report (read only)
+  hosts: managed:!windows
+  gather_facts: false
+  tasks:
+    - name: the report (files/nova-managed-report)
+      ansible.builtin.script: "{{ playbook_dir }}/roles/health/files/nova-managed-report"
+      args: { executable: /bin/bash }
+      become: "{{ ansible_user | default('') != 'root' }}"
+      environment:
+        MANAGED_DISK_WARN_PCT: "{{ nova_health_disk_warn_pct | default(85) }}"
+        MANAGED_DISK_CRIT_PCT: "{{ nova_health_disk_crit_pct | default(95) }}"
+      register: health_managed
+      changed_when: false
+      check_mode: false
+
+    - name: the receipt
+      ansible.builtin.debug:
+        msg: "{{ health_managed.stdout_lines | map('regex_replace', '^(\\S+) ', '\\1 ' ~ inventory_hostname ~ ' ') | map('regex_replace', '^', 'HEALTH-MANAGED ') | list }}"
+
+    - name: the machine is healthy
+      vars:
+        wrong: "{{ health_managed.stdout_lines | select('match', 'FAIL ') | map('regex_replace', '^FAIL ', '') | list }}"
+      ansible.builtin.assert:
+        that: wrong | length == 0
+        fail_msg: "HEALTH FAIL {{ inventory_hostname }}: {{ wrong | join('; ') }}"
+        quiet: true
