@@ -32,7 +32,7 @@ func TestInventory(t *testing.T) {
 		"ansible_host": "bench-b.tail", "ansible_user": "nova", "cores": 12, "runners": 2, "nova_os": "linux", "nova_arch": "amd64",
 		"nova_services": [{"name": "member-b", "argv": [{"__ansible_unsafe": "/usr/bin/env"}, {"__ansible_unsafe": "A=b"}, {"__ansible_unsafe": "prog"}],
 			"seat": "s-b", "keys": ["A_KEY", "B_KEY"], "every": 0, "keepalive": true, "enabled": true,
-			"env": {}, "log": {"__ansible_unsafe": "~/.local/state/nova/services/member-b.log"}}]}`, out)
+			"env": {}, "log": {"__ansible_unsafe": "~/.local/state/nova/services/member-b.log"}, "user": ""}]}`, out)
 
 	_, out, _ = h.run(t, "inventory", "--host", "bench-a")
 	assert.Contains(t, out, `"nova_services": []`, "a machine with no services has an empty list, never none")
@@ -150,4 +150,48 @@ func TestInventoryManaged(t *testing.T) {
 
 	_, out, _ = fleet(t).run(t, "inventory", "--list")
 	assert.Contains(t, out, `"managed": {`+"\n"+`    "hosts": []`, "no managed machine is an empty group, never none")
+}
+
+// TestInventoryAdminLogin: a Linux machine with an admin login is reached through nova-fleet's nova_ssh connection,
+// which logs a become step in as that login; the user stays ansible_user, so a step without become is the user's.
+func TestInventoryAdminLogin(t *testing.T) {
+	t.Parallel()
+	h := fleet(t)
+	h.ok(t, "machine", "set", "bench-b", "--admin", "root", "--actor", "t")
+	_, out, _ := h.run(t, "inventory", "--host", "bench-b")
+	assert.Contains(t, out, `"nova_admin_login": "root"`)
+	assert.Contains(t, out, `"ansible_connection": "nova_ssh"`)
+	assert.Contains(t, out, `"ansible_user": "nova"`, "the user is still the login a step without become runs as")
+	h.ok(t, "machine", "add", "mac", "--user", "me", "--os", "darwin", "--admin", "root", "--actor", "t")
+	_, out, _ = h.run(t, "inventory", "--host", "mac")
+	assert.NotContains(t, out, "nova_admin_login", "a Mac keeps its login: root does not log in there")
+	code, _, errs := h.run(t, "machine", "set", "bench-b", "--admin", "nova", "--actor", "t")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, errs, "admin nova is the machine's user")
+	code, _, errs = h.run(t, "machine", "set", "bench-b", "--admin", "Root;x", "--actor", "t")
+	assert.NotEqual(t, 0, code)
+	assert.Contains(t, errs, "--admin")
+}
+
+// The roles git and infra say what a managed machine is: each is its own group, and the machine stays managed; beside
+// a worker role it is no longer managed.
+func TestInventoryGitAndInfraAreManagedRoles(t *testing.T) {
+	t.Parallel()
+	h := fleet(t)
+	h.ok(t, "machine", "add", "forge", "--user", "nova", "--os", "linux", "--roles", "git", "--actor", "t")
+	h.ok(t, "machine", "add", "front", "--user", "nova", "--os", "linux", "--roles", "infra", "--actor", "t")
+	h.ok(t, "machine", "add", "both", "--user", "nova", "--os", "linux", "--roles", "bench,git", "--actor", "t")
+	code, out, errs := h.run(t, "inventory", "--list")
+	require.Equal(t, 0, code, errs)
+	var inv struct {
+		Bench, Managed, Git, Infra struct{ Hosts []string }
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &inv))
+	assert.Equal(t, []string{"forge", "front"}, inv.Managed.Hosts)
+	assert.Equal(t, []string{"both", "forge"}, inv.Git.Hosts)
+	assert.Equal(t, []string{"front"}, inv.Infra.Hosts)
+	assert.Contains(t, inv.Bench.Hosts, "both")
+	assert.NotContains(t, inv.Managed.Hosts, "both", "beside a worker role it is a fleet machine")
+	code, _, errs = h.run(t, "machine", "add", "odd", "--user", "nova", "--roles", "mail", "--actor", "t")
+	assert.Equal(t, 2, code, "a role that is not one of the five is refused: %s", errs)
 }

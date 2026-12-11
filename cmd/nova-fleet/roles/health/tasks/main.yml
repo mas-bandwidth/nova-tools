@@ -344,6 +344,13 @@
   become: true
   when: nova_health_disk_report | bool
 
+# the home a root unit names comes from the passwd database, not from the login's own environment (a value the login
+# controls never reaches a line root runs)
+- name: the login's home, from the passwd database
+  ansible.builtin.getent: { database: passwd, key: "{{ ansible_facts['user_id'] }}" }
+  check_mode: false
+  when: nova_health_disk_report | bool
+
 - name: the report's unit and timer
   ansible.builtin.copy:
     dest: "/etc/systemd/system/nova-disk-report.{{ item.ext }}"
@@ -360,7 +367,7 @@
         Nice=19
         Environment=DISK_WARN_PCT={{ nova_health_disk_warn_pct }}
         Environment=DISK_CRIT_PCT={{ nova_health_disk_crit_pct }}
-        ExecStart=/usr/local/sbin/nova-disk-report {{ nova_home }}
+        ExecStart=/usr/local/sbin/nova-disk-report {{ ansible_facts['getent_passwd'][ansible_facts['user_id']][4] | quote }}
     - ext: timer
       content: |
         # managed by Ansible (fleet/health.yml)
@@ -547,6 +554,102 @@
       {{ health_tmp_swept.results | default([]) | map(attribute='stdout') | map('regex_findall', '(?m)^CLEAN-DONE.*$') | map('join', '') | join('; ') }}
       | {{ health_swap.stdout | default('swap not touched') }}
   when: nova_health_disk_clean | bool and health_tmp_fstype.stdout | default('') == 'tmpfs' and not ansible_check_mode
+
+# ---- the nightly reboot, drained ----
+# A package upgrade that needs a reboot (/var/run/reboot-required) gets it inside the night window, in
+# nova_health_reboot_timezone, at a moment the machine runs no job (files/nova-reboot-drained). Each machine starts at
+# its own minute (its place in the inventory, one slot of the window apart), so the fleet never reboots at once. Not on
+# WSL: a reboot inside it ends the distribution, not the machine.
+- name: the reboot's switch and minute
+  ansible.builtin.set_fact:
+    health_reboot: "{{ nova_health_reboot | bool and 'microsoft' not in (ansible_facts['kernel'] | lower) }}"
+    # its place in the whole inventory (not the play's machines, so -l never moves it), a slot of the window split in
+    # nova_health_reboot_slots: distinct minutes for that many machines
+    health_reboot_at: >-
+      {%- set span = (nova_health_reboot_end_hour | int - nova_health_reboot_start_hour | int) * 60 -%}
+      {%- set slot = span // ([nova_health_reboot_slots | int, groups['all'] | length] | max) -%}
+      {%- set m = ((groups['all'] | sort).index(inventory_hostname) * slot) % span -%}
+      {{ '%02d:%02d' | format(nova_health_reboot_start_hour | int + m // 60, m % 60) }}
+
+- name: whether a reboot is asked for now
+  ansible.builtin.stat: { path: /var/run/reboot-required }
+  register: health_reboot_required
+
+- name: the reboot script
+  ansible.builtin.copy: { src: nova-reboot-drained, dest: /usr/local/sbin/nova-reboot-drained, mode: "0755", owner: root, group: root }
+  become: true
+  when: health_reboot
+
+- name: the directory of the reboot's patterns
+  ansible.builtin.file: { path: /etc/nova, state: directory, mode: "0755", owner: root, group: root }
+  become: true
+  when: health_reboot
+
+- name: the processes that hold the reboot (one pattern a line, pgrep -f)
+  ansible.builtin.copy:
+    dest: /etc/nova/reboot-busy-patterns
+    content: "{{ (nova_health_reboot_busy_patterns | join('\n') ~ '\n') if nova_health_reboot_busy_patterns | length > 0 else '' }}"
+    mode: "0644"
+    owner: root
+    group: root
+  become: true
+  when: health_reboot
+
+- name: the reboot's unit and timer
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/nova-reboot-drained.{{ item.ext }}"
+    mode: "0644"
+    content: "{{ item.content }}"
+  loop:
+    - ext: service
+      content: |
+        # managed by Ansible (fleet/health.yml)
+        [Unit]
+        Description=the reboot a package upgrade asked for, once the runners and protected jobs are drained
+        [Service]
+        Type=oneshot
+        Environment=TZ={{ nova_health_reboot_timezone }}
+        Environment=NOVA_REBOOT_START_HOUR={{ nova_health_reboot_start_hour }}
+        Environment=NOVA_REBOOT_END_HOUR={{ nova_health_reboot_end_hour }}
+        ExecStart=/usr/local/sbin/nova-reboot-drained
+    - ext: timer
+      content: |
+        # managed by Ansible (fleet/health.yml)
+        [Unit]
+        Description=the drained reboot, nightly at {{ health_reboot_at }} {{ nova_health_reboot_timezone }}
+        [Timer]
+        OnCalendar=*-*-* {{ health_reboot_at }}:00 {{ nova_health_reboot_timezone }}
+        Persistent=false
+        [Install]
+        WantedBy=timers.target
+  loop_control: { label: "nova-reboot-drained.{{ item.ext }}" }
+  become: true
+  register: health_reboot_units
+  when: health_reboot
+
+- name: the system manager reads them
+  ansible.builtin.systemd_service: { daemon_reload: true }
+  become: true
+  when: health_reboot and health_reboot_units is changed and not ansible_check_mode
+
+- name: the reboot's timer, enabled and started
+  ansible.builtin.systemd_service: { name: nova-reboot-drained.timer, enabled: true, state: started }
+  become: true
+  when: health_reboot and not (ansible_check_mode and health_reboot_units is changed)
+
+- name: the reboot's timer, off (nova_health_reboot false, or WSL)
+  ansible.builtin.systemd_service: { name: nova-reboot-drained.timer, enabled: false, state: stopped }
+  become: true
+  failed_when: false
+  when: not health_reboot
+
+- name: the reboot's receipt
+  ansible.builtin.debug:
+    msg: >-
+      REBOOT-NIGHTLY {{ inventory_hostname }} {{ ('at=' ~ health_reboot_at ~ ' window=' ~ nova_health_reboot_start_hour ~ '-'
+      ~ nova_health_reboot_end_hour ~ ' tz=' ~ nova_health_reboot_timezone ~ ' ' ~ (('WOULD-SET' if ansible_check_mode else 'set') if health_reboot_units is changed else 'as declared'))
+      if health_reboot else 'off' ~ (' (WSL)' if 'microsoft' in (ansible_facts['kernel'] | lower) else '') }}
+      required={{ 'yes' if health_reboot_required.stat.exists | default(false) else 'no' }}
 
 # ---- the receipt, read back ----
 - name: what the machine reports

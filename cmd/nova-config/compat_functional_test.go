@@ -164,3 +164,36 @@ func TestFunctionalOldReaders(t *testing.T) {
 	require.Len(t, snap.Models, 1)
 	assert.Equal(t, []string{"p1", "p1/m-1", "m1"}, []string{snap.Providers[0].Name, snap.Models[0].Name, snap.Models[0].Machine})
 }
+
+// TestFunctionalGitRoles: a store whose machines table checks roles against bench, runner and services only
+// (testdata/before-providers.sql) takes the roles git and infra once schema.sql has run on it, holding its rows; a role
+// outside the five is still refused by the store itself.
+func TestFunctionalGitRoles(t *testing.T) {
+	t.Parallel()
+	dsn := startPG(t, "testdata/before-providers.sql")
+	ctx := context.Background()
+	c, err := pgx.Connect(ctx, dsn)
+	require.NoError(t, err)
+	defer func() { _ = c.Close(ctx) }() // ignored: closing the check connection
+	_, err = c.Exec(ctx, `INSERT INTO config.machines (name, "user", roles) VALUES ('old-bench', 'nova', 'bench,runner')`)
+	require.NoError(t, err)
+	_, err = c.Exec(ctx, `INSERT INTO config.machines (name, "user", roles) VALUES ('forge', 'nova', 'git')`)
+	require.Error(t, err, "the old check refuses git")
+
+	schema, err := os.ReadFile("schema.sql")
+	require.NoError(t, err)
+	for range 2 { // twice: the check is replaced once
+		_, err = c.Exec(ctx, string(schema))
+		require.NoError(t, err)
+	}
+	env := map[string]string{"NOVA_PG_DSN": dsn}
+	for _, m := range [][2]string{{"forge", "git"}, {"front", "infra"}} {
+		code, _, errs := realRun(t, env, "machine", "add", m[0], "--user", "nova", "--roles", m[1], "--actor", "a")
+		require.Equal(t, 0, code, errs)
+	}
+	_, err = c.Exec(ctx, `INSERT INTO config.machines (name, "user", roles) VALUES ('odd', 'nova', 'mail')`)
+	assert.Error(t, err, "a role outside the five is refused by the store")
+	var roles string
+	require.NoError(t, c.QueryRow(ctx, `SELECT roles FROM config.machines WHERE name = 'old-bench'`).Scan(&roles))
+	assert.Equal(t, "bench,runner", roles)
+}

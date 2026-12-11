@@ -33,7 +33,7 @@ func TestVerbHelp(t *testing.T) {
 		}
 	}
 	_, out, _ := h.run(t, "machine", "add", "--help")
-	assert.Contains(t, out, "machine fields: name, address, public, user, os, arch, cores, roles, routes, runners, runner_scopes, windows_runners, windows_admin_runners, runner_env, runner_deploy_keys, wsl_host, note")
+	assert.Contains(t, out, "machine fields: name, address, public, user, os, arch, cores, roles, routes, runners, runner_scopes, windows_runners, windows_admin_runners, runner_env, runner_deploy_keys, admin, wsl_host, note")
 	assert.Contains(t, out, "--user <text>")
 	for _, p := range paths[6:] { // the banner names each verb path
 		assert.Contains(t, usage, "nova-config "+strings.Join(p, " "))
@@ -92,7 +92,7 @@ func TestEnvAndLog(t *testing.T) {
 	assert.Equal(t, `{"A_VAR":"x=y z","B_VAR":"2"}`, h.st.rows["service"]["e1"].F["env"], "keys sorted, canonical")
 	_, out, _ := h.run(t, "inventory", "--host", "bench-a")
 	assert.JSONEq(t, `{"ansible_host":"bench-a","ansible_user":"nova","runners":0,"nova_services":[{"name":"e1","argv":[{"__ansible_unsafe":"sh"},{"__ansible_unsafe":"-c"},{"__ansible_unsafe":"echo ${#HOME} {# x #} {{ y }}"}],"seat":"","keys":[],"every":5,"keepalive":false,"enabled":true,
-		"env":{"A_VAR":{"__ansible_unsafe":"x=y z"},"B_VAR":{"__ansible_unsafe":"2"}},"log":{"__ansible_unsafe":"/var/log/e1.log"}}]}`, out)
+		"env":{"A_VAR":{"__ansible_unsafe":"x=y z"},"B_VAR":{"__ansible_unsafe":"2"}},"log":{"__ansible_unsafe":"/var/log/e1.log"},"user":""}]}`, out)
 	h.ok(t, "service", "set", "e1", "--env", "{}", "--log", "", "--actor", "t")
 	_, out, _ = h.run(t, "inventory", "--host", "bench-a")
 	assert.Contains(t, out, `"__ansible_unsafe": "~/.local/state/nova/services/e1.log"`)
@@ -115,7 +115,7 @@ func TestHistory(t *testing.T) {
 	out := h.ok(t, "history", "service")
 	assert.Equal(t, "HISTORY at=2026-01-02T00:00:04Z actor=a1 kind=service name=member-b op=set rev=4\n  enabled: true -> false\n  reason: \"rest it\"\n"+
 		"HISTORY at=2026-01-02T00:00:03Z actor=t kind=service name=member-b op=add rev=3\n"+
-		"  machine: \"bench-b\"\n  argv: [\"/usr/bin/env\",\"A=b\",\"prog\"]\n  seat: \"s-b\"\n  keys: \"A_KEY,B_KEY\"\n  every: 0\n  keepalive: true\n  enabled: true\n  env: {}\n  log: \"\"\n  url: \"\"\n  aliases: \"\"\n  description: \"\"\n"+
+		"  machine: \"bench-b\"\n  argv: [\"/usr/bin/env\",\"A=b\",\"prog\"]\n  seat: \"s-b\"\n  keys: \"A_KEY,B_KEY\"\n  every: 0\n  keepalive: true\n  enabled: true\n  env: {}\n  log: \"\"\n  url: \"\"\n  aliases: \"\"\n  description: \"\"\n  user: \"\"\n"+
 		"CONFIG HISTORY rows=2\n", out)
 	out = h.ok(t, "history")
 	assert.True(t, strings.HasPrefix(out, "HISTORY at=2026-01-02T00:00:05Z actor=a2 kind=machine name=bench-a op=remove rev=5\n  address: \"\"\n  public: \"\"\n  user: \"nova\"\n"), out)

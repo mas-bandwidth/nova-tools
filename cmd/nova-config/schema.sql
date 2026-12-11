@@ -34,10 +34,13 @@ CREATE INDEX IF NOT EXISTS history_kind_name ON config.history (kind, name, id);
 -- list of names ('' is none). runner_deploy_keys is the read-only deploy keys
 -- its runner login fetches private repositories with, <url>=<SECRET>
 -- comma-separated, the url https://github.com/<owner>/<repo>.git and SECRET
--- the name in the machine's seat that holds the key ('' is none). wsl_host
--- makes the machine a WSL2 distro on another machine's Windows, kept with
--- interop off: <machine>:<port>, the machine whose WSL2 distro manages that
--- Windows and the port this distro's sshd listens on ('' is none).
+-- the name in the machine's seat that holds the key ('' is none). admin is
+-- the login the fleet's plays log in as for a step that needs root (root, or
+-- a login with sudo that only the control node's key reaches), so user needs
+-- no sudo ('' is none: the plays log in as user for everything). wsl_host makes
+-- the machine a WSL2 distro on another machine's Windows, kept with interop
+-- off: <machine>:<port>, the machine whose WSL2 distro manages that Windows
+-- and the port this distro's sshd listens on ('' is none).
 CREATE TABLE IF NOT EXISTS config.machines (
     name       text PRIMARY KEY CONSTRAINT machines_name_pattern CHECK (name ~ '^[a-z0-9][a-z0-9-]*$'),
     "user"     text NOT NULL,
@@ -46,7 +49,7 @@ CREATE TABLE IF NOT EXISTS config.machines (
     updated_at timestamptz NOT NULL DEFAULT now(),
     note       text NOT NULL DEFAULT '',
     roles      text NOT NULL DEFAULT 'bench'
-               CHECK (roles = '' OR roles ~ '^(bench|runner|services)(,(bench|runner|services))*$'),
+               CONSTRAINT machines_roles_check CHECK (roles = '' OR roles ~ '^(bench|runner|services|git|infra)(,(bench|runner|services|git|infra))*$'),
     address    text NOT NULL DEFAULT '',
     os         text NOT NULL DEFAULT '',
     arch       text NOT NULL DEFAULT '',
@@ -58,6 +61,7 @@ CREATE TABLE IF NOT EXISTS config.machines (
     runner_env text NOT NULL DEFAULT '{}' CHECK (runner_env LIKE '{%}'),
     routes     text NOT NULL DEFAULT '' CHECK (routes ~ '^([a-z0-9][a-z0-9-]*(,[a-z0-9][a-z0-9-]*)*)?$'),
     runner_deploy_keys text NOT NULL DEFAULT '',
+    "admin"    text NOT NULL DEFAULT '' CHECK ("admin" ~ '^([a-z_][a-z0-9_-]{0,31})?$'),
     wsl_host   text NOT NULL DEFAULT ''
 );
 -- A machines table made before the runner_env column gets it here; on one that has it this does nothing.
@@ -70,8 +74,21 @@ ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS windows_admin_runners text 
 ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS routes text NOT NULL DEFAULT '' CHECK (routes ~ '^([a-z0-9][a-z0-9-]*(,[a-z0-9][a-z0-9-]*)*)?$');
 -- A machines table made before the runner_deploy_keys column gets it here ('': none); on one that has it this does nothing.
 ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS runner_deploy_keys text NOT NULL DEFAULT '';
+-- A machines table made before the admin column gets it here ('': the plays log in as the user, as every machine did); on one that has it this does nothing.
+ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS "admin" text NOT NULL DEFAULT '' CHECK ("admin" ~ '^([a-z_][a-z0-9_-]{0,31})?$');
 -- A machines table made before the wsl_host column gets it here ('': none); on one that has it this does nothing.
 ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS wsl_host text NOT NULL DEFAULT '';
+-- A machines table made before the roles git and infra checks roles against bench, runner and services only (the same
+-- name, machines_roles_check): its check is replaced by the one above; on one that has it this does nothing.
+DO $$
+BEGIN
+    IF pg_get_constraintdef((SELECT oid FROM pg_constraint WHERE conrelid = 'config.machines'::regclass AND conname = 'machines_roles_check')) !~ 'git' THEN
+        ALTER TABLE config.machines DROP CONSTRAINT machines_roles_check;
+        ALTER TABLE config.machines ADD CONSTRAINT machines_roles_check
+            CHECK (roles = '' OR roles ~ '^(bench|runner|services|git|infra)(,(bench|runner|services|git|infra))*$');
+    END IF;
+END
+$$;
 
 -- A service: a program one machine keeps running; with every n seconds it runs
 -- every n seconds instead of staying up. url is where people reach it (an http or
@@ -94,12 +111,15 @@ CREATE TABLE IF NOT EXISTS config.services (
     url        text NOT NULL DEFAULT '' CHECK (url ~ '^(https?://[^/?#@[:space:]]+(/[^?#[:space:]]*)?)?$'),
     aliases    text NOT NULL DEFAULT '' CHECK (aliases ~ '^([a-z0-9][a-z0-9.-]*(,[a-z0-9][a-z0-9.-]*)*)?$'),
     description text NOT NULL DEFAULT '' CHECK (description !~ '[[:cntrl:]]'),
+    "user"     text NOT NULL DEFAULT '' CHECK ("user" ~ '^([a-z_][a-z0-9_-]{0,31})?$' AND "user" <> 'root'),
     CHECK ((every > 0) <> keepalive)
 );
 -- A services table made before the url, aliases and description columns gets them here ('': none); on one that has them this does nothing.
 ALTER TABLE config.services ADD COLUMN IF NOT EXISTS url text NOT NULL DEFAULT '' CHECK (url ~ '^(https?://[^/?#@[:space:]]+(/[^?#[:space:]]*)?)?$');
 ALTER TABLE config.services ADD COLUMN IF NOT EXISTS aliases text NOT NULL DEFAULT '' CHECK (aliases ~ '^([a-z0-9][a-z0-9.-]*(,[a-z0-9][a-z0-9.-]*)*)?$');
 ALTER TABLE config.services ADD COLUMN IF NOT EXISTS description text NOT NULL DEFAULT '' CHECK (description !~ '[[:cntrl:]]');
+-- user is the login the service runs as on its machine ('': the fleet's own login); a table made before it gets it here.
+ALTER TABLE config.services ADD COLUMN IF NOT EXISTS "user" text NOT NULL DEFAULT '' CHECK ("user" ~ '^([a-z_][a-z0-9_-]{0,31})?$' AND "user" <> 'root');
 CREATE INDEX IF NOT EXISTS services_machine ON config.services (machine, name);
 
 -- A friend: an AI that works on the fleet, named by its bus name. width and

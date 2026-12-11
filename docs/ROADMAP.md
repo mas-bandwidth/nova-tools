@@ -7,6 +7,9 @@ Ideas and future work for nova-tools. Nothing here is scheduled; the owner decid
 | feature | done |
 |---|:---:|
 | nova-reserve slots bound CPU, so N one-slot jobs cannot saturate a bench | ❌ |
+| Known gap (PR #6659 review): runner-packages installs the MemorySanitizer libc++ with cmake --install as root from a build directory the fleet login owns; build and install it in a root-owned directory, so a login without sudo cannot reach root through the next run | ❌ |
+| Known gap (PR #6659 review): openssh.yml builds sshd as the fleet login and installs and runs it as root; build it in a root-owned directory (or as a build login of its own), so a login without sudo cannot reach root through the next run | ❌ |
+| Known gap (PR #6659 review): audit every place a root-run file or unit templates nova_home (the login's HOME from its facts); take the home from the passwd database, as the health play's disk report now does | ❌ |
 | Place one heavy job on the quietest bench fleet-wide | ❌ |
 | race-detector-tiers — PR #6301, branch quality/race: unit and functional tiers under -race | ❌ |
 | bus-latency-benchmarks — PR #6302, branch perf/bus-benchmarks: functional benchmarks for nova-bus send-to-hook latency and hook idle cost | ❌ |

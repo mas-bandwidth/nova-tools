@@ -1,8 +1,9 @@
 ---
-# The tailscale role (cmd/nova-fleet/tailscale.yml): install, join with the adopter's auth key, record the MagicDNS name.
-# The key is NOVA_FLEET_AUTHKEY (up mints it) or TAILSCALE_AUTHKEY in the control node's environment; it reaches the
-# machine only on the module's stdin (pipelining, so never on its disk, argv or environment). A machine Running with
-# the wanted tags is not joined again.
+# The tailscale role (cmd/nova-fleet/tailscale.yml): install, join, approve, record the MagicDNS name.
+# The key is NOVA_FLEET_AUTHKEY (up mints it) or TAILSCALE_AUTHKEY in the control node's environment, else one this
+# role mints with TAILSCALE_API_KEY (single-use, nova_tailscale_key_life seconds); it reaches the machine only on the
+# module's stdin (pipelining, so never on its disk, argv or environment). A joined device is approved through the API
+# (device approval is on). A machine Running with the wanted tags is not joined again.
 # A WSL guest distro (record wsl_host) shares its host's Windows and so its tailnet node (mirrored networking): it runs
 # no tailscaled of its own, and nothing here applies to it (README, "A WSL guest distro").
 - name: a WSL guest distro's node is its host's Windows
@@ -54,7 +55,7 @@
 
 # A WSL machine with interop whose Tailscale node is Windows's (mirrored networking: the distro shares the Windows node's
 # address, and its own tailscaled stays logged out): the Windows Tailscale is brought to the same release as the distro's
-# package (wsl.yml), and nothing else here applies to it: no join, tags, Tailscale SSH, address or firewall.
+# package (wsl.yml), and nothing else here applies to it: no join, tags, Tailscale SSH or address (its firewall is firewall-wsl.yml's, in the second play).
 - name: a WSL machine whose tailnet node is Windows's
   ansible.builtin.stat: { path: "{{ github_runner_wsl_interop | default('/proc/sys/fs/binfmt_misc/WSLInterop') }}" }
   register: ts_wsl_interop
@@ -81,7 +82,10 @@
   vars:
     # nova-fleet up's minted key, under its own name (nova-secrets exec drops inherited names its seat holds); else
     # TAILSCALE_AUTHKEY, from a run under nova-secrets exec --only TAILSCALE_AUTHKEY. Templated where used, never a fact.
-    ts_authkey: "{{ lookup('ansible.builtin.env', 'NOVA_FLEET_AUTHKEY') or lookup('ansible.builtin.env', 'TAILSCALE_AUTHKEY') }}"
+    # Else the key this role minted (ts_minted, below). Never a reusable key: a reusable pre-authorized key lets anyone
+    # who holds it add nodes with no human step.
+    ts_authkey: "{{ lookup('ansible.builtin.env', 'NOVA_FLEET_AUTHKEY') or lookup('ansible.builtin.env', 'TAILSCALE_AUTHKEY') or (ts_minted.json.key | default('')) }}"
+    ts_api_key: "{{ lookup('ansible.builtin.env', 'TAILSCALE_API_KEY') }}"
   block:
     - name: the machine's tailnet state
       ansible.builtin.command: "{{ ts_bin }} status --json"
@@ -95,6 +99,30 @@
         ts_self: "{{ (ts_status.stdout | from_json).Self | default({}) if (ts_status.stdout | default('') | trim).startswith('{') else {} }}"
         ts_state: "{{ (ts_status.stdout | from_json).BackendState | default('Absent') if (ts_status.stdout | default('') | trim).startswith('{') else 'Absent' }}"
 
+    # The control node is the node this play runs from: the same tailnet node as the control node's own local
+    # `tailscale status` (Self.ID). Never by its current tag (a tag is what this role sets), nor by an inventory
+    # connection type (a test or a one-off inventory may reach any machine over a local connection).
+    - name: the control node's own tailnet node
+      ansible.builtin.command: "{{ nova_tailscale_control_bin }} status --json"
+      register: ts_control_status
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      delegate_to: localhost
+      become: false
+      run_once: true
+
+    - name: the tags this machine carries (control node tag:control; a kept machine as it is; else by role)
+      ansible.builtin.set_fact:
+        ts_is_control: "{{ ts_ctl | bool }}"
+        ts_tags: >-
+          {{ ['tag:control'] if (ts_ctl | bool)
+             else ((ts_self.Tags | default([], true) | sort) if (inventory_hostname in nova_tailscale_keep and ts_state == 'Running')
+             else ts_tags) }}
+      vars:
+        ts_control_id: "{{ (ts_control_status.stdout | from_json).Self.ID | default('') if (ts_control_status.stdout | default('') | trim).startswith('{') else '' }}"
+        ts_ctl: "{{ ts_control_id | length > 0 and (ts_self.ID | default('')) == ts_control_id }}"
+
     - name: what the join must do
       ansible.builtin.set_fact:
         ts_join: "{{ ts_state != 'Running' }}"
@@ -106,8 +134,6 @@
     # TAILSCALE_API_KEY in the control node's environment (nova-secrets exec --only TAILSCALE_API_KEY); the tags must
     # be ones the policy's tagOwners lets the API token's owner set.
     - name: a running node's tags set through the Tailscale API (WOULD-RETAG under --check)
-      vars:
-        ts_api_key: "{{ lookup('ansible.builtin.env', 'TAILSCALE_API_KEY') }}"
       ansible.builtin.uri:
         url: "https://api.tailscale.com/api/v2/device/{{ ts_self.ID }}/tags"
         method: POST
@@ -151,12 +177,40 @@
           -- or set nova_tailscale_tags for this machine to the tags it has.
       when: ts_retag and (lookup('ansible.builtin.env', 'TAILSCALE_API_KEY') | length == 0)
 
+    - name: a single-use key minted for this join (no key given, TAILSCALE_API_KEY present)
+      ansible.builtin.uri:
+        url: https://api.tailscale.com/api/v2/tailnet/-/keys
+        method: POST
+        headers: { Authorization: "Bearer {{ ts_api_key }}" }
+        body_format: json
+        body:
+          capabilities: { devices: { create: { reusable: false, ephemeral: false, preauthorized: true, tags: "{{ ts_tags }}" } } }
+          expirySeconds: "{{ nova_tailscale_key_life | int }}"
+          description: "nova-fleet tailscale {{ inventory_hostname }}"
+        status_code: 200
+      register: ts_minted
+      delegate_to: localhost
+      become: false
+      no_log: true
+      when: >-
+        ts_join and not ansible_check_mode and ts_api_key | length > 0 and
+        (lookup('ansible.builtin.env', 'NOVA_FLEET_AUTHKEY') or lookup('ansible.builtin.env', 'TAILSCALE_AUTHKEY')) | length == 0
+
+    # no_log hides the answer (it holds the key): its status and the key's id, never the key, are the receipt
+    - name: the key was minted (its id; the key itself never printed)
+      ansible.builtin.assert:
+        that: ts_minted.status | default(0) == 200
+        fail_msg: "{{ inventory_hostname }}: POST /tailnet/-/keys answered {{ ts_minted.status | default('nothing') }} {{ ts_minted.msg | default('') | regex_replace('tskey-[^\\s\"]*', 'tskey-REDACTED') | truncate(300) }}"
+        success_msg: "TAILNET KEY {{ inventory_hostname }} minted id={{ ts_minted.json.id | default('?') }} single-use {{ nova_tailscale_key_life }}s"
+      when: ts_minted is not skipped
+
     - name: the join has its key (refused before anything runs when it has not)
       ansible.builtin.assert:
         that: ts_authkey | length > 0
         fail_msg: >-
           {{ inventory_hostname }}: tailnet state {{ ts_state }} (tags {{ ts_self.Tags | default([], true) }}, want {{ ts_tags }}) and no
-          TAILSCALE_AUTHKEY in the environment; run the play under nova-secrets exec --only TAILSCALE_AUTHKEY (cmd/nova-fleet/README.md, "tailscale.yml")
+          key: run the play under nova-secrets exec --only TAILSCALE_API_KEY (it mints a single-use key), or give a single-use
+          TAILSCALE_AUTHKEY (cmd/nova-fleet/README.md, "tailscale.yml")
         quiet: true
       when: ts_join and not ansible_check_mode
 
@@ -192,6 +246,36 @@
         fail_msg: "{{ inventory_hostname }}: tailscale up failed (rc={{ ts_up.rc | default(-1) }}); the redacted cause is above"
         quiet: true
       when: ts_up is not skipped
+
+    # Device approval is on for the tailnet: the joined device is approved through the API (idempotent: a device a
+    # pre-authorized key already approved is unchanged). With no API key, approve it in the admin console.
+    - name: the joined node's id
+      ansible.builtin.command: "{{ ts_bin }} status --json"
+      register: ts_joined
+      changed_when: false
+      when: ts_up is not skipped and ts_api_key | length > 0
+
+    - name: the joined device approved through the Tailscale API
+      ansible.builtin.uri:
+        url: "https://api.tailscale.com/api/v2/device/{{ (ts_joined.stdout | from_json).Self.ID }}/authorized"
+        method: POST
+        headers: { Authorization: "Bearer {{ ts_api_key }}" }
+        body_format: json
+        body: { authorized: true }
+        status_code: 200
+      register: ts_approved
+      failed_when: false
+      delegate_to: localhost
+      become: false
+      no_log: true
+      when: ts_up is not skipped and ts_api_key | length > 0
+
+    - name: the approval, reported (its status; the request's header holds the API key)
+      ansible.builtin.assert:
+        that: ts_approved.status | default(0) == 200
+        fail_msg: "{{ inventory_hostname }}: POST /device/{{ (ts_joined.stdout | from_json).Self.ID }}/authorized answered {{ ts_approved.status | default('nothing') }}; approve it in the admin console"
+        success_msg: "TAILNET APPROVED {{ inventory_hostname }} {{ (ts_joined.stdout | from_json).Self.ID }}"
+      when: ts_up is not skipped and ts_api_key | length > 0
 
     # on a machine already joined: the hostname and Tailscale SSH set in place, with no new key
     # A switch from an earlier run still deciding (ssh-off.yml) would turn Tailscale SSH back on after this run read it

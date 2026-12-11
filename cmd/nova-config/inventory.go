@@ -30,6 +30,8 @@ type inventory struct {
 	Services group `json:"services"`
 	Windows  group `json:"windows"`
 	Managed  group `json:"managed"`
+	Git      group `json:"git"`
+	Infra    group `json:"infra"`
 }
 
 // unsafeText is free text a row carries (argv, env values, log), printed as
@@ -51,6 +53,7 @@ type invService struct {
 	Enabled   bool                  `json:"enabled"`
 	Env       map[string]unsafeText `json:"env"`
 	Log       unsafeText            `json:"log"`
+	User      string                `json:"user"` // the login the unit runs as; "" for the fleet's own
 }
 
 // inventoryHint is what a usage error of inventory names.
@@ -116,7 +119,10 @@ func build(machines []Row, services []Row, local string) (*inventory, error) {
 				return nil, refused("service %s has corrupt %s (%v); run: nova-config service set %s --%s <value>", l.Name, f, err, l.Name, f)
 			}
 		}
-		il := invService{Name: l.Name, Seat: l.F["seat"], Keys: []string{}, Env: map[string]unsafeText{}, Log: unsafeText(cmp.Or(l.F["log"], serviceLogDir+"/"+l.Name+".log"))}
+		il := invService{Name: l.Name, Seat: l.F["seat"], User: l.F["user"], Keys: []string{}, Env: map[string]unsafeText{}, Log: unsafeText(cmp.Or(l.F["log"], serviceLogDir+"/"+l.Name+".log"))}
+		if il.User != "" {
+			il.Log = "" // a service with its own user logs to the journal
+		}
 		_ = json.Unmarshal([]byte(l.F["argv"]), &il.Argv) // ignored: checked above
 		_ = json.Unmarshal([]byte(l.F["env"]), &il.Env)   // ignored: likewise
 		if l.F["keys"] != "" {
@@ -133,7 +139,7 @@ func build(machines []Row, services []Row, local string) (*inventory, error) {
 	if err != nil {
 		return nil, err
 	}
-	groups := map[string][]string{"bench": {}, "runner": {}, "services": {}, "windows": {}, "managed": {}}
+	groups := map[string][]string{"bench": {}, "runner": {}, "services": {}, "windows": {}, "managed": {}, "git": {}, "infra": {}}
 	all := []string{}
 	for _, r := range machines {
 		m, v := r.Name, r.F
@@ -147,6 +153,11 @@ func build(machines []Row, services []Row, local string) (*inventory, error) {
 			if val != "" {
 				hv[k] = val
 			}
+		}
+		// an admin login: a step that becomes root logs in as it (nova-fleet's nova_ssh connection), so the user needs no sudo
+		if v["admin"] != "" && v["os"] != "darwin" && v["os"] != "windows" {
+			hv["nova_admin_login"] = v["admin"]
+			hv["ansible_connection"] = "nova_ssh"
 		}
 		for _, f := range [][2]string{{"runner_scopes", "nova_runner_scopes"}, {"windows_runners", "nova_windows_runners"}} {
 			if v[f[0]] != "" {
@@ -216,6 +227,7 @@ func build(machines []Row, services []Row, local string) (*inventory, error) {
 	}
 	inv.All = group{Hosts: all}
 	inv.Bench, inv.Runner, inv.Services, inv.Windows, inv.Managed = group{Hosts: groups["bench"]}, group{Hosts: groups["runner"]}, group{Hosts: groups["services"]}, group{Hosts: groups["windows"]}, group{Hosts: groups["managed"]}
+	inv.Git, inv.Infra = group{Hosts: groups["git"]}, group{Hosts: groups["infra"]}
 	return inv, nil
 }
 

@@ -11,6 +11,9 @@
 #     PasswordAuthentication no
 #     KbdInteractiveAuthentication no
 #     PermitRootLogin prohibit-password
+#     MaxAuthTries 3 (a Mac: 6)
+#     X11Forwarding no
+#     PermitEmptyPasswords no
 #     AllowAgentForwarding no                   (Linux; a Mac's is ai-users-macos.yml's own drop-in)
 #     Match Group <nova_ai_logins_group>        (a Match in an included file ends with that file)
 #       AllowAgentForwarding yes
@@ -97,11 +100,17 @@
       {% if sshd_hostkey_add | length > 0 %}
       HostKeyAlgorithms ^{{ sshd_hostkey_add | join(',') }}
       {% endif %}
+    sshd_max_auth_tries: "{{ 6 if ansible_facts['system'] == 'Darwin' else 3 }}"
     sshd_keys_content: |
       # managed by nova-fleet (sshd.yml): keys only. No password or keyboard-interactive login, root by key alone.
       PasswordAuthentication no
       KbdInteractiveAuthentication no
       PermitRootLogin prohibit-password
+      # keys offered per connection before it ends: 3, and 6 on a Mac, whose person logs in through an agent holding
+      # several keys; no X11 forwarding, no empty password
+      MaxAuthTries {{ sshd_max_auth_tries }}
+      X11Forwarding no
+      PermitEmptyPasswords no
       {% if ansible_facts['system'] == 'Linux' %}
       # an agent is forwarded only into an AI's own login (ai-logins.yml): each hop of an AI's ssh carries its own key
       # onward, and no one else's key travels (a Mac's is ai-users-macos.yml's 00-nova-agent-forwarding.conf)
@@ -125,6 +134,9 @@
       {%- if r.kbdinteractiveauthentication | default('') != 'no' -%}{%- set _ = bad.append('kbdinteractiveauthentication ' ~ r.kbdinteractiveauthentication | default('-')) -%}{%- endif -%}
       {%- if ansible_facts['system'] == 'Linux' and r.allowagentforwarding | default('') != 'no' -%}{%- set _ = bad.append('allowagentforwarding ' ~ r.allowagentforwarding | default('-')) -%}{%- endif -%}
       {%- if r.permitrootlogin | default('') not in ['prohibit-password', 'without-password', 'no'] -%}{%- set _ = bad.append('permitrootlogin ' ~ r.permitrootlogin | default('-')) -%}{%- endif -%}
+      {%- if r.maxauthtries | default('') != sshd_max_auth_tries | string -%}{%- set _ = bad.append('maxauthtries ' ~ r.maxauthtries | default('-')) -%}{%- endif -%}
+      {%- if r.x11forwarding | default('') != 'no' -%}{%- set _ = bad.append('x11forwarding ' ~ r.x11forwarding | default('-')) -%}{%- endif -%}
+      {%- if r.permitemptypasswords | default('') != 'no' -%}{%- set _ = bad.append('permitemptypasswords ' ~ r.permitemptypasswords | default('-')) -%}{%- endif -%}
       {{ bad }}
   tasks:
     # A machine asleep or away is reported offline, not failed: only this first contact ignores an unreachable
@@ -265,6 +277,13 @@
         creates: "{{ sshd_hostkey }}"
       become: true
       when: sshd_hostkey_add | length > 0
+
+    # ssh-keygen honours the run's umask: under 077 (a control node whose service runs with it) it writes the public
+    # half 0600 root, which the slurp below, as the login, cannot read. sshd's own .pub files are 0644.
+    - name: its public half readable, as sshd's own are (0644)
+      ansible.builtin.file: { path: "{{ sshd_hostkey }}.pub", mode: "0644" }
+      become: true
+      when: sshd_hostkey_add | length > 0 and not ansible_check_mode
 
     - name: its public half
       ansible.builtin.slurp: { src: "{{ sshd_hostkey }}.pub" }

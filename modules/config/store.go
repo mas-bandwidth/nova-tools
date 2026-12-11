@@ -263,6 +263,9 @@ type Machine struct {
 	// RunnerDeployKeys is the read-only deploy keys its runner login fetches private repositories with (the
 	// github-runners play): <url>=<SECRET>, comma-separated, SECRET the name in the machine's seat holding the key
 	RunnerDeployKeys string `json:"runner_deploy_keys"`
+	// Admin is the login the fleet's plays log in as for a step that needs root, so User needs no sudo; "" for none
+	// (the plays log in as User for everything)
+	Admin string `json:"admin"`
 	// WslHost makes the machine a WSL2 distro on another machine's Windows, kept with interop off: <machine>:<port>, the
 	// machine whose WSL2 distro manages that Windows and the port this distro's sshd listens on; "" for none
 	WslHost string `json:"wsl_host"`
@@ -316,8 +319,10 @@ type Service struct {
 	URL         string `json:"url"`
 	Aliases     string `json:"aliases"`
 	Description string `json:"description"`
-	Created     string `json:"created"`
-	Updated     string `json:"updated"`
+	// User is the login the service runs as on its machine; "" for the fleet's own login.
+	User    string `json:"user"`
+	Created string `json:"created"`
+	Updated string `json:"updated"`
 }
 
 // Provider is a model API endpoint the fleet can call.

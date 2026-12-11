@@ -1,10 +1,35 @@
 ---
 # tailscale.yml's defaults (cmd/nova-fleet/README.md, "tailscale").
 
-# The tags a machine joins with: tag:nova, and tag:runner on a machine with the
-# runner role. The auth key (TAILSCALE_AUTHKEY) must be allowed to apply them
-# (tagOwners in cmd/nova-fleet/tailscale-acl.json).
-nova_tailscale_tags: "{{ ['tag:nova'] + (['tag:runner'] if inventory_hostname in (groups['runner'] | default([])) else []) }}"
+# The tags a machine carries (cmd/nova-fleet/tailscale-acl.hujson). One trust tag, in this order:
+#   tag:control  the control node: the node this play runs from (the controller's own tailnet node, by its local
+#                `tailscale status` Self.ID), never found by its current tag
+#   kept         a machine in nova_tailscale_keep keeps the tags it has (it is never retagged)
+#   tag:git      the git hosts (nova_tailscale_git_hosts: the record's machines with the role git): Forgejo and git-gate
+#   tag:infra    any other managed machine (inventory group managed: no worker role, no runners): never runs work
+#   tag:runner   every other machine (benches, runners, services): it runs code we did not write
+# There is no tag:nova fallback (the retired tag is dropped on a retag), and this role never sets tag:robot.
+# Then the machine's service tags (nova_tailscale_service_tags), which name what it serves so the policy holds no
+# addresses. The key must be allowed these tags (tagOwners in the policy file). nova-fleet up reads
+# nova_tailscale_keep and nova_tailscale_service_tags from this file too.
+nova_tailscale_git_hosts: "{{ groups['git'] | default([]) }}"
+nova_tailscale_keep: [macbook]   # the owner's laptop: tagged tag:nova, no runners; its tags are left as they are
+nova_tailscale_service_tags:
+  git-robot: [tag:git-robot]
+  git-mas: [tag:git-mas]
+  hetzner2: [tag:monitor]        # Prometheus, Loki, the sprint dashboard
+  mini-m5: [tag:inky]            # serves inky to the sprint workers
+nova_tailscale_tags: >-
+  {{ (['tag:git'] if inventory_hostname in nova_tailscale_git_hosts
+      else (['tag:infra'] if inventory_hostname in (groups['managed'] | default([])) else ['tag:runner']))
+     + (nova_tailscale_service_tags[inventory_hostname] | default([])) }}
+# The tailscale CLI on the control node (where the play runs), to find the control node's own tailnet node.
+nova_tailscale_control_bin: tailscale
+
+# A join with no key given (NOVA_FLEET_AUTHKEY, TAILSCALE_AUTHKEY) and TAILSCALE_API_KEY in the control node's
+# environment mints its own: single-use (not reusable), non-ephemeral, pre-authorized, the machine's tags, alive this
+# many seconds. Device approval is on for the tailnet: after the join the device is approved through the API.
+nova_tailscale_key_life: 600
 
 # Tailscale SSH (Linux, and a Mac running the open-source tailscaled, Homebrew's formula, as root; the macOS app does
 # not serve it): off. It lets in a source node, not a person or a key, so a CI job on one machine could log in to
@@ -58,13 +83,44 @@ nova_firewall_allow_in: []
 # comment), deleted where present, as "from 192.0.2.1 to any port 22 proto tcp". Empty: nothing deleted.
 nova_firewall_remove_in: []
 
+# A Mac's programs the application firewall lets in (tasks/firewall.yml, files/nova-firewall-apps), besides the program
+# of each enabled service record of the machine: absolute paths (a Homebrew opt/ symlink is followed on every run) or
+# names on nova_service_path. On a machine of the services group, the Homebrew PostgreSQL (postgres.yml's version) and
+# Redis the fleet's store and bus run on; elsewhere none. They are allowed again every interval seconds (a guess: an
+# upgrade waits at most that long), and at boot.
+nova_firewall_mac_apps: >-
+  {{ ['/opt/homebrew/opt/postgresql@' ~ (nova_pg_version | default('18')) ~ '/bin/postgres', '/opt/homebrew/opt/redis/bin/redis-server']
+     if inventory_hostname in (groups['services'] | default([])) else [] }}
+nova_firewall_mac_apps_interval: 3600
+
+# The tailnet's address ranges (Tailscale's CGNAT range and its IPv6 ULA): a ufw rule from one of them on no interface
+# is deleted (tailscale0's rule admits the tailnet; on every interface the rule admits a spoofed tailnet source too),
+# and nova_firewall_allow_in may not add one.
+nova_firewall_tailnet_cidrs: [100.64.0.0/10, "fd7a:115c:a1e0::/48"]
+
+# The IPv6 fragment guard on every Linux machine (tasks/frag-guard.yml): IPv6 packets with a fragment header dropped
+# before conntrack's defrag, but on these interfaces. false leaves a machine's guard as it is.
+nova_ipv6_frag_guard: true
+nova_ipv6_frag_guard_exempt: [lo, tailscale0]
+nova_ipv6_frag_guard_file: /etc/nova/ipv6-frag-guard.nft
+
 # The CLI per platform; on a Mac running the open-source tailscaled, the tailscale beside the daemon instead.
 nova_tailscale_bin: >-
   {{ '/Applications/Tailscale.app/Contents/MacOS/Tailscale' if (nova_system | default(ansible_facts['system'] | default(''))) == 'Darwin' else 'tailscale' }}
 
 # A WSL machine with interop whose Windows has Tailscale (mirrored networking: the Windows node is the machine's node
 # on the tailnet, the distro's own tailscaled stays logged out): the play upgrades Windows's Tailscale to the release
-# the distro's package has (tasks/wsl.yml) and joins nothing, sets no tags and Tailscale SSH, records no address and
-# leaves the firewall. false treats such a machine as any Linux one (a join of the distro).
+# the distro's package has (tasks/wsl.yml) and joins nothing, sets no tags and Tailscale SSH and records no address; its
+# firewall is tasks/firewall-wsl.yml's. false treats such a machine as any Linux one (a join of the distro).
 nova_tailscale_wsl_windows: true
 nova_tailscale_windows_exe: /mnt/c/Program Files/Tailscale/tailscale.exe
+
+# The firewall of such a machine (tasks/firewall-wsl.yml): Windows's PowerShell (through interop), WSL's Hyper-V
+# firewall VM creator id, the display name of the Windows rule that admits WSL's sshd, the distro's input chain file,
+# and the seconds the dead-man's switch waits before it puts the settings that were there back (a guess, as sshd.yml's:
+# the play's check takes well under a minute).
+nova_wsl_powershell: /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
+nova_wsl_vmcreator: "{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}"
+nova_wsl_sshd_rule: WSL sshd
+nova_wsl_input_file: /etc/nova/wsl-input.nft
+nova_wsl_firewall_deadman: 180

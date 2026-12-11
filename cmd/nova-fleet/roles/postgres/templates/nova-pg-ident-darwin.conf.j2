@@ -1,0 +1,6 @@
+# pg_ident.conf of the Homebrew cluster {{ pgd_data }}: managed by Ansible (fleet/postgres.yml). A hand edit is overwritten.
+# The map nova (pg_hba.conf's local lines): every OS login is the role of its own name, and the cluster's owner, a
+# superuser already, may also be any role.
+# MAPNAME       SYSTEM-USERNAME         PG-USERNAME
+nova            /^(.*)$                 \1
+nova            {{ pgd_owner }}{{ ' ' * ([24 - (pgd_owner | length), 1] | max) }}/^.*$

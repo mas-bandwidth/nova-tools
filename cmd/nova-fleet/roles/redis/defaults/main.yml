@@ -2,8 +2,8 @@
 # redis.yml's defaults (cmd/nova-fleet/README.md, "redis"). Override them beside the
 # inventory (group_vars/services.yml, host_vars/<machine>.yml) or with -e.
 
-# The port of this play's server (cmd/nova-fleet/tailscale-acl.json opens it between
-# tag:nova machines). The distribution's own redis-server unit listens on
+# The port of this play's server (cmd/nova-fleet/tailscale-acl.hujson opens it from
+# tag:runner machines to tag:control). The distribution's own redis-server unit listens on
 # 127.0.0.1 only and is left as it is found: the two do not share an address.
 nova_redis_port: 6379
 

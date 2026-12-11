@@ -5,8 +5,9 @@
 #
 #   /etc/wsl.conf      exactly the file below: systemd, USER the default login, hostname NAME, interop off (no Windows
 #                      program runs from here, wsl.exe -u root among them), no Windows PATH, no Windows drive mounted
-#   USER               a login with a locked password, NOPASSWD sudo (/etc/sudoers.d/90-nova-USER, as join writes it)
-#                      and KEYS in its ~/.ssh/authorized_keys (added where missing, none taken away)
+#   USER, root         USER a login with a locked password and no sudo (the guest's row names root its admin login:
+#                      README "The admin login"), and both with KEYS in their ~/.ssh/authorized_keys (added where
+#                      missing, none taken away)
 #   sshd               openssh-server, listening on PORT (/etc/ssh/sshd_config.d/10-nova-wsl-guest.conf), started by
 #                      ssh.service at boot (ssh.socket off): WSL2 distros share one network, and 22 is the host's
 #
@@ -53,20 +54,18 @@ if ! id -u "$user" >/dev/null 2>&1; then
 	made=made
 fi
 passwd -l "$user" >/dev/null
-printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$user" >/etc/sudoers.d/90-nova-$user.nova-new
-chmod 0440 /etc/sudoers.d/90-nova-$user.nova-new
-visudo -cqf /etc/sudoers.d/90-nova-$user.nova-new
-mv /etc/sudoers.d/90-nova-$user.nova-new /etc/sudoers.d/90-nova-$user
-home=$(getent passwd "$user" | cut -d: -f6)
-install -d -m 0700 -o "$user" -g "$user" "$home/.ssh"
-ak=$home/.ssh/authorized_keys
-touch "$ak"
-printf '%s' "$keys" | base64 -d | while IFS= read -r k; do
-	[ -n "$k" ] || continue
-	grep -qxF "$k" "$ak" || printf '%s\n' "$k" >>"$ak"
+for who in "$user" root; do
+	home=$(getent passwd "$who" | cut -d: -f6)
+	install -d -m 0700 -o "$who" -g "$who" "$home/.ssh"
+	ak=$home/.ssh/authorized_keys
+	touch "$ak"
+	printf '%s' "$keys" | base64 -d | while IFS= read -r k; do
+		[ -n "$k" ] || continue
+		grep -qxF "$k" "$ak" || printf '%s\n' "$k" >>"$ak"
+	done
+	chown "$who:$who" "$ak"
+	chmod 0600 "$ak"
 done
-chown "$user:$user" "$ak"
-chmod 0600 "$ak"
 n=$(grep -c . "$ak" || true)
 
 sshd=ok

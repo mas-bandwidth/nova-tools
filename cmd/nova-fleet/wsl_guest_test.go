@@ -2,7 +2,6 @@ package main
 
 import (
 	"io/fs"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -88,14 +87,14 @@ func TestWSLGuestSetupTurnsInteropOff(t *testing.T) {
 		"[user]\ndefault=$user\n",
 		"Port $port",
 		"'' | 22) echo \"GUEST-SETUP BAD-ARGS port=$port\"; exit 2",
-		"NOPASSWD:ALL",
-		"visudo -cqf",
+		"for who in \"$user\" root; do",
 		"grep -qxF \"$k\" \"$ak\" || printf",
 		"systemctl disable ssh.socket",
 		"/usr/sbin/sshd -t",
 	} {
 		assert.Contains(t, sh, want)
 	}
+	assert.NotContains(t, sh, "NOPASSWD", "the login gets no sudo: root is the guest's admin login")
 }
 
 // TestWSLGuestHeldByItsHost: each guest gets its own keepalive task (found by name, since its interop is off), its
@@ -144,7 +143,8 @@ func TestWSLGuestSkipsWhatIsItsHosts(t *testing.T) {
 	t.Parallel()
 	ts := fileText(t, "roles/tailscale/tasks/main.yml")
 	assert.Less(t, strings.Index(ts, "when: nova_wsl_host is defined"), strings.Index(ts, "- name: the platform"))
-	assert.Contains(t, fileText(t, "roles/tailscale/tasks/firewall.yml"), "or nova_wsl_host is defined")
+	fw := fileText(t, "roles/tailscale/tasks/firewall.yml")
+	assert.Less(t, strings.Index(fw, "when: nova_wsl_host is defined"), strings.Index(fw, "- name: the IPv6 fragment guard (Linux)"), "the guard and the input chain are the host's")
 	assert.Contains(t, fileText(t, "audit.yml"), "when: audit_wsl and nova_wsl_host is not defined")
 	assert.Contains(t, fileText(t, "openssh.yml"), "('WSL guest of ' ~ nova_wsl_host ~ ': its sshd keeps port ' ~ ansible_port")
 	login := roleTaskFile(t, "unix-login.yml")
@@ -168,22 +168,22 @@ func TestWSLGuestReachedOnItsPort(t *testing.T) {
 	assert.Contains(t, fileText(t, "sshd.yml"), `ConnectTimeout=15, -p, "{{ ansible_port | default(22) | string }}"]`)
 }
 
-// TestTailnetPolicyGrantsGuestSSHFromTheControlNodeOnly: tcp:2022, a guest's sshd, is granted from tag:control to
-// tag:runner and nowhere else (a machine never logs in to another).
-func TestTailnetPolicyGrantsGuestSSHFromTheControlNodeOnly(t *testing.T) {
+// TestTailnetPolicyTestsGuestSSH: the policy's own tests (checked by Tailscale on every save) hold a guest's sshd port,
+// tcp:2022, open from the control node and shut from every runner (a machine never logs in to another).
+func TestTailnetPolicyTestsGuestSSH(t *testing.T) {
 	t.Parallel()
-	n := 0
-	for _, r := range fleetPolicy()["grants"].([]any) {
-		g := r.(map[string]any)
-		ip, _ := g["ip"].([]any)
-		if !slices.Contains(ip, any("tcp:2022")) {
-			continue
+	var accept, deny bool
+	for _, r := range fleetPolicy()["tests"].([]any) {
+		c := r.(map[string]any)
+		acc, _ := c["accept"].([]any)
+		den, _ := c["deny"].([]any)
+		switch c["src"] {
+		case "tag:control":
+			accept = slices.Contains(acc, any("tag:runner:2022"))
+		case "tag:runner":
+			deny = slices.Contains(den, any("tag:runner:2022"))
 		}
-		n++
-		assert.Equal(t, `["tag:control"]`, canon(g["src"]))
-		assert.Equal(t, `["tag:runner"]`, canon(g["dst"]))
 	}
-	assert.Equal(t, 1, n)
-	_, err := os.Stat("tailscale-acl.json")
-	require.NoError(t, err)
+	assert.True(t, accept, "the control node reaches a guest's sshd")
+	assert.True(t, deny, "a runner does not")
 }

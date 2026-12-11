@@ -7,6 +7,9 @@
   (:id "future" :type :roadmap :title "Future work"
    :rows (
      ("reserve-slots-are-cores" "nova-reserve slots bound CPU, so N one-slot jobs cannot saturate a bench")
+     ("admin-login-msan-build" "Known gap (PR #6659 review): runner-packages installs the MemorySanitizer libc++ with cmake --install as root from a build directory the fleet login owns; build and install it in a root-owned directory, so a login without sudo cannot reach root through the next run")
+     ("admin-login-openssh-build" "Known gap (PR #6659 review): openssh.yml builds sshd as the fleet login and installs and runs it as root; build it in a root-owned directory (or as a build login of its own), so a login without sudo cannot reach root through the next run")
+     ("admin-login-nova-home-audit" "Known gap (PR #6659 review): audit every place a root-run file or unit templates nova_home (the login's HOME from its facts); take the home from the passwd database, as the health play's disk report now does")
      ("fleet-placement" "Place one heavy job on the quietest bench fleet-wide")
      ("race-detector-tiers" "race-detector-tiers — PR #6301, branch quality/race: unit and functional tiers under -race")
      ("bus-latency-benchmarks" "bus-latency-benchmarks — PR #6302, branch perf/bus-benchmarks: functional benchmarks for nova-bus send-to-hook latency and hook idle cost")
@@ -67,6 +70,9 @@
    :columns (("done" "done"))
    :cells (
      ("reserve-slots-are-cores" "done" "t-reserve-slots-are-cores")
+     ("admin-login-msan-build" "done" "t-admin-login-msan-build")
+     ("admin-login-openssh-build" "done" "t-admin-login-openssh-build")
+     ("admin-login-nova-home-audit" "done" "t-admin-login-nova-home-audit")
      ("fleet-placement" "done" "t-fleet-placement")
      ("race-detector-tiers" "done" "t-race-detector-tiers")
      ("bus-latency-benchmarks" "done" "t-bus-latency-benchmarks")
@@ -124,6 +130,9 @@
      ("fleet-hulk-cups-writable" "done" "t-fleet-hulk-cups-writable")
      ("fleet-space-runner-python" "done" "t-fleet-space-runner-python")
      ))
+  (:id "t-admin-login-msan-build" :type :task :title "Known gap: the MemorySanitizer libc++ installed as root from a login-owned build directory" :state :todo)
+  (:id "t-admin-login-openssh-build" :type :task :title "Known gap: sshd built as the fleet login, installed and run as root" :state :todo)
+  (:id "t-admin-login-nova-home-audit" :type :task :title "Known gap: root-run files and units that template nova_home from the login's facts" :state :todo)
   (:id "t-reserve-slots-are-cores" :type :task :title "nova-reserve slots bound CPU, so N one-slot jobs cannot saturate a bench" :state :todo)
   (:id "t-fleet-placement" :type :task :title "Place one heavy job on the quietest bench fleet-wide" :state :todo)
   (:id "t-race-detector-tiers" :type :task :title "race-detector-tiers — PR #6301, branch quality/race: unit and functional tiers under -race" :state :todo)

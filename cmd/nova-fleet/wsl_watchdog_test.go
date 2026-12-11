@@ -139,16 +139,18 @@ func TestWSLWatchdogAndHostReliability(t *testing.T) {
 	}
 }
 
-// TestTailnetPolicyClosesOutOfBandWindowsSSH: no grant opens tcp:2222 (out-of-band Windows OpenSSH is off by default:
-// Win32-OpenSSH has no ML-KEM key exchange, so Windows is reached through WSL sshd and interop).
+// TestTailnetPolicyClosesOutOfBandWindowsSSH: no grant opens tcp:2222 on a machine that may run Windows
+// (out-of-band Windows OpenSSH is off by default: Win32-OpenSSH has no ML-KEM key exchange, so Windows is reached
+// through WSL sshd and interop). The one 2222 the policy opens is Forgejo's ssh on the robot git host (tag:git-robot).
 func TestTailnetPolicyClosesOutOfBandWindowsSSH(t *testing.T) {
 	t.Parallel()
 	has := func(list any, v string) bool { l, _ := list.([]any); return slices.Contains(l, any(v)) }
 	p := fleetPolicy()
+	forge := func(d any) bool { return d == "tag:git-robot" }
 	for _, r := range p["grants"].([]any) {
 		g := r.(map[string]any)
-		if has(g["ip"], "tcp:2222") {
-			t.Errorf("grant %s opens tcp:2222 (out-of-band Windows OpenSSH)", canon(g))
+		if dst, _ := g["dst"].([]any); has(g["ip"], "tcp:2222") && slices.ContainsFunc(dst, func(d any) bool { return !forge(d) }) {
+			t.Errorf("grant %s opens tcp:2222 (out-of-band Windows OpenSSH) beyond the forge", canon(g))
 		}
 	}
 }

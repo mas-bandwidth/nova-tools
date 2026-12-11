@@ -62,7 +62,7 @@ var (
 	gitOwner    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 	gitName     = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
-	roleWord    = regexp.MustCompile(`^(bench|runner|services)$`)
+	roleWord    = regexp.MustCompile(`^(bench|runner|services|git|infra)$`)
 	hostWord    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+$`)
 	envName     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	tierWord    = regexp.MustCompile(`^(flash|pro|heavy|frontier)$`)
@@ -94,6 +94,7 @@ var kinds = map[string]*kind{
 			{name: "windows_admin_runners", typ: "admins"},
 			{name: "runner_env", typ: "env", def: "{}"},
 			{name: "runner_deploy_keys", typ: "deploykeys"},
+			{name: "admin", typ: "word", word: gitUser},
 			{name: "wsl_host", typ: "wslhost"},
 			{name: "note", typ: "text", cut: true, free: true},
 		}},
@@ -111,6 +112,7 @@ var kinds = map[string]*kind{
 			{name: "url", typ: "url"},
 			{name: "aliases", typ: "list", word: hostWord, hint: "<host,host>"},
 			{name: "description", typ: "text", cut: true, free: true},
+			{name: "user", typ: "login"},
 		}},
 	"harness": {name: "harness", table: "harnesses",
 		fields: []field{{name: "display_name", typ: "text", required: true, free: true}}},
@@ -282,6 +284,13 @@ func (f field) canonical(raw string) (string, error) {
 	case "word":
 		if raw == "" && f.def != "" || raw != "" && !f.word.MatchString(raw) { // the value is quoted back unless empty
 			return "", fmt.Errorf("--%s%s: want one of %s", f.name, strings.TrimSuffix(fmt.Sprintf(" %q", raw), ` ""`), strings.Trim(f.word.String(), "^()$"))
+		}
+	case "login": // a login on the machine the unit runs as; "" is the fleet's own login
+		if raw != "" && !gitUser.MatchString(raw) {
+			return "", fmt.Errorf("--%s %q: want a login name: a lowercase letter or _, then up to 31 of a-z, 0-9, _ and -", f.name, raw)
+		}
+		if raw == "root" {
+			return "", fmt.Errorf("--%s root: want an unprivileged login; a service never runs as root", f.name)
 		}
 	case "url": // never quoted back: a refused one may carry a password or a key
 		if u, err := url.Parse(raw); raw != "" && (err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" ||
@@ -810,6 +819,12 @@ func checkService(r Row) error {
 	} else if r.F["every"] == "0" && r.F["keepalive"] != "true" {
 		p = append(p, fmt.Sprintf("service %s has neither --every nor --keepalive; want --every <seconds> or --keepalive true", r.Name))
 	}
+	if r.F["user"] != "" && r.F["log"] != "" {
+		p = append(p, fmt.Sprintf("service %s runs as --user %s and names --log %s; a service with its own user logs to the journal (journalctl -u nova-service-%s), never a file: drop --log or --user", r.Name, r.F["user"], r.F["log"], r.Name))
+	}
+	if r.F["user"] != "" && r.F["keys"] != "" {
+		p = append(p, fmt.Sprintf("service %s runs as --user %s and names secrets (--keys %s); the seat's key belongs to the fleet's login, so a service with its own user takes no keys: drop --keys or --user", r.Name, r.F["user"], r.F["keys"]))
+	}
 	if r.F["keys"] != "" && r.F["seat"] == "" {
 		p = append(p, fmt.Sprintf("service %s names secrets (--keys %s) and no --seat to open them from", r.Name, r.F["keys"]))
 	}
@@ -821,6 +836,9 @@ func checkService(r Row) error {
 // through the interop a guest has off. A field that does not parse is left to its own refusal.
 func checkMachine(r Row) error {
 	var p []string
+	if a := r.F["admin"]; a != "" && a == r.F["user"] {
+		p = append(p, fmt.Sprintf("machine %s: admin %s is the machine's user; the admin login is the one the plays log in as to change the machine, and the user has no sudo", r.Name, a))
+	}
 	if host, _, err := parseWslHost(r.F["wsl_host"]); err == nil && host != "" {
 		if host == r.Name {
 			p = append(p, fmt.Sprintf("machine %s: wsl_host names the machine itself; name the machine whose WSL2 distro manages its Windows", r.Name))

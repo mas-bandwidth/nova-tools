@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tailscale/hujson"
+	"gopkg.in/yaml.v3"
 )
 
 // tsAPI is the Tailscale API v2 (tailnet "-", the API access token's own): one request in a content type
@@ -67,174 +68,138 @@ func apiDo(api tsAPI, method, path, ctype, ifMatch string, body []byte) (int, st
 	return code, etag, b, err
 }
 
-// fleetPolicy is what the fleet needs of the tailnet policy: the embedded tailscale-acl.json (cmd/nova-fleet/README.md, "tailscale").
-func fleetPolicy() (m map[string]any) {
-	b, _ := fs.ReadFile(tree, "tailscale-acl.json") // ignored: embedded; a bad file panics below
-	if err := json.Unmarshal(b, &m); err != nil {
-		panic("tailscale-acl.json: " + err.Error())
+// policyFile is the tailnet policy, whole: the embedded tailscale-acl.hujson (cmd/nova-fleet/README.md, "tailscale").
+const policyFile = "tailscale-acl.hujson"
+
+// fleetSource is the policy file as written, comments and all: what up posts.
+func fleetSource() []byte {
+	b, err := fs.ReadFile(tree, policyFile)
+	if err != nil {
+		panic(policyFile + ": " + err.Error())
+	}
+	return b
+}
+
+// fleetPolicy is the policy file decoded (HuJSON to JSON); a bad file panics, as it is embedded.
+func fleetPolicy() map[string]any {
+	m, err := decodePolicy(fleetSource())
+	if err != nil {
+		panic(policyFile + ": " + err.Error())
 	}
 	return m
 }
 
 func canon(v any) string { b, _ := json.Marshal(v); return string(b) } // ignored: decoded JSON always marshals
 
-// retired is an ssh rule the merge removes: the fleet's own machine-to-machine shape, an accept from fleet tags that
-// include tag:nova or tag:runner, into tag:nova and tag:runner only, as autogroup:nonroot only. Tailscale SSH lets in
-// a source node, so it lets a CI job on one machine log in to another as a login that sudoes (cmd/nova-fleet/README.md,
-// "tailscale"). A rule of any other shape (a person in its src, a destination outside the fleet) is someone's own.
-func retired(rule any) bool {
-	r, _ := rule.(map[string]any) // ignored: a rule that is no object has no shape
-	within := func(k string, set ...any) bool {
-		l, _ := r[k].([]any) // ignored: a field that is no list is within nothing
-		return len(l) > 0 && !slices.ContainsFunc(l, func(v any) bool { return !slices.Contains(set, v) })
-	}
-	return r["action"] == "accept" && within("src", "tag:nova", "tag:runner", "tag:control") && !within("src", "tag:control") &&
-		within("dst", "tag:nova", "tag:runner") && canon(r["users"]) == `["autogroup:nonroot"]`
-}
-
-// machineSSH is an ssh rule that names a machine's tag in its src and in its dst: one machine let into another. One
-// the merge keeps (not the fleet's shape) is reported, never removed; it acts only on a machine serving Tailscale SSH.
-func machineSSH(rule any) bool {
-	r, _ := rule.(map[string]any) // ignored: a rule that is no object names no tag
-	names := func(k string) bool {
-		l, _ := r[k].([]any) // ignored: a field that is no list names no tag
-		return slices.Contains(l, any("tag:nova")) || slices.Contains(l, any("tag:runner"))
-	}
-	return names("src") && names("dst")
-}
-
-// policyPatch is the JSON Patch (RFC 6902) that brings the policy have (its ssh list left as the rules kept) to the
-// fleet's needs (want): each retired ssh rule removed, highest index first so each index holds when its op runs; then
-// each owner of want's tagOwners a tag lacks, and each grant and ssh rule of want with no equal rule left, appended.
-// It removes and replaces nothing else, so a rule the policy had (an "acls" accept * to *:*, say) still holds.
-func policyPatch(have, want map[string]any) (ops []map[string]any) {
-	add := func(path string, v any) { ops = append(ops, map[string]any{"op": "add", "path": path, "value": v}) }
-	if ssh, ok := have["ssh"].([]any); ok {
-		for i := len(ssh) - 1; i >= 0; i-- {
-			if retired(ssh[i]) {
-				ops = append(ops, map[string]any{"op": "remove", "path": fmt.Sprintf("/ssh/%d", i)})
-			}
-		}
-		have["ssh"] = slices.DeleteFunc(slices.Clone(ssh), retired)
-	}
-	owners, ok := have["tagOwners"].(map[string]any)
-	if !ok {
-		add("/tagOwners", map[string]any{})
-	}
-	wantOwners := want["tagOwners"].(map[string]any)
-	for _, tag := range slices.Sorted(maps.Keys(wantOwners)) {
-		list, ok := owners[tag].([]any)
-		if !ok {
-			add("/tagOwners/"+strings.NewReplacer("~", "~0", "/", "~1").Replace(tag), wantOwners[tag])
-			continue
-		}
-		for _, w := range wantOwners[tag].([]any) {
-			if !slices.Contains(list, w) {
-				add("/tagOwners/"+strings.NewReplacer("~", "~0", "/", "~1").Replace(tag)+"/-", w)
-			}
-		}
-	}
-	for _, k := range []string{"grants", "ssh"} {
-		rules, ok := have[k].([]any)
-		for _, r := range want[k].([]any) {
-			if !slices.ContainsFunc(rules, func(x any) bool { return canon(x) == canon(r) }) {
-				if !ok {
-					add("/"+k, []any{})
-					ok = true
-				}
-				add("/"+k+"/-", r)
-			}
-		}
-	}
-	return ops
-}
-
-// mergePolicy is the HuJSON policy src with policyPatch applied by hujson, so its comments and formatting
-// survive; it reports whether anything was added or retired, and each machine-to-machine ssh rule it kept.
-func mergePolicy(src []byte, want map[string]any) ([]byte, bool, []string, error) {
+// decodePolicy is a HuJSON policy as JSON values (numbers kept as written), for comparing two policies by meaning.
+func decodePolicy(src []byte) (map[string]any, error) {
 	if len(bytes.TrimSpace(src)) == 0 {
 		src = []byte("{}")
 	}
-	v, err := hujson.Parse(src)
+	std, err := hujson.Standardize(bytes.Clone(src)) // a copy: Standardize writes over its input
 	if err != nil {
-		return nil, false, nil, fmt.Errorf("the tailnet policy is not HuJSON: %v", err)
+		return nil, fmt.Errorf("the tailnet policy is not HuJSON: %v", err)
 	}
-	std, _ := hujson.Standardize(bytes.Clone(src)) // ignored: it parsed above; a copy, as Standardize writes over its input
-	have := map[string]any{}
+	m := map[string]any{}
 	dec := json.NewDecoder(bytes.NewReader(std))
 	dec.UseNumber()
-	if err := dec.Decode(&have); err != nil {
-		return nil, false, nil, fmt.Errorf("the tailnet policy is not an object: %v", err)
+	if err := dec.Decode(&m); err != nil {
+		return nil, fmt.Errorf("the tailnet policy is not an object: %v", err)
 	}
-	ops := policyPatch(have, want)
-	var machine []string
-	ssh, _ := have["ssh"].([]any) // ignored: no ssh list keeps no rule
-	for _, r := range ssh {
-		if machineSSH(r) {
-			machine = append(machine, canon(r))
-		}
-	}
-	if len(ops) == 0 {
-		return src, false, machine, nil
-	}
-	if err := v.Patch([]byte(canon(ops))); err != nil {
-		return nil, false, nil, fmt.Errorf("the merge into the tailnet policy: %v", err)
-	}
-	return v.Pack(), true, machine, nil
+	return m, nil
 }
 
-// policy merges the fleet's needs into the tailnet policy: read as JSON with its ETag, written back with
-// If-Match only when the merge changed something; a 412 (changed in between) reads it again, once. It returns the
-// machine-to-machine ssh rules the policy keeps.
+// policy makes the tailnet policy the fleet's file, whole: read with its ETag, and when its meaning differs (comments
+// and layout aside), REPLACED by the file with If-Match; a 412 (changed in between) reads it again, once. It never
+// merges: a rule the live policy has and the file does not (the admin console's default allow-all grant, its
+// member-to-self ssh rule, its funnel nodeAttrs) is gone after a run. The file's "tests" run on every save, so a
+// policy that lets a runner move sideways is refused by the API.
+//
+// It returns what the replace removes (or, under check, would remove): each rule of the live policy the file does not
+// hold, and each top-level section the file does not have, as JSON, so the receipt says what went.
 func policy(api tsAPI, check bool) (string, []string, error) {
+	want := fleetPolicy()
 	for try := 0; ; try++ {
 		_, etag, b, err := apiDo(api, "GET", "/tailnet/-/acl", "application/hujson", "", nil)
 		if err != nil {
 			return "", nil, err
 		}
-		merged, changed, machine, err := mergePolicy(b, fleetPolicy())
+		have, err := decodePolicy(b)
 		if err != nil {
 			return "", nil, err
 		}
+		removed := policyRemoved(have, want)
 		switch {
-		case !changed:
-			return "unchanged", machine, nil
+		case canon(have) == canon(want):
+			return "unchanged", nil, nil
 		case check:
-			return "would-merge", machine, nil
+			return "would-replace", removed, nil
+		case etag == "":
+			// without an ETag the write would be unconditional, over whatever changed since the read
+			return "", nil, fmt.Errorf("GET /tailnet/-/acl: the answer has no ETag, so the replace could not be conditional (If-Match); nothing was written")
 		}
-		code, _, _, err := apiDo(api, "POST", "/tailnet/-/acl", "application/hujson", etag, merged)
+		code, _, _, err := apiDo(api, "POST", "/tailnet/-/acl", "application/hujson", etag, fleetSource())
 		if code == 412 && try == 0 {
 			continue
 		}
-		return "merged", machine, err
+		return "replaced", removed, err
 	}
 }
 
-// retag sets a device's tags to the ones it has and add; it reports whether that changed them.
-func retag(api tsAPI, id string, have, add []string, check bool) (bool, error) {
-	tags := slices.Clone(have)
-	for _, t := range add {
-		if !slices.Contains(tags, t) {
-			tags = append(tags, t)
+// policyRemoved is what replacing have with want takes away: each entry of a list section (grants, acls, ssh,
+// nodeAttrs, tests, ...) that want does not hold, and each other section want lacks or holds differently.
+func policyRemoved(have, want map[string]any) (out []string) {
+	for _, k := range slices.Sorted(maps.Keys(have)) {
+		hl, hok := have[k].([]any)
+		wl, _ := want[k].([]any) // ignored: a section the file lacks holds no rule
+		switch {
+		case hok:
+			for _, r := range hl {
+				if !slices.ContainsFunc(wl, func(x any) bool { return canon(x) == canon(r) }) {
+					out = append(out, k+" "+canon(r))
+				}
+			}
+		case canon(have[k]) != canon(want[k]):
+			out = append(out, k+" "+canon(have[k]))
 		}
 	}
-	if len(tags) == len(have) || check {
-		return len(tags) != len(have), nil
+	return out
+}
+
+// retag sets a device's tags to exactly want (a tag it has and want lacks, such as the retired tag:nova, is dropped);
+// it reports whether that changed them.
+func retag(api tsAPI, id string, have, want []string, check bool) (bool, error) {
+	if slices.Equal(slices.Sorted(slices.Values(have)), slices.Sorted(slices.Values(want))) {
+		return false, nil
 	}
-	_, _, _, err := apiDo(api, "POST", "/device/"+id+"/tags", "application/json", "", []byte(canon(map[string][]string{"tags": tags})))
+	if check {
+		return true, nil
+	}
+	_, _, _, err := apiDo(api, "POST", "/device/"+id+"/tags", "application/json", "", []byte(canon(map[string][]string{"tags": want})))
 	return true, err
 }
 
-// mintKey is a single-use, preauthorized auth key with the tags, good for an hour; it is held in memory only.
+// keyLife is how long a minted join key lives, in seconds: long enough for one machine's join, no longer.
+const keyLife = 600
+
+// mintKey is a single-use (not reusable), non-ephemeral auth key with the tags, good for keyLife; it is held in memory
+// only. It is pre-authorized: with device approval on (the tailnet's setting), minting it is the admin token's approval
+// of exactly one device, within ten minutes; approve then confirms the device is authorized.
 func mintKey(api tsAPI, tags []string) (string, error) {
 	create := map[string]any{"reusable": false, "ephemeral": false, "preauthorized": true, "tags": tags}
 	_, _, b, err := apiDo(api, "POST", "/tailnet/-/keys", "application/json", "", []byte(canon(map[string]any{"capabilities": map[string]any{"devices": map[string]any{"create": create}},
-		"expirySeconds": 3600, "description": "nova-fleet up"})))
+		"expirySeconds": keyLife, "description": "nova-fleet up"})))
 	var k struct{ Key string }
 	if err == nil && (json.Unmarshal(b, &k) != nil || k.Key == "") {
 		err = fmt.Errorf("POST /tailnet/-/keys: no key in the answer")
 	}
 	return k.Key, err
+}
+
+// approve authorizes a device (device approval is on): idempotent, so a device already authorized is unchanged.
+func approve(api tsAPI, id string) error {
+	_, _, _, err := apiDo(api, "POST", "/device/"+id+"/authorized", "application/json", "", []byte(`{"authorized":true}`))
+	return err
 }
 
 type tsNode struct {
@@ -287,9 +252,35 @@ func (u *upRun) status() (st tsStatus, on bool) {
 	return st, c == 0 && json.Unmarshal([]byte(out), &st) == nil && st.BackendState == "Running"
 }
 
-// tailnet is up's step before reach, through the API with the one API access token: the policy holds what the
-// fleet needs; this node is on the tailnet, tagged tag:control; each machine named that is on the tailnet
-// carries its tags; and each that is not gets a key for its join, held in u.keys and never stored.
+// tagRules is what the tailscale role's defaults say of tags, read by up too so the two agree: the machines kept as
+// they are (never retagged or joined by up), and each machine's service tags.
+type tagRules struct {
+	Keep    []string            `yaml:"nova_tailscale_keep"`
+	Service map[string][]string `yaml:"nova_tailscale_service_tags"`
+}
+
+// roleTags reads tagRules from the embedded roles/tailscale/defaults/main.yml; a bad file panics, as it is embedded.
+func roleTags() (r tagRules) {
+	b, err := fs.ReadFile(tree, "roles/tailscale/defaults/main.yml")
+	if err == nil {
+		err = yaml.Unmarshal(b, &r)
+	}
+	if err != nil {
+		panic("roles/tailscale/defaults/main.yml: " + err.Error())
+	}
+	return r
+}
+
+// workerTags are the tags of a machine up makes: up makes fleet workers only (a managed machine is refused), and a
+// worker runs code we did not write (CI jobs, sprint workers), so it is tag:runner, plus its service tags (what it
+// serves, named so the policy holds no addresses). Never the retired tag:nova.
+func workerTags(r tagRules, name string) []string {
+	return slices.Sorted(slices.Values(append([]string{"tag:runner"}, r.Service[name]...)))
+}
+
+// tailnet is up's step before reach, through the API with the one API access token: the policy is the fleet's file,
+// whole; this node is on the tailnet, tagged tag:control alone; each machine named that is on the tailnet carries
+// exactly workerTags; and each that is not gets a single-use key for its join, held in u.keys and never stored.
 func (u *upRun) tailnet() error {
 	out, why, c := outCmd(u.bin["nova-secrets"], u.secrets([]string{"TAILSCALE_API_KEY"}, "sh", "-c", `printf %s "$TAILSCALE_API_KEY"`)[1:], os.Environ())
 	key := strings.TrimSpace(out)
@@ -297,7 +288,7 @@ func (u *upRun) tailnet() error {
 		return fmt.Errorf("TAILSCALE_API_KEY cannot be read as one line tskey-api-... (exit %d) %s; %s", c, oneLine(why), newKey)
 	}
 	api := newTailnet(key)
-	pol, machine, err := policy(api, u.check)
+	pol, removed, err := policy(api, u.check)
 	if err != nil {
 		return err
 	}
@@ -319,6 +310,9 @@ func (u *upRun) tailnet() error {
 		if st, on = u.status(); !on {
 			return fmt.Errorf("this node is not Running on the tailnet after tailscale up")
 		}
+		if err := approve(api, st.Self.ID); err != nil {
+			return err
+		}
 		control = "joined"
 	default:
 		if changed, err := retag(api, st.Self.ID, st.Self.Tags, []string{"tag:control"}, u.check); err != nil {
@@ -327,10 +321,7 @@ func (u *upRun) tailnet() error {
 			control = map[bool]string{true: "would-tag", false: "tagged"}[u.check]
 		}
 	}
-	tags := []string{"tag:nova"}
-	if u.runners != "" {
-		tags = append(tags, "tag:runner")
-	}
+	rules := roleTags()
 	u.keys = map[string]string{}
 	keys, retagged := 0, 0
 	for _, m := range u.machines {
@@ -340,8 +331,12 @@ func (u *upRun) tailnet() error {
 			return err
 		case self: // this control node, in the inventory: already on the tailnet, tagged above
 			continue
+		case slices.Contains(rules.Keep, m.name) && ok: // kept as it is (nova_tailscale_keep): never retagged
+			continue
+		case slices.Contains(rules.Keep, m.name):
+			return fmt.Errorf("%s is in nova_tailscale_keep (roles/tailscale/defaults/main.yml): up neither joins nor tags it; join it at its own console", m.name)
 		case ok:
-			changed, err := retag(api, p.ID, p.Tags, tags, u.check)
+			changed, err := retag(api, p.ID, p.Tags, workerTags(rules, m.name), u.check)
 			if err != nil {
 				return err
 			}
@@ -349,7 +344,7 @@ func (u *upRun) tailnet() error {
 			continue
 		}
 		if !u.check {
-			if u.keys[m.name], err = mintKey(api, tags); err != nil {
+			if u.keys[m.name], err = mintKey(api, workerTags(rules, m.name)); err != nil {
 				return err
 			}
 		}
@@ -360,8 +355,8 @@ func (u *upRun) tailnet() error {
 	} else {
 		u.say("UP TAILNET OK policy=%s control=%s keys=%d retagged=%d", pol, control, keys, retagged)
 	}
-	for _, r := range machine {
-		u.say("UP TAILNET MACHINE-SSH %s (kept, not the fleet's rule: it lets one machine into another wherever Tailscale SSH is on, which ssh-names fails)", r)
+	for _, r := range removed {
+		u.say("UP TAILNET %s %s (in the live policy, not in tailscale-acl.hujson)", map[bool]string{true: "WOULD-REMOVE", false: "REMOVED"}[u.check], r)
 	}
 	return nil
 }

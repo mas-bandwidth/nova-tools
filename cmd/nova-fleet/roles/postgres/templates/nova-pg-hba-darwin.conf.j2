@@ -1,0 +1,19 @@
+# pg_hba.conf of the Homebrew cluster {{ pgd_data }}: managed by Ansible (fleet/postgres.yml, roles/postgres/tasks/darwin.yml).
+# A hand edit is overwritten. Over the socket an OS login is its own role (peer; the owner, through the map nova of
+# pg_ident.conf, may be any). On loopback a password, but for the roles nova_pg_loopback_trust names on {{ nova_pg_db }}; from
+# the tailnet's ranges a password for {{ nova_pg_db }}. Everything else is rejected.
+#
+# TYPE  DATABASE        USER            ADDRESS                 METHOD
+local   all             all                                     peer map=nova
+local   replication     all                                     peer map=nova
+{% for r in nova_pg_loopback_trust %}
+host    {{ nova_pg_db }}{{ ' ' * ([16 - (nova_pg_db | length), 1] | max) }}{{ r }}{{ ' ' * ([16 - (r | length), 1] | max) }}127.0.0.1/32            trust
+host    {{ nova_pg_db }}{{ ' ' * ([16 - (nova_pg_db | length), 1] | max) }}{{ r }}{{ ' ' * ([16 - (r | length), 1] | max) }}::1/128                 trust
+{% endfor %}
+host    all             all             127.0.0.1/32            scram-sha-256
+host    all             all             ::1/128                 scram-sha-256
+{% for c in [nova_pg_allow_cidr] + ([nova_pg_allow_cidr6] if nova_pg_allow_cidr6 | default('') | length > 0 else []) %}
+host    {{ nova_pg_db }}{{ ' ' * ([16 - (nova_pg_db | length), 1] | max) }}all             {{ c }}{{ ' ' * ([24 - (c | length), 1] | max) }}scram-sha-256
+{% endfor %}
+host    all             all             0.0.0.0/0               reject
+host    all             all             ::/0                    reject

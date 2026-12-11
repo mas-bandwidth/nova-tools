@@ -1,0 +1,26 @@
+#!/bin/bash
+# nova-firewall-apps (cmd/nova-fleet/README.md, "tailscale"): the programs a Mac serves the tailnet with, allowed through
+# the application firewall. A program the firewall has not seen is blocked (or asked about on the screen), and Homebrew's
+# ad-hoc signed builds change path and signature with every upgrade, so each line of $LIST is resolved again on every
+# run: an absolute path (a symlink such as /opt/homebrew/opt/<formula>/bin/<name> is followed to the build it names), or
+# a bare name looked up on $SERVICE_PATH. Each is added (socketfilterfw --add) and unblocked (--unblockapp). Run as
+# root by the LaunchDaemon com.nova.firewall-apps at boot and hourly, and by the tailscale play before it turns the
+# firewall on. One line per program: FIREWALL-APP allowed <path> | missing <entry>; the exit is 1 when any is missing.
+set -u
+LIST=${NOVA_FIREWALL_APPS:-/usr/local/etc/nova-firewall-apps}
+SERVICE_PATH=${NOVA_FIREWALL_APPS_PATH:-/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin}
+FW=${NOVA_SOCKETFILTERFW:-/usr/libexec/ApplicationFirewall/socketfilterfw}
+rc=0
+[ -f "$LIST" ] || exit 0
+while IFS= read -r e; do
+  case "$e" in ''|'#'*) continue ;; esac
+  case "$e" in
+    /*) p=$e ;;
+    *) p=$(PATH=$SERVICE_PATH command -v -- "$e") || p= ;;
+  esac
+  [ -n "$p" ] && p=$(/usr/bin/python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$p" 2>/dev/null)
+  if [ -z "$p" ] || [ ! -x "$p" ]; then echo "FIREWALL-APP missing $e"; rc=1; continue; fi
+  "$FW" --add "$p" >/dev/null && "$FW" --unblockapp "$p" >/dev/null || { echo "FIREWALL-APP failed $p"; rc=1; continue; }
+  echo "FIREWALL-APP allowed $p"
+done < "$LIST"
+exit $rc
