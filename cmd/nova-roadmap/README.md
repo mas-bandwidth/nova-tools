@@ -293,14 +293,16 @@ Each `--repos` directory holds git repositories one level down, bare
 directory's name). A repository is read at its `HEAD` with git, never its work
 tree: `docs/roadmap.sexp` and the overlay `docs/roadmap-evidence/*.sexp`, decoded
 and checked as `render` checks files. A repository without `docs/roadmap.sexp`
-is left out; one whose data is refused is shown with the refusal. `serve` fetches
+is left out; one whose data is refused is shown with the refusal, and one git
+will not read (a dubious-ownership refusal, a timeout, an overlay file it could
+not read) is shown with git's words and read again next time. `serve` fetches
 nothing: whoever owns the directories keeps them current, for example a mirror
 or cache updated on push.
 
 The page asks for its data once a second and is answered from a copy; no request
 reaches git or the disk. The repositories are read at most every `--every`
 (default 1m, at least 10s), and only while the page was asked for in the last
-minute; a repository whose `HEAD` has not moved is not read again. `/healthz`
+minute; a repository read whole whose `HEAD` has not moved is not read again. `/healthz`
 answers 503 when the page is open and the data is over ten minutes old. It
 speaks plain HTTP, answers only GET and HEAD and has no login: put it behind a
 proxy that adds TLS and limits who reaches it.

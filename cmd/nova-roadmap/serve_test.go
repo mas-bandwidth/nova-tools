@@ -30,6 +30,7 @@ var t0 = time.Date(2026, 3, 1, 0, 16, 40, 0, time.UTC)
 type fakeRepo struct {
 	commit, at string
 	files      map[string]string // path at HEAD -> content
+	fail       map[string]string // a command word or a path at HEAD -> the error git gives for it
 }
 
 // fakeGit answers the commands serve runs from a table of repositories by directory, and counts them.
@@ -47,6 +48,14 @@ func (g *fakeGit) run(_ context.Context, dir string, limit int64, args ...string
 	if r == nil {
 		return nil, errors.New("git log: not a git repository")
 	}
+	if msg, ok := r.fail[args[0]]; ok {
+		return nil, errors.New(msg)
+	}
+	if len(args) > 2 {
+		if _, p, _ := strings.Cut(args[2], ":"); r.fail[p] != "" {
+			return nil, errors.New(r.fail[p])
+		}
+	}
 	switch args[0] {
 	case "log":
 		return []byte(r.commit + " " + r.at + "\n"), nil
@@ -58,7 +67,7 @@ func (g *fakeGit) run(_ context.Context, dir string, limit int64, args ...string
 			}
 			return []byte(c), nil
 		}
-		return nil, errors.New("git cat-file: path does not exist")
+		return nil, fmt.Errorf("git cat-file: fatal: path '%s' does not exist in '%s'", p, r.commit)
 	case "ls-tree":
 		var out []string
 		for p := range r.files {
@@ -343,4 +352,57 @@ func TestLimitWriterKeepsItsBound(t *testing.T) {
 	assert.Equal(t, 5, n, "a write past the bound reports it all taken, so the command is not killed by a short write")
 	require.NoError(t, err)
 	assert.Equal(t, "abcde", b.String())
+}
+
+// A repository git will not read is on the page with git's words, not left off it; one that is no repository, or
+// has no roadmap, is not on the page.
+func TestServeShowsARepositoryGitRefuses(t *testing.T) {
+	t.Parallel()
+	c, g := newServeRig(t)
+	g.repos["/r/org-a/bad"].fail = map[string]string{"log": "git log: fatal: detected dubious ownership in repository at '/r/org-a/bad'"}
+	require.True(t, c.step(context.Background(), t0))
+	var env struct{ Data summaryView }
+	require.NoError(t, json.Unmarshal(get(t, c, t0, "/api/roadmap").Body.Bytes(), &env))
+	byKey := map[string]repoSummary{}
+	for _, r := range env.Data.Repos {
+		byKey[r.Key] = r
+	}
+	assert.Equal(t, "git log: fatal: detected dubious ownership in repository at '/r/org-a/bad'", byKey["org-a/bad"].Error)
+	assert.NotContains(t, byKey, "org-a/plain", "no roadmap: not on the page")
+	assert.NotContains(t, byKey, "org-a/notes", "no repository: not on the page")
+}
+
+// An overlay read that fails is the repository's error, and is read again at the next read though HEAD has not
+// moved; once it reads, the roadmap is shown and kept until HEAD moves.
+func TestServeRetriesAFailedOverlayRead(t *testing.T) {
+	t.Parallel()
+	c, g := newServeRig(t)
+	ctx := context.Background()
+	g.repos["/r/org-a/app"].fail = map[string]string{"docs/roadmap-evidence/go.sexp": "git cat-file: fatal: unable to read 0123abcd"}
+	require.True(t, c.step(ctx, t0))
+	view := func(at time.Time) repoSummary {
+		var env struct{ Data summaryView }
+		require.NoError(t, json.Unmarshal(get(t, c, at, "/api/roadmap").Body.Bytes(), &env))
+		for _, r := range env.Data.Repos {
+			if r.Key == "org-a/app" {
+				return r
+			}
+		}
+		t.Fatal("org-a/app is not on the page")
+		return repoSummary{}
+	}
+	assert.Contains(t, view(t0).Error, "the overlay was not read: docs/roadmap-evidence/go.sexp: git cat-file: fatal: unable to read 0123abcd")
+	g.mu.Lock()
+	g.repos["/r/org-a/app"].fail = nil
+	g.mu.Unlock()
+	at := t0.Add(time.Hour)
+	get(t, c, at, "/api/roadmap")
+	require.True(t, c.step(ctx, at))
+	got := view(at)
+	assert.Empty(t, got.Error, "the same HEAD, read again")
+	assert.NotEmpty(t, got.Areas)
+	reads := g.calls["cat-file"]
+	get(t, c, at.Add(time.Minute), "/api/roadmap")
+	require.True(t, c.step(ctx, at.Add(time.Minute)))
+	assert.Equal(t, reads, g.calls["cat-file"], "read once whole, it is kept until HEAD moves")
 }

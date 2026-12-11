@@ -63,6 +63,7 @@ type repoView struct {
 	Cells       int        `json:"cells"` // every cell
 	Later       int        `json:"later"` // cells in :later rows that are not done
 	Areas       []areaView `json:"areas"`
+	retry       bool       // a read failed: read it again next time, even if HEAD has not moved
 }
 
 type areaView struct {
@@ -183,12 +184,19 @@ func (c *serveCache) read(ctx context.Context, old map[string]repoView, oldNone 
 		for _, entry := range names[:min(len(names), serveMaxRepos)] {
 			dir, name := filepath.Join(root.dir, entry), strings.TrimSuffix(entry, ".git")
 			key := root.org + "/" + name
+			failed := func(err error) repoView {
+				return repoView{Key: key, Org: root.org, Name: name, Error: cutText(err.Error(), 400), Areas: []areaView{}, retry: true}
+			}
 			head, err := c.git(ctx, dir, 4096, "log", "-1", "--format=%H %cI", "HEAD")
 			commit, at, _ := strings.Cut(strings.TrimSpace(string(head)), " ")
+			if err != nil && !gitAbsent(err) {
+				repos[key] = failed(err) // a repository git would not read (dubious ownership, a timeout): said on the page
+				continue
+			}
 			if err != nil || len(commit) < 12 {
 				continue // not a repository, or one with no commit: no roadmap to show
 			}
-			if v, ok := old[key]; ok && v.Commit == commit[:12] {
+			if v, ok := old[key]; ok && v.Commit == commit[:12] && !v.retry {
 				repos[key] = v
 				continue
 			}
@@ -197,12 +205,16 @@ func (c *serveCache) read(ctx context.Context, old map[string]repoView, oldNone 
 				continue
 			}
 			data, err := c.git(ctx, dir, int64(readLimits.MaxBytes), "cat-file", "blob", commit+":docs/roadmap.sexp")
-			if err != nil {
+			if err != nil && gitAbsent(err) {
 				none[key] = commit // no docs/roadmap.sexp at HEAD: not on the page
 				continue
 			}
+			if err != nil {
+				repos[key] = failed(err)
+				continue
+			}
 			evidence := map[string][]byte{}
-			files, _ := c.git(ctx, dir, 1<<20, "ls-tree", "--name-only", commit, "docs/"+EvidenceDir+"/") // ignored: no overlay is an empty one
+			files, bad := c.git(ctx, dir, 1<<20, "ls-tree", "--name-only", commit, "docs/"+EvidenceDir+"/")
 			for _, f := range strings.Fields(string(files)) {
 				base := path.Base(f)
 				if strings.HasPrefix(base, ".") || !strings.HasSuffix(base, ".sexp") {
@@ -211,13 +223,32 @@ func (c *serveCache) read(ctx context.Context, old map[string]repoView, oldNone 
 				if b, err := c.git(ctx, dir, int64(readLimits.MaxBytes), "cat-file", "blob", commit+":"+f); err == nil {
 					evidence[base] = b
 				} else {
-					problems = append(problems, fmt.Sprintf("%s: %s: %v", key, f, err))
+					bad = fmt.Errorf("%s: %w", f, err)
 				}
+			}
+			if bad != nil {
+				// marks without their overlay would be wrong: the repository shows the failure, and is read again next time
+				problems = append(problems, fmt.Sprintf("%s: %v", key, bad))
+				v := failed(fmt.Errorf("the overlay was not read: %w", bad))
+				v.Commit, v.CommittedAt = commit[:12], at
+				repos[key] = v
+				continue
 			}
 			repos[key] = repoOf(root.org, name, commit[:12], at, data, evidence)
 		}
 	}
 	return repos, none, problems
+}
+
+// gitAbsent is a git refusal that means there is nothing to show: no repository, no commit yet, or no such file at
+// the commit. Any other failure (a dubious-ownership refusal, a timeout) is the repository's error on the page.
+func gitAbsent(err error) bool {
+	for _, s := range []string{"not a git repository", "does not have any commits", "does not exist in '"} {
+		if strings.Contains(err.Error(), s) {
+			return true
+		}
+	}
+	return false
 }
 
 // summaryView is what GET /api/roadmap carries: every repository without its areas' rows.
