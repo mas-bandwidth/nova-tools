@@ -2257,19 +2257,21 @@ daemon it configures (`systemd-journald`, `ssh`) or `sysctl --system`; `systemct
 
 On every Linux machine of the play but a WSL one (a reboot inside WSL ends the distribution, not the machine),
 `nova-reboot-drained.timer` runs `/usr/local/sbin/nova-reboot-drained` (`roles/health/files/nova-reboot-drained`)
-once a night at the machine's own minute: `nova_health_reboot_start_hour` (2) local time plus
-`nova_health_reboot_stagger_min` (20) for each machine before it in the play, kept inside the window, so the fleet
-never reboots at once. It does nothing unless `/var/run/reboot-required` exists (unattended-upgrades writes it) and the
-local hour is in [`nova_health_reboot_start_hour`, `nova_health_reboot_end_hour`). Then each `github-runner-*.service`
-running no job (no `Runner.Worker` in its cgroup) is stopped, so it takes no new one; a busy one is stopped the moment
-its job ends; and the machine waits while a file is in `/run/nova-netwatch/hold.d` or `/run/nova-reboot/hold.d`, or a
-process matches a line of `/etc/nova/reboot-busy-patterns` (`nova_health_reboot_busy_patterns`: nova-reserve runs),
-every 30 s. Drained, it reboots; still busy when the window ends, it starts every unit it stopped and waits for the next
-night. Each run writes one journal line (`journalctl -t nova-reboot`): `REBOOT none-required`, `outside-window`,
-`rebooting stopped=<units>` or `gave-up busy=<what> restarted=<units>`. A unit stopped in the second after a job ends can
-lose the job GitHub has just dispatched to it (the play's own restarts take labels off first; this one has no GitHub
-token at night). The play's line: `REBOOT-NIGHTLY <machine> at=<hh:mm> window=2-6 set|as declared|WOULD-SET required=<yes|no>`,
-or `off` (`nova_health_reboot: false`, WSL).
+once a night at the machine's own minute in `nova_health_reboot_timezone` (`America/New_York`, the timer's
+`OnCalendar` and the script's `TZ` alike): `nova_health_reboot_start_hour` (2) plus its place in the sorted inventory
+times the window split into `nova_health_reboot_slots` (32) slots, so no two of up to 32 machines start together and
+`-l` never moves a machine's minute. It does nothing unless `/var/run/reboot-required` exists (unattended-upgrades
+writes it) and the hour is in [`nova_health_reboot_start_hour`, `nova_health_reboot_end_hour`). Then it waits, stopping
+nothing, for a moment when no `github-runner-*.service` runs a job (no `Runner.Worker` in its cgroup), no file is in
+`/run/nova-netwatch/hold.d` or `/run/nova-reboot/hold.d`, and no process matches a line of
+`/etc/nova/reboot-busy-patterns` (`nova_health_reboot_busy_patterns`: nova-reserve runs), checking every 30 s. At that
+moment it stops every runner unit and reboots; the units start again at boot. Still busy when the window ends, it has
+stopped nothing and waits for the next night: a long job costs the night's reboot, never the machine's other runners.
+Each run writes one journal line (`journalctl -t nova-reboot`): `REBOOT none-required`, `outside-window`, `rebooting
+stopped=<units>`, `gave-up busy=<what>` or `gave-up stop-failed=<unit> restarted=<units>`. A unit stopped in the second
+after a job ends can lose the job GitHub has just dispatched to it (the play's own restarts take labels off first; this
+one has no GitHub token at night). The play's line: `REBOOT-NIGHTLY <machine> at=<hh:mm> window=2-6 tz=<zone>
+set|as declared|WOULD-SET required=<yes|no>`, or `off` (`nova_health_reboot: false`, WSL).
 
 ## netwatch
 

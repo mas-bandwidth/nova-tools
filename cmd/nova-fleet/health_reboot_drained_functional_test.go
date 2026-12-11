@@ -13,9 +13,9 @@ import (
 )
 
 // health_reboot_drained_functional_test.go runs roles/health/files/nova-reboot-drained against a fake systemctl, cgroup
-// tree, /proc, clock and sleep: nothing is done unless a reboot is asked for inside the window; an idle runner unit is
-// stopped at once and a busy one once its job ends, then the machine reboots; a job still running when the window ends
-// leaves the machine up with every unit it stopped started again.
+// tree, /proc, clock and sleep: nothing is done unless a reboot is asked for inside the window; no unit is stopped while
+// any job runs, and once every unit is idle all are stopped and the machine reboots; a job still running when the window
+// ends leaves every unit as it was.
 
 type rebootRig struct{ dir, calls string }
 
@@ -86,20 +86,19 @@ func TestFunctionalRebootDrainedWaitsForTheJobThenReboots(t *testing.T) {
 	out, calls := newRebootRig(t, true, "02", `rm -f "$D/proc/20/cmdline"`).run(t)
 	assert.Contains(t, out, "REBOOT rebooting stopped=github-runner-r1.service,github-runner-r2.service")
 	assert.Equal(t, "list-units --type=service --state=active --plain --no-legend github-runner-*.service\n"+
-		"show -P ControlGroup github-runner-r1.service\nstop github-runner-r1.service\n"+
-		"show -P ControlGroup github-runner-r2.service\nsleep 30\n"+
-		"show -P ControlGroup github-runner-r2.service\nstop github-runner-r2.service\nreboot\n", calls,
-		"the idle unit at once, the busy one only once its job is gone, then the reboot")
+		"show -P ControlGroup github-runner-r1.service\nshow -P ControlGroup github-runner-r2.service\nsleep 30\n"+
+		"show -P ControlGroup github-runner-r1.service\nshow -P ControlGroup github-runner-r2.service\n"+
+		"stop github-runner-r1.service\nstop github-runner-r2.service\nreboot\n", calls,
+		"nothing is stopped while r2 runs its job, not even the idle r1; once all are idle, all stop, then the reboot")
 }
 
 func TestFunctionalRebootDrainedGivesUpWhenTheWindowEnds(t *testing.T) {
 	t.Parallel()
 	// the clock passes the window's end during the first wait; the job on r2 never ends
 	out, calls := newRebootRig(t, true, "05", `echo 06 > "$D/hour"`).run(t)
-	assert.Contains(t, out, "REBOOT gave-up busy=github-runner-r2.service restarted=github-runner-r1.service")
-	assert.Contains(t, calls, "start github-runner-r1.service\n")
+	assert.Contains(t, out, "REBOOT gave-up busy=github-runner-r2.service")
+	assert.NotContains(t, calls, "stop ", "the idle runner kept taking jobs all night")
 	assert.NotContains(t, calls, "reboot")
-	assert.NotContains(t, calls, "stop github-runner-r2.service")
 }
 
 func TestFunctionalRebootDrainedWaitsForAHold(t *testing.T) {

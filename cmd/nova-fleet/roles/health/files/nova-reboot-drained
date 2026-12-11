@@ -1,20 +1,20 @@
 #!/bin/bash
 # nova-reboot-drained (cmd/nova-fleet/README.md, "health"): the nightly reboot a package upgrade asked for, taken only
-# once the machine's work is drained. Run by nova-reboot-drained.timer inside the night window of the machine's own
-# clock; one run per night, no state kept between runs.
+# at a moment the machine runs no work. Run by nova-reboot-drained.timer inside the night window (the hours of TZ, which
+# the unit sets); one run per night, no state kept between runs.
 #
 #   1. Nothing to do unless $REQUIRED exists (unattended-upgrades writes /var/run/reboot-required), or outside the
 #      window [START, END) of the local hour.
-#   2. Each GitHub Actions runner unit (github-runner-*.service) that runs no job (no Runner.Worker in its cgroup) is
-#      stopped, so it takes no new one; a busy unit is left to finish its job and is stopped the moment it is idle.
-#   3. Then the machine waits while a hold file is in any of HOLD_DIRS (netwatch's protected jobs) or a process
-#      matches a line of BUSY_PATTERNS (nova-reserve runs), checking every POLL seconds.
-#   4. All drained and nothing held: one journal line, then the reboot. The runner units start again at boot.
-#      Still busy when the window ends: every unit this run stopped is started again, one journal line names what
-#      was busy, and the reboot waits for the next night.
+#   2. The machine waits, stopping nothing, for a moment when no GitHub Actions runner unit (github-runner-*.service)
+#      runs a job (no Runner.Worker in its cgroup), no hold file is in any of HOLD_DIRS (netwatch's protected jobs) and
+#      no process matches a line of BUSY_PATTERNS (nova-reserve runs), checking every POLL seconds.
+#   3. At that moment every runner unit is stopped, so none takes a new job, and the machine reboots; the units start
+#      again at boot. A unit that will not stop: every unit stopped is started again and the reboot waits a night.
+#   4. Still busy when the window ends: nothing was stopped, and the reboot waits for the next night. A long job costs
+#      the night's reboot, never the machine's other runners.
 #
 # Lines go to the journal (logger -t nova-reboot) and stdout: REBOOT none-required | outside-window | rebooting
-# stopped=<units> | gave-up busy=<what> restarted=<units>.
+# stopped=<units> | gave-up busy=<what> | gave-up stop-failed=<unit> restarted=<units>.
 set -u
 REQUIRED=${NOVA_REBOOT_REQUIRED:-/var/run/reboot-required}
 START=${NOVA_REBOOT_START_HOUR:-2}
@@ -56,27 +56,26 @@ held() {
 inwindow || { log "REBOOT outside-window hour=$(hour) window=$START-$END"; exit 0; }
 
 units=$($SYSTEMCTL list-units --type=service --state=active --plain --no-legend 'github-runner-*.service' 2>/dev/null | awk '{print $1}')
-stopped=""
 while :; do
-  pending=""
-  for u in $units; do
-    case " $stopped " in *" $u "*) continue ;; esac
-    if busy_unit "$u"; then
-      pending="$pending $u"
-    elif $SYSTEMCTL stop "$u"; then
-      stopped="$stopped $u"
-    else
-      pending="$pending $u"
-    fi
-  done
+  busy=""
+  for u in $units; do busy_unit "$u" && busy="$busy $u"; done
   hold=$(held)
-  [ -z "$pending" ] && [ -z "$hold" ] && break
+  [ -z "$busy" ] && [ -z "$hold" ] && break
   if ! inwindow; then
-    for u in $stopped; do $SYSTEMCTL start "$u"; done
-    log "REBOOT gave-up busy=$(echo $pending $hold | tr ' ' ',') restarted=$(echo $stopped | tr ' ' ',')" warning
+    log "REBOOT gave-up busy=$(echo $busy $hold | tr ' ' ',')" warning
     exit 0
   fi
   $SLEEP "$POLL"
+done
+stopped=""
+for u in $units; do
+  if $SYSTEMCTL stop "$u"; then
+    stopped="$stopped $u"
+  else
+    for s in $stopped; do $SYSTEMCTL start "$s"; done
+    log "REBOOT gave-up stop-failed=$u restarted=$(echo $stopped | tr ' ' ',')" warning
+    exit 0
+  fi
 done
 log "REBOOT rebooting stopped=$(echo $stopped | tr ' ' ',')" notice
 exec $SYSTEMCTL reboot

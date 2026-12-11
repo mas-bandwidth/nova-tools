@@ -17,8 +17,8 @@ func TestHealthInstallsTheNightlyDrainedReboot(t *testing.T) {
 	sw := roleTask(t, file, "the reboot's switch and minute")["ansible.builtin.set_fact"].(map[string]any)
 	assert.Contains(t, asText(sw["health_reboot"]), "'microsoft' not in (ansible_facts['kernel'] | lower)", "not on WSL")
 	at := asText(sw["health_reboot_at"])
-	assert.Contains(t, at, "(ansible_play_hosts_all | sort).index(inventory_hostname) * nova_health_reboot_stagger_min")
-	assert.Contains(t, at, "% ([span, 1] | max)", "inside the window")
+	assert.Contains(t, at, "(groups['all'] | sort).index(inventory_hostname) * slot", "the whole inventory: -l never moves a machine's minute")
+	assert.Contains(t, at, "span // ([nova_health_reboot_slots | int, groups['all'] | length] | max)", "distinct for up to that many machines")
 
 	units := roleTask(t, file, "the reboot's unit and timer")
 	text := ""
@@ -27,7 +27,8 @@ func TestHealthInstallsTheNightlyDrainedReboot(t *testing.T) {
 	}
 	assert.Contains(t, text, "ExecStart=/usr/local/sbin/nova-reboot-drained")
 	assert.Contains(t, text, "Environment=NOVA_REBOOT_START_HOUR={{ nova_health_reboot_start_hour }}")
-	assert.Contains(t, text, "OnCalendar=*-*-* {{ health_reboot_at }}:00")
+	assert.Contains(t, text, "OnCalendar=*-*-* {{ health_reboot_at }}:00 {{ nova_health_reboot_timezone }}")
+	assert.Contains(t, text, "Environment=TZ={{ nova_health_reboot_timezone }}", "the script's window in the same zone")
 	assert.Contains(t, text, "Persistent=false", "a night missed is not made up in the day")
 	assert.Equal(t, "not health_reboot", asText(roleTask(t, file, "the reboot's timer, off")["when"]))
 
@@ -38,6 +39,8 @@ func TestHealthInstallsTheNightlyDrainedReboot(t *testing.T) {
 	assert.Equal(t, true, d["nova_health_reboot"])
 	assert.Equal(t, 2, d["nova_health_reboot_start_hour"])
 	assert.Equal(t, 6, d["nova_health_reboot_end_hour"])
+	assert.Equal(t, "America/New_York", d["nova_health_reboot_timezone"])
+	assert.Equal(t, 32, d["nova_health_reboot_slots"])
 
 	script, err := os.ReadFile("roles/health/files/nova-reboot-drained")
 	require.NoError(t, err)
