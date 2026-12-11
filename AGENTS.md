@@ -20,12 +20,8 @@ The sections below are rules for contributors changing nova-tools.
 
 ## Contributing
 
-Read the [Contributor Assignment Agreement](https://github.com/mas-bandwidth/.github/blob/main/CAA.md)
-before submitting a contribution. It assigns copyright in the contribution to
-Más Bandwidth LLC and grants you a license to use your own contribution.
-The agreement itself gives the full terms; the pull request's CAA check must
-pass before merge. Report a reproducible problem or propose a focused change,
-and use the build and review rules below.
+Report a reproducible problem or propose a focused change, and use the build
+and review rules below.
 
 ## Tests
 
