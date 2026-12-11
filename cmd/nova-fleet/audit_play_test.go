@@ -78,6 +78,21 @@ func TestRunnerRequirementsJarIsThePinnedJar(t *testing.T) {
 	t.Fatal("no tla2tools.jar requirement")
 }
 
+// Lavapipe's ICD file is named by Mesa's release and the architecture (lvp_icd.json, lvp_icd.x86_64.json,
+// lvp_icd.aarch64.json), and runner-packages never upgrades a package, so the check takes any of the names.
+func TestRunnerRequirementsHeadlessVulkanTakesEveryICDName(t *testing.T) {
+	t.Parallel()
+	for _, f := range requirementLines(t) {
+		if f[0] == "headless vulkan" {
+			assert.Contains(t, f[3], "ldconfig -p | grep -Fq libvulkan.so.1", "the loader")
+			assert.Contains(t, f[3], "compgen -G '/usr/share/vulkan/icd.d/lvp_icd*.json'", "Lavapipe, under any of its names")
+			assert.NotContains(t, f[3], "lvp_icd.json", "no one release's name")
+			return
+		}
+	}
+	t.Fatal("no headless vulkan requirement")
+}
+
 // The play reads and reports: no module that writes, the one command it runs changes nothing and runs under --check,
 // and a machine with a gap fails naming it.
 func TestAuditPlayOnlyReads(t *testing.T) {
