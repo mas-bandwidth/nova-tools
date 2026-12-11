@@ -9,7 +9,12 @@
 # left as it is). One line per machine:
 # AI-USERS-MACOS host=<machine> users=<names> created=<names|none> changes=<n> nexus-ai=<gid> ssh-config=<n>
 # sshd-forwarding=<ok|written> authorized_keys=<n> keys=<copied:N|none-here>
-# home-<login>=<mode before>[->closed].
+# nexus-ai-sudoers=<written|ok|removed|absent|off> home-<login>=<mode before>[->closed].
+#
+# The Nexus server, running as the login, starts each AI's harness as that AI through /etc/sudoers.d/nexus-ai: one
+# fixed command per AI, run as the AI and never as root (templates/nexus-ai.sudoers.j2, checked by visudo -cf); its
+# runtime root /Users/Shared/nexus-<login> and bin are the login's, group nexus-ai, 0750. No AI gets sudo or admin.
+# -e nexus_ai_sudoers=false leaves the rule as it is; -e nexus_ai_sudoers_state=absent removes it.
 #
 # Each AI also gets ~/.ssh: authorized_keys with its own keys from ai-logins' nova_ai_logins, a config that logs in
 # to fleet machines as itself with its agent forwarded (nowhere else), and ssh-names' fleet names and host keys copied

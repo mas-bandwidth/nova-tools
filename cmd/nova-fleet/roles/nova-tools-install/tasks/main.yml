@@ -155,6 +155,7 @@
 # --name-only: the run holds the helpers' names, never their values (a helper line can hold a token). Exit 1 is none.
 - name: the git credential helpers that name the wrapper
   ansible.builtin.command:
+    expand_argument_vars: false   # a $ in argv is the program's own, never the module's environment
     argv: [git, config, --global, --name-only, --get-regexp, '^credential\..*helper$', "{{ (nova_tools_bin_dir ~ '/gh') | regex_escape }}"]
   environment: { HOME: "{{ nova_home }}" }
   register: nova_tools_gh_helpers

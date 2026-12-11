@@ -19,10 +19,21 @@
       - ai_users_macos_shell in ['/bin/zsh', '/bin/bash', '/bin/sh', '/usr/bin/false']
       - ansible_user is defined and ansible_user is match('^[a-z_][a-z0-9_-]{0,31}$') and ansible_user != 'root'
       - ansible_user not in (ai_users_macos_users | map(attribute='name') | list)
+      - nexus_ai_sudoers_state in ['present', 'absent']
+      - nexus_person is match('^[a-z_][a-z0-9_-]{0,31}$') and nexus_person != 'root'
+      - nexus_person not in (ai_users_macos_users | map(attribute='name') | list)
+      - nexus_ai_users | length > 0
+      - nexus_ai_users | difference(ai_users_macos_users | map(attribute='name') | list) | length == 0
+      - nexus_runtime_root is match('^/[A-Za-z0-9._/-]+$')
+      - "'..' not in nexus_runtime_root.split('/') and '.' not in nexus_runtime_root.split('/') and '' not in nexus_runtime_root.split('/')[1:]"
     fail_msg: >-
       AI-USERS-MACOS-SHAPE host={{ inventory_hostname }}: users {{ ai_users_macos_users | map(attribute='name') | join(',') }}
       (want lower-case names, uids 401..499, all distinct, never rowan), group {{ ai_users_macos_group }} gid {{ ai_users_macos_gid }}
       (want 401..499, not an AI's uid), login {{ ansible_user | default('none') }} (want a named, non-root login);
+      nexus person {{ nexus_person | default('none') }} (want a login name, not root, not an AI), nexus AIs
+      {{ nexus_ai_users | default([]) | join(',') }} (want some of the AI users), runtime root
+      {{ nexus_runtime_root | default('none') }} (want an absolute, normalised path: no spaces, no '.', '..' or empty part), sudoers state
+      {{ nexus_ai_sudoers_state | default('none') }} (want present or absent);
       run: nova-fleet ai-users-macos --check --diff
 
 - name: the arguments of ai-users.sh
@@ -61,6 +72,116 @@
   register: ai_users_macos_apply
   changed_when: ai_users_macos_apply.stdout_lines | select('match', '^CHANGE ') | list | length > 0
   check_mode: false
+
+# The Nexus server runs as its person and starts each AI's harness as that AI's own user: one sudo rule per AI, the
+# AI the run-as user (never root, never ALL), the whole argv fixed (templates/nexus-ai.sudoers.j2, the fleet's copy
+# of `nexus-server ai-user sudoers`). The person gets no other rule here and no AI gets any; no AI is in admin (the
+# read above refuses one). The server publishes its binary under the runtime root: the person's, group nexus-ai,
+# 0750, so an AI runs it and never writes it.
+#
+# The runtime root sits in /Users/Shared, which every user may write (1777): an AI user could put its own directory, or
+# a link to the person's home, there before the play runs, and root following it would give the person's home (or any
+# place) to the person:nexus-ai 0750. So nothing is ever followed: each path is read without following a link and must
+# be absent or a real directory of the person's or root's, a root found there must hold nothing of anyone else's, the
+# write itself follows no link, and the result is read again.
+- name: the Nexus runtime root and its bin, as they are (never following a link)
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+  become: true
+  loop: ["{{ nexus_runtime_root }}", "{{ nexus_runtime_root }}/bin"]
+  register: ai_users_macos_runtime_before
+  when: nexus_ai_sudoers and nexus_ai_sudoers_state == 'present'
+
+- name: the Nexus runtime root and its bin are absent, or real directories of the person's or root's
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - not item.stat.exists or (item.stat.isdir and not item.stat.islnk and item.stat.pw_name in [nexus_person, 'root'])
+    fail_msg: >-
+      AI-USERS-MACOS-RUNTIME host={{ inventory_hostname }}: {{ item.item }} is there already and is
+      {{ 'a link' if item.stat.islnk | default(false) else ('not a directory' if not item.stat.isdir | default(false)
+      else 'owned by ' ~ item.stat.pw_name) }}: nothing was written; remove it as an admin (it may be an AI's), then
+      run: nova-fleet ai-users-macos
+  loop: "{{ ai_users_macos_runtime_before.results }}"
+  loop_control: { label: "{{ item.item }}" }
+  when: nexus_ai_sudoers and nexus_ai_sudoers_state == 'present'
+
+- name: what a runtime root found there holds (never following a link)
+  ansible.builtin.find:
+    paths: ["{{ nexus_runtime_root }}"]
+    file_type: any
+    hidden: true
+    recurse: true
+    follow: false
+  become: true
+  register: ai_users_macos_runtime_held
+  when: nexus_ai_sudoers and nexus_ai_sudoers_state == 'present' and ai_users_macos_runtime_before.results[0].stat.exists
+
+- name: a runtime root found there holds nothing of anyone else's
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - ai_users_macos_runtime_held.files | rejectattr('pw_name', 'equalto', nexus_person) | list | length == 0
+    fail_msg: >-
+      AI-USERS-MACOS-RUNTIME host={{ inventory_hostname }}: {{ nexus_runtime_root }} holds what is not {{ nexus_person }}'s:
+      {{ ai_users_macos_runtime_held.files | rejectattr('pw_name', 'equalto', nexus_person) | map(attribute='path') | list | join(', ') }};
+      nothing was written; remove the root as an admin, then run: nova-fleet ai-users-macos
+  when: nexus_ai_sudoers and nexus_ai_sudoers_state == 'present' and ai_users_macos_runtime_before.results[0].stat.exists
+
+- name: the Nexus runtime root and its bin, the person's, group nexus-ai, 0750
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    follow: false
+    owner: "{{ nexus_person }}"
+    group: "{{ ai_users_macos_gid }}"
+    mode: "0750"
+  become: true
+  loop: ["{{ nexus_runtime_root }}", "{{ nexus_runtime_root }}/bin"]
+  register: ai_users_macos_runtime_root
+  when: nexus_ai_sudoers and nexus_ai_sudoers_state == 'present'
+
+- name: the Nexus runtime root and its bin, as written (never following a link)
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+  become: true
+  loop: ["{{ nexus_runtime_root }}", "{{ nexus_runtime_root }}/bin"]
+  register: ai_users_macos_runtime_after
+  when: nexus_ai_sudoers and nexus_ai_sudoers_state == 'present'
+
+- name: the Nexus runtime root and its bin are real directories of the person's, 0750
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - item.stat.exists and item.stat.isdir and not item.stat.islnk
+      - item.stat.pw_name == nexus_person and item.stat.mode == '0750'
+    fail_msg: >-
+      AI-USERS-MACOS-RUNTIME host={{ inventory_hostname }}: {{ item.item }} is not, after the write, a real directory of
+      {{ nexus_person }}'s, 0750 (something changed it under the play): the sudo rule is not written; remove it as an
+      admin, then run: nova-fleet ai-users-macos
+  loop: "{{ ai_users_macos_runtime_after.results }}"
+  loop_control: { label: "{{ item.item }}" }
+  when: nexus_ai_sudoers and nexus_ai_sudoers_state == 'present' and not ansible_check_mode
+
+- name: the Nexus launch-as-user rule, read by visudo before it is installed
+  ansible.builtin.template:
+    src: nexus-ai.sudoers.j2
+    dest: /etc/sudoers.d/nexus-ai
+    owner: root
+    group: wheel
+    mode: "0440"
+    validate: /usr/sbin/visudo -cf %s
+  become: true
+  register: ai_users_macos_nexus_sudoers_write
+  when: nexus_ai_sudoers and nexus_ai_sudoers_state == 'present'
+
+- name: the Nexus launch-as-user rule, removed (the rollback)
+  ansible.builtin.file: { path: /etc/sudoers.d/nexus-ai, state: absent }
+  become: true
+  register: ai_users_macos_nexus_sudoers_remove
+  when: nexus_ai_sudoers and nexus_ai_sudoers_state == 'absent'
 
 - name: each AI's seat keys, on the control node only
   when: inventory_hostname == ai_users_macos_keys_host
@@ -314,6 +435,7 @@
       sshd-forwarding={{ 'written' if ai_users_macos_sshd_dropin_write.changed else 'ok' }}
       authorized_keys={{ ai_users_macos_authorized.results | selectattr('changed', 'defined') | selectattr('changed') | list | length }}
       keys={{ ('copied:' ~ (ai_users_macos_keys.results | selectattr('changed', 'defined') | selectattr('changed') | list | length)) if inventory_hostname == ai_users_macos_keys_host else 'none-here' }}
+      nexus-ai-sudoers={{ 'off' if not nexus_ai_sudoers else ('removed' if ai_users_macos_nexus_sudoers_remove is changed else 'absent') if nexus_ai_sudoers_state == 'absent' else ('written' if ai_users_macos_nexus_sudoers_write is changed else 'ok') }}
       home-{{ ansible_user }}={{ ai_users_macos_home_mode }}{{ '->closed' if (ai_users_macos_changes | select('search', ' closed to no looser than 0750$') | list | length > 0) else '' }}{{ ' (check: nothing changed)' if ansible_check_mode else '' }}
   vars:
     ai_users_macos_changes: "{{ ai_users_macos_apply.stdout_lines | select('match', '^CHANGE ') | list }}"

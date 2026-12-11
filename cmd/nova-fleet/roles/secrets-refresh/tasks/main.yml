@@ -57,6 +57,7 @@
     # -H follows the clone's own path when that is a link (the root is not in the store), never a link inside it
     - name: symlinks in the control node's clone (outside .git)
       ansible.builtin.command:
+        expand_argument_vars: false   # a $ in argv is the program's own, never the module's environment
         argv: [find, -H, "{{ nova_seal_store }}", -path, "{{ nova_seal_store | regex_replace('/*$', '') }}/.git", -prune, -o, -type, l, -print]
       delegate_to: localhost
       become: false

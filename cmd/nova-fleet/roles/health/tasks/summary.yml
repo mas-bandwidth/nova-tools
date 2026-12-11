@@ -95,7 +95,9 @@
           {% endfor %}
         mode: "0640"
       run_once: true
-      delegate_to: "{{ nova_health_summary_host }}"
+      # delegate_to is templated before the block's when is read, so an empty host would fail every run that skips
+      # this step; the fallback is never used, since the step runs only with the host set.
+      delegate_to: "{{ nova_health_summary_host | default('localhost', true) }}"
       check_mode: false
       diff: false
 
