@@ -3210,7 +3210,11 @@ through sudo, one fixed command per AI. Right after the users and `nexus-ai` exi
 
 The rule's run-as user is always an AI, never root or `ALL`, and no AI gets any rule or a place in `admin`: no AI can
 become root. The shape check refuses, before any write, a person that is root or an AI, an AI in `nexus_ai_users` that
-is not one of the play's users, or a runtime root that is not an absolute path without spaces. `-e
+is not one of the play's users, or a runtime root that is not an absolute, normalised path (no spaces, no `.`, `..` or
+empty part). `/Users/Shared` is every user's to write, so the root is never followed: each of the root and its `bin`
+is read without following a link and must be absent or a real directory of the person's or root's, a root found there
+must hold nothing of anyone else's (else nothing is written, and the refusal names what to remove), the write follows
+no link, and the result is read again before the sudo rule is written. `-e
 nexus_ai_sudoers=false` leaves the file as it is; `-e nexus_ai_sudoers_state=absent` removes it (the rollback; the
 runtime root is left). The receipt's `nexus-ai-sudoers=` says `written`, `ok`, `removed`, `absent` or `off`.
 

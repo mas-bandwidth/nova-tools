@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -304,6 +305,36 @@ func TestAIUsersMacosNexusSudoersGivesNoAIRoot(t *testing.T) {
 	assert.Equal(t, "{{ ai_users_macos_gid }}", r["group"])
 	assert.Equal(t, "0750", r["mode"])
 	assert.Equal(t, []any{"{{ nexus_runtime_root }}", "{{ nexus_runtime_root }}/bin"}, root["loop"])
+	// /Users/Shared is everyone's to write: a link or an AI's directory planted at the root is never followed, and
+	// refused before anything is written.
+	assert.Equal(t, false, r["follow"], "the write follows no link")
+	before := byName["the Nexus runtime root and its bin, as they are (never following a link)"]
+	require.NotNil(t, before)
+	assert.Equal(t, false, before["ansible.builtin.stat"].(map[string]any)["follow"])
+	refuse := byName["the Nexus runtime root and its bin are absent, or real directories of the person's or root's"]
+	require.NotNil(t, refuse)
+	assert.Contains(t, fmt.Sprint(refuse["ansible.builtin.assert"].(map[string]any)["that"]),
+		"not item.stat.exists or (item.stat.isdir and not item.stat.islnk and item.stat.pw_name in [nexus_person, 'root'])")
+	held := byName["what a runtime root found there holds (never following a link)"]
+	require.NotNil(t, held)
+	assert.Equal(t, false, held["ansible.builtin.find"].(map[string]any)["follow"])
+	foreign := byName["a runtime root found there holds nothing of anyone else's"]
+	require.NotNil(t, foreign)
+	after := byName["the Nexus runtime root and its bin, as written (never following a link)"]
+	require.NotNil(t, after)
+	assert.Equal(t, false, after["ansible.builtin.stat"].(map[string]any)["follow"])
+	written := byName["the Nexus runtime root and its bin are real directories of the person's, 0750"]
+	require.NotNil(t, written)
+	assert.Contains(t, string(m), "\"'..' not in nexus_runtime_root.split('/')", "a root with '..' is refused in the shape check")
+	at := map[string]int{}
+	for i, task := range tasks {
+		at[asText(task["name"])] = i
+	}
+	order := []string{asText(before["name"]), asText(refuse["name"]), asText(held["name"]), asText(foreign["name"]),
+		asText(root["name"]), asText(after["name"]), asText(written["name"]), asText(write["name"])}
+	for i := 1; i < len(order); i++ {
+		assert.Less(t, at[order[i-1]], at[order[i]], "%s before %s", order[i-1], order[i])
+	}
 
 	apply := -1
 	for i, task := range tasks {
