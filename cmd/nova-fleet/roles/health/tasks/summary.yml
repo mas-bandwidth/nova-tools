@@ -1,0 +1,56 @@
+---
+# The run's per-host summary for the fleet page (nova-config dash --health <file>), written once, on
+# nova_health_summary_host at nova_health_summary_path (health.yml's last post_task; cmd/nova-fleet/README.md,
+# "health"). Only the line kinds the dash reads, built from what the run registered, never the run's own output:
+#   HEALTH <machine> <its receipt: journal=... | DISK ...>
+#   HEALTH FAIL <machine>: <what is wrong, '; '-separated>
+#   HOUSEKEEPING <machine> <the first line of its last housekeeping run>
+#   fatal: [<machine>]: UNREACHABLE!          (the run reached nothing of it)
+#   HEALTH FAIL <machine>: the run failed on it before its receipt (read the health run)
+# A machine this run did not name has no line. Written under --check too (the hourly health-watch runs --check):
+# the copy is atomic (a temp file, then a rename), 0640.
+- name: the health summary, assembled on the control node
+  ansible.builtin.set_fact:
+    health_summary: >-
+      {%- set out = ['# nova-fleet health summary: one line per machine of this run, written by the health play'] -%}
+      {%- for h in ansible_play_hosts_all | sort -%}
+      {%-   set hv = hostvars[h] -%}
+      {%-   set reached = hv.health_sshd is defined -%}
+      {%-   set darwin = (hv.nova_system | default((hv.ansible_facts | default({})).get('system', ''))) == 'Darwin' -%}
+      {%-   set why = (hv.health_wrong | default([])) if hv.health_wrong is defined
+                      else (hv.health_sshd.stdout_lines | default([]) if darwin else []) -%}
+      {%-   if not reached and h not in ansible_play_hosts -%}
+      {%-     set _ = out.append('fatal: [' ~ h ~ ']: UNREACHABLE!') -%}
+      {%-   else -%}
+      {%-     if why | length > 0 -%}
+      {%-       set _ = out.append('HEALTH FAIL ' ~ h ~ ': ' ~ (why | map('string') | map('regex_replace', '[\r\n]+', ' ') | join('; '))) -%}
+      {%-     elif h not in ansible_play_hosts -%}
+      {%-       set _ = out.append('HEALTH FAIL ' ~ h ~ ': the run failed on it before its receipt (read the health run)') -%}
+      {%-     endif -%}
+      {%-     if hv.health_show is defined and (hv.health_show.stdout | default('') | trim) -%}
+      {%-       set _ = out.append('HEALTH ' ~ h ~ ' ' ~ (hv.health_show.stdout | trim | regex_replace('[\r\n]+', ' '))) -%}
+      {%-     endif -%}
+      {%-     if hv.health_housekeeping is defined and (hv.health_housekeeping.stdout | default('') | trim) -%}
+      {%-       set _ = out.append('HOUSEKEEPING ' ~ h ~ ' ' ~ (hv.health_housekeeping.stdout | trim | regex_replace('[\r\n]+', ' ') | regex_replace('^housekeeping: ', ''))) -%}
+      {%-     endif -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ out | join('\n') ~ '\n' }}
+  run_once: true
+  delegate_to: localhost
+  delegate_facts: false
+
+- name: the health summary on the dash host (atomic, 0640; under --check too)
+  ansible.builtin.copy:
+    dest: "{{ nova_health_summary_path }}"
+    content: "{{ health_summary }}"
+    mode: "0640"
+  run_once: true
+  delegate_to: "{{ nova_health_summary_host }}"
+  check_mode: false
+  diff: false
+
+- name: the summary receipt
+  ansible.builtin.debug:
+    msg: "HEALTH-SUMMARY host={{ nova_health_summary_host }} path={{ nova_health_summary_path }} machines={{ ansible_play_hosts_all | length }}"
+  run_once: true

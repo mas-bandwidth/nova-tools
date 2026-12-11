@@ -1,0 +1,39 @@
+# The health play's summary step (roles/health/tasks/summary.yml) over machines standing in for what a health run
+# registers: healthy, failing, a Mac whose sshd refuses its config, one that fails before its receipt, and one the run
+# cannot reach. health_summary_play_functional_test.go runs it; health.yml wires the same include as its last post_task.
+- name: stand-ins for a health run
+  hosts: fleet
+  gather_facts: false
+  tasks:
+    - name: reach the machine (the unreachable one stops here)
+      ansible.builtin.ping:
+
+    - name: sshd's live config, as the role registers it
+      ansible.builtin.set_fact:
+        health_sshd: { stdout_lines: "{{ fake_sshd | default([]) }}" }
+
+    - name: a machine that fails before its receipt
+      ansible.builtin.fail: { msg: "a task before the receipt failed" }
+      when: fake_fail_early | default(false) | bool
+
+    - name: the receipt and the last housekeeping run, as the role registers them
+      ansible.builtin.set_fact:
+        health_show: { stdout: "{{ fake_show | default('') }}" }
+        health_housekeeping: { stdout: "{{ fake_housekeeping }}" }
+
+    - name: what is wrong (Linux)
+      ansible.builtin.set_fact:
+        health_wrong: "{{ fake_wrong | default([]) }}"
+      when: nova_system | default('Linux') != 'Darwin'
+
+    - name: the machine is healthy
+      ansible.builtin.assert:
+        that: (health_wrong | default([]) | length == 0) and (health_sshd.stdout_lines | length == 0)
+        quiet: true
+
+  post_tasks:
+    - name: the health summary for the fleet page
+      ansible.builtin.include_role:
+        name: health
+        tasks_from: summary
+      when: (nova_health_summary_host | default('') | length > 0) and (nova_health_summary_path | default('') | length > 0)

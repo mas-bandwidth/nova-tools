@@ -2218,6 +2218,19 @@ admin's, by name. The whole fleet's housekeeping and cost in one place, changing
 nova-secrets exec --only NOVA_PG_PASSWORD,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- nova-fleet health -- --check --tags housekeeping
 ```
 
+The fleet page's health column (`nova-config dash --health <file>`): with `nova_health_summary_host` and
+`nova_health_summary_path` both set, a whole run (no `--tags`; under `--check` too) ends by writing one summary,
+once, to that path on that machine, 0640, by a copy that renames a temp file into place. It holds, per machine of the
+run, only what the dash reads, built from what the run registered and never from its own output:
+`HEALTH <machine> <receipt>`, `HEALTH FAIL <machine>: <what is wrong>`, `HOUSEKEEPING <machine> <last run>`,
+`fatal: [<machine>]: UNREACHABLE!` for one the run reached nothing of, and `HEALTH FAIL <machine>: the run failed
+on it before its receipt (read the health run)`. A run in which every machine failed ends before its post tasks and
+writes none, and the page shows the old file's age.
+
+```
+nova-fleet health -- --check -e nova_health_summary_host=hetzner2 -e nova_health_summary_path=/home/nova/.local/state/nova/health-summary.txt
+```
+
 A Mac also gets the open-files watch: a Mac whose `kern.num_files` reaches `kern.maxfiles` freezes, and the boot after
 keeps no trace of who held them. `/usr/local/sbin/nova-files-watch` runs every `nova_health_files_watch_interval` (10)
 seconds from the LaunchDaemon `com.nova.files-watch`, as root so `lsof` counts every process's descriptors. Under
@@ -2245,6 +2258,7 @@ tail /Library/Logs/nova-files-watch.log            # a Mac: who held the files
 | `nova_health_disk_clean_age_min`, `nova_health_disk_clean_pressed_min`, `nova_health_disk_clean_on_calendar` | `2880`, `360`, hourly | minutes |
 | `nova_health_files_watch`, `nova_health_files_watch_interval`, `nova_health_files_watch_max`, `nova_health_files_watch_top` | `true`, `10`, `50000`, `10` | a Mac; seconds, open files, processes |
 | `nova_health_housekeeping_status` | `~/.nexus/server/housekeeping.status` | the HOUSEKEEPING line's file; empty: not read |
+| `nova_health_summary_host`, `nova_health_summary_path` | empty, empty | where a whole run writes its per-machine summary for `nova-config dash --health`; either empty: none is written |
 
 **Check.** `HEALTH <machine> journal=persistent panic=10 ssh_oom=0 slice_max=<bytes> user_memlock=<bytes> | DISK <machine> root=<n>%
 swap=<n>% [i40e=in-tree|out-of-tree zc=yes|no ports=<iface>=<version>,...]`: the last part only on a machine with an Intel
