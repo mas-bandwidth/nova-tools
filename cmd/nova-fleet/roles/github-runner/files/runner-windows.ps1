@@ -33,6 +33,19 @@
 #             runner that is not whole (no .runner, no service, or not in
 #             GitHub's list): a half registration (.runner there) is repaired first, its .runner and credentials moved
 #             into <dir>\retired-<yyyymmdd>\ and its service removed: REPAIR <dir>
+#   seal      -Dir -Names                             the ordinary runners' base folder -Dir (C:\actions-runner) and each
+#             runner folder in it closed to every account but SYSTEM, Administrators and that runner's own service
+#             account (and the GITHUB_ActionsRunner_* group config.cmd grants, while the service account is its only
+#             member): nothing inherited, owner SYSTEM or Administrators, no allow entry for anyone else (a deny entry
+#             is kept), so no local user can change what a runner's service runs as NETWORK SERVICE. The base and .cache
+#             (the release zips) are SYSTEM's and Administrators' alone. The first run sets it and leaves the marker
+#             <-Dir>\.nova-sealed (only Administrators can make it there); every later run proves it and changes
+#             nothing: each folder's own list, and bin and externals of each runner whole ([NovaTree]::Open), else
+#             RUNNER-DIR-DRIFT (exit 11). A runner folder made since (a higher count) is sealed when it still has only
+#             what it inherits from the sealed base and Administrators' ownership, as only an administrator can make it
+#             there. A folder in the base that is neither .cache nor a runner's (no service runs from it, and not one
+#             of -Names, the wanted runner folders, whose service register makes) is RUNNER-DIR-STRAY (exit 11),
+#             never changed. SEAL <dir> set|ok runners=<n> sealed=<n>
 #   ensure    -Dir                                    its service starts at boot and is running: SERVICE <dir> ok|started,
 #             or NO-SERVICE <dir> (the role counts it as not registered, and the next run repairs it)
 #   keepalive -MachineId|-Distro -User                the running distro whose /etc/machine-id is -MachineId (or, with
@@ -88,7 +101,7 @@
 #             installer or with not exactly one instance, VSCOMPONENT-FAILED (exit 18) when the installer fails,
 #             VSCOMPONENT-UNSET (exit 15) when vswhere still does not find one.
 param(
-  [Parameter(Mandatory = $true)][ValidateSet('install', 'register', 'ensure', 'keepalive', 'guest', 'pagefile', 'account', 'logon', 'appverif', 'vscomponents')][string]$Action,
+  [Parameter(Mandatory = $true)][ValidateSet('install', 'register', 'seal', 'ensure', 'keepalive', 'guest', 'pagefile', 'account', 'logon', 'appverif', 'vscomponents')][string]$Action,
   [string]$Dir = '',
   [string]$Cache = '',
   [string]$Version = '',
@@ -97,6 +110,7 @@ param(
   [string]$Url = '',
   [string]$Name = '',
   [string]$Labels = '',
+  [string]$Names = '',
   [string]$MachineId = '',
   [string]$Distro = '',
   [string]$User = '',
@@ -893,6 +907,109 @@ switch ($Action) {
     $rc = Invoke-Config $a
     if ($rc -ne 0) { "REGISTER-FAILED $Dir rc=$rc"; exit $rc }
     "REGISTERED $Name $Dir"
+  }
+  'seal' {
+    Need-Admin
+    if (-not $Dir -or -not (Test-Path -LiteralPath $Dir -PathType Container)) { 'BAD-ARGS -Dir'; exit 2 }
+    Add-TreeApi
+    $marker = Join-Path $Dir '.nova-sealed'
+    $first = -not (Test-Path -LiteralPath $marker -PathType Leaf)
+    $accountSid = {
+      param($name)
+      switch -Regex ($name) {
+        '^(NT AUTHORITY\\)?NETWORK ?SERVICE$' { 'S-1-5-20'; break }
+        '^(NT AUTHORITY\\)?LOCAL ?SERVICE$' { 'S-1-5-19'; break }
+        '^(LocalSystem|NT AUTHORITY\\SYSTEM)$' { 'S-1-5-18'; break }
+        default { try { (New-Object Security.Principal.NTAccount(($name -replace '^\.\\', "$env:COMPUTERNAME\"))).Translate([Security.Principal.SecurityIdentifier]).Value } catch { '' } }
+      }
+    }
+    # the folders and who besides SYSTEM and Administrators may have them: the base and .cache no one; each runner
+    # folder its service's account and config.cmd's runner group when that account is the group's only member
+    $targets = @([pscustomobject]@{ Path = $Dir; Allow = @() })
+    $stray = @()
+    foreach ($c in @(Get-ChildItem -LiteralPath $Dir -Force -Directory)) {
+      if ($c.Name -eq '.cache') { $targets += [pscustomobject]@{ Path = $c.FullName; Allow = @() }; continue }
+      $svc = Service-Of $c.FullName
+      # a wanted runner folder not registered yet: config.cmd --runasservice runs its service as NETWORK SERVICE
+      $wanted = @($Names -split ';' | Where-Object { $_ }) -contains $c.Name
+      if (-not $svc -and -not $wanted) { $stray += $c.FullName; continue }
+      $sid = if ($svc) { & $accountSid "$($svc.StartName)" } else { 'S-1-5-20' }
+      # a service account no one else is: NETWORK SERVICE, or an account of its own (never Users, Everyone and the like)
+      if ((-not $sid) -or (($sid -ne 'S-1-5-20') -and ($Openers -contains $sid))) { $stray += "$($c.FullName) account=$($svc.StartName)"; continue }
+      $allow = @($sid)
+      foreach ($r in @((Get-Acl -LiteralPath $c.FullName).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]))) {
+        $g = $r.IdentityReference.Value
+        if ($allow -contains $g -or $Sealers -contains $g) { continue }
+        try { $grp = Get-LocalGroup -SID $g -ErrorAction Stop } catch { continue }
+        if ($grp.Name -notlike 'GITHUB_ActionsRunner_*') { continue }
+        $members = @(Get-LocalGroupMember -SID $g | ForEach-Object { $_.SID.Value })
+        if ($members.Count -eq 1 -and $members[0] -eq $sid) { $allow += $g }
+      }
+      $targets += [pscustomobject]@{ Path = $c.FullName; Allow = $allow; Runner = $true }
+    }
+    if ($stray.Count -gt 0) {
+      "RUNNER-DIR-STRAY $($stray -join '; '): in $Dir, which only runner folders and .cache may hold, and no runner service runs from it; move it out or delete it (Remove-Item -LiteralPath <folder> -Recurse -Force) and run again"; exit 11
+    }
+    # Get-SealWhy PATH ALLOW: why PATH's own list is not closed (owner SYSTEM or Administrators, nothing inherited, an
+    # allow entry for SYSTEM, Administrators and ALLOW alone), else empty
+    function Get-SealWhy([string]$p, [string[]]$allow) {
+      $acl = Get-Acl -LiteralPath $p
+      $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+      if ($Sealers -notcontains $owner) { return "owner=$owner" }
+      if (-not $acl.AreAccessRulesProtected) { return 'inherits' }
+      foreach ($r in @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))) {
+        if ($r.AccessControlType -ne 'Allow') { continue }
+        if (($Sealers + $allow) -notcontains $r.IdentityReference.Value) { return "ace=$($r.IdentityReference.Value)" }
+      }
+      return ''
+    }
+    # a folder only an administrator made: owned by SYSTEM or Administrators, inheriting, every allow entry inherited and
+    # SYSTEM's or Administrators' (a runner folder install made in the sealed base)
+    function Test-Fresh([string]$p) {
+      $acl = Get-Acl -LiteralPath $p
+      if ($Sealers -notcontains $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -or $acl.AreAccessRulesProtected) { return $false }
+      foreach ($r in @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))) {
+        if ($r.AccessControlType -eq 'Allow' -and (-not $r.IsInherited -or $Sealers -notcontains $r.IdentityReference.Value)) { return $false }
+      }
+      return $true
+    }
+    $did = 'ok'
+    $sealed = 0
+    foreach ($t in $targets) {
+      if ($first -or ($t.Runner -and (Test-Fresh $t.Path))) {
+        $acl = Get-Acl -LiteralPath $t.Path
+        $acl.SetAccessRuleProtection($true, $false)
+        foreach ($r in @($acl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]))) {
+          if ($r.AccessControlType -eq 'Allow') { [void]$acl.RemoveAccessRuleSpecific($r) }
+        }
+        $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544'))
+        foreach ($s in $Sealers) {
+          $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier $s),
+            'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+        }
+        foreach ($s in $t.Allow) {
+          $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier $s),
+            'Modify', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+        }
+        Set-Acl -LiteralPath $t.Path -AclObject $acl
+        $sealed++
+        $did = 'set'
+      }
+    }
+    if ($first) { [IO.File]::WriteAllText($marker, "sealed by nova-fleet windows-runners`n") }
+    foreach ($t in $targets) {
+      $why = Get-SealWhy $t.Path $t.Allow
+      if (-not $why -and $t.Runner) {
+        foreach ($sub in 'bin', 'externals') {
+          $p = Join-Path $t.Path $sub
+          if (-not (Test-Path -LiteralPath $p)) { continue }
+          $o = [NovaTree]::Open($Disk, $p, [string[]]($Sealers + $t.Allow), $true)
+          if ($o) { $why = $o; break }
+        }
+      }
+      if ($why) { "RUNNER-DIR-DRIFT $($t.Path) ${why}: open to an account other than SYSTEM, Administrators and its runner's own; the fleet admin looks, then deletes $marker and runs the play again to seal it anew"; exit 11 }
+    }
+    "SEAL $Dir $did runners=$(@($targets | Where-Object { $_.Runner }).Count) sealed=$sealed"
   }
   'ensure' {
     Need-Admin

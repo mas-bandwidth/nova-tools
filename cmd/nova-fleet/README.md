@@ -652,7 +652,7 @@ Mac or Windows runner is not this one:
 |---|---|---|
 | Linux runner (amd-1, amd-2, amd-3, hetzner1, hetzner2, hulk, intel, vision, and a WSL guest distro's runners) | the runner's systemd unit: `ProtectSystem=strict`, `BindPaths=` of private `_work/_tmp` and `_work/_var-tmp` over `/tmp` and `/var/tmp`, `ReadWritePaths=` | its own runner directory (with `_work/_temp` as `TMPDIR`), the caches and tool homes listed above; nothing else |
 | mini-m5, macbook, studio (macOS) | none: a LaunchDaemon dropped to the runner login, `sandbox-exec` is not in its `ProgramArguments`; only a command run through `nova-sandbox` has a wall (Seatbelt, writes only the `--write` dirs) | the runner login's whole home and the system's temp (`/var/folders`, which macOS cleans; `/tmp` there is on disk, not memory); with a runner login of its own nothing outside them, which the play proves ("The runner login") |
-| captain's Windows runners (WSL machine, Windows side) | none (Windows services run as the login; `windows-runners` play) | the login's whole profile and `C:\` as the login may |
+| captain's Windows runners (WSL machine, Windows side) | none (Windows services run as `NETWORK SERVICE`; `windows-runners` play); their folders are closed to every other local account ("The folders are the runners' alone") | what `NETWORK SERVICE` may write: its runner folder, and `C:\` and `C:\ProgramData` as any account may |
 | a command run through `nova-sandbox` (any host) | Landlock and seccomp on Linux, Seatbelt on macOS | only its `--write` dirs; `TMPDIR` is `.nova-sandbox-tmp` under the first, and `/tmp` is not granted |
 
 A macOS daemon starts with `/opt/homebrew/bin` on its PATH, before the
@@ -923,6 +923,22 @@ directory's own `retired-<yyyymmdd>\`, its service is removed, and it registers 
 cannot read GitHub's list for a target refuses, rather than take a whole runner for a half one. Each machine prints `GITHUB-RUNNERS host=<machine> windows=<n> registered=<n> online=<n>`
 from its directories and GitHub's own list; a run where any is short fails. `--check` reads both, asks for the tokens it
 would need, and prints `RUNNER-PLAN <machine> windows=<n> register=<names> repair=<names> admin=<name>@<account>,... unsealed=<names> labels=<labels>`.
+
+**The folders are the runners' alone.** A runner's service runs as `NETWORK SERVICE`, which holds `SeImpersonate`, so a
+local user who could change what it runs (its `bin`, `externals` or `.env`) would run as it and from there as SYSTEM;
+and under `C:\` a folder inherits Modify for every signed-in account. So `runner-windows.ps1 seal` closes
+`C:\actions-runner` (`github_runner_wsl_base_dir`) and `.cache` in it to SYSTEM and `Administrators`, and each runner
+folder to them and that runner's own service account (`Modify`; and the `GITHUB_ActionsRunner_*` group `config.cmd`
+grants while that account is its only member): nothing inherited, owned by `Administrators`, no allow entry for
+anyone else (a deny entry is kept). It runs before register, whose `config.cmd` starts a new runner's service, and
+again before `ensure` starts the rest. The first run seals and leaves `C:\actions-runner\.nova-sealed`, which only
+an administrator can make there; every later run proves each folder's own list and the whole of each runner's `bin`
+and `externals`, changes nothing, and fails on a difference (`RUNNER-DIR-DRIFT <folder> <why>`: the fleet admin looks,
+then deletes the marker to seal anew). A runner folder made since (a higher count) is sealed when it still holds only
+what it inherits from the sealed base under `Administrators`' ownership, which only an administrator can make there.
+A folder in the base that is neither `.cache` nor a runner's (no service runs from it, and the play does not want it)
+is `RUNNER-DIR-STRAY`, never changed: move it out or delete it. Line: `SEAL <base> set|ok runners=<n> sealed=<n>`.
+Admin runners have their own sealed root (below).
 
 ### Windows runners run as a local administrator
 
