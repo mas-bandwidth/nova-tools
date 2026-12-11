@@ -1733,6 +1733,11 @@ notify, privilege separation user `sshd` in `/run/sshd`, `/etc/ssh` as its confi
 
 Per machine, one at a time:
 
+0. On the control node, before anything on the machine changes: the proof identity (`nova_openssh_proof_secret` from
+   `nova_openssh_proof_store`, default the git store `~/.config/nova-secrets/store`) is loaded into a throwaway agent
+   by the control node's own `ssh-add`, and must load as a type of `nova_sshd_pubkey_add`; else `OPENSSH STOP` (a 10.5
+   key does not load in 10.6). Then the machine's state is read as root (nova-sshd's binary from `/proc/<pid>/exe`,
+   which only root can read; an active nova-sshd whose binary is not read stops the run).
 1. The post-quantum host key, made by the new build; one it cannot read (made by 10.5 under the old name) is moved to
    `<key>.unreadable` and made again. `/etc/ssh/nova-sshd.conf`: `PubkeyAcceptedAlgorithms +ssh-mldsa44-ed25519`, then `Include
    /etc/ssh/sshd_config` (so the distro config and its `sshd_config.d`, the `sshd` play's drop-in included). The
@@ -1760,10 +1765,16 @@ and the port 22 proofs. A machine on nova-sshd from another build (an upgrade: i
 beside the running ones (`/etc/ssh/nova-sshd.conf.next`, read only by the second listener, and
 `nova-sshd.service.next`, which systemd does not load) and are moved into place, with `nova-sshd` restarted
 (`KillMode=process`), only at step 3 under the armed dead-man's switch; the revert keeps the distro units' state the
-first switch recorded, so a failed upgrade lands on the distro's sshd, where the login's classical key gets in. The
-proofs need `nova_openssh_proof_secret` to be a key of the new build's type, authorised for root on the machine
+first switch recorded (both units' state, or the run stops: the live state is the switch's own, disabled), so a failed
+upgrade lands on the distro's sshd, where the login's classical key gets in; a host key the run set aside is put back
+(the new one kept as `.unproven`). The proofs need `nova_openssh_proof_secret` to be a key of the new build's type, authorised for root on the machine
 first (`sshd` identities). Left: the control node, Macs, and WSL unless `-e nova_openssh_wsl=true`. One line per machine:
 `OPENSSH <machine> <version> probe=<kex> pq-probe=<kex> port22=<kex> pq-port22=<kex> hostkey=<alg> <switched|upgraded from <build>|as declared>`.
+
+A git host (git-mas, git-robot: git-gate over their sshd, and the benches' git cache fetching from them) is moved
+outside CI fetch peaks, and after its run git-gate is proven by hand before the next machine: from the control node
+`ssh -T git@<host>` and `git ls-remote git@<host>:<a repository it serves>`, and the same `ls-remote` from a bench
+through its cache. The play's own proofs log in as the record's login and as root only; git-gate is not among them.
 
 The client's rollback is separate from sshd's: the revert puts back the distro's sshd and leaves the `/usr/local/bin`
 links to any fleet build. `ssh-names` writes the post-quantum types into the login's ssh config only when every client of

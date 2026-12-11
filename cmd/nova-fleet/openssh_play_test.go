@@ -173,6 +173,30 @@ func TestOpenSSHUpgradeSwitchesOnlyUnderTheDeadman(t *testing.T) {
 	rev := asText(byName["the revert, recording the distro units as they are before the switch"]["ansible.builtin.copy"].(map[string]any)["content"])
 	assert.Contains(t, rev, "{{ openssh_prefix | dirname }}/openssh-*/bin/")
 	assert.Contains(t, rev, "(ssh.socket {{ openssh_was_socket }}, ssh.service {{ openssh_was_service }})", "the line an upgrade reads the recorded state back from")
+	assert.Equal(t, true, byName["the tailnet address and the distro units' state, as they are"]["become"], "root's sshd exe is readable only as root")
+}
+
+// Nothing on a machine changes before the control node has shown the proof identity loads as the post-quantum type
+// (a 10.5 key does not load in 10.6), and a host key set aside by a run that then fails is put back.
+func TestOpenSSHPreflightAndHostKeyRestore(t *testing.T) {
+	t.Parallel()
+	names, byName, rescue := opensshOrder(t)
+	pre := indexOf(t, names, "the proof identity loads on the control node")
+	gate := indexOf(t, names, "the proof identity is one the proofs can use")
+	assert.Less(t, pre, gate)
+	assert.Less(t, gate, indexOf(t, names, "the build the control node holds"))
+	assert.Less(t, gate, indexOf(t, names, "the tailnet address and the distro units' state"))
+	assert.Equal(t, "localhost", byName["the proof identity loads on the control node as the post-quantum type"]["delegate_to"])
+	vars := opensshPlay(t)["vars"].(map[string]any)
+	assert.Equal(t, "{{ openssh_pq_cmd[:-4] + ['/bin/sh', '-c', openssh_pq_preflight_script, 'openssh-pq-preflight'] }}", vars["openssh_pq_preflight_cmd"])
+	assert.Equal(t, "--", asText(anyList(vars["openssh_pq_cmd"])[len(anyList(vars["openssh_pq_cmd"]))-5]), "[:-4] ends at exec's --")
+	put := rescue["the post-quantum host key set aside this run, put back"]
+	require.NotNil(t, put)
+	assert.Contains(t, asText(put["ansible.builtin.shell"]), `mv -f "{{ openssh_hostkey }}.unreadable" "{{ openssh_hostkey }}"`)
+	assert.Equal(t, "openssh_hostkey_aside is defined and openssh_hostkey_aside is changed", put["when"])
+	assert.Equal(t, "openssh_hostkey_aside", byName["a post-quantum host key the new build cannot read, set aside (.unreadable) to be made again"]["register"])
+	d := opensshDefaults(t)
+	assert.True(t, strings.HasSuffix(asText(d["nova_openssh_proof_store"]), "/.config/nova-secrets/store"), "the git store, not the stale ~/.local/share copy")
 }
 
 // The post-quantum proof offers that one identity only and never writes the private key anywhere: it goes from the

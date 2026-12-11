@@ -355,7 +355,9 @@ nova_openssh_probe_port: 2222
 nova_openssh_deadman: 300
 nova_openssh_proof_secret: ID_ROWAN
 nova_openssh_proof_seat: ai-rowan
-nova_openssh_proof_store: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/share/nova/secrets"
+# the control node's git store (nova-secrets' own default, ~/.config/nova-secrets/store), where keys are re-issued; the
+# play refuses to change a machine when the identity does not load as a type of nova_sshd_pubkey_add
+nova_openssh_proof_store: "{{ lookup('ansible.builtin.env', 'HOME') }}/.config/nova-secrets/store"
 nova_openssh_proof_key: "{{ lookup('ansible.builtin.env', 'HOME') }}/.config/nova-secrets/ai-rowan.key"
 # sshd.yml's identities (cmd/nova-fleet/README.md, "sshd identities"): the directory of public keys, id_<name>.pub, and
 # the names whose key root takes on a Linux machine (and the login on a Mac). Empty: none placed.
