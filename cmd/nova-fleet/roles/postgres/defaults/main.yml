@@ -25,6 +25,23 @@ nova_pg_allow_cidr: 100.64.0.0/10
 nova_pg_shared_buffers: 1GB
 nova_pg_syslog_ident: nova-pg
 
+# On macOS (tasks/darwin.yml) the role manages a Homebrew cluster's pg_hba.conf and pg_ident.conf only: its prefix and
+# data directory.
+nova_pg_brew_prefix: /opt/homebrew
+nova_pg_brew_data: "{{ nova_pg_brew_prefix }}/var/postgresql@{{ nova_pg_version }}"
+nova_pg_brew_bin: "{{ nova_pg_brew_prefix }}/opt/postgresql@{{ nova_pg_version }}/bin"
+nova_pg_brew_socket: /tmp
+# Roles let in on nova_pg_db from loopback with no password (macOS; tasks/darwin.yml). nova_read reads the record
+# and has no password a reader on the store's own machine could be given (nova-config friend watch runs as it there),
+# so it keeps loopback without one; every other role on loopback needs its password. [] asks one of every role.
+nova_pg_loopback_trust: [nova_read]
+# Roles that must log in on loopback with their password once the files are reloaded (macOS), each with the
+# environment variable the control node holds its password in (nova-secrets exec --only ...); a variable that is
+# empty there stops the run before anything is written. {} proves none.
+nova_pg_loopback_proof:
+  nova_config: NOVA_PG_PASSWORD
+  nova_sprint: NOVA_SPRINT_PG_PASSWORD
+
 # The passwords (<role>.pass, root 0600) and the nightly dumps live here.
 nova_pg_dir: /var/lib/nova-pg
 nova_pg_dump_keep_days: 14

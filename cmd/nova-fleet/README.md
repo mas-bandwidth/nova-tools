@@ -2004,8 +2004,32 @@ database nova` and rolls back. Upgrading a store made by v1 to the v2 tables is 
 | `nova_pg_port`, `nova_pg_db` | `5432`, `nova` | |
 | `nova_pg_allow_cidr` | `100.64.0.0/10` | the range tailscale assigns |
 | `nova_pg_dir` | `/var/lib/nova-pg` | passwords and dumps |
+| `nova_pg_brew_data`, `nova_pg_brew_bin`, `nova_pg_brew_socket` | `/opt/homebrew/var/postgresql@<version>`, its `bin`, `/tmp` | macOS: the Homebrew cluster, its tools and its socket directory |
+| `nova_pg_loopback_trust` | `[nova_read]` | macOS: roles let in on loopback to `nova_pg_db` with no password |
+| `nova_pg_loopback_proof` | `{nova_config: NOVA_PG_PASSWORD, nova_sprint: NOVA_SPRINT_PG_PASSWORD}` | macOS: roles proven on loopback after the reload, each with the environment variable holding its password |
 | `nova_pg_dump_on_calendar`, `nova_pg_dump_keep_days` | `*-*-* 03:15:00 UTC`, `14` | |
 | `nova_pg_roles` | nova-config's three | each `{role, schema, secret, seats}`: the role, the schema it owns (`""` none), the nova-secrets name its password is sealed as (`""` none), the seats that name is granted to; optional `flags`, `want` (default `LOGIN NOCREATEDB NOCREATEROLE`, `t\|f\|f`). A name that is not a plain identifier, or one given twice, stops the run first |
+
+**On macOS** the role manages a Homebrew cluster's `pg_hba.conf` and `pg_ident.conf` and nothing else
+(`roles/postgres/tasks/darwin.yml`; the data directory `nova_pg_brew_data`, by default
+`/opt/homebrew/var/postgresql@<version>`). Over the socket every connection is `peer` through the map `nova`: an OS
+login is the role of its own name, and the cluster's owner (a superuser already) may be any role. On loopback a password
+(`scram-sha-256`), but for the roles `nova_pg_loopback_trust` names (default `nova_read`, the read role, which has no
+password a reader on the store's machine could be given) on `nova_pg_db`; from `nova_pg_allow_cidr` a password for
+`nova_pg_db`; everything else rejected. So no local user can reach a role it is not, and no role with a password is
+reached without it. The server parses the new files (`pg_hba_file_rules`, `pg_ident_file_mappings`) before `pg_ctl
+reload`; after it the owner must log in over the socket, loopback must refuse the owner with no password, each
+`nova_pg_loopback_trust` role must get in, and each role of `nova_pg_loopback_proof` (default `nova_config` with
+`NOVA_PG_PASSWORD`, `nova_sprint` with `NOVA_SPRINT_PG_PASSWORD`) must log in on loopback with the password the
+control node's environment holds under that name (in `PGPASSWORD`, never an argument). A name missing from the
+environment stops the run before anything is written (`PG STOP`); a failed parse or proof puts back the files that
+were there and reloads (`PG ROLLED-BACK <machine>: <why>`). One line: `PG <machine> access set|WOULD-SET|as declared
+local=peer loopback=scram-sha-256 loopback-trust=<roles> tailnet=<cidr>`.
+
+```
+nova-secrets exec --only NOVA_PG_PASSWORD,NOVA_SPRINT_PG_PASSWORD -- nova-fleet postgres --check --diff -- -l <mac>
+nova-secrets exec --only NOVA_PG_PASSWORD,NOVA_SPRINT_PG_PASSWORD -- nova-fleet postgres -- -l <mac>
+```
 
 **Check.** `PG OK <machine> version=18 db=nova listen=<100.x>:5432 roles=3 timer=enabled changed=nothing` and `PG
 REACH from=control`; a run with a gap ends `PG FAIL` with what is wrong. **Rollback.** `systemctl disable --now

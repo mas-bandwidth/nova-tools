@@ -1,0 +1,121 @@
+---
+# A Homebrew cluster on macOS (cmd/nova-fleet/README.md, "postgres"): the role owns its pg_hba.conf and pg_ident.conf and
+# nothing else there (the server, the roles, the database and their passwords are left as they are). Every local
+# connection is peer: an OS login is its own PostgreSQL role, and the cluster's owner (a superuser already) may also be
+# any role, through the map nova. Loopback TCP takes a password (scram-sha-256), but for the roles of
+# nova_pg_loopback_trust on nova_pg_db; the tailnet takes one for nova_pg_db; everything else is rejected. The new file
+# is parsed by the server (pg_hba_file_rules, pg_ident_file_mappings) before the reload, and the result is proven over
+# the socket and loopback after it; any failure puts the files that were there back and reloads again.
+- name: the cluster's data directory
+  ansible.builtin.stat: { path: "{{ pgd_data }}/pg_hba.conf" }
+  register: pgd_hba_stat
+
+- name: a Homebrew cluster is there
+  ansible.builtin.assert:
+    that: pgd_hba_stat.stat.exists
+    fail_msg: >-
+      PG STOP {{ inventory_hostname }}: no {{ pgd_data }}/pg_hba.conf; on macOS postgres.yml manages a Homebrew cluster's
+      access files only. Give its data directory as -e nova_pg_brew_data=<dir>; run: brew services list
+    quiet: true
+
+# Each role nova_pg_loopback_proof names logs in on loopback with its password after the reload: the password comes from
+# the control node's environment (the variable the map names, under nova-secrets exec), and is handed to psql in
+# PGPASSWORD, never as an argument. A name missing there stops the run before anything is written.
+- name: every password the proof needs is in the control node's environment
+  ansible.builtin.assert:
+    that: pgd_missing | length == 0
+    fail_msg: >-
+      PG STOP {{ inventory_hostname }}: the loopback proof needs {{ pgd_missing | join(', ') }} in the environment (the
+      password of {{ nova_pg_loopback_proof | dict2items | selectattr('value', 'in', pgd_missing) | map(attribute='key') | join(', ') }});
+      nothing was changed; run: nova-secrets exec --only {{ nova_pg_loopback_proof.values() | unique | join(',') }} -- nova-fleet postgres -- -l {{ inventory_hostname }}
+    quiet: true
+  vars:
+    pgd_missing: >-
+      {%- set m = [] -%}
+      {%- for v in nova_pg_loopback_proof.values() | unique -%}
+      {%-   if lookup('ansible.builtin.env', v) | length == 0 -%}{%- set _ = m.append(v) -%}{%- endif -%}
+      {%- endfor -%}
+      {{ m }}
+
+- name: the cluster's owner, and where it reads its own access files
+  ansible.builtin.set_fact:
+    pgd_owner: "{{ pgd_hba_stat.stat.pw_name }}"
+    pgd_psql: "{{ nova_pg_brew_bin }}/psql -X -qAt -v ON_ERROR_STOP=1 -p {{ nova_pg_port }}"
+    pgd_pg_ctl: "{{ nova_pg_brew_bin }}/pg_ctl"
+
+- name: pg_ident.conf (the map nova)
+  ansible.builtin.template: { src: nova-pg-ident-darwin.conf.j2, dest: "{{ pgd_data }}/pg_ident.conf", owner: "{{ pgd_owner }}", mode: "0600", backup: true }
+  register: pgd_ident
+
+- name: pg_hba.conf (peer locally, a password on loopback and the tailnet)
+  ansible.builtin.template: { src: nova-pg-hba-darwin.conf.j2, dest: "{{ pgd_data }}/pg_hba.conf", owner: "{{ pgd_owner }}", mode: "0600", backup: true }
+  register: pgd_hba
+
+- name: the change, applied and proven, or put back
+  when: (pgd_hba is changed or pgd_ident is changed) and not ansible_check_mode
+  become: "{{ pgd_owner != ansible_facts['user_id'] | default('') }}"
+  become_user: "{{ pgd_owner }}"
+  block:
+    # the server parses the files on disk; the running rules are still the old ones, so this login works whatever
+    # the new file says
+    - name: the server reads the new files without an error
+      ansible.builtin.shell: |
+        {{ pgd_psql }} -h {{ nova_pg_brew_socket | quote }} -d postgres <<'SQL'
+        select 'HBA-ERROR line ' || line_number || ': ' || error from pg_hba_file_rules where error is not null
+        union all
+        select 'IDENT-ERROR line ' || line_number || ': ' || error from pg_ident_file_mappings where error is not null;
+        SQL
+      register: pgd_parse
+      changed_when: false
+      failed_when: pgd_parse.rc != 0 or pgd_parse.stdout | trim | length > 0
+
+    - name: reloaded
+      ansible.builtin.command: "{{ pgd_pg_ctl }} reload -D {{ pgd_data | quote }}"
+
+    - name: the owner over the socket (peer), a role without a password refused on loopback, the loopback-trust roles let in
+      ansible.builtin.shell: |
+        set -u
+        {{ pgd_psql }} -h {{ nova_pg_brew_socket | quote }} -d postgres -c 'select 1' >/dev/null || { echo "PROOF owner over the socket refused"; exit 1; }
+        e=$({{ pgd_psql }} -w -h 127.0.0.1 -U {{ pgd_owner | quote }} -d postgres -c 'select 1' 2>&1 >/dev/null) \
+          && { echo "PROOF loopback let {{ pgd_owner }} in with no password"; exit 1; }
+        case "$e" in *"no password supplied"*|*"password authentication failed"*) ;; *) echo "PROOF loopback: $e"; exit 1 ;; esac
+        {% for r in nova_pg_loopback_trust %}
+        {{ pgd_psql }} -w -h 127.0.0.1 -U {{ r | quote }} -d {{ nova_pg_db | quote }} -c 'select 1' >/dev/null \
+          || { echo "PROOF loopback refused {{ r }}"; exit 1; }
+        {% endfor %}
+        echo PROVEN
+      register: pgd_proof
+      changed_when: false
+      failed_when: "'PROVEN' not in pgd_proof.stdout"
+
+    - name: each role of nova_pg_loopback_proof logs in on loopback with its password
+      ansible.builtin.command:
+        argv: ["{{ nova_pg_brew_bin }}/psql", -X, -qAt, -w, -h, 127.0.0.1, -p, "{{ nova_pg_port }}", -U, "{{ item.key }}", -d, "{{ nova_pg_db }}", -c, select 1]
+      environment: { PGPASSWORD: "{{ lookup('ansible.builtin.env', item.value) }}" }
+      loop: "{{ nova_pg_loopback_proof | dict2items }}"
+      loop_control: { label: "{{ item.key }}" }
+      register: pgd_role_proof
+      changed_when: false
+
+  rescue:
+    - name: the files that were there, put back
+      ansible.builtin.copy: { src: "{{ item.backup_file }}", dest: "{{ item.dest }}", remote_src: true, owner: "{{ pgd_owner }}", mode: "0600" }
+      loop: "{{ [pgd_hba, pgd_ident] | selectattr('backup_file', 'defined') | list }}"
+      loop_control: { label: "{{ item.dest }}" }
+
+    - name: reloaded with them
+      ansible.builtin.command: "{{ pgd_pg_ctl }} reload -D {{ pgd_data | quote }}"
+
+    - name: the run stops here
+      ansible.builtin.fail:
+        msg: >-
+          PG ROLLED-BACK {{ inventory_hostname }}: {{ (((pgd_parse | default({})).stdout | default('')) ~ ' ' ~ ((pgd_proof | default({})).stdout | default(''))) | trim or ((ansible_failed_result | default({})).stderr | default('') | trim) or (((ansible_failed_result | default({})).results | default([]) | selectattr('failed', 'defined') | selectattr('failed') | map(attribute='stderr') | map('trim') | join('; ')) ) or (ansible_failed_result | default({})).msg | default('') }};
+          the access files that were there are back; run: nova-fleet postgres --check --diff
+
+- name: the receipt (macOS)
+  ansible.builtin.debug:
+    msg: >-
+      PG {{ inventory_hostname }} access {{ (('WOULD-SET' if ansible_check_mode else 'set') ~ ':'
+        ~ (' pg_hba.conf' if pgd_hba is changed else '') ~ (' pg_ident.conf' if pgd_ident is changed else ''))
+        if (pgd_hba is changed or pgd_ident is changed) else 'as declared' }}
+      local=peer loopback=scram-sha-256 loopback-trust={{ nova_pg_loopback_trust | join(',') or '-' }} tailnet={{ nova_pg_allow_cidr }}{{ ' (check: nothing changed)' if ansible_check_mode else '' }}
