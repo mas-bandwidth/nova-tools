@@ -72,7 +72,8 @@ func opensshDefaults(t *testing.T) map[string]any {
 func TestOpenSSHReleaseIsPinned(t *testing.T) {
 	t.Parallel()
 	d := opensshDefaults(t)
-	assert.Equal(t, "10.5p1", d["nova_openssh_version"], "10.6 renamed the key type the fleet's keys and the Macs use")
+	assert.Equal(t, "10.6p2", d["nova_openssh_version"], "10.6 names the key type ssh-mldsa44-ed25519, as the control node's macOS 27.3 OpenSSH does")
+	assert.Equal(t, "9ae44872090cf2f06b3cf9ff147e7f16f309671340763ed2f99248398ae29d5b", d["nova_openssh_sha256"], "the 10.6p2 release notes' SHA256 (base64 muRIcgkM8vBrPPn/FH5/FvMJZxNAdj7S+ZJIOYrinVs=)")
 	assert.Regexp(t, `^[0-9a-f]{64}$`, d["nova_openssh_sha256"])
 	assert.Regexp(t, `^[0-9A-F]{40}$`, d["nova_openssh_release_key_fpr"])
 	assert.True(t, strings.HasPrefix(asText(d["nova_openssh_url"]), "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/"))
@@ -138,6 +139,64 @@ func TestOpenSSHUnitAndRevert(t *testing.T) {
 	assert.Contains(t, asText(conf["content"]), "PubkeyAcceptedAlgorithms +{{ nova_sshd_pubkey_add | join(',') }}")
 	assert.Contains(t, asText(conf["content"]), "Include /etc/ssh/sshd_config")
 	assert.Equal(t, "{{ openssh_sshd }} -t -f %s", conf["validate"])
+	assert.Equal(t, "{{ openssh_conf_new }}", conf["dest"])
+}
+
+// An upgrade (nova-sshd running another fleet build) never touches what the running sshd or a reboot would read before
+// the switch: the new config and unit are written beside them (.next), the second listener proves the new build with
+// them, and only the switch, under the dead-man's switch, moves them into place and restarts nova-sshd. The revert
+// keeps the distro units' state the first switch recorded, and takes away the client links of any fleet build.
+func TestOpenSSHUpgradeSwitchesOnlyUnderTheDeadman(t *testing.T) {
+	t.Parallel()
+	names, byName, rescue := opensshOrder(t)
+	vars := opensshPlay(t)["vars"].(map[string]any)
+	assert.Equal(t, "{{ openssh_conf ~ openssh_next }}", vars["openssh_conf_new"])
+	assert.Equal(t, "{{ openssh_unit ~ openssh_next }}", vars["openssh_unit_new"])
+	assert.Equal(t, "{{ '.next' if openssh_upgrade | default(false) | bool else '' }}", vars["openssh_next"])
+	unit := byName["the unit"]["ansible.builtin.copy"].(map[string]any)
+	assert.Equal(t, "{{ openssh_unit_new }}", unit["dest"])
+	assert.Contains(t, asText(unit["content"]), "ExecStart={{ openssh_sshd }} -D -f {{ openssh_conf }}", "the unit names the config's final path")
+	probe := listText(byName["the second listener (new sshd, same config, {{ openssh_addr }}:{{ nova_openssh_probe_port }})"]["ansible.builtin.command"].(map[string]any)["argv"])
+	assert.Contains(t, probe, "{{ openssh_conf_new }}")
+	sw := asText(byName["port 22 to the new sshd (distro units stopped and disabled, open sessions kept)"]["ansible.builtin.shell"])
+	for _, want := range []string{"mv -f {{ openssh_conf_new }} {{ openssh_conf }}", "mv -f {{ openssh_unit_new }} {{ openssh_unit }}", "systemctl daemon-reload", "systemctl restart nova-sshd.service"} {
+		assert.Contains(t, sw, want)
+	}
+	assert.Less(t, indexOf(t, names, "the dead-man's switch ("), indexOf(t, names, "port 22 to the new sshd"))
+	facts := byName["the state read"]["ansible.builtin.set_fact"].(map[string]any)
+	assert.Equal(t, "{{ openssh_active | bool and openssh_exe == openssh_sshd }}", facts["openssh_running"], "only the pinned build running is left as declared")
+	state := asText(byName["the tailnet address and the distro units' state, as they are"]["ansible.builtin.shell"])
+	assert.Contains(t, state, `readlink "/proc/$p/exe"`)
+	assert.Contains(t, state, "recorded=")
+	require.Contains(t, byName, "an upgrade knows the distro units' state the first switch recorded")
+	require.Contains(t, rescue, "an upgrade's unswitched config and unit, removed")
+	rev := asText(byName["the revert, recording the distro units as they are before the switch"]["ansible.builtin.copy"].(map[string]any)["content"])
+	assert.Contains(t, rev, "{{ openssh_prefix | dirname }}/openssh-*/bin/")
+	assert.Contains(t, rev, "(ssh.socket {{ openssh_was_socket }}, ssh.service {{ openssh_was_service }})", "the line an upgrade reads the recorded state back from")
+	assert.Equal(t, true, byName["the tailnet address and the distro units' state, as they are"]["become"], "root's sshd exe is readable only as root")
+}
+
+// Nothing on a machine changes before the control node has shown the proof identity loads as the post-quantum type
+// (a 10.5 key does not load in 10.6), and a host key set aside by a run that then fails is put back.
+func TestOpenSSHPreflightAndHostKeyRestore(t *testing.T) {
+	t.Parallel()
+	names, byName, rescue := opensshOrder(t)
+	pre := indexOf(t, names, "the proof identity loads on the control node")
+	gate := indexOf(t, names, "the proof identity is one the proofs can use")
+	assert.Less(t, pre, gate)
+	assert.Less(t, gate, indexOf(t, names, "the build the control node holds"))
+	assert.Less(t, gate, indexOf(t, names, "the tailnet address and the distro units' state"))
+	assert.Equal(t, "localhost", byName["the proof identity loads on the control node as the post-quantum type"]["delegate_to"])
+	vars := opensshPlay(t)["vars"].(map[string]any)
+	assert.Equal(t, "{{ openssh_pq_cmd[:-4] + ['/bin/sh', '-c', openssh_pq_preflight_script, 'openssh-pq-preflight'] }}", vars["openssh_pq_preflight_cmd"])
+	assert.Equal(t, "--", asText(anyList(vars["openssh_pq_cmd"])[len(anyList(vars["openssh_pq_cmd"]))-5]), "[:-4] ends at exec's --")
+	put := rescue["the post-quantum host key set aside this run, put back"]
+	require.NotNil(t, put)
+	assert.Contains(t, asText(put["ansible.builtin.shell"]), `mv -f "{{ openssh_hostkey }}.unreadable" "{{ openssh_hostkey }}"`)
+	assert.Equal(t, "openssh_hostkey_aside is defined and openssh_hostkey_aside is changed", put["when"])
+	assert.Equal(t, "openssh_hostkey_aside", byName["a post-quantum host key the new build cannot read, set aside (.unreadable) to be made again"]["register"])
+	d := opensshDefaults(t)
+	assert.True(t, strings.HasSuffix(asText(d["nova_openssh_proof_store"]), "/.config/nova-secrets/store"), "the git store, not the stale ~/.local/share copy")
 }
 
 // The post-quantum proof offers that one identity only and never writes the private key anywhere: it goes from the
@@ -186,7 +245,7 @@ func TestSSHDDropInStaysDistroReadable(t *testing.T) {
 func TestOpenSSHPostQuantumHostKey(t *testing.T) {
 	t.Parallel()
 	d := opensshDefaults(t)
-	assert.Equal(t, []any{"ssh-mldsa44-ed25519@openssh.com"}, d["nova_sshd_hostkey_add"])
+	assert.Equal(t, []any{"ssh-mldsa44-ed25519"}, d["nova_sshd_hostkey_add"])
 	assert.Equal(t, "mldsa44-ed25519", d["nova_openssh_hostkey_type"])
 	names, byName, _ := opensshOrder(t)
 	gen := byName["the post-quantum host key (made on the machine; the private half never leaves it)"]
@@ -194,7 +253,12 @@ func TestOpenSSHPostQuantumHostKey(t *testing.T) {
 	cmd := gen["ansible.builtin.command"].(map[string]any)
 	assert.Equal(t, "{{ openssh_hostkey }}", cmd["creates"], "an existing key is never replaced")
 	assert.Contains(t, listText(cmd["argv"]), "-q")
-	assert.Less(t, indexOf(t, names, "the post-quantum host key"), indexOf(t, names, "the new sshd's config"))
+	assert.Less(t, indexOf(t, names, "the post-quantum host key (made"), indexOf(t, names, "the new sshd's config"))
+	// a key an older build made under the old type name is set aside, never deleted, before the new one is made
+	aside := asText(byName["a post-quantum host key the new build cannot read, set aside (.unreadable) to be made again"]["ansible.builtin.shell"])
+	assert.Contains(t, aside, `mv -f "{{ openssh_hostkey }}" "{{ openssh_hostkey }}.unreadable"`)
+	assert.Less(t, indexOf(t, names, "whether the new build reads it"), indexOf(t, names, "a post-quantum host key the new build cannot read"))
+	assert.Less(t, indexOf(t, names, "a post-quantum host key the new build cannot read"), indexOf(t, names, "the post-quantum host key (made"))
 	conf := asText(byName["the new sshd's config (the distro's, plus the post-quantum key type)"]["ansible.builtin.copy"].(map[string]any)["content"])
 	assert.Contains(t, conf, "HostKeyAlgorithms ^{{ nova_sshd_hostkey_add | join(',') }}")
 	assert.NotContains(t, conf, "HostKey /", "no HostKey line: sshd's default list keeps every classical host key")

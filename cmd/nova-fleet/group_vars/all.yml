@@ -300,16 +300,19 @@ nova_seal_pins: "{{ lookup('ansible.builtin.env', 'HOME') }}/.config/nova-secret
 nova_sshd_kex: [mlkem768x25519-sha256, sntrup761x25519-sha512, sntrup761x25519-sha512@openssh.com]
 nova_sshd_ciphers: [aes256-gcm@openssh.com, chacha20-poly1305@openssh.com]
 # Post-quantum user key types sshd accepts (sshd.yml) and a fleet machine's ssh client offers to fleet machines
-# (ssh-names.yml), added to OpenSSH's defaults (which leave them out) where that OpenSSH knows them; an OpenSSH that does
-# not is left without them, since naming an unknown type breaks its config.
-nova_sshd_pubkey_add: [ssh-mldsa44-ed25519@openssh.com]
+# (ssh-names.yml), added to OpenSSH's own list where that OpenSSH knows them (10.6 lists it already; 10.5 left it out);
+# an OpenSSH that does not is left without them, since naming an unknown type breaks its config. The name is the
+# standard one OpenSSH 10.6 released (2026-10-06), which macOS 27.3 ships: 10.5's experimental
+# ssh-mldsa44-ed25519@openssh.com is gone from 10.6, and its keys must be made again (the release notes).
+nova_sshd_pubkey_add: [ssh-mldsa44-ed25519]
 # Post-quantum host key algorithms sshd offers first (sshd.yml on a Mac, openssh.yml's nova-sshd on Linux), with a host
 # key of nova_openssh_hostkey_type made on each machine; the classical host keys stay.
-nova_sshd_hostkey_add: [ssh-mldsa44-ed25519@openssh.com]
-# Each of those types in both spellings OpenSSH has used: 10.5 names it ssh-mldsa44-ed25519@openssh.com, 10.6 (macOS
-# 27.3, 2026-12-04) ssh-mldsa44-ed25519, and each knows only its own. sshd.yml and ssh-names.yml write the spelling the
+nova_sshd_hostkey_add: [ssh-mldsa44-ed25519]
+# Each of those types in both spellings OpenSSH has used: 10.6 (macOS 27.3, the fleet's build) ssh-mldsa44-ed25519, 10.5
+# ssh-mldsa44-ed25519@openssh.com, and each knows only its own. sshd.yml and ssh-names.yml write the spelling the
 # machine's own `ssh -Q key` lists, never a name it does not: sshd exits on every connection over an unknown one, and
-# that shut the MacBook out for 11 hours. openssh.yml's pinned 10.5 build keeps the lists above as they are.
+# that shut the MacBook out for 11 hours. A Mac still on 10.5 (its macOS not yet 27.3) keeps the old spelling until it
+# updates; openssh.yml's build and every key the fleet issues are 10.6's.
 nova_sshd_pubkey_spellings: "{{ nova_sshd_pubkey_add | map('replace', '@openssh.com', '') | product(['@openssh.com', '']) | map('join') | list }}"
 nova_sshd_hostkey_spellings: "{{ nova_sshd_hostkey_add | map('replace', '@openssh.com', '') | product(['@openssh.com', '']) | map('join') | list }}"
 # sshd.yml's dead-man's switch: the drop-ins it replaced are put back this many seconds after it arms, unless the
@@ -331,16 +334,19 @@ nova_sshd_guard_interval: 60
 nova_ssh_names_clients: [ssh, /usr/bin/ssh]
 nova_openssh_hostkey_type: mldsa44-ed25519
 # openssh.yml (cmd/nova-fleet/README.md, "openssh"): the OpenSSH a Linux machine's sshd and client move to, built from
-# the official portable release. 10.5p1, not the newer 10.6: 10.6 renamed the post-quantum key type (no @openssh.com)
-# and no longer takes keys of the 10.5 type, which the fleet's keys and the Macs' OpenSSH (10.5p1) are. The SHA256 is
-# the release notes' (base64 1E0oqDnqna+WnMaRUP3lmRCys5Nh2tgaO9bL0ZIY2xE=), the fingerprint Damien Miller's release
+# the official portable release. 10.6p2 (2026-11-05): 10.6 made the post-quantum signature standard under the name
+# ssh-mldsa44-ed25519 (10.5's experimental one was ssh-mldsa44-ed25519@openssh.com, whose keys 10.6 does not read),
+# the name the control node's macOS 27.3 OpenSSH 10.6p1 knows, so the Studio can log in with the fleet's keys; p2 adds
+# the type as a CA signature algorithm and a password-bypass fix. A machine on an older fleet build is moved to this one
+# under the same second-listener proof and dead-man's switch (openssh.yml, "upgrade"). The SHA256 is
+# the release notes' (base64 muRIcgkM8vBrPPn/FH5/FvMJZxNAdj7S+ZJIOYrinVs=), the fingerprint Damien Miller's release
 # signing key (RELEASE_KEY.asc on the OpenBSD mirrors). The build is installed under nova_openssh_prefix and kept on
 # the control node in nova_openssh_cache; nova_openssh_build_host builds it when the cache has none (default: the
 # machine being changed). The second listener's port, the dead-man's switch in seconds, and the post-quantum identity
 # the proofs log in with (a base64 private key in the control node's nova-secrets).
-nova_openssh_version: 10.5p1
+nova_openssh_version: 10.6p2
 nova_openssh_url: "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-{{ nova_openssh_version }}.tar.gz"
-nova_openssh_sha256: d44d28a839ea9daf969cc69150fde59910b2b39361dad81a3bd6cbd19218db11
+nova_openssh_sha256: 9ae44872090cf2f06b3cf9ff147e7f16f309671340763ed2f99248398ae29d5b
 nova_openssh_release_key_url: https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/RELEASE_KEY.asc
 nova_openssh_release_key_fpr: 7168B983815A5EEF59A4ADFD2A3F414E736060BA
 nova_openssh_prefix: "/opt/nova/openssh-{{ nova_openssh_version }}"
@@ -349,7 +355,9 @@ nova_openssh_probe_port: 2222
 nova_openssh_deadman: 300
 nova_openssh_proof_secret: ID_ROWAN
 nova_openssh_proof_seat: ai-rowan
-nova_openssh_proof_store: "{{ lookup('ansible.builtin.env', 'HOME') }}/.local/share/nova/secrets"
+# the control node's git store (nova-secrets' own default, ~/.config/nova-secrets/store), where keys are re-issued; the
+# play refuses to change a machine when the identity does not load as a type of nova_sshd_pubkey_add
+nova_openssh_proof_store: "{{ lookup('ansible.builtin.env', 'HOME') }}/.config/nova-secrets/store"
 nova_openssh_proof_key: "{{ lookup('ansible.builtin.env', 'HOME') }}/.config/nova-secrets/ai-rowan.key"
 # sshd.yml's identities (cmd/nova-fleet/README.md, "sshd identities"): the directory of public keys, id_<name>.pub, and
 # the names whose key root takes on a Linux machine (and the login on a Mac). Empty: none placed.

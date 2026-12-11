@@ -1,13 +1,17 @@
 # purpose: a Linux machine's sshd and ssh client moved to a verified OpenSSH build that takes post-quantum user keys (ssh-mldsa44-ed25519), beside the distro's (which stays as the rollback), each machine proven on a second port, then switched on port 22 under a dead-man's switch and proven again
 #
 # openssh.yml (cmd/nova-fleet/README.md, "openssh"). Ubuntu 26.04's OpenSSH (10.2p1) knows no post-quantum signature
-# key type; 10.5p1 does. Built once from the official release (SHA256 pinned from the release notes, and the PGP
+# key type; 10.6 does, under its standard name ssh-mldsa44-ed25519 (10.5's experimental @openssh.com type is gone from
+# 10.6, and macOS 27.3, the control node's, ships 10.6). Built once from the official release (SHA256 pinned from the release notes, and the PGP
 # signature checked against the pinned release key fingerprint), installed under nova_openssh_prefix, never over the
 # distro's files. Per Linux machine, one at a time (serial 1):
 #
+#   0. on the control node, before the machine is touched: the proof identity must load in its own ssh-add as a type of
+#      nova_sshd_pubkey_add (else OPENSSH STOP); the machine's state is read as root (nova-sshd's binary).
 #   1. the build: on nova_openssh_build_host (default: the machine itself) when the control node holds no build yet;
 #      the tarball is fetched to the control node and copied to each machine with its checksum checked.
-#   2. /etc/ssh/nova-sshd.conf: PubkeyAcceptedAlgorithms +<nova_sshd_pubkey_add>, then Include /etc/ssh/sshd_config,
+#   2. the machine's post-quantum host key, made by the new build (one an older build made under the old type name is
+#      set aside as <key>.unreadable and made again). /etc/ssh/nova-sshd.conf: PubkeyAcceptedAlgorithms +<nova_sshd_pubkey_add>, then Include /etc/ssh/sshd_config,
 #      so the new sshd reads the same config plus that line; the distro's config never names a type its sshd lacks.
 #      Checked with the new sshd (-t, and -T must list the type and the post-quantum kex).
 #   3. a second listener of the new sshd on the machine's tailnet address only, port nova_openssh_probe_port; from the
@@ -23,8 +27,17 @@
 #      linked into /usr/local/bin. On any failure the revert runs at once; if the machine stops answering, the
 #      dead-man's switch runs it.
 #
-# The control node, Macs (their OpenSSH already takes the type) and WSL (unless -e nova_openssh_wsl=true) are left.
-# One line per machine: OPENSSH <machine> <version> probe=<kex> pq-probe=<kex> port22=<kex> pq-port22=<kex> <switched|as declared>.
+# Upgrade: a machine whose nova-sshd runs another build than the pinned one (the fleet's 10.5p1, 2026-12-03) goes
+# through 3 to 5 the same way, with the running sshd left as it is until the switch: the new config and unit are
+# written beside the running ones (/etc/ssh/nova-sshd.conf.next, which only the second listener reads, and
+# nova-sshd.service.next, which systemd does not load), and only under the armed dead-man's switch are they moved into
+# place and nova-sshd restarted (KillMode=process: open sessions stay). The revert keeps the distro units' state the
+# first switch recorded, so a failed upgrade puts the distro's sshd back on port 22 and the login's classical key still
+# gets in. The proofs need nova_openssh_proof_secret to be a key of the new build's type, authorised for root on the
+# machine (sshd.yml's identities), before the run.
+#
+# The control node, Macs (their own OpenSSH: 10.6 from macOS 27.3) and WSL (unless -e nova_openssh_wsl=true) are left.
+# One line per machine: OPENSSH <machine> <version> probe=<kex> pq-probe=<kex> port22=<kex> pq-port22=<kex> <switched|upgraded from <build>|as declared>.
 #
 #   nova-fleet openssh -- -l <canary>
 #   nova-fleet openssh
@@ -39,6 +52,11 @@
     openssh_sshd: "{{ nova_openssh_prefix }}/sbin/sshd"
     openssh_conf: /etc/ssh/nova-sshd.conf
     openssh_unit: /etc/systemd/system/nova-sshd.service
+    # what the new build is checked and proven with: in place, or beside the running ones when upgrading (the unit's
+    # .next is no unit name, so systemd never loads it)
+    openssh_next: "{{ '.next' if openssh_upgrade | default(false) | bool else '' }}"
+    openssh_conf_new: "{{ openssh_conf ~ openssh_next }}"
+    openssh_unit_new: "{{ openssh_unit ~ openssh_next }}"
     openssh_revert: /usr/local/sbin/nova-sshd-revert
     openssh_hostkey: "/etc/ssh/ssh_host_{{ nova_openssh_hostkey_type | replace('-', '_') }}_key"
     openssh_known: "{{ nova_openssh_cache }}/known_hosts.{{ inventory_hostname }}"
@@ -87,6 +105,18 @@
         -o KexAlgorithms={{ nova_sshd_kex | join(',') }} \
         -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$4" -o GlobalKnownHostsFile=none -o HostKeyAlgorithms="$5" \
         -o HostKeyAlias="$3" -p "$1" -l root "$2" true
+    openssh_pq_preflight_script: |
+      set -u
+      unset SSH_AUTH_SOCK SSH_AGENT_PID
+      d=$(mktemp -d /tmp/nova-pq.XXXXXX) || exit 97
+      trap 'ssh-agent -k >/dev/null 2>&1; rm -rf "$d"' EXIT
+      a=$(ssh-agent -s -a "$d/agent") || exit 97
+      eval "$a" >/dev/null
+      [ "${SSH_AUTH_SOCK:-}" = "$d/agent" ] && [ -n "${SSH_AGENT_PID:-}" ] || exit 97
+      printf '%s' "${{ nova_openssh_proof_secret }}" | base64 -d | ssh-add -q - 2>/dev/null || exit 98
+      unset {{ nova_openssh_proof_secret }}
+      ssh-add -L | awk 'NR == 1 { print $1 }'
+    openssh_pq_preflight_cmd: "{{ openssh_pq_cmd[:-4] + ['/bin/sh', '-c', openssh_pq_preflight_script, 'openssh-pq-preflight'] }}"
     openssh_pq_cmd:
       - "{{ nova_control_secrets }}"
       - exec
@@ -137,6 +167,31 @@
     - name: left machines end here
       ansible.builtin.meta: end_host
       when: openssh_left | length > 0
+
+    # ---- 0. the proof identity, on the control node, before anything on the machine changes ----
+    # The proofs log in with nova_openssh_proof_secret: it must load into the control node's own ssh-add as a type of
+    # nova_sshd_pubkey_add (a 10.5 @openssh.com key does not load in 10.6), else every proof fails after the machine
+    # has been changed. Only the key's type is printed.
+    - name: the proof identity loads on the control node as the post-quantum type
+      ansible.builtin.command:
+        expand_argument_vars: false   # the script's $d, $a are the shell's
+        argv: "{{ openssh_pq_preflight_cmd }}"
+      delegate_to: localhost
+      register: openssh_preflight
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: the proof identity is one the proofs can use
+      ansible.builtin.assert:
+        that:
+          - openssh_preflight.rc == 0
+          - (openssh_preflight.stdout | trim) in nova_sshd_pubkey_add
+        fail_msg: >-
+          OPENSSH STOP {{ inventory_hostname }}: the proof identity {{ nova_openssh_proof_secret }} ({{ nova_openssh_proof_store }},
+          seat {{ nova_openssh_proof_seat }}) loads as '{{ openssh_preflight.stdout | default('') | trim }}' (rc={{ openssh_preflight.rc }}),
+          not one of {{ nova_sshd_pubkey_add | join(',') }}; re-issue it with the control node's ssh-keygen; nothing was changed
+        quiet: true
 
     # ---- 1. the build, once per OS and architecture, kept on the control node ----
     - name: the build the control node holds
@@ -236,6 +291,15 @@
         echo "socket=$(systemctl is-enabled ssh.socket 2>/dev/null || true)"
         echo "service=$(systemctl is-enabled ssh.service 2>/dev/null || true)"
         echo "nova=$(systemctl is-active nova-sshd.service 2>/dev/null || true)"
+        p=$(systemctl show -P MainPID nova-sshd.service 2>/dev/null)
+        [ -n "$p" ] && [ "$p" != 0 ] && echo "exe=$(readlink "/proc/$p/exe")"
+        # the distro units' state the first switch recorded, which an upgrade's revert must put back (that switch
+        # disabled them)
+        [ -f {{ openssh_revert }} ] && sed -n 's/.*(ssh\.socket \([^,]*\), ssh\.service \([^)]*\)).*/recorded=\1,\2/p' {{ openssh_revert }} | head -1
+        true
+      # as root: /proc/<pid>/exe of root's sshd is unreadable to the login, and an empty answer would read as "another
+      # build" on every run
+      become: true
       register: openssh_state_raw
       changed_when: false
       check_mode: false
@@ -243,9 +307,37 @@
     - name: the state read
       ansible.builtin.set_fact:
         openssh_addr: "{{ openssh_state_raw.stdout | regex_search('addr=(\\S+)', '\\1') | default([''], true) | first }}"
-        openssh_was_socket: "{{ openssh_state_raw.stdout | regex_search('socket=(\\S+)', '\\1') | default([''], true) | first }}"
-        openssh_was_service: "{{ openssh_state_raw.stdout | regex_search('service=(\\S+)', '\\1') | default([''], true) | first }}"
-        openssh_running: "{{ (openssh_state_raw.stdout | regex_search('nova=(\\S+)', '\\1') | default([''], true) | first) == 'active' }}"
+        # an upgrade reverts to what the first switch recorded, never to the live state (the switch disabled the distro
+        # units, so a revert to it would leave no sshd after a reboot); with no record the run stops below
+        openssh_was_socket: "{{ (openssh_recorded[0] if openssh_recorded | length == 2 else '') if openssh_upgrade_now | bool else (openssh_state_raw.stdout | regex_search('(?m)^socket=(\\S+)', '\\1') | default([''], true) | first) }}"
+        openssh_was_service: "{{ (openssh_recorded[1] if openssh_recorded | length == 2 else '') if openssh_upgrade_now | bool else (openssh_state_raw.stdout | regex_search('(?m)^service=(\\S+)', '\\1') | default([''], true) | first) }}"
+        openssh_recorded_n: "{{ openssh_recorded | length }}"
+        openssh_active_exe_unread: "{{ openssh_active | bool and openssh_exe | length == 0 }}"
+        # running: the pinned build answers on port 22 (left as declared); upgrade: nova-sshd runs another build
+        openssh_running: "{{ openssh_active | bool and openssh_exe == openssh_sshd }}"
+        openssh_upgrade: "{{ openssh_upgrade_now | bool }}"
+        openssh_old_build: "{{ (openssh_exe | regex_replace('/sbin/sshd$', '') | basename) if openssh_upgrade_now | bool else '' }}"
+      vars:
+        openssh_active: "{{ (openssh_state_raw.stdout | regex_search('(?m)^nova=(\\S+)', '\\1') | default([''], true) | first) == 'active' }}"
+        openssh_exe: "{{ openssh_state_raw.stdout | regex_search('(?m)^exe=(\\S+)', '\\1') | default([''], true) | first }}"
+        openssh_upgrade_now: "{{ openssh_active | bool and openssh_exe | length > 0 and openssh_exe != openssh_sshd }}"
+        openssh_recorded: "{{ (openssh_state_raw.stdout | regex_search('(?m)^recorded=(\\S+)', '\\1') | default([''], true) | first).split(',') | select | list }}"
+
+    - name: the running nova-sshd's binary was read
+      ansible.builtin.assert:
+        that: not openssh_active_exe_unread | bool
+        fail_msg: "OPENSSH STOP {{ inventory_hostname }}: nova-sshd is active but its binary could not be read (/proc/<pid>/exe); nothing was changed"
+        quiet: true
+
+    - name: an upgrade knows the distro units' state the first switch recorded
+      ansible.builtin.assert:
+        that:
+          - openssh_recorded_n | int == 2
+          - openssh_was_socket | length > 0
+          - openssh_was_service | length > 0
+        fail_msg: "OPENSSH STOP {{ inventory_hostname }}: nova-sshd runs {{ openssh_old_build }} but {{ openssh_revert }} does not record both distro units' state (ssh.socket, ssh.service) to revert to; nothing was changed"
+        quiet: true
+      when: openssh_upgrade | bool
 
     - name: the machine has a tailnet address for the second listener
       ansible.builtin.assert:
@@ -331,6 +423,29 @@
         openssh_qkey.rc != 0 or ('OpenSSH_' ~ nova_openssh_version) not in openssh_v.stderr or
         (nova_sshd_pubkey_add | difference(openssh_qkey.stdout_lines) | length) > 0
 
+    # a host key an older build made under the type's old name (10.5's ssh-mldsa44-ed25519@openssh.com) is one this
+    # build cannot read: set aside, never deleted, and made again. A running older sshd keeps the key it loaded.
+    - name: the post-quantum host key as it is
+      ansible.builtin.stat: { path: "{{ openssh_hostkey }}.pub" }
+      register: openssh_hostkey_stat
+
+    - name: whether the new build reads it
+      ansible.builtin.command: { argv: ["{{ openssh_prefix }}/bin/ssh-keygen", -l, -f, "{{ openssh_hostkey }}.pub"] }
+      register: openssh_hostkey_read
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: openssh_hostkey_stat.stat.exists
+
+    - name: a post-quantum host key the new build cannot read, set aside (.unreadable) to be made again
+      ansible.builtin.shell: |
+        set -e
+        mv -f "{{ openssh_hostkey }}" "{{ openssh_hostkey }}.unreadable"
+        mv -f "{{ openssh_hostkey }}.pub" "{{ openssh_hostkey }}.pub.unreadable"
+      become: true
+      register: openssh_hostkey_aside
+      when: openssh_hostkey_stat.stat.exists and openssh_hostkey_read.rc != 0
+
     - name: the post-quantum host key (made on the machine; the private half never leaves it)
       ansible.builtin.command:
         argv: ["{{ openssh_prefix }}/bin/ssh-keygen", -q, -t, "{{ nova_openssh_hostkey_type }}", -N, "", -C, "root@{{ inventory_hostname }}", -f, "{{ openssh_hostkey }}"]
@@ -350,7 +465,7 @@
 
     - name: the new sshd's config (the distro's, plus the post-quantum key type)
       ansible.builtin.copy:
-        dest: "{{ openssh_conf }}"
+        dest: "{{ openssh_conf_new }}"
         content: |
           # managed by nova-fleet (openssh.yml): read by nova-sshd.service (OpenSSH {{ nova_openssh_version }}) only.
           # sshd takes the first value it reads: these lines, then the distro's config, which is the same for both.
@@ -368,7 +483,7 @@
       register: openssh_conf_file
 
     - name: the new sshd's answer
-      ansible.builtin.command: { argv: ["{{ openssh_sshd }}", -T, -f, "{{ openssh_conf }}"] }
+      ansible.builtin.command: { argv: ["{{ openssh_sshd }}", -T, -f, "{{ openssh_conf_new }}"] }
       become: true
       register: openssh_t
       changed_when: false
@@ -386,7 +501,7 @@
 
     - name: the unit
       ansible.builtin.copy:
-        dest: "{{ openssh_unit }}"
+        dest: "{{ openssh_unit_new }}"
         mode: "0644"
         owner: root
         group: root
@@ -430,7 +545,7 @@
           systemctl disable --now nova-sshd.service
           rm -f /etc/ssh/sshd_not_to_be_run
           for b in {{ openssh_client_bins | join(' ') }}; do
-            [ "$(readlink "/usr/local/bin/$b")" = "{{ openssh_prefix }}/bin/$b" ] && rm -f "/usr/local/bin/$b"
+            case "$(readlink "/usr/local/bin/$b")" in {{ openssh_prefix | dirname }}/openssh-*/bin/"$b") rm -f "/usr/local/bin/$b" ;; esac
           done
           {{ 'systemctl enable ssh.socket' if openssh_was_socket == 'enabled' else ': ssh.socket was ' ~ openssh_was_socket }}
           {{ 'systemctl enable ssh.service' if openssh_was_service == 'enabled' else ': ssh.service was ' ~ openssh_was_service }}
@@ -457,7 +572,7 @@
         - name: the second listener (new sshd, same config, {{ openssh_addr }}:{{ nova_openssh_probe_port }})
           ansible.builtin.command:
             argv: [systemd-run, --unit=nova-sshd-probe, --service-type=notify, --collect, --quiet, --,
-                   "{{ openssh_sshd }}", -D, -f, "{{ openssh_conf }}", -o, "ListenAddress={{ openssh_addr }}:{{ nova_openssh_probe_port }}", -o, PidFile=none]
+                   "{{ openssh_sshd }}", -D, -f, "{{ openssh_conf_new }}", -o, "ListenAddress={{ openssh_addr }}:{{ nova_openssh_probe_port }}", -o, PidFile=none]
           become: true
           when: not openssh_running | bool
 
@@ -527,7 +642,16 @@
             set -e
             touch /etc/ssh/sshd_not_to_be_run
             systemctl disable --now ssh.socket ssh.service
+            {% if openssh_upgrade | bool %}
+            # upgrade: the proven config and unit into place, then the running build replaced by the new one
+            mv -f {{ openssh_conf_new }} {{ openssh_conf }}
+            mv -f {{ openssh_unit_new }} {{ openssh_unit }}
+            systemctl daemon-reload
+            systemctl enable nova-sshd.service
+            systemctl restart nova-sshd.service
+            {% else %}
             systemctl enable --now nova-sshd.service
+            {% endif %}
             systemctl is-active nova-sshd.service
           become: true
           register: openssh_switch
@@ -604,11 +728,31 @@
           become: true
           failed_when: false
 
+        - name: an upgrade's unswitched config and unit, removed
+          ansible.builtin.file: { path: "{{ item }}", state: absent }
+          loop: ["{{ openssh_conf }}.next", "{{ openssh_unit }}.next"]
+          become: true
+          failed_when: false
+          when: openssh_upgrade | bool
+
         - name: back to the distro's sshd, now
           ansible.builtin.command: "{{ openssh_revert }}"
           become: true
           failed_when: false
           when: openssh_switch is defined and openssh_switch is not skipped
+
+        # the host key set aside this run goes back, so the machine is as it was (the new build's key is kept beside
+        # it as .unproven, never deleted); the sshd that runs now (the older build, or the distro's) reads its own
+        - name: the post-quantum host key set aside this run, put back
+          ansible.builtin.shell: |
+            set -e
+            mv -f "{{ openssh_hostkey }}" "{{ openssh_hostkey }}.unproven" 2>/dev/null || true
+            mv -f "{{ openssh_hostkey }}.pub" "{{ openssh_hostkey }}.pub.unproven" 2>/dev/null || true
+            mv -f "{{ openssh_hostkey }}.unreadable" "{{ openssh_hostkey }}"
+            mv -f "{{ openssh_hostkey }}.pub.unreadable" "{{ openssh_hostkey }}.pub"
+          become: true
+          failed_when: false
+          when: openssh_hostkey_aside is defined and openssh_hostkey_aside is changed
 
         - name: the dead-man's switch, no longer needed
           ansible.builtin.command: systemctl stop nova-sshd-deadman.timer
@@ -685,4 +829,4 @@
           probe={{ openssh_probe_kex | default('-', true) }} pq-probe={{ openssh_pq_probe_kex | default('-', true) }}
           port22={{ openssh_p22_kex | default('-', true) }} pq-port22={{ openssh_pq_p22_kex | default('-', true) }}
           hostkey={{ openssh_pq_p22_hostkey | default('-', true) }}
-          {{ 'as declared' if openssh_running | bool else 'switched' }}
+          {{ 'as declared' if openssh_running | bool else ('upgraded from ' ~ openssh_old_build if openssh_upgrade | bool else 'switched') }}
