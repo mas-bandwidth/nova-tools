@@ -1468,13 +1468,16 @@ one. On a Mac machine, open the Tailscale app once at its console and approve it
    PowerShell: the Hyper-V firewall of WSL's VM creator (`nova_wsl_vmcreator`) blocks inbound by default, the Hyper-V
    rule `nova-wsl-tailnet` admits `nova_firewall_tailnet_cidrs`, and the Windows rule named `nova_wsl_sshd_rule`
    (`WSL sshd`) is scoped to them. The distro: the nftables table `inet nova_wsl_input`
-   (`/etc/nova/wsl-input.nft`, loaded at boot by `nova-wsl-input.service`), input policy drop, admitting loopback,
-   replies, the tailnet's ranges and ICMPv6. `--check` reads Windows's settings and shows the chain's diff
+   (`/etc/nova/wsl-input.nft`, loaded at boot by `nova-wsl-input.service`), input policy drop, admitting loopback (`lo`,
+   and `loopback0`, where mirrored networking delivers Windows's connections to 127.0.0.1), replies, the tailnet's
+   ranges and ICMPv6. `--check` reads Windows's settings and shows the chain's diff
    (`FIREWALL <machine> WSL WOULD-SET: hyperv-default-block hyperv-tailnet-rule sshd-rule-tailnet distro-input-drop`).
    A run writes the settings as they were to a revert script and arms a detached dead-man's switch
    (`nova_wsl_firewall_deadman`, 180 s) before it changes anything; then the control node must log in again on a new
-   connection (over the tailnet, as every later run does) and claim the decision first, or the switch puts everything
-   back (`FIREWALL ROLLED-BACK <machine>: ...`).
+   connection (over the tailnet, as every later run does), Windows must read WSL's sshd banner on 127.0.0.1 as the
+   WSL watchdog's probe does (else the watchdog would restart WSL, then Windows), and the play must claim the decision
+   first, or the switch puts everything back, a tailnet rule that was there with its own ranges
+   (`FIREWALL ROLLED-BACK <machine>: ...`).
 
 `redis` and `postgres` listen on the machine's tailnet address only, read from `tailscale ip -4`.
 

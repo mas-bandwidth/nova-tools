@@ -40,7 +40,7 @@ func TestWSLFirewallClosesWindowsAndTheDistroButTheTailnet(t *testing.T) {
 	assert.Less(t, strings.Index(set, "nova-wsl-tailnet"), strings.Index(set, "-DefaultInboundAction Block"), "the tailnet is admitted before the default closes")
 
 	nft := asText(roleTask(t, wslFirewallFile, "the distro's input chain, as it should be")["ansible.builtin.set_fact"].(map[string]any)["wfw_nft_content"])
-	for _, want := range []string{"type filter hook input priority 0; policy drop;", `iifname "lo" accept`, "ct state established,related accept",
+	for _, want := range []string{"type filter hook input priority 0; policy drop;", `iifname { "lo", "loopback0" } accept`, "ip saddr 127.0.0.0/8 accept", "ct state established,related accept",
 		"{{ 'ip6' if ':' in c else 'ip' }} saddr {{ c }} accept", "meta l4proto ipv6-icmp accept"} {
 		assert.Contains(t, nft, want)
 	}
@@ -61,8 +61,16 @@ func TestWSLFirewallChangesOnlyUnderTheDeadMansSwitch(t *testing.T) {
 	revert := asText(roleTask(t, wslFirewallFile, "the revert (the settings as they were)")["ansible.builtin.copy"].(map[string]any)["content"])
 	assert.Contains(t, revert, "-DefaultInboundAction {{ wfw_have.DEFAULT_IN | default('Allow') }}")
 	assert.Contains(t, revert, "nft delete table inet nova_wsl_input")
-	sw := asText(roleTask(t, wslFirewallFile, "the dead-man's switch, armed")["ansible.builtin.shell"])
-	assert.Contains(t, sw, "mkdir $d/decided 2>/dev/null && sh $d/revert", "whichever side makes the directory decides")
+	armed := roleTask(t, wslFirewallFile, "the dead-man's switch, armed")
+	argv := anyList(armed["ansible.builtin.command"].(map[string]any)["argv"])
+	assert.Contains(t, asText(argv[2]), `if mkdir "$2/decided" 2>/dev/null; then sh "$2/revert"`, "whichever side makes the directory decides")
+	assert.Equal(t, 0, armed["poll"], "detached, as sshd.yml's switch")
+	assert.Less(t, order("the control node logs in again on a new connection"), order("Windows reaches WSL's sshd on 127.0.0.1"))
+	assert.Less(t, order("Windows reaches WSL's sshd on 127.0.0.1"), order("the decision, claimed by the play"))
+	probe := anyList(roleTask(t, wslFirewallFile, "Windows reaches WSL's sshd on 127.0.0.1")["ansible.builtin.command"].(map[string]any)["argv"])
+	assert.Contains(t, asText(probe[len(probe)-1]), "ConnectAsync('127.0.0.1', {{ github_runner_wsl_sshd_port | default(22) | int }})", "the watchdog's own probe")
+	assert.Contains(t, asText(roleTask(t, wslFirewallFile, "the decision, claimed by the play")["when"]), "(wfw_probe.rc | default(1)) == 0")
+	assert.Contains(t, revert, "Set-NetFirewallHyperVRule -Name nova-wsl-tailnet -RemoteAddresses {{ wfw_have.HVRULE.split(';')[0] }}", "a rule that was there gets its ranges back")
 	assert.Contains(t, asText(roleTask(t, wslFirewallFile, "the decision, claimed by the play")["ansible.builtin.command"]), "mkdir /var/tmp/nova-wsl-firewall/{{ wfw_run }}/decided")
 	assert.Contains(t, asText(roleTask(t, wslFirewallFile, "kept, or put back")["ansible.builtin.assert"].(map[string]any)["fail_msg"]), "FIREWALL ROLLED-BACK")
 	assert.Equal(t, "ansible_check_mode", asText(roleTask(t, wslFirewallFile, "the change a run would make (--check)")["when"]))
