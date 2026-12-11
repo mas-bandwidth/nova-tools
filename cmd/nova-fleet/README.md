@@ -1742,13 +1742,15 @@ nova_authorized_keys:
 ```
 
 A key is compared by the key itself (options and comment aside). Kept whatever the map says: the control node's key
-in the fleet login (`nova_control_key`, roles/controlkey: the plays' way in), the runner login's loopback key
-(`from="127.0.0.1,::1"`, comment `nova-localhost@<machine>`, github-runners), and a line with a forced command. Every
+(`nova_control_key`, roles/controlkey: the plays' way in) in a login the plays log in as, the fleet login and the
+machine's admin login (`nova_admin_login`, root or another; "The admin login"); the runner login's loopback key
+(`from="127.0.0.1,::1"`, comment `nova-localhost@<machine>`, github-runners); and a line with a forced command. Every
 other key fails the run, after the play's writes, naming each (`AI-LOGINS UNRECORDED <machine>: <login> <file> <type>
 <comment>; ...`). With `-e nova_authorized_keys_exclusive=true` each is removed by its exact key instead
-(`ansible.posix.authorized_key`, `state: absent`; `--check` lists them as `would-remove=`), but nothing is removed from
-the fleet login while the control node's key is not in its file: that login is then reached some other way, and the
-run fails naming its keys. The receipt adds `unrecorded=<n>` and, when exclusive, `pruned=<logins>`.
+(`ansible.posix.authorized_key`, `state: absent`; `--check` lists them as `would-remove=`), but only from a login the
+map lists (a login it does not list is never pruned: nothing says what it should hold, so its keys stay named), and
+never from a login the plays log in as while the control node's key is not in its file (the plays reach it some other
+way). The receipt adds `unrecorded=<n>` and, when exclusive, `pruned=<logins>`.
 
 ```
 nova-fleet ai-logins --check --diff -- -e @<vars file>                                     # names every unrecorded key

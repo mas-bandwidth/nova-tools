@@ -19,7 +19,8 @@ import (
 // taken from roles/ai-logins/tasks/main.yml as they are) through ansible-core on localhost, over homes in the test's
 // directory that a fake getent lists: a key the record names, the control node's key in the fleet login, the runner's
 // loopback key and a forced-command line are on record; a bench key in root and the fleet login, an unrestricted
-// loopback key in the fleet login and a key in authorized_keys2 are not.
+// loopback key in the fleet login and a key in authorized_keys2 are not. The control node's key is on record in the
+// admin login (root) as in the fleet login, and exclusive mode may remove keys only from a login the record lists.
 
 const (
 	akControl = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIControlControlControlControlControlCo control@node"
@@ -38,7 +39,7 @@ func TestFunctionalAILoginsKeysOffTheRecordAreNamed(t *testing.T) {
 	dir := t.TempDir()
 	homes := map[string]string{"root": filepath.Join(dir, "root"), "admin": filepath.Join(dir, "admin"), "runner": filepath.Join(dir, "runner"), "alice": filepath.Join(dir, "alice")}
 	files := map[string]string{
-		"root/.ssh/authorized_keys":   akAlice + "\n" + akBench + "\n",
+		"root/.ssh/authorized_keys":   akControl + "\n" + akAlice + "\n" + akBench + "\n",
 		"admin/.ssh/authorized_keys":  "# a comment\n\n" + akControl + "\n" + akBench + "\n" + akLoop + "\n" + `command="/usr/bin/gate",restrict ` + akGate + "\n",
 		"admin/.ssh/authorized_keys2": akOld + "\n",
 		"runner/.ssh/authorized_keys": `from="127.0.0.1,::1" ` + akLoop + "\n",
@@ -59,16 +60,18 @@ func TestFunctionalAILoginsKeysOffTheRecordAreNamed(t *testing.T) {
 	tasks := roleFileTasks(t, aiLoginsRole+"/tasks/main.yml")
 	scan := tasks[taskIndex(tasks, "every key of every other login")]
 	audit := tasks[taskIndex(tasks, "the keys on record, and those that are not")]
+	prunable := tasks[taskIndex(tasks, "the unrecorded keys that may be removed")]
 	delete(scan, "become")
 	play := []map[string]any{{
 		"hosts": "localhost", "connection": "local", "gather_facts": false,
 		"vars": map[string]any{
-			"ansible_user": "admin", "github_runner_user": "runner", "nova_control_key": akControl,
-			"ai_logins_here":       []any{map[string]any{"name": "alice"}},
-			"nova_authorized_keys": map[string]any{"root": []any{akAlice}},
+			"ansible_user": "admin", "nova_admin_login": "root", "github_runner_user": "runner", "nova_control_key": akControl,
+			"nova_authorized_keys_exclusive": true,
+			"ai_logins_here":                 []any{map[string]any{"name": "alice"}},
+			"nova_authorized_keys":           map[string]any{"root": []any{akAlice}},
 		},
-		"tasks": []any{scan, audit,
-			map[string]any{"ansible.builtin.debug": map[string]any{"msg": "AUDIT {{ {'unrecorded': ai_logins_unrecorded | map(attribute='login') | zip(ai_logins_unrecorded | map(attribute='comment')) | map('join', ':') | list, 'control': ai_logins_fleet_has_control} | to_json(sort_keys=True) }}"}}},
+		"tasks": []any{scan, audit, prunable,
+			map[string]any{"ansible.builtin.debug": map[string]any{"msg": "AUDIT {{ {'unrecorded': ai_logins_unrecorded | map(attribute='login') | zip(ai_logins_unrecorded | map(attribute='comment')) | map('join', ':') | list, 'controlled': ai_logins_controlled, 'prune': ai_logins_prunable | map(attribute='login') | zip(ai_logins_prunable | map(attribute='comment')) | map('join', ':') | list} | to_json(sort_keys=True) }}"}}},
 	}}
 	b, err := yaml.Marshal(play)
 	require.NoError(t, err)
@@ -80,5 +83,7 @@ func TestFunctionalAILoginsKeysOffTheRecordAreNamed(t *testing.T) {
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "ANSIBLE_NOCOLOR=1", "HOME="+dir, "ANSIBLE_LOCAL_TEMP="+filepath.Join(dir, "tmp"), "TMPDIR="+dir)
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))
-	assert.Contains(t, string(out), `AUDIT {\"control\": true, \"unrecorded\": [\"root:bench-1-load\", \"admin:bench-1-load\", \"admin:nova-localhost@bench-1\", \"admin:old@laptop\"]}`, string(out))
+	// the control key is on record in the fleet login (admin) and the admin login (root); only root is listed in the
+	// record, so only root's unrecorded key may be removed: admin's are named, never pruned
+	assert.Contains(t, string(out), `AUDIT {\"controlled\": [\"root\", \"admin\"], \"prune\": [\"root:bench-1-load\"], \"unrecorded\": [\"root:bench-1-load\", \"admin:bench-1-load\", \"admin:nova-localhost@bench-1\", \"admin:old@laptop\"]}`, string(out))
 }

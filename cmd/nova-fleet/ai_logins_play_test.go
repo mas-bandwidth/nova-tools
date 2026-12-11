@@ -154,14 +154,17 @@ func TestAILoginsHoldEveryLoginsKeysToTheRecord(t *testing.T) {
 	assert.Contains(t, sh, "getent passwd", "every login, root too")
 
 	audit := asText(all["the keys on record, and those that are not"]["vars"].(map[string]any)["ai_logins_audit"])
-	for _, kept := range []string{"u == fleet and ctl and blob == ctl", "u == github_runner_user and comment is match('nova-localhost@') and 'from=\"127.0.0.1,::1\"' in opts", "'command=' in opts", "blob in rec", "u in own"} {
+	assert.Contains(t, audit, "([nova_admin_login] if nova_admin_login | default('') | length > 0 else [])", "the admin login is one the plays log in as")
+	for _, kept := range []string{"u in ours and ctl and blob == ctl", "u == github_runner_user and comment is match('nova-localhost@') and 'from=\"127.0.0.1,::1\"' in opts", "'command=' in opts", "blob in rec", "u in own"} {
 		assert.Contains(t, audit, kept)
 	}
-
+	prunable := asText(all["the unrecorded keys that may be removed"]["ansible.builtin.set_fact"].(map[string]any)["ai_logins_prunable"])
+	assert.Contains(t, prunable, "selectattr('login', 'in', (nova_authorized_keys | default({})).keys() | list)", "never a login the record does not list")
+	assert.Contains(t, prunable, "rejectattr('login', 'in', ai_logins_ours | reject('in', ai_logins_controlled) | list)", "never a login the plays use that lacks the control key")
+	assert.Contains(t, prunable, "if nova_authorized_keys_exclusive | bool else []")
 	prune := all["an unrecorded key, removed by its exact key (nova_authorized_keys_exclusive)"]
-	assert.Equal(t, "nova_authorized_keys_exclusive | bool", asText(prune["when"]))
+	assert.Equal(t, "{{ ai_logins_prunable }}", prune["loop"])
 	assert.Equal(t, "absent", prune["ansible.posix.authorized_key"].(map[string]any)["state"])
-	assert.Contains(t, asText(prune["loop"]), "if not ai_logins_fleet_has_control | bool", "the fleet login is left when its file lacks the control key")
 
 	check := all["every key of every login is on record"]
 	assert.Contains(t, asText(check["ansible.builtin.assert"].(map[string]any)["fail_msg"]), "AI-LOGINS UNRECORDED")
