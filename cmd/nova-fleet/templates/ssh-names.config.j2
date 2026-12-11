@@ -15,9 +15,14 @@
 {% endif %}
 {% for h in ssh_names_hosts %}
 {%   set address = hostvars[h].ansible_host %}
+{#   a WSL guest distro (record wsl_host) shares its host's address on a port of its own: its name alone is its Host #}
+{%   set port = hostvars[h].ansible_port | default(22) | int %}
 
-Host {{ h }}{{ (' ' ~ address) if address != h else '' }}
+Host {{ h }}{{ (' ' ~ address) if address != h and port == 22 else '' }}
   HostName {{ address }}
+{%   if port != 22 %}
+  Port {{ port }}
+{%   endif %}
   User {{ ssh_names_as | default(hostvars[h].ansible_user) }}
 {%   if ssh_names_as is defined %}
   ForwardAgent yes

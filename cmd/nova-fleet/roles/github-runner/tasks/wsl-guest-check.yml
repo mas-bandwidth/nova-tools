@@ -1,0 +1,47 @@
+---
+# WSL's interop is off in this distro (cmd/nova-fleet/README.md, "A WSL guest distro"): with it on, any login runs
+# Windows programs as the Windows account that started WSL, wsl.exe -u root among them, so a runner login of its own is no
+# barrier. Read in this distro, as it runs now, never under --check alone:
+#   /etc/wsl.conf      [interop] enabled=false and appendWindowsPath=false, [automount] enabled=false (what the distro
+#                      starts with; wsl-guest.yml writes them on a guest);
+#   /run/WSL           no *_interop socket: WSL serves interop to this distro's processes through one, and makes none
+#                      when interop is off;
+#   WSL_INTEROP        unset in this login's environment;
+#   /proc/mounts       no Windows drive (drvfs) mounted.
+# The kernel's WSLInterop binfmt entry is not read: WSL2 distros share one kernel, so a host distro with interop on
+# registers it for every distro, and it runs nothing without this distro's own socket.
+# Any of them wrong fails the run before a runner is set: RUNNER-LOGIN-WSL-INTEROP.
+- name: WSL's interop, as this distro runs now
+  ansible.builtin.shell: |
+    get() {
+      awk -v s="$1" -v k="$2" '
+        /^[ \t]*\[/ { sec = $0; sub(/^[ \t]*\[/, "", sec); sub(/\].*$/, "", sec); gsub(/[ \t]/, "", sec); sec = tolower(sec); next }
+        sec == s && index($0, "=") > 0 {
+          key = substr($0, 1, index($0, "=") - 1); val = substr($0, index($0, "=") + 1)
+          gsub(/[ \t\r]/, "", key); gsub(/[ \t\r]/, "", val); sub(/#.*$/, "", val)
+          if (tolower(key) == k) v = tolower(val)
+        }
+        END { print v }' /etc/wsl.conf 2>/dev/null
+    }
+    for sk in interop.enabled interop.appendwindowspath automount.enabled; do
+      v=$(get "${sk%%.*}" "${sk#*.}")
+      [ "$v" = false ] || echo "/etc/wsl.conf ${sk}=${v:-unset} (want false)"
+    done
+    for s in /run/WSL/*_interop; do [ -S "$s" ] && echo "interop socket $s"; done
+    [ -z "${WSL_INTEROP:-}" ] || echo "WSL_INTEROP=$WSL_INTEROP"
+    awk '$3 == "drvfs" || ($3 == "9p" && $4 ~ /aname=drvfs/) { print "Windows drive mounted at " $2 }' /proc/mounts
+    exit 0
+  args: { executable: /bin/sh }
+  register: github_runner_wsl_guest_check
+  changed_when: false
+  check_mode: false
+
+- name: a runner here has WSL's interop off
+  ansible.builtin.fail:
+    msg: >-
+      RUNNER-LOGIN-WSL-INTEROP {{ inventory_hostname }}: {{ github_runner_wsl_guest_check.stdout_lines | join('; ') }}: any
+      login here runs Windows programs through it, wsl.exe -u root among them, so a CI job would have root and Windows;
+      {{ ('set it from its host: nova-fleet windows-runners -- -l ' ~ nova_wsl_host) if nova_wsl_host is defined
+         else ('move the runners to a guest distro with interop off: nova-config machine add <machine>-ci ... --wsl_host '
+               ~ inventory_hostname ~ ':<port> (cmd/nova-fleet/README.md, "A WSL guest distro")') }}
+  when: github_runner_wsl_guest_check.stdout | length > 0

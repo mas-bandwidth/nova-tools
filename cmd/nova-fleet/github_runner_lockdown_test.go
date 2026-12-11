@@ -15,11 +15,22 @@ func TestRunnerLoginLockdown(t *testing.T) {
 	t.Parallel()
 	login := roleTaskFile(t, "unix-login.yml")
 	assert.Equal(t, "lockdown.yml", asText(runnerTask(t, login, "the machine, locked down for the runner login")["ansible.builtin.include_tasks"]))
-	// WSL's interop runs wsl.exe -u root for any login: a runner login of its own is refused there, before it is made
-	assert.Contains(t, asText(runnerTask(t, login, "WSL's interop is off")["ansible.builtin.shell"]), "/proc/sys/fs/binfmt_misc/WSLInterop*")
-	wsl := runnerTask(t, login, "a runner login of its own is refused where WSL's interop is on")
-	assert.Contains(t, asText(wsl["ansible.builtin.fail"].(map[string]any)["msg"]), "RUNNER-LOGIN-WSL-INTEROP")
-	assert.Less(t, taskIndex(login, "a runner login of its own is refused where WSL's interop is on"), taskIndex(login, "the runner login (locked, its own group and kvm only)"))
+	// WSL's interop runs wsl.exe -u root for any login: on WSL main.yml proves it off in this distro (wsl-guest-check.yml)
+	// for a guest distro or a runner login of its own, before the login is made; the kernel's binfmt entry, which a host
+	// distro with interop registers for every distro of the shared kernel, is not what it reads
+	main := roleTaskFile(t, "main.yml")
+	check := runnerTask(t, main, "WSL's interop is off where the runners are a WSL guest's or a login of their own")
+	assert.Equal(t, "wsl-guest-check.yml", asText(check["ansible.builtin.include_tasks"]))
+	assert.Contains(t, asText(check["when"]), "nova_wsl_host is defined or github_runner_other | bool")
+	assert.Less(t, taskIndex(main, "WSL's interop is off where the runners are a WSL guest's or a login of their own"), taskIndex(main, "the runner login of its own (Linux)"))
+	guest := roleTaskFile(t, "wsl-guest-check.yml")
+	probe := asText(runnerTask(t, guest, "WSL's interop, as this distro runs now")["ansible.builtin.shell"])
+	for _, want := range []string{"/etc/wsl.conf", "interop.enabled", "interop.appendwindowspath", "automount.enabled", "/run/WSL/*_interop", "WSL_INTEROP", "drvfs"} {
+		assert.Contains(t, probe, want)
+	}
+	assert.NotContains(t, probe, "binfmt_misc")
+	refuse := runnerTask(t, guest, "a runner here has WSL's interop off")
+	assert.Contains(t, asText(refuse["ansible.builtin.fail"].(map[string]any)["msg"]), "RUNNER-LOGIN-WSL-INTEROP")
 
 	tasks := roleTaskFile(t, "lockdown.yml")
 	home := runnerTask(t, tasks, "the fleet login's home is closed to other logins (0750)")

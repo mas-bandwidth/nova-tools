@@ -1,8 +1,11 @@
 {% for h in ssh_names_hosts %}
+{#   a machine on a port of its own (a WSL guest distro) is known at [address]:port, as ssh looks it up #}
+{%   set port = hostvars[h].ansible_port | default(22) | int %}
+{%   set at = hostvars[h].ansible_host if port == 22 else '[' ~ hostvars[h].ansible_host ~ ']:' ~ port %}
 {%   if h in ssh_names_online %}
-{{ h }},{{ hostvars[h].ansible_host }} {{ hostvars[h].ssh_names_key }}
+{{ h }},{{ at }} {{ hostvars[h].ssh_names_key }}
 {%     if hostvars[h].ssh_names_pq_key | default('') | length > 0 %}
-{{ h }},{{ hostvars[h].ansible_host }} {{ hostvars[h].ssh_names_pq_key }}
+{{ h }},{{ at }} {{ hostvars[h].ssh_names_pq_key }}
 {%     endif %}
 {%   elif h in ssh_names_kept %}
 {{ ssh_names_kept[h] }}

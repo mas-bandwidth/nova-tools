@@ -2,7 +2,10 @@
 (* The Windows-side WSL2 and tailnet self-heal ladder of cmd/nova-fleet/windows-runners.yml                 *)
 (* (roles/github-runner/files/wsl-watchdog.ps1, task "WSL2 watchdog (<distro>)"). Once a minute, bounded    *)
 (* by a 5-minute Task Scheduler ceiling and per-probe millisecond timeouts, the task reads its inputs:      *)
-(*   - wsl: the keepalive task is running, wsl.exe --exec /bin/true exits 0, and WSL sshd answers TCP;      *)
+(*   - wsl: for the host distro and each guest distro (a WSL2 distro of the same Windows with interop off,  *)
+(*     cmd/nova-fleet/README.md "A WSL guest distro"; Guests of them), its keepalive task is running,       *)
+(*     wsl.exe -d <distro> --exec /bin/true exits 0, and its sshd answers TCP on its own port (WslUp: all   *)
+(*     of them do);                                                                                         *)
 (*   - tail: Windows Tailscale and the coordination server, turned by Classify into "ok", "local" or        *)
 (*     "remote" (an HTTP 200-499 from the coordination server is answering; a 5xx or silence is not, so     *)
 (*     an ISP, LAN or control-plane outage is "remote" and never reboots the machine);                      *)
@@ -11,9 +14,10 @@
 (*                                                                                                          *)
 (* A tick with ~wsl or tail # "ok" is a miss. After Threshold consecutive misses, waiting Backoff(1) ticks  *)
 (* after rung 1:                                                                                            *)
-(*   1 restart the broken local side without rebooting Windows: when ~wsl, stop the keepalive, run          *)
-(*     wsl --shutdown, restart WslService and start the keepalive again (never touching a healthy WSL2      *)
-(*     for a tailnet miss alone); when tail # "ok", restart the Windows Tailscale service;                  *)
+(*   1 restart the broken local side without rebooting Windows: when ~wsl, stop every distro's keepalive,   *)
+(*     run wsl --shutdown (the one VM all of them run in), restart WslService and start every keepalive     *)
+(*     again (never touching a healthy WSL2 for a tailnet miss alone); when tail # "ok", restart the        *)
+(*     Windows Tailscale service;                                                                           *)
 (*   2 reboot Windows, after rung 1's backoff when ~wsl or tail = "local":                                  *)
 (*     - never for a remote tailnet miss while WSL2 is up (raises the alert only);                          *)
 (*     - never once MaxReboots in the sliding window or in this outage is spent (raises the alert, halts);  *)
@@ -21,28 +25,37 @@
 (*       (when WSL2 is down, Runner.Worker may be wedged waiting on dead WSL interop, so it does not        *)
 (*       block WSL2 recovery or the reboot).                                                                *)
 (*                                                                                                          *)
-(* Step is the watch's record update; WslWatchTrace.tla binds the C# implementation's ticks to Step and     *)
-(* Classify.                                                                                                *)
+(* Step is the watch's record update; WslWatchTrace.tla binds the C# implementation's ticks to Step,        *)
+(* Classify and WslUp.                                                                                      *)
 EXTENDS Naturals
 
 CONSTANTS Threshold, BackoffStep, BusyBackoff, MaxFaults, MaxReboots, BusyWaitLimit,
           WslDepths, TailDepths, RemoteFaults, BusyJobs, HoldFiles,
           GuardBusy, AlertOnBusy, RestartWsl, RestartTailscale,
-          BlockDeadWslWorker, ResetWslOnTail, SkipRung1, RemoteReboot, Latch, OldClassify, AnyReply
+          BlockDeadWslWorker, ResetWslOnTail, SkipRung1, RemoteReboot, Latch, OldClassify, AnyReply,
+          Guests, HostOnly
 
 ASSUME Threshold \in Nat \ {0} /\ BackoffStep \in Nat \ {0} /\ BusyBackoff \in Nat \ {0}
 ASSUME MaxFaults \in Nat /\ MaxReboots \in Nat /\ BusyWaitLimit \in Nat \ {0}
+ASSUME Guests \in Nat
 ASSUME WslDepths \subseteq {1, 2, 3} /\ TailDepths \subseteq {1, 2, 3}
 ASSUME \A c \in {RemoteFaults, BusyJobs, HoldFiles, GuardBusy, AlertOnBusy, RestartWsl, RestartTailscale,
-                 BlockDeadWslWorker, ResetWslOnTail, SkipRung1, RemoteReboot, Latch, OldClassify, AnyReply} : c \in BOOLEAN
+                 BlockDeadWslWorker, ResetWslOnTail, SkipRung1, RemoteReboot, Latch, OldClassify, AnyReply, HostOnly} : c \in BOOLEAN
 
 RebootRung == 2
 Backoff(r) == BackoffStep * r
 Min(a, b) == IF a < b THEN a ELSE b
 Max(a, b) == IF a > b THEN a ELSE b
 
+\* distro 1 is the host distro (interop on, it runs the play); 2..Guests+1 its guests (interop off)
+Distros == 1..(Guests + 1)
+
+\* the watch's WSL2 signal from each distro's probes (ok: a function of distros to BOOLEAN): every one answers.
+\* HostOnly (reversed witness) looks at the host distro alone, so a guest that stops is never seen.
+WslUp(ok) == IF HostOnly THEN ok[1] ELSE \A d \in DOMAIN ok : ok[d]
+
 VARIABLES
-    wdepth,     \* 0 while WSL2 answers its probes; else 1 (rung 1 clears), 2 (reboot clears), 3 (neither clears)
+    wdepth,     \* per distro: 0 while it answers its probes; else 1 (rung 1 clears), 2 (reboot clears), 3 (neither)
     tkind,      \* the Windows tailnet: "none", "local" or "remote" fault
     tdepth,     \* a local tailnet fault's depth (0 otherwise): 1 (rung 1 clears), 2 (reboot clears), 3 (neither)
     faults,     \* faults injected so far (bounds the model)
@@ -53,8 +66,10 @@ VARIABLES
 
 vars == <<wdepth, tkind, tdepth, faults, worker, hold, obs, w>>
 
-WslIn == wdepth = 0
-Down == wdepth > 0 \/ tkind # "none"
+\* every distro answers (the truth); WslIn is what the watch makes of its probes
+AllUp == \A d \in Distros : wdepth[d] = 0
+WslIn == WslUp([d \in Distros |-> wdepth[d] = 0])
+Down == (\E d \in Distros : wdepth[d] > 0) \/ tkind # "none"
 
 Obs == [backend: {"running", "stopped", "login", "other", "none"}, self: BOOLEAN, peers: BOOLEAN,
         control: {"answers", "error", "silent"}]
@@ -94,7 +109,7 @@ Watch == [misses: 0..Threshold, rung: 0..1, wait: 0..Max(Backoff(1), BusyBackoff
           alerted: BOOLEAN, halted: BOOLEAN]
 
 TypeOK ==
-    /\ wdepth \in {0} \cup WslDepths
+    /\ wdepth \in [Distros -> {0} \cup WslDepths]
     /\ tkind \in {"none", "local", "remote"}
     /\ tdepth \in {0} \cup TailDepths
     /\ (tkind = "local") <=> (tdepth > 0)
@@ -126,14 +141,14 @@ Step(s, wsl, tail, wrk, hld) ==
     ELSE [s EXCEPT !.misses = 0, !.rung = 0, !.wait = 0, !.busyWaits = 0,
                    !.reboots = s.reboots + 1, !.outage = s.outage + 1]
 
-WslClears(r, r1wsl) ==
-    (r = 1 /\ r1wsl /\ wdepth = 1 /\ RestartWsl) \/ (r = RebootRung /\ wdepth <= 2)
+WslClears(r, r1wsl, d) ==
+    (r = 1 /\ r1wsl /\ wdepth[d] = 1 /\ RestartWsl) \/ (r = RebootRung /\ wdepth[d] <= 2)
 
 TailClears(r, r1tail) ==
     tkind = "local" /\ ((r = 1 /\ r1tail /\ tdepth = 1 /\ RestartTailscale) \/ (r = RebootRung /\ tdepth <= 2))
 
 Init ==
-    /\ wdepth = 0 /\ tkind = "none" /\ tdepth = 0 /\ faults = 0
+    /\ wdepth = [d \in Distros |-> 0] /\ tkind = "none" /\ tdepth = 0 /\ faults = 0
     /\ worker \in IF BusyJobs THEN BOOLEAN ELSE {FALSE}
     /\ hold \in IF HoldFiles THEN BOOLEAN ELSE {FALSE}
     /\ obs = Healthy
@@ -142,8 +157,9 @@ Init ==
 
 \* ---- the environment (no fairness) ----
 WslFault ==
-    /\ wdepth = 0 /\ faults < MaxFaults
-    /\ wdepth' \in WslDepths /\ faults' = faults + 1
+    /\ faults < MaxFaults
+    /\ \E d \in Distros, n \in WslDepths : wdepth[d] = 0 /\ wdepth' = [wdepth EXCEPT ![d] = n]
+    /\ faults' = faults + 1
     /\ UNCHANGED <<tkind, tdepth, worker, hold, obs, w>>
 
 TailFault ==
@@ -154,7 +170,7 @@ TailFault ==
     /\ UNCHANGED <<wdepth, worker, hold, w>>
 
 WslSelfHeal ==
-    /\ wdepth > 0 /\ wdepth' = 0
+    /\ \E d \in Distros : wdepth[d] > 0 /\ wdepth' = [wdepth EXCEPT ![d] = 0]
     /\ UNCHANGED <<tkind, tdepth, faults, worker, hold, obs, w>>
 
 TailSelfHeal ==
@@ -187,7 +203,7 @@ Tick ==
            r1wsl == r = 1 /\ Rung1Wsl(WslIn, TailIn)
            r1tail == r = 1 /\ Rung1Tail(TailIn)
        IN /\ w' = s
-          /\ wdepth' = IF r > 0 /\ wdepth > 0 /\ WslClears(r, r1wsl) THEN 0 ELSE wdepth
+          /\ wdepth' = [d \in Distros |-> IF r > 0 /\ wdepth[d] > 0 /\ WslClears(r, r1wsl, d) THEN 0 ELSE wdepth[d]]
           /\ worker' = IF r = RebootRung THEN FALSE ELSE worker
           /\ IF r > 0 /\ TailClears(r, r1tail)
              THEN tkind' = "none" /\ tdepth' = 0 /\ obs' = Healthy
@@ -203,13 +219,13 @@ RebootsBounded == w.reboots <= MaxReboots
 OutageRebootsBounded == w.outage <= MaxReboots
 
 \* never reboots under an operator hold, or while WSL2 is healthy and a Runner.Worker runs
-NoRebootWhileProtected == [][w'.reboots > w.reboots => ~(hold \/ (WslIn /\ worker))]_vars
+NoRebootWhileProtected == [][w'.reboots > w.reboots => ~(hold \/ (AllUp /\ worker))]_vars
 
 \* rung 1 never shuts down or restarts a healthy WSL2 instance when only the tailnet missed
-NoWslResetWhileWslHealthy == [][(w'.rung = 1 /\ w.rung = 0 /\ Rung1Wsl(WslIn, TailIn)) => ~WslIn]_vars
+NoWslResetWhileWslHealthy == [][(w'.rung = 1 /\ w.rung = 0 /\ Rung1Wsl(WslIn, TailIn)) => ~AllUp]_vars
 
 \* a remote tailnet or ISP outage with WSL2 healthy never reboots Windows
-NoRebootForARemoteTailnet == [][w'.reboots > w.reboots => ~(wdepth = 0 /\ tkind = "remote")]_vars
+NoRebootForARemoteTailnet == [][w'.reboots > w.reboots => ~(AllUp /\ tkind = "remote")]_vars
 
 NothingWhileHalted == [][w.halted => (w'.reboots <= w.reboots /\ w'.rung \in {0, w.rung})]_vars
 
@@ -223,7 +239,8 @@ BackoffHonoured ==
 \* ---- liveness ----
 RecoverOrAlert == [](Down ~> (~Down \/ w.alerted))
 
-WslRecovers == [](wdepth > 0 ~> wdepth = 0)
+\* every distro, the guests too, comes back
+WslRecovers == \A d \in Distros : [](wdepth[d] > 0 ~> wdepth[d] = 0)
 
 TailRecovers == [](tkind = "local" ~> tkind = "none")
 =============================================================================

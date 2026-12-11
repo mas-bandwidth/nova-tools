@@ -48,7 +48,7 @@
 #                  fails the run, naming the pair, and so does a host key that does not match the fleet's known hosts
 #                  (that refusal is the client's, and says nothing about the far side). A pair that times out, or
 #                  fails another way (a local error is no refusal), is reported and does not fail the run.
-#   the control    from the control node, `ssh -o BatchMode=yes ... -l <the record's login> <address> true` to every
+#   the control    from the control node, `ssh -o BatchMode=yes ... -l <the record's login> -p <port> <address> true` to every
 #                  machine online in this run but itself: each must log in by key, or the run fails naming it. A
 #                  machine whose node still publishes host keys still serves Tailscale SSH, which lets in a node and
 #                  not a key: it is reported tailscale-ssh and fails the run (run: nova-fleet tailscale).
@@ -527,9 +527,10 @@
           ids="$ids -i $f"
         done
         [ -n "$ids" ] || { echo "no identity file of the control node is left for $TARGET"; exit 1; }
-        ssh -n -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=15 -o IdentitiesOnly=yes -o IdentityAgent=none $ids -l "$LOGIN" "$TARGET" true
+        ssh -n -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=15 -o IdentitiesOnly=yes -o IdentityAgent=none $ids -l "$LOGIN" -p "$PORT" "$TARGET" true
       environment:
         TARGET: "{{ ansible_host | default(inventory_hostname) }}"
+        PORT: "{{ ansible_port | default(22) }}"
         LOGIN: "{{ ansible_user | default(ansible_facts['user_id']) }}"
         REVOKED: "{{ nova_ssh_revoked_keys[inventory_hostname] | default([]) | join(' ') }}"   # fingerprints, checked above
       delegate_to: localhost
@@ -612,7 +613,7 @@
         {% if h not in ssh_names_unchecked %}
         echo "tailscale-ssh {{ h }}: Tailscale SSH still on (it lets in a node, not a key)"
         {% else %}
-        ( if ssh -n -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -l {{ hostvars[h].ansible_user | quote }} {{ hostvars[h].ansible_host | quote }} true >/dev/null 2>"$d/{{ h }}"; then echo "ok {{ h }}"
+        ( if ssh -n -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -l {{ hostvars[h].ansible_user | quote }} -p {{ hostvars[h].ansible_port | default(22) }} {{ hostvars[h].ansible_host | quote }} true >/dev/null 2>"$d/{{ h }}"; then echo "ok {{ h }}"
           else echo "failed {{ h }}: $(tail -n 1 "$d/{{ h }}" | tr -s ' \t' '  ')"; fi ) &
         {% endif %}
         {% endfor %}
@@ -639,7 +640,7 @@
         ssh_names_ai_secret: "{{ nova_ssh_names_ai_secret | replace('{NAME}', item | upper | replace('-', '_')) }}"
         ssh_names_ring: "{{ ssh_names_online | reject('in', ssh_names_control) | select('in', ssh_names_ai_hosts[item] | default([])) | sort }}"
         ssh_names_ai_index: "{{ ssh_names_ai_all.index(item) }}"
-        # one word per pair: <A address> <A name> <B name> <refusal: -, or user@ to be refused>
+        # five words per pair: <A address> <A port> <A name> <B name> <refusal: -, or user@ to be refused>
         ssh_names_hops_args: >-
           {%- set out = [] -%}
           {%- set r = ssh_names_ring -%}
@@ -653,7 +654,7 @@
           {%-       set deny = hostvars[b].ansible_user -%}
           {%-     endif -%}
           {%-   endif -%}
-          {%-   set _ = out.extend([hostvars[a].ansible_host, a, b, deny]) -%}
+          {%-   set _ = out.extend([hostvars[a].ansible_host, hostvars[a].ansible_port | default(22) | string, a, b, deny]) -%}
           {%- endfor -%}
           {{ out }}
         ssh_names_hops_script: |
@@ -669,13 +670,13 @@
           ssh-add -L > "$d/id.pub" || exit 97
           t=$(ssh -Q key | grep -x -e {{ nova_sshd_pubkey_spellings | map('quote') | join(' -e ') }} | head -n 1)
           [ -n "$t" ] || { echo "unproven $ai: the control node's ssh knows no post-quantum user key type"; exit 0; }
-          while [ $# -ge 4 ]; do
-            addr=$1 a=$2 b=$3 deny=$4; shift 4
+          while [ $# -ge 5 ]; do
+            addr=$1 port=$2 a=$3 b=$4 deny=$5; shift 5
             ( o() { ssh -F none -n -o BatchMode=yes -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=15 \
                   -o IdentitiesOnly=yes -o IdentityFile="$d/id.pub" -o IdentityAgent="$SSH_AUTH_SOCK" -o ForwardAgent=yes \
                   -o PubkeyAcceptedAlgorithms="$t" -o KexAlgorithms={{ nova_sshd_kex | join(',') }} \
                   -o StrictHostKeyChecking=yes -o UserKnownHostsFile={{ ssh_names_control_known | quote }} \
-                  -o HostKeyAlias="$a" -l "$ai" "$addr" "$@"; }
+                  -o HostKeyAlias="$a" -l "$ai" -p "$port" "$addr" "$@"; }
               if o ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$b" true >/dev/null 2>"$d/hop.$a"; then echo "hop ok $ai $a->$b"
               elif grep -q -i 'timed out' "$d/hop.$a"; then echo "hop timeout $ai $a->$b: $(tail -n 1 "$d/hop.$a" | tr -s ' \t' '  ')"
               else echo "hop failed $ai $a->$b: $(tail -n 1 "$d/hop.$a" | tr -s ' \t' '  ')"; fi

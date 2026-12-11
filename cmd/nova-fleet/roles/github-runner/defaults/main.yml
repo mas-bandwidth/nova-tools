@@ -287,6 +287,18 @@ github_runner_win_secrets_exec: >-
 # image names a run gives in nova_windows_appverif_images (-e; none by default), so CI legs that copy their binaries
 # under those names run verified as NETWORK SERVICE.
 github_runner_win_appverif_layers: [Handles, Heaps, Leak, Locks, Memory, Threadpool, TLS]
+# A WSL guest distro (tasks/wsl-guest.yml; cmd/nova-fleet/README.md, "A WSL guest distro"): each machine whose record's
+# wsl_host names this one (the inventory's nova_wsl_guests, {name, user, port}) is a WSL2 distro of this Windows with
+# interop off, imported from this root file system where no distro of its name is registered, into
+# <github_runner_wsl_guest_dir>\<name> (made sealed to SYSTEM and Administrators). Ubuntu's WSL image of 24.04, by its
+# sha256 (cloud-images.ubuntu.com/wsl/releases/24.04/20240423/SHA256SUMS).
+github_runner_wsl_guest_dir: 'C:\nova-wsl'
+github_runner_wsl_guest_rootfs_url: https://cloud-images.ubuntu.com/wsl/releases/24.04/20240423/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz
+github_runner_wsl_guest_rootfs_sha256: 8251e27ffff381a4af5f41dcb94d867de3e0d9774a9241908ab34555d99315ea
+github_runner_wsl_exe: /mnt/c/Windows/System32/wsl.exe
+# A guest's runner login (unix-login.yml) takes this uid: WSL2 distros share one network, so the nftables table that
+# refuses its ssh to the tailnet, matched by uid, binds the host distro too, and no login of the host distro may hold it.
+github_runner_wsl_guest_uid: 2101
 # The keepalive (tasks/wsl-keepalive.yml) finds this distro on the Windows side by its machine-id.
 github_runner_wsl_machine_id_file: /etc/machine-id
 # The labels every Windows-side runner gets, before the record's extras (GitHub adds self-hosted, X64 and Windows): the

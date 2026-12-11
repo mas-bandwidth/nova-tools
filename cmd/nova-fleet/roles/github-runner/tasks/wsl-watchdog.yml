@@ -50,7 +50,7 @@
           WATCHDOG-PLAN {{ inventory_hostname }} machine-id={{ github_runner_watchdog_mid.content | b64decode | trim }}
           user={{ ansible_user_id }} limit=PT5M dir={{ github_runner_wsl_watchdog_dir }}
           threshold={{ github_runner_wsl_watchdog_threshold }} max_reboots={{ github_runner_wsl_watchdog_max_reboots }}
-          window={{ github_runner_wsl_watchdog_window }}s (check: nothing changed)
+          window={{ github_runner_wsl_watchdog_window }}s guests={{ nova_wsl_guests | default([]) | map(attribute='name') | join(',') or '-' }} (check: nothing changed)
       when: ansible_check_mode
 
     - name: the plan (Windows OpenSSH)
@@ -71,6 +71,7 @@
         -Action install -MachineId {{ github_runner_watchdog_mid.content | b64decode | trim | quote }}
         -User {{ ansible_user_id | quote }} -WatchdogDir {{ github_runner_wsl_watchdog_dir | quote }}
         -WinSshPort {{ github_runner_win_sshd_port | int }} -WslSshPort {{ github_runner_wsl_sshd_port | int }}
+        -Guests {{ nova_wsl_guests | default([]) | map(attribute='name') | zip(nova_wsl_guests | default([]) | map(attribute='user'), nova_wsl_guests | default([]) | map(attribute='port')) | map('join', ':') | join(';') | quote }}
         -Threshold {{ github_runner_wsl_watchdog_threshold | int }} -Backoff {{ github_runner_wsl_watchdog_backoff | int }}
         -BusyBackoff {{ github_runner_wsl_watchdog_busy_backoff | int }} -BusyWaitLimit {{ github_runner_wsl_watchdog_busy_wait_limit | int }}
         -MaxReboots {{ github_runner_wsl_watchdog_max_reboots | int }} -WindowSeconds {{ github_runner_wsl_watchdog_window | int }}

@@ -3,8 +3,9 @@
 # the Windows side, set through interop like the Windows runners (files/runner-windows.ps1 keepalive). It runs
 # wsl.exe holding this distro open as the Windows account that started WSL, logon type S4U (no password is stored), at
 # boot and again each minute it is not running, so WSL comes back with nobody logged in, and within a minute after a
-# WSL update, a wsl --shutdown or a reboot inside the distro. Every other machine (not WSL) is skipped. --check reads
-# nothing on the Windows side and prints the plan.
+# WSL update, a wsl --shutdown or a reboot inside the distro; and one task the same way for each of its guest distros
+# (nova_wsl_guests; README, "A WSL guest distro"). Every other machine (not WSL) is skipped. --check reads nothing on
+# the Windows side and prints the plan.
 
 - name: is this a WSL machine with interop (keepalive)
   ansible.builtin.stat: { path: "{{ github_runner_wsl_interop }}" }
@@ -42,3 +43,30 @@
       ansible.builtin.debug:
         msg: "{{ github_runner_keepalive.stdout_lines | map('regex_replace', '^KEEPALIVE ', 'KEEPALIVE ' ~ inventory_hostname ~ ' ') | join('\n') }}"
       when: not ansible_check_mode
+
+# This machine's guest distros (wsl-guest.yml made them): each held running from boot the same way, found by its name
+# (a guest's interop is off, so it cannot set its own), its sshd answering on its own port within two minutes.
+- name: the guest distros held running from boot
+  when: github_runner_keepalive_interop.stat.exists and nova_wsl_guests | default([]) | length > 0 and not ansible_check_mode
+  block:
+    - name: each guest's keepalive task, set and running
+      ansible.builtin.shell: >-
+        {{ github_runner_win_stage_check }} &&
+        "{{ github_runner_wsl_powershell }}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {{ github_runner_wsl_script | quote }}
+        -Action keepalive -Distro {{ item.name | quote }} -User {{ item.user | quote }} </dev/null
+      args: { executable: /bin/sh }
+      loop: "{{ nova_wsl_guests }}"
+      loop_control: { label: "{{ item.name }}" }
+      register: github_runner_keepalive_guests
+      changed_when: github_runner_keepalive_guests.stdout is search('^KEEPALIVE \S+ \S*(set|started|batch-right)', multiline=True)
+
+    - name: each guest's sshd answers on its port
+      ansible.builtin.wait_for: { host: 127.0.0.1, port: "{{ item.port }}", search_regex: '^SSH-2\.0-', timeout: 120 }
+      loop: "{{ nova_wsl_guests }}"
+      loop_control: { label: "{{ item.name }}:{{ item.port }}" }
+
+    - name: the guests' keepalive receipt
+      ansible.builtin.debug:
+        msg: >-
+          {{ github_runner_keepalive_guests.results | map(attribute='stdout_lines') | flatten
+             | map('regex_replace', '^KEEPALIVE ', 'KEEPALIVE ' ~ inventory_hostname ~ ' ') | join('\n') }}

@@ -42,6 +42,17 @@
 		},
 		{
 			"src": [
+				"tag:control"
+			],
+			"dst": [
+				"tag:runner"
+			],
+			"ip": [
+				"tcp:2022"
+			]
+		},
+		{
+			"src": [
 				"tag:nova",
 				"tag:runner"
 			],

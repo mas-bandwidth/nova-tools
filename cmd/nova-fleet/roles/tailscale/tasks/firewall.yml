@@ -2,10 +2,11 @@
 # The firewall (cmd/nova-fleet/tailscale.yml's second play, included with tasks_from: firewall). Linux: ufw denies incoming on
 # every interface but tailscale0, allows Tailscale's UDP port for direct connections, allows outgoing. It is turned on
 # only over a connection that already comes in on the tailnet (or the local one), so the run cannot lock itself out.
-# macOS: the application firewall on. Windows is left as it is.
+# macOS: the application firewall on. Windows is left as it is. A WSL guest distro (record wsl_host) shares its
+# host's network: its host's Windows firewall is the one, and a rule set in the guest would bind the host distro too.
 - name: the firewall is wanted
   ansible.builtin.meta: end_host
-  when: not (nova_firewall | bool) or ansible_facts['os_family'] == 'Windows' or (ts_wsl_win | default(false) | bool)
+  when: not (nova_firewall | bool) or ansible_facts['os_family'] == 'Windows' or (ts_wsl_win | default(false) | bool) or nova_wsl_host is defined
 
 - name: ufw (Linux)
   when: (nova_system | default(ansible_facts['system'])) == 'Linux'

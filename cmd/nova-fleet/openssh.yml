@@ -106,6 +106,17 @@
       - "{{ openssh_pq_script }}"
       - openssh-pq-proof
   tasks:
+    # A WSL guest distro (record wsl_host) keeps its distro's sshd on a port of its own; this play switches port 22, its
+    # host distro's (WSL2 distros share one network), so it leaves the guest as it is and says so.
+    - name: a WSL guest distro's sshd is left as it is
+      ansible.builtin.debug:
+        msg: "OPENSSH {{ inventory_hostname }} as declared: a WSL guest of {{ nova_wsl_host }} on port {{ ansible_port }}, whose 22 is its host's"
+      when: nova_wsl_host is defined
+
+    - name: nothing more here for a WSL guest distro
+      ansible.builtin.meta: end_host
+      when: nova_wsl_host is defined
+
     # A machine asleep or away is reported offline, not failed: only this first contact ignores an unreachable
     # machine. Any later task that cannot reach it (a loaded machine whose sudo outlasts the timeout) stops the run
     # for it, so no step that guards sshd (the checks, the dead-man's switch) is ever passed over as ignored.

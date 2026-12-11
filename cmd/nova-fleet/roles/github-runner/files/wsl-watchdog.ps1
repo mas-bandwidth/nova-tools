@@ -2,8 +2,10 @@
 # WSL machine (tasks/wsl-watchdog.yml, the windows-runners play; fleet/README.md, "WSL self-heal watchdog and Windows
 # OpenSSH"). Staged to C:\nova-stage (tasks/wsl-stage.yml) and proved before each elevated call.
 #
-#   install  -MachineId -User [-WatchdogDir] [-WinSshPort] [-WslSshPort] [-Threshold] [-Backoff] [-BusyBackoff]
+#   install  -MachineId -User [-WatchdogDir] [-WinSshPort] [-WslSshPort] [-Guests] [-Threshold] [-Backoff] [-BusyBackoff]
 #            [-BusyWaitLimit] [-MaxReboots] [-WindowSeconds]
+#            -Guests "<distro>:<user>:<port>;...": this machine's guest distros (interop off, each a registered distro
+#            whose sshd listens on <port>, none of them -WslSshPort or -WinSshPort), watched beside this distro.
 #            stdin carries zero or more authorized SSH public key lines for the control node. Creates -WatchdogDir
 #            (C:\nova-watchdog) sealed to SYSTEM and Administrators, grants SeBatchLogonRight on the WSL owner SID,
 #            writes config.json, registers the NT AUTHORITY\SYSTEM scheduled task "WSL2 watchdog (<distro>)" repeating
@@ -13,15 +15,16 @@
 #            sealed to SYSTEM and Administrators, and a Windows Firewall rule scoped to the tailnet
 #            (100.64.0.0/10,fd7a:115c:a1e0::/48); -WinSshPort 0 (the play default) instead stops and
 #            disables sshd and removes that rule; either way a DSA host key is deleted:
-#            WATCHDOG <distro> ok|set task=<name> limit=PT5M dir=<dir>
+#            WATCHDOG <distro> ok|set task=<name> limit=PT5M dir=<dir> guests=<distro>,...|-
 #            UNATTENDED ok|set sleep=off crash_autoreboot=1 wer_noui=1 tailscale_unattended=yes|absent
 #            WINSSH ok|set port=<port> auth=key-only keys=<n> firewall=tailscale service=running admin=<win-user>
 #            WINSSH ok|set off service=disabled firewall=closed dsa=absent|deleted   (-WinSshPort 0)
 #   tick     [-WatchdogDir] [-Dry]
 #            one 1-minute tick of cmd/nova-fleet/tla/WslWatch.tla as NT AUTHORITY\SYSTEM: starts any stopped automatic
-#            actions.runner.* or sshd service, probes WSL2 (keepalive Running + wsl.exe --exec /bin/true under the WSL
-#            owners elevated or S4U token with user profile loaded + WSL sshd TCP banner) and Windows Tailscale with
-#            millisecond timeouts, advances Step, and runs rung 1 (WSL2 / Tailscale restart) or rung 2 (rate-bounded
+#            actions.runner.* or sshd service, probes WSL2 (for this distro and each guest: its keepalive Running +
+#            wsl.exe -d <distro> --exec /bin/true under the WSL owner's elevated or S4U token with user profile loaded +
+#            its sshd's TCP banner; WslUp: all of them) and Windows Tailscale with millisecond timeouts, advances
+#            Step, and runs rung 1 (WSL2, every distro's keepalive, / Tailscale restart) or rung 2 (rate-bounded
 #            shutdown.exe /r /t 5 /f). Logs capped lines to <WatchdogDir>\watchdog.log.
 param(
   [Parameter(Mandatory = $true)][ValidateSet('install', 'tick')][string]$Action,
@@ -30,6 +33,7 @@ param(
   [string]$WatchdogDir = 'C:\nova-watchdog',
   [int]$WinSshPort = 2222,
   [int]$WslSshPort = 22,
+  [string]$Guests = '',
   [int]$Threshold = 2,
   [int]$Backoff = 2,
   [int]$BusyBackoff = 2,
@@ -109,6 +113,14 @@ public static class NovaWslWatch {
   // down, Runner.Worker on a WSL machine may be wedged waiting on dead WSL interop).
   public static bool Protected(bool wsl, bool worker, bool hold) {
     return hold || (wsl && worker);
+  }
+
+  // WslUp: the watch's WSL2 signal, matching WslWatch.tla WslUp: every distro answers its probes, the host distro (first)
+  // and each guest distro (interop off) of the same Windows. No probe is no answer.
+  public static bool WslUp(bool[] distros) {
+    if (distros == null || distros.Length == 0) { return false; }
+    foreach (bool d in distros) { if (!d) { return false; } }
+    return true;
   }
 
   public static bool Rung1Wsl(bool wsl) { return !wsl; }
@@ -911,6 +923,22 @@ switch ($Action) {
     } | Select-Object -First 1
     if (-not $distro -or $distro -notmatch '^[A-Za-z0-9._-]+$') { "NO-DISTRO machine-id=$MachineId running=$(@($running) -join ',')"; exit 6 }
 
+    # The guest distros, each a registered distro (running or not) with a port of its own.
+    $all = Invoke-Bounded $wslExe '--list --quiet' 15000 ([Text.Encoding]::Unicode)
+    if ($all.Rc -ne 0) { "WSL-LIST-FAILED rc=$($all.Rc)"; exit 6 }
+    $registered = @($all.Stdout -split '\r?\n' | ForEach-Object { ("$_" -replace '\0', '').Trim() } | Where-Object { $_ })
+    $guestList = @()
+    $ports = @($WslSshPort, $WinSshPort)
+    foreach ($g in @($Guests -split ';' | Where-Object { $_ })) {
+      $f = $g -split ':'
+      $gp = 0
+      if ($f.Count -ne 3 -or $f[0] -notmatch '^[A-Za-z0-9._-]+$' -or $f[0] -eq $distro -or $f[1] -notmatch '^[a-z_][a-z0-9_-]*$' -or
+          -not [int]::TryParse($f[2], [ref]$gp) -or $gp -lt 1 -or $gp -gt 65535 -or $ports -contains $gp) { "BAD-ARGS -Guests $g"; exit 2 }
+      if ($registered -notcontains $f[0]) { "NO-DISTRO guest=$($f[0]) registered=$($registered -join ',')"; exit 6 }
+      $ports += $gp
+      $guestList += [ordered]@{ distro = $f[0]; user = $f[1]; sshPort = $gp }
+    }
+
     Seal-WatchdogDir $WatchdogDir
     New-Item -ItemType Directory -Force -Path (Join-Path $WatchdogDir 'hold.d') | Out-Null
     $idObj = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -928,13 +956,13 @@ switch ($Action) {
     $cfgObj = [ordered]@{
       distro = $distro; user = $User; ownerSid = $ownerSid
       winDomain = $winDomain; winUser = $winUser
-      wslSshPort = $WslSshPort; winSshPort = $WinSshPort
+      wslSshPort = $WslSshPort; winSshPort = $WinSshPort; guests = @($guestList)
       threshold = $Threshold; backoff = $Backoff
       busyBackoff = $BusyBackoff; busyWaitLimit = $BusyWaitLimit
       maxReboots = $MaxReboots; windowSeconds = $WindowSeconds
     }
     $cfgPath = Join-Path $WatchdogDir 'config.json'
-    $cfgJson = ($cfgObj | ConvertTo-Json -Compress) + "`n"
+    $cfgJson = ($cfgObj | ConvertTo-Json -Compress -Depth 4) + "`n"
     if (-not (Test-Path -LiteralPath $cfgPath) -or [IO.File]::ReadAllText($cfgPath) -cne $cfgJson) {
       [IO.File]::WriteAllText($cfgPath, $cfgJson, (New-Object System.Text.UTF8Encoding $false))
       $wdDid = 'set'
@@ -1009,7 +1037,7 @@ switch ($Action) {
       Register-ScheduledTask -TaskPath '\' -TaskName $taskName -Xml $xml -Force | Out-Null
       $wdDid = 'set'
     }
-    "WATCHDOG $distro $wdDid task=$taskName limit=PT5M dir=$WatchdogDir"
+    "WATCHDOG $distro $wdDid task=$taskName limit=PT5M dir=$WatchdogDir guests=$(if ($guestList.Count) { ($guestList | ForEach-Object { $_.distro }) -join ',' } else { '-' })"
 
     $unDid = 'ok'
     if (-not (Read-AcZero 'SUB_SLEEP' 'STANDBYIDLE')) {
@@ -1229,25 +1257,40 @@ switch ($Action) {
     } catch { }
 
     $wslExe = Get-WslExe
-    $kaName = "WSL2 keepalive ($($cfg.distro))"
-    $kaTask = "\$kaName"
     $winUser = if ($cfg.PSObject.Properties['winUser']) { "$($cfg.winUser)" } else { '' }
     $winDomain = if ($cfg.PSObject.Properties['winDomain']) { "$($cfg.winDomain)" } else { '.' }
-    $kaState = try { "$((Get-ScheduledTask -TaskPath '\' -TaskName $kaName -ErrorAction SilentlyContinue).State)" } catch { '' }
+    # This distro first, then each guest distro (interop off) of the same Windows: each its own keepalive and sshd port.
+    $watched = @([pscustomobject]@{ distro = "$($cfg.distro)"; user = "$($cfg.user)"; sshPort = [int]$cfg.wslSshPort })
+    if ($cfg.PSObject.Properties['guests']) { $watched += @($cfg.guests | Where-Object { $_ }) }
+    function Get-KeepaliveState([string]$d) {
+      try { "$((Get-ScheduledTask -TaskPath '\' -TaskName "WSL2 keepalive ($d)" -ErrorAction SilentlyContinue).State)" } catch { '' }
+    }
+    $kaStates = @{}
+    foreach ($wd in $watched) { $kaStates[$wd.distro] = Get-KeepaliveState $wd.distro }
     $donorPid = [NovaWslWatch]::FindDonorPid("$($cfg.ownerSid)")
-    if (($kaState -ne 'Running' -or $donorPid -eq 0) -and -not $Dry) {
-      [void](Invoke-Bounded 'C:\Windows\System32\schtasks.exe' "/Run /TN `"$kaTask`"" 5000)
+    $kaDown = @($watched | Where-Object { $kaStates[$_.distro] -ne 'Running' })
+    if (($kaDown.Count -gt 0 -or $donorPid -eq 0) -and -not $Dry) {
+      foreach ($wd in $(if ($kaDown.Count -gt 0) { $kaDown } else { $watched[0] })) {
+        [void](Invoke-Bounded 'C:\Windows\System32\schtasks.exe' "/Run /TN `"\WSL2 keepalive ($($wd.distro))`"" 5000)
+      }
       Start-Sleep -Seconds 3
-      $kaState = try { "$((Get-ScheduledTask -TaskPath '\' -TaskName $kaName -ErrorAction SilentlyContinue).State)" } catch { '' }
+      foreach ($wd in $watched) { $kaStates[$wd.distro] = Get-KeepaliveState $wd.distro }
       $donorPid = [NovaWslWatch]::FindDonorPid("$($cfg.ownerSid)")
     }
-    $kaOk = ($kaState -eq 'Running')
-    $cmd = "`"$wslExe`" -d $($cfg.distro) -u $($cfg.user) --exec /bin/true"
-    $execRc = [NovaWslWatch]::RunAsOwner($donorPid, "$($cfg.ownerSid)", $winUser, $winDomain, $cmd, 10000)
-    $execOk = ($execRc -eq 0)
-    $sshOk = [NovaWslWatch]::ProbeSshBanner('127.0.0.1', [int]$cfg.wslSshPort, 5000)
-    $wslOk = $kaOk -and $execOk -and $sshOk
-    $wslWhy = "keepalive=$kaState donor=$donorPid exec=$execOk(rc=$execRc) sshd=$sshOk"
+    $oks = New-Object 'bool[]' $watched.Count
+    $whys = @()
+    for ($i = 0; $i -lt $watched.Count; $i++) {
+      $wd = $watched[$i]
+      $kaOk = ($kaStates[$wd.distro] -eq 'Running')
+      $cmd = "`"$wslExe`" -d $($wd.distro) -u $($wd.user) --exec /bin/true"
+      $execRc = [NovaWslWatch]::RunAsOwner($donorPid, "$($cfg.ownerSid)", $winUser, $winDomain, $cmd, 10000)
+      $execOk = ($execRc -eq 0)
+      $sshOk = [NovaWslWatch]::ProbeSshBanner('127.0.0.1', [int]$wd.sshPort, 5000)
+      $oks[$i] = $kaOk -and $execOk -and $sshOk
+      $whys += "$($wd.distro): keepalive=$($kaStates[$wd.distro]) exec=$execOk(rc=$execRc) sshd=$sshOk"
+    }
+    $wslOk = [NovaWslWatch]::WslUp($oks)
+    $wslWhy = "donor=$donorPid $($whys -join '; ')"
 
     $tsExe = 'C:\Program Files\Tailscale\tailscale.exe'
     $obs = New-Object TailObs('running', $true, $true, 'answers')
@@ -1383,7 +1426,9 @@ switch ($Action) {
         if (-not $Dry) {
           # Shut down WSL before ending the keepalive task so donorPid (if keepalive owns it) is still alive, with S4U fallback if donorPid is 0.
           [void][NovaWslWatch]::RunAsOwner($donorPid, "$($cfg.ownerSid)", $winUser, $winDomain, "`"$wslExe`" --shutdown", 15000)
-          [void](Invoke-Bounded 'C:\Windows\System32\schtasks.exe' "/End /TN `"$kaTask`"" 5000)
+          foreach ($wd in $watched) {
+            [void](Invoke-Bounded 'C:\Windows\System32\schtasks.exe' "/End /TN `"\WSL2 keepalive ($($wd.distro))`"" 5000)
+          }
           foreach ($pn in 'wsl', 'wslhost', 'wslrelay') {
             foreach ($pr in @([Diagnostics.Process]::GetProcessesByName($pn))) {
               try { $pr.Kill() } catch { }
@@ -1394,7 +1439,9 @@ switch ($Action) {
             try { $pr.Kill() } catch { }
           }
           [void](Invoke-Bounded 'C:\Windows\System32\sc.exe' 'start WslService' 10000)
-          [void](Invoke-Bounded 'C:\Windows\System32\schtasks.exe' "/Run /TN `"$kaTask`"" 5000)
+          foreach ($wd in $watched) {
+            [void](Invoke-Bounded 'C:\Windows\System32\schtasks.exe' "/Run /TN `"\WSL2 keepalive ($($wd.distro))`"" 5000)
+          }
         }
       }
       if ([NovaWslWatch]::Rung1Tail($tail)) {
