@@ -86,10 +86,21 @@ type serviceView struct {
 	Code        int      `json:"code"`   // the HTTP status the check got; 0 for none
 }
 
-// managed is the inventory's managed group (build): a machine with no role and no runner of any kind, a host the
+// managed is the inventory's managed group (build): a machine with no worker role and no runner of any kind, a host the
 // fleet reaches but never works on.
 func managed(v map[string]string) bool {
-	return strings.TrimSpace(v["roles"]) == "" && cmp.Or(v["runners"], "0") == "0" && v["runner_scopes"] == "" && v["windows_runners"] == "" && v["windows_admin_runners"] == ""
+	return managedRoles(v["roles"]) && cmp.Or(v["runners"], "0") == "0" && v["runner_scopes"] == "" && v["windows_runners"] == "" && v["windows_admin_runners"] == ""
+}
+
+// managedRoles: roles that name no worker role (bench, runner, services): none, or only what a managed machine is
+// (git, infra), which never makes it a worker, a runner or a seat.
+func managedRoles(roles string) bool {
+	for _, r := range strings.Split(roles, ",") {
+		if r = strings.TrimSpace(r); r != "" && r != "git" && r != "infra" {
+			return false
+		}
+	}
+	return true
 }
 
 // scopeCounts are a runner_scopes or windows_runners value's scopes: the URL's owner or owner/repo and the count

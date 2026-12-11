@@ -62,7 +62,7 @@ var (
 	gitOwner    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 	gitName     = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
-	roleWord    = regexp.MustCompile(`^(bench|runner|services)$`)
+	roleWord    = regexp.MustCompile(`^(bench|runner|services|git|infra)$`)
 	hostWord    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+$`)
 	envName     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	tierWord    = regexp.MustCompile(`^(flash|pro|heavy|frontier)$`)

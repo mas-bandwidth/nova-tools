@@ -306,8 +306,8 @@ empty fleet. nova-config (`cmd/nova-config/README.md`) keeps the machines and se
 prints each machine as a host in the groups its roles name (`bench`, `runner`, `services`, so `-l bench` runs on
 every bench), with its service rows as the host variable `nova_services` (always present; empty means none).
 
-A machine whose row has no roles, no runners, no runner_scopes and no Windows runners (and is not a plain Windows
-host) is in the group `managed`: a tailnet box with a name to ssh to and nothing more (`mail`, `web`), never a CI
+A machine whose row has no roles but `git` or `infra`, no runners, no runner_scopes and no Windows runners (and is
+not a plain Windows host) is in the group `managed` (and in `git` or `infra` when its roles say so): a tailnet box with a name to ssh to and nothing more (`mail`, `web`), never a CI
 runner and never a sprint worker. The worker plays never reach it (they target `bench`, `runner` and `services`), and
 neither do `seat` and `secrets-refresh` (they target `all:!windows:!managed`), so it holds no seat and no copy of
 the secrets store. `tailscale`, `sshd`, `openssh`, `prompt` and `ssh-names` do reach it: that is what such a machine

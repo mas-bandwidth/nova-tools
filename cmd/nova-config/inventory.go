@@ -30,6 +30,8 @@ type inventory struct {
 	Services group `json:"services"`
 	Windows  group `json:"windows"`
 	Managed  group `json:"managed"`
+	Git      group `json:"git"`
+	Infra    group `json:"infra"`
 }
 
 // unsafeText is free text a row carries (argv, env values, log), printed as
@@ -133,7 +135,7 @@ func build(machines []Row, services []Row, local string) (*inventory, error) {
 	if cs := adminClashes(machines, ""); len(cs) > 0 {
 		return nil, refused("%s; run: nova-config machine set %s --windows_admin_runners <value>", cs[0].msg, cs[0].machine)
 	}
-	groups := map[string][]string{"bench": {}, "runner": {}, "services": {}, "windows": {}, "managed": {}}
+	groups := map[string][]string{"bench": {}, "runner": {}, "services": {}, "windows": {}, "managed": {}, "git": {}, "infra": {}}
 	all := []string{}
 	for _, r := range machines {
 		m, v := r.Name, r.F
@@ -215,5 +217,6 @@ func build(machines []Row, services []Row, local string) (*inventory, error) {
 	}
 	inv.All = group{Hosts: all}
 	inv.Bench, inv.Runner, inv.Services, inv.Windows, inv.Managed = group{Hosts: groups["bench"]}, group{Hosts: groups["runner"]}, group{Hosts: groups["services"]}, group{Hosts: groups["windows"]}, group{Hosts: groups["managed"]}
+	inv.Git, inv.Infra = group{Hosts: groups["git"]}, group{Hosts: groups["infra"]}
 	return inv, nil
 }

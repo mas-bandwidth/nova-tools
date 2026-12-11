@@ -799,12 +799,19 @@ func (u *upRun) steps() int {
 }
 
 // ready names the machines a play can run on: reached, with a row (and the runner role, with roles).
-// managedRow is a row nova-config's inventory puts in group managed (cmd/nova-config/inventory.go); one not read is not.
+// managedRow is a row nova-config's inventory puts in group managed (cmd/nova-config/inventory.go): no worker role (none,
+// or only git or infra, which say what a managed machine is) and no runner of any kind; one not read is not.
 func managedRow(r map[string]any) bool {
 	s := func(f string) string { v, _ := r[f].(string); return v }
 	roles, read := r["roles"].(string)
 	n, _ := r["runners"].(float64)
-	return read && strings.TrimSpace(roles) == "" && n == 0 && !strings.EqualFold(s("os"), "windows") && s("runner_scopes")+s("windows_runners")+s("windows_admin_runners") == ""
+	worker := false
+	for _, role := range strings.Split(roles, ",") {
+		if role = strings.TrimSpace(role); role != "" && role != "git" && role != "infra" {
+			worker = true
+		}
+	}
+	return read && !worker && n == 0 && !strings.EqualFold(s("os"), "windows") && s("runner_scopes")+s("windows_runners")+s("windows_admin_runners") == ""
 }
 
 func (u *upRun) ready(roles bool) (names []string) {

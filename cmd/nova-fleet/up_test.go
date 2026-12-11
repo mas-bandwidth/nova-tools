@@ -1204,6 +1204,11 @@ func TestManagedRow(t *testing.T) {
 		{nil, false},
 		{map[string]any{"name": "x"}, false}, // no roles read: not known to be managed
 		{map[string]any{"roles": "bench"}, false},
+		{map[string]any{"roles": "git", "runners": 0.0}, true}, // git and infra say what a managed machine is
+		{map[string]any{"roles": "infra"}, true},
+		{map[string]any{"roles": "git,infra"}, true},
+		{map[string]any{"roles": "bench,git"}, false}, // beside a worker role it is a worker
+		{map[string]any{"roles": "git", "runners": 1.0}, false},
 		{map[string]any{"roles": "", "runners": 2.0}, false},
 		{map[string]any{"roles": "", "runner_scopes": "https://github.com/o/r=1"}, false},
 		{map[string]any{"roles": "", "windows_runners": "https://github.com/o/r=1"}, false},
