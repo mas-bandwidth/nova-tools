@@ -187,3 +187,47 @@ func TestTailnetPolicyTestsGuestSSH(t *testing.T) {
 	assert.True(t, accept, "the control node reaches a guest's sshd")
 	assert.True(t, deny, "a runner does not")
 }
+
+// TestWSLGuestReviewGuards: the cold review's guards, each held as data. A guest's jobs open no AF_VSOCK socket (each
+// unit denies the family, and the play proves it as the login under that property, with a witness); the guest's login
+// and root authorize the control node's key alone; the guests' runner uid is free in the host distro; WSLg is off for
+// the VM and the lockdown scan reads the WSL tmpfs mounts; the guest upgrades its packages and keeps them upgraded; its
+// folder on Windows is proved closed on every run; and every runner group a scope names is read back from GitHub.
+func TestWSLGuestReviewGuards(t *testing.T) {
+	t.Parallel()
+	unit := fileText(t, roleDir+"/templates/runner.service.j2")
+	assert.Contains(t, unit, "{% if github_runner_deny_vsock | bool %}")
+	assert.Contains(t, unit, "RestrictAddressFamilies=~AF_VSOCK")
+	assert.Contains(t, fileText(t, roleDir+"/defaults/main.yml"), `github_runner_deny_vsock: "{{ 'microsoft' in (ansible_facts['kernel'] | lower) }}"`)
+	vs := fileText(t, roleDir+"/tasks/wsl-vsock-check.yml")
+	for _, want := range []string{"RestrictAddressFamilies=~AF_VSOCK", "socket.AF_VSOCK", "s.connect((2, 50001))", "{ name: witness, props: [] }", "RUNNER-VSOCK-OPEN"} {
+		assert.Contains(t, vs, want)
+	}
+	unix := roleTaskFile(t, "unix.yml")
+	assert.Less(t, taskIndex(unix, "each wanted runner"), taskIndex(unix, "no job reaches the Windows host's vsock services (WSL2)"), "proved once the units are written")
+
+	g := roleTaskFile(t, "wsl-guest.yml")
+	assert.Equal(t, "controlkey", asText(runnerTask(t, g, "the control node's key (the guest's login and root authorize it alone)")["ansible.builtin.include_role"].(map[string]any)["name"]))
+	assert.Contains(t, asText(runnerTask(t, g, "the guests' runner uid is free here")["ansible.builtin.assert"].(map[string]any)["that"]), "rc == 2")
+	assert.Equal(t, "guiApplications=false", asText(runnerTask(t, g, "WSLg off in .wslconfig")["ansible.builtin.lineinfile"].(map[string]any)["line"]))
+	assert.NotContains(t, fileText(t, roleDir+"/tasks/wsl-guest.yml"), "NOPASSWD")
+
+	sh := fileText(t, roleDir+"/files/wsl-guest-setup.sh")
+	assert.Contains(t, sh, "full-upgrade")
+	assert.Contains(t, sh, `APT::Periodic::Unattended-Upgrade "1";`)
+
+	ps := fileText(t, roleDir+"/files/runner-windows.ps1")
+	i := strings.Index(ps, "  'guest' {")
+	act := ps[i : i+strings.Index(ps[i:], "\n  'pagefile' {")]
+	assert.Less(t, strings.Index(act, "[NovaTree]::OpenPath($Disk, [string[]]@($root, $Dir), $Openers)"), strings.Index(act, `"GUEST $Distro ok dir=$Dir"`), "a registered guest's folder is proved closed on every run")
+
+	lock := fileText(t, roleDir+"/tasks/lockdown.yml")
+	assert.Contains(t, lock, "grep -E '^/mnt/wslg?(/|$)'")
+
+	scope := roleTaskFile(t, "scope.yml")
+	assert.Less(t, taskIndex(scope, "the scope's GitHub runner group, read back before any runner is set"), taskIndex(scope, "Linux and macOS"))
+	gc := fileText(t, roleDir+"/tasks/group-check.yml")
+	for _, want := range []string{"actions/runner-groups", "--paginate", "@refs/heads/main$", "RUNNER-GROUP-REFUSED", "github_runner_group_workflows"} {
+		assert.Contains(t, gc, want)
+	}
+}

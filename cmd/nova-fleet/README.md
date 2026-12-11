@@ -616,14 +616,22 @@ the fleet login's `~/.cargo` and `~/.rustup`, that the host lacks. Not the runne
 empties after every job, so a test's leftovers never reach `/tmp` (amd-2 and amd-3, 2026-12-03: a 16G tmpfs `/tmp` at
 84% and the swap at 99%). A `TMPDIR` in the record's `runner_env` is one directory for every runner of the login, so the
 play refuses it on Linux (`RUNNER-TMPDIR`); remove it from the record. A job that breaks on the sandbox because it
-hard-codes `/tmp` is fixed, not the unit. `github_runner_sandbox: false` removes the lines for one run. Rootless containers (`tasks/containers.yml`): the
-runner login lingers (`loginctl enable-linger`), so systemd makes its `/run/user/<uid>` at every boot, a tmpfs; the unit
-sets `XDG_RUNTIME_DIR` to it, waits for `user@<uid>.service`, and opens it and `~/.local/share/containers` (made by the
-play, 0700) for writing, so podman's run root is per boot and its storage writable. Before this podman put its run root
+hard-codes `/tmp` is fixed, not the unit. `github_runner_sandbox: false` removes the lines for one run. Rootless containers (`tasks/containers.yml`): a
+runner login of its own has no user manager: it never lingers (a lingering one is turned off), its `user@<uid>.service`
+is masked, and a user unit under its `~/.config/systemd/user` fails the run (`RUNNER-LOGIN-USER-UNITS`), so no job
+starts work through a systemd of the login's (`systemd-run --user`) outside its unit's sandbox or past a reboot. Its
+per-boot run dir is `/run/nova-runner/<uid>` (`github_runner_run_dir`, 0700, made at every boot by systemd-tmpfiles,
+`/etc/tmpfiles.d/nova-runner-run.conf`), and podman, with no user session, reads root's
+`/etc/nova-runner-containers.conf` (cgroupfs manager, file events; `CONTAINERS_CONF_OVERRIDE`); the fleet login's (a WSL
+distro with interop) is its `/run/user/<uid>` (it lingers). The unit sets `XDG_RUNTIME_DIR` to it and opens it and
+`~/.local/share/containers` (made by the play, 0700) for writing, so podman's run root is per boot and its storage
+writable. On WSL2 (`github_runner_deny_vsock`) the unit also sets `RestrictAddressFamilies=~AF_VSOCK` ("A WSL guest
+distro"). Before this podman put its run root
 on disk under the old `TMPDIR` and its database kept that path, so every podman call after a reboot failed "boot ID
 differs" (amd-1 and hulk, 2026-12-04). A login whose podman database predates it is reset once by the play (`podman
 system reset --force` as the login, `PODMAN-RESET`: its images and containers go), marked by
-`~/.local/share/nova-podman-runroot-reset`; a second run changes nothing. The wall for a
+`~/.local/share/<github_runner_podman_marker>` (`nova-podman-runroot-reset-2` for a runner login of its own, whose run
+root moved); a second run changes nothing. The wall for a
 Mac or Windows runner is not this one:
 
 | Host type | What wraps a job | Where it can write |
@@ -1159,7 +1167,8 @@ and shut from `tag:runner`. The guest's name is its distro's name on Windows.
 2. as root inside it (`wsl.exe -d <name> -u root`, `files/wsl-guest-setup.sh`): `/etc/wsl.conf` written whole, systemd
    on, the login the default, its hostname its name, `[interop] enabled=false`, `appendWindowsPath=false`,
    `[automount] enabled=false`; the login with a locked password and no sudo, and it and root (the guest's admin login,
-   its row's `--admin root`: "The admin login") with the host login's authorized keys; `openssh-server` listening on the port (`/etc/ssh/sshd_config.d/10-nova-wsl-guest.conf`,
+   its row's `--admin root`: "The admin login") authorizing the control node's key alone (the `controlkey` role); the
+   guests' runner uid (`github_runner_wsl_guest_uid`) free in the host distro, else `WSL-GUEST` stops the run; `openssh-server` listening on the port (`/etc/ssh/sshd_config.d/10-nova-wsl-guest.conf`,
    `ssh.service` rather than `ssh.socket`);
    its ed25519 host key, read inside it the same way (as a provider's console shows a new machine's), is pinned in the
    control node's `~/.ssh/known_hosts` at `[<address>]:<port>`, so the first play over its own `sshd` checks a key that
@@ -1170,7 +1179,8 @@ A guest is not `join`ed (join gives the login sudo, and a guest's row names its 
 runs after its login (`install`, `seat`, `secrets-refresh`, `runner-packages`, `sdk-toolchain`) are run on it by name.
 
 Lines: `GUEST <host> <name> ok|imported dir=<dir>` and `GUEST-SETUP <host> <name> wslconf=ok|set user=ok|made keys=<n>
-sshd=ok|set restart=owed|no`; `--check` prints `GUEST-PLAN <host> <name> user=<login> sshd_port=<port> ...`. Then the
+upgraded=<n> autoupgrade=ok|set sshd=ok|set restart=owed|no` (`GUEST-OPEN`, exit 11, when an ordinary Windows account may
+write, own or move aside the guest's folder or one above it, checked on every run); `--check` prints `GUEST-PLAN <host> <name> user=<login> sshd_port=<port> ...`. Then the
 keepalive and the watchdog hold it as they hold the host (above), and its Windows side is audited on the host. Every
 play that reaches the guest itself does so over its own `sshd`; on it `windows-runners`, `audit`'s Windows check,
 `tailscale` and the firewall do nothing (its node and its firewall are the host's Windows, and a rule set in it would
@@ -1188,10 +1198,45 @@ Any of them wrong fails the run, `RUNNER-LOGIN-WSL-INTEROP <machine>: <what>`, n
 kernel's `WSLInterop` binfmt entry is not read: a host distro with interop registers it for the one kernel every distro
 shares, and it runs nothing without the distro's own socket.
 
+**Vsock.** Interop off is not the whole wall: every distro of the one VM opens `AF_VSOCK` sockets to the Windows host
+(CID 2), where WSL serves drvfs on fixed ports, `C:\` as the Windows account that started WSL, to any process that
+speaks 9p, interop or not. So each runner unit on WSL2 sets `RestrictAddressFamilies=~AF_VSOCK` (a seccomp filter every
+process of a job inherits and cannot drop), and a runner login of its own has no other way to start a process: no user
+manager (masked, never lingering), no ssh (`DenyUsers` and the nftables table), no password, no sudo, and a job's file
+system read-only for cron and at. After the units are written, `github-runners` proves it as the login under that same
+property (`tasks/wsl-vsock-check.yml`, `systemd-run -p User=<login> -p RestrictAddressFamilies=~AF_VSOCK python3`):
+`socket(AF_VSOCK)` must be refused, with a witness run without the property showing the probe sees the family; a unit
+without it, or a socket, fails the run (`RUNNER-VSOCK-OPEN`). Line: `RUNNER-VSOCK <machine> <login> units=<n>
+denied=VSOCK refused errno=<n> witness=VSOCK open ...`. By hand on the guest:
+
+```
+sudo systemd-run --quiet --wait --pipe --collect -p User=ghrunner -p RestrictAddressFamilies=~AF_VSOCK \
+  python3 -I -c 'import socket; socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)'   # must fail: Address family not supported
+```
+
+**WSLg.** `/mnt/wslg` (its sockets and runtime dir) and `/mnt/wsl` are tmpfs mounts every distro of the VM shares, so the
+lockdown scan reads them as well as the real file systems, and the host's `windows-runners` turns WSLg off in the
+Windows account's `.wslconfig` (`[wsl2] guiApplications=false`; `WSLCONFIG <host> guiApplications=false
+ok|set restart=owed`: it applies once WSL restarts, which the play never does).
+
+**Its packages.** `wsl-guest-setup.sh` runs `apt-get full-upgrade` on every run and keeps `unattended-upgrades` on.
+
+**What it reaches on its host.** One network: the host distro's listeners and, with mirrored networking, Windows' own,
+loopback ones too. On a Windows 11 host with the fleet's host distro, read with `ss -ltnupx` and `Get-NetTCPConnection
+-State Listen`: in the host distro sshd (22), Redis on loopback (6379, password), systemd-resolved (53) and its unix
+sockets (those are not the guest's: unix sockets live in each distro's own `/run`; one abstract socket, systemd-udevd's,
+is per distro too); on Windows RPC (135), SMB (139, 445), the RPC endpoint ports (49664-49747), Windows' own
+loopback services (127.0.0.1: ZeroTier's API, vendor agents) and whatever the person installs. Each answers only
+with its own authentication; none is opened by the guest's settings, and none is closed by them either.
+
 **The host's runners.** The host distro keeps interop, so its own runners (`runner_scopes`) run as its login, which
 is the Windows account's equal: give it only jobs that need Windows from Linux, on a label of their own that no other
 job names, registered into a GitHub runner group restricted to that one workflow at `refs/heads/main` (`@<set>/<group>`
-in the scope; the group's workflow list is GitHub's, set with `gh api`), and nothing else.
+in the scope; the group's workflow list is GitHub's, set with `gh api`), and nothing else. `github-runners` reads
+every group a scope names back from GitHub before any runner of it is set (`tasks/group-check.yml`): the group must
+exist; runners that act as the Windows account must be in one restricted to workflows, each at `refs/heads/main`; and a
+group named in `github_runner_group_workflows` must allow exactly its list. Else `RUNNER-GROUP-REFUSED`, nothing
+changed; each group read prints `RUNNER-GROUP <machine> <group> restricted=<bool> workflows=<list>`.
 
 **Removing a guest** from the record (`nova-config machine remove <name>`, or `--wsl_host ''`) does not retire it: the
 next `windows-runners` on the host watches it no longer, and nothing else looks at it. Retire it by hand, after its

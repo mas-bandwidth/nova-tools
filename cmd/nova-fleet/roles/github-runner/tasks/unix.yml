@@ -210,6 +210,14 @@
   loop: "{{ github_runner_want }}"
   loop_control: { loop_var: runner_index }
 
+# On WSL2, a runner login of its own (a guest distro's runners): no job can open AF_VSOCK to the Windows host
+# (wsl-vsock-check.yml), proved once the units are written
+- name: no job reaches the Windows host's vsock services (WSL2)
+  ansible.builtin.include_tasks: wsl-vsock-check.yml
+  when: >-
+    github_runner_want | length > 0 and ansible_facts['system'] == 'Linux' and 'microsoft' in (ansible_facts['kernel'] | lower)
+    and github_runner_other | bool and not ansible_check_mode
+
 # The CI rules, by default on every runner this role sets up: the job hooks, the .env pointing at them, and an idle
 # runner restarted to read it (tasks/ci-rules.yml).
 - name: the CI rules on these runners

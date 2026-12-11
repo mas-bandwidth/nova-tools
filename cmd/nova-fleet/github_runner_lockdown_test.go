@@ -69,7 +69,7 @@ func TestRunnerLoginLockdown(t *testing.T) {
       -o -path "/snap/*/*/dev" \) -prune \
     -o \( -writable -o -user "$me" \) ! -type l -print 2>/dev/null
   r1=$?
-  find /run -xdev \( -path "/run/user/$uid" -o -path /run/lock -o -path /run/screen \) -prune \
+  find /run -xdev \( -path "/run/user/$uid" -o -path "/run/nova-runner/$uid" -o -path /run/lock -o -path /run/screen \) -prune \
     -o \( -writable -o -user "$me" \) ! -type l ! -type s -print 2>/dev/null
 `, sh[findAt:findAt+findEnd], "what it can write and what it owns, but its home, the kernel's, the named scratch places and /run's sockets")
 	assert.NotContains(t, sh, "-perm -1002", "no sticky directory is shared scratch but the named ones")

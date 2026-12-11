@@ -11,7 +11,10 @@
 #   sshd               openssh-server, listening on PORT (/etc/ssh/sshd_config.d/10-nova-wsl-guest.conf), started by
 #                      ssh.service at boot (ssh.socket off): WSL2 distros share one network, and 22 is the host's
 #
-# One line: GUEST-SETUP NAME wslconf=ok|set user=ok|made keys=<n> sshd=ok|set restart=owed|no. restart=owed: the
+#   packages           apt-get full-upgrade on every run, and unattended-upgrades installed and on (daily)
+#
+# One line: GUEST-SETUP NAME wslconf=ok|set user=ok|made keys=<n> upgraded=<n> autoupgrade=ok|set sshd=ok|set
+# restart=owed|no. restart=owed: the
 # guest runs on the old /etc/wsl.conf until wsl.exe --terminate NAME (the play does it).
 set -eu
 name=$1 user=$2 port=$3 keys=$4
@@ -68,10 +71,26 @@ for who in "$user" root; do
 done
 n=$(grep -c . "$ak" || true)
 
+# every package current now, and kept so by unattended-upgrades (security updates daily): a guest is a fresh image
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -q >/dev/null
+upgraded=$(apt-get -s full-upgrade | grep -c '^Inst ' || true)
+if [ "$upgraded" -gt 0 ]; then apt-get -y -q -o Dpkg::Options::=--force-confold full-upgrade >/dev/null; fi
+auto=ok
+if ! dpkg-query -W -f='${Status}' unattended-upgrades 2>/dev/null | grep -q 'install ok installed'; then
+	apt-get install -y -q unattended-upgrades >/dev/null
+	auto=set
+fi
+wantauto='APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";'
+if [ "$(cat /etc/apt/apt.conf.d/20auto-upgrades 2>/dev/null)" != "$wantauto" ]; then
+	printf '%s\n' "$wantauto" >/etc/apt/apt.conf.d/20auto-upgrades
+	auto=set
+fi
+
 sshd=ok
 if ! command -v sshd >/dev/null 2>&1 && [ ! -x /usr/sbin/sshd ]; then
-	DEBIAN_FRONTEND=noninteractive apt-get update -q >/dev/null
-	DEBIAN_FRONTEND=noninteractive apt-get install -y -q openssh-server >/dev/null
+	apt-get install -y -q openssh-server >/dev/null
 	sshd=set
 fi
 conf=/etc/ssh/sshd_config.d/10-nova-wsl-guest.conf
@@ -87,4 +106,4 @@ if systemctl is-enabled ssh.socket >/dev/null 2>&1 || ! systemctl is-enabled ssh
 	systemctl enable ssh.service >/dev/null 2>&1
 	sshd=set restart=owed
 fi
-echo "GUEST-SETUP $name wslconf=$wslconf user=$made keys=$n sshd=$sshd restart=$restart"
+echo "GUEST-SETUP $name wslconf=$wslconf user=$made keys=$n upgraded=$upgraded autoupgrade=$auto sshd=$sshd restart=$restart"

@@ -46,7 +46,8 @@
 #             downloaded beside -Dir and imported there as WSL2 distro -Distro (wsl.exe --import), then the download is
 #             deleted. -Dir and its parent are made sealed to SYSTEM and Administrators first (one found unsealed is
 #             PLANTED, exit 11, nothing changed), so an ordinary runner's job never changes the disk a guest boots from.
-#             A registered distro is left as it is:
+#             A registered distro is left as it is, -Dir and its parent proved closed every run (no ordinary account may
+#             write, own or move them aside: [NovaTree]::OpenPath, else GUEST-OPEN, exit 11):
 #             GUEST <distro> ok|imported dir=<dir>; GUEST-ROOTFS-SHA (exit 11) on a checksum that differs,
 #             GUEST-IMPORT-FAILED (exit 6) when wsl.exe --import fails.
 #   pagefile  -SizeMb                                 C:\pagefile.sys fixed at -SizeMb (initial = maximum), system management
@@ -982,9 +983,15 @@ switch ($Action) {
     if (-not $proc.WaitForExit(15000)) { try { $proc.Kill() } catch { }; 'WSL-LIST-TIMEOUT'; exit 6 }
     $proc.WaitForExit()
     $listed = @($outTask.GetAwaiter().GetResult() -split '\r?\n' | ForEach-Object { ("$_" -replace '\0', '').Trim() } | Where-Object { $_ })
-    if ($listed -contains $Distro) { "GUEST $Distro ok dir=$Dir"; break }
     Add-TreeApi
     $root = Split-Path $Dir
+    if ($listed -contains $Distro) {
+      # every run: no ordinary account may write, own or move aside the guest's disk or a folder above it (the folders
+      # carry WSL's own grant to its VM, so the check is the openers', not the seal's exact list)
+      $open = [NovaTree]::OpenPath($Disk, [string[]]@($root, $Dir), $Openers)
+      if ($open) { "GUEST-OPEN ${open}: an ordinary runner's job could change the disk $Distro boots from; close it (icacls) and run again"; exit 11 }
+      "GUEST $Distro ok dir=$Dir"; break
+    }
     Seal-Dir $root @()
     Seal-Dir $Dir @()
     $tar = Join-Path $root "$Distro.rootfs.tar.gz"

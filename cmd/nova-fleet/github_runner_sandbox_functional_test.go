@@ -152,14 +152,18 @@ func TestRunnerUnitSandboxWritesOnlyItsOwnWorkDir(t *testing.T) {
 	assert.Empty(t, sandboxProblems(service, "/home/ghrunner-t", dir, base), service)
 	assert.Contains(t, service, "\nReadWritePaths=/home/ghrunner-t/.rust-homes/o-r-1\n")
 
-	// rootless podman (containers.yml sets github_runner_uid): its run root on the login's per-boot /run/user/<uid>, which
-	// the unit waits for, and its storage, both writable; without the uid neither line is written (amd-1 and hulk,
+	// rootless podman (containers.yml sets github_runner_uid): a runner login of its own's run root on its per-boot
+	// /run/nova-runner/<uid> from systemd-tmpfiles (it has no user manager to wait for), and its storage, both writable; without the uid neither line is written (amd-1 and hulk,
 	// 2026-12-04: "boot ID differs" with a run root on disk, a read-only ~/.local/share/containers under ProtectHome)
 	service, _, _ = renderRunnerUnits(t, "-e", "github_runner_user=ghrunner-t", "-e", "github_runner_uid=1234")
 	assert.Empty(t, sandboxProblems(service, "/home/ghrunner-t", dir, base), service)
-	assert.Contains(t, service, "\nEnvironment=XDG_RUNTIME_DIR=/run/user/1234\n")
-	assert.Contains(t, service, "\nReadWritePaths=-/run/user/1234\nReadWritePaths=-/home/ghrunner-t/.local/share/containers\n")
-	assert.Contains(t, service, "\nWants=user@1234.service\nAfter=user@1234.service\n")
+	assert.Contains(t, service, "\nEnvironment=XDG_RUNTIME_DIR=/run/nova-runner/1234\nEnvironment=CONTAINERS_CONF_OVERRIDE=/etc/nova-runner-containers.conf\n")
+	assert.Contains(t, service, "\nReadWritePaths=-/run/nova-runner/1234\nReadWritePaths=-/home/ghrunner-t/.local/share/containers\n")
+	assert.Contains(t, service, "\nAfter=systemd-tmpfiles-setup.service\n")
+	assert.NotContains(t, service, "user@1234", "a runner login of its own has no user manager")
+	assert.NotContains(t, service, "RestrictAddressFamilies", "AF_VSOCK is closed on WSL2 only")
+	vs, _, _ := renderRunnerUnits(t, "-e", "github_runner_user=ghrunner-t", "-e", "github_runner_uid=1234", "-e", "github_runner_deny_vsock=true")
+	assert.Contains(t, vs, "\nRestrictAddressFamilies=~AF_VSOCK\n", "no job reaches the Windows host's vsock services")
 	assert.NotContains(t, service, "ReadWritePaths=-/home/ghrunner-t/.local/share\n", "only podman's storage, not all of ~/.local/share")
 	service, _, _ = renderRunnerUnits(t, "-e", "github_runner_user=ghrunner-t")
 	assert.NotContains(t, service, "XDG_RUNTIME_DIR")

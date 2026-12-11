@@ -85,6 +85,10 @@
   ansible.builtin.set_fact:
     github_runner_label_string: "{{ github_runner_label_list | unique | sort | join(',') }}"
 
+- name: the scope's GitHub runner group, read back before any runner is set
+  ansible.builtin.include_tasks: group-check.yml
+  when: ansible_facts['system'] == 'Linux'
+
 - name: Linux and macOS
   ansible.builtin.include_tasks: unix.yml
 
