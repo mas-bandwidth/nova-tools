@@ -88,12 +88,15 @@ CREATE TABLE IF NOT EXISTS config.services (
     url        text NOT NULL DEFAULT '' CHECK (url ~ '^(https?://[^/?#@[:space:]]+(/[^?#[:space:]]*)?)?$'),
     aliases    text NOT NULL DEFAULT '' CHECK (aliases ~ '^([a-z0-9][a-z0-9.-]*(,[a-z0-9][a-z0-9.-]*)*)?$'),
     description text NOT NULL DEFAULT '' CHECK (description !~ '[[:cntrl:]]'),
+    "user"     text NOT NULL DEFAULT '' CHECK ("user" ~ '^([a-z_][a-z0-9_-]{0,31})?$'),
     CHECK ((every > 0) <> keepalive)
 );
 -- A services table made before the url, aliases and description columns gets them here ('': none); on one that has them this does nothing.
 ALTER TABLE config.services ADD COLUMN IF NOT EXISTS url text NOT NULL DEFAULT '' CHECK (url ~ '^(https?://[^/?#@[:space:]]+(/[^?#[:space:]]*)?)?$');
 ALTER TABLE config.services ADD COLUMN IF NOT EXISTS aliases text NOT NULL DEFAULT '' CHECK (aliases ~ '^([a-z0-9][a-z0-9.-]*(,[a-z0-9][a-z0-9.-]*)*)?$');
 ALTER TABLE config.services ADD COLUMN IF NOT EXISTS description text NOT NULL DEFAULT '' CHECK (description !~ '[[:cntrl:]]');
+-- user is the login the service runs as on its machine ('': the fleet's own login); a table made before it gets it here.
+ALTER TABLE config.services ADD COLUMN IF NOT EXISTS "user" text NOT NULL DEFAULT '' CHECK ("user" ~ '^([a-z_][a-z0-9_-]{0,31})?$');
 CREATE INDEX IF NOT EXISTS services_machine ON config.services (machine, name);
 
 -- A friend: an AI that works on the fleet, named by its bus name. width and

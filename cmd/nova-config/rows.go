@@ -110,6 +110,7 @@ var kinds = map[string]*kind{
 			{name: "url", typ: "url"},
 			{name: "aliases", typ: "list", word: hostWord, hint: "<host,host>"},
 			{name: "description", typ: "text", cut: true, free: true},
+			{name: "user", typ: "login"},
 		}},
 	"harness": {name: "harness", table: "harnesses",
 		fields: []field{{name: "display_name", typ: "text", required: true, free: true}}},
@@ -279,6 +280,10 @@ func (f field) canonical(raw string) (string, error) {
 	case "word":
 		if raw == "" && f.def != "" || raw != "" && !f.word.MatchString(raw) { // the value is quoted back unless empty
 			return "", fmt.Errorf("--%s%s: want one of %s", f.name, strings.TrimSuffix(fmt.Sprintf(" %q", raw), ` ""`), strings.Trim(f.word.String(), "^()$"))
+		}
+	case "login": // a login on the machine the unit runs as; "" is the fleet's own login
+		if raw != "" && !gitUser.MatchString(raw) {
+			return "", fmt.Errorf("--%s %q: want a login name: a lowercase letter or _, then up to 31 of a-z, 0-9, _ and -", f.name, raw)
 		}
 	case "url": // never quoted back: a refused one may carry a password or a key
 		if u, err := url.Parse(raw); raw != "" && (err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" ||
@@ -774,6 +779,9 @@ func checkService(r Row) error {
 		p = append(p, fmt.Sprintf("service %s has --every %s and --keepalive true; a service runs every n seconds or is kept alive, so set one: --every 0 or --keepalive false", r.Name, r.F["every"]))
 	} else if r.F["every"] == "0" && r.F["keepalive"] != "true" {
 		p = append(p, fmt.Sprintf("service %s has neither --every nor --keepalive; want --every <seconds> or --keepalive true", r.Name))
+	}
+	if r.F["user"] != "" && r.F["keys"] != "" {
+		p = append(p, fmt.Sprintf("service %s runs as --user %s and names secrets (--keys %s); the seat's key belongs to the fleet's login, so a service with its own user takes no keys: drop --keys or --user", r.Name, r.F["user"], r.F["keys"]))
 	}
 	if r.F["keys"] != "" && r.F["seat"] == "" {
 		p = append(p, fmt.Sprintf("service %s names secrets (--keys %s) and no --seat to open them from", r.Name, r.F["keys"]))

@@ -51,6 +51,7 @@ type invService struct {
 	Enabled   bool                  `json:"enabled"`
 	Env       map[string]unsafeText `json:"env"`
 	Log       unsafeText            `json:"log"`
+	User      string                `json:"user"` // the login the unit runs as; "" for the fleet's own
 }
 
 // inventoryHint is what a usage error of inventory names.
@@ -116,7 +117,7 @@ func build(machines []Row, services []Row, local string) (*inventory, error) {
 				return nil, refused("service %s has corrupt %s (%v); run: nova-config service set %s --%s <value>", l.Name, f, err, l.Name, f)
 			}
 		}
-		il := invService{Name: l.Name, Seat: l.F["seat"], Keys: []string{}, Env: map[string]unsafeText{}, Log: unsafeText(cmp.Or(l.F["log"], serviceLogDir+"/"+l.Name+".log"))}
+		il := invService{Name: l.Name, Seat: l.F["seat"], User: l.F["user"], Keys: []string{}, Env: map[string]unsafeText{}, Log: unsafeText(cmp.Or(l.F["log"], serviceLogDir+"/"+l.Name+".log"))}
 		_ = json.Unmarshal([]byte(l.F["argv"]), &il.Argv) // ignored: checked above
 		_ = json.Unmarshal([]byte(l.F["env"]), &il.Env)   // ignored: likewise
 		if l.F["keys"] != "" {

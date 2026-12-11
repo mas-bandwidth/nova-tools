@@ -313,8 +313,10 @@ type Service struct {
 	URL         string `json:"url"`
 	Aliases     string `json:"aliases"`
 	Description string `json:"description"`
-	Created     string `json:"created"`
-	Updated     string `json:"updated"`
+	// User is the login the service runs as on its machine; "" for the fleet's own login.
+	User    string `json:"user"`
+	Created string `json:"created"`
+	Updated string `json:"updated"`
 }
 
 // Provider is a model API endpoint the fleet can call.
