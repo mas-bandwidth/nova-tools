@@ -327,7 +327,7 @@ nova-sprint dashboard, until a listener fails. It writes nothing.
 ![The index page](../../docs/assets/nova-config-dash-index.png)
 
 ```sh
-nova-config dash --listen 127.0.0.1:8091 --index-listen 127.0.0.1:8092 --health ~/.local/state/nova/health-last.txt --month-ceiling 1000
+nova-config dash --listen 127.0.0.1:8091 --index-listen 127.0.0.1:8092 --health ~/.local/state/nova/health-last.txt --peers ~/.local/state/nova/tailscale-status.json --month-ceiling 1000
 ```
 
 ```text
@@ -336,7 +336,7 @@ CONFIG DASH OK fleet=http://127.0.0.1:8091/ index=http://127.0.0.1:8092/ every=1
 
 - The fleet page, at `--listen`: one row per machine with its OS and
   architecture, cores, roles, its runners counted by owner or repository, whether
-  its ssh port answers, and its line in the last health run (ok, fail with what is
+  it is online on the tailnet (from `--peers`), and its line in the last health run (ok, fail with what is
   wrong, or unreachable; the disk report; the last housekeeping run). Then the
   rented boxes, each with its price, when it was rented, its `return_by` and the
   time left (overdue in red), and what it has cost this month; the month's total
@@ -356,11 +356,20 @@ health play writes: a failure reason it does not write shows as `another reason
 (read the health run)`, sshd's own words are not copied, and a housekeeping line
 shows only its time, reason, what it removed and when it ended.
 
+`--peers` names a file holding `tailscale status --json` as the dash's machine
+sees it, which whoever runs the dash rewrites often (every 30 seconds, say; the
+server never runs `tailscale` itself). A machine is online or offline as the
+peer whose `HostName`, or the first label of its `DNSName`, is the machine's
+name (case aside); the file's own machine (`Self`) is online, an offline peer's
+`LastSeen` is shown, and two peers of one name are online if either is. A
+machine no peer names is unknown, and so is every machine when the file was
+written more than two minutes ago (the page says the file is stale) or is not
+given. A file that does not parse keeps the last good one and says so in a chip.
+
 The pages ask for their data once a second, and a request is answered from the
 copy the server last made: no request reaches the store, the disk or the network.
-The server reads the store and the health file at most every `--every` (default
-10s, at least 2s) and probes (a TCP connect to each machine's port 22, a HEAD of
-each url, 8 at a time, 4 seconds each, a round at most a minute) at most once a
+The server reads the store, the health file and the peers file at most every
+`--every` (default 10s, at least 2s) and probes (a HEAD of each url, 8 at a time, 4 seconds each, a round at most a minute) at most once a
 minute, apart from the reads so a slow round never delays them, and only while a
 page was asked for in the last minute; with nobody looking it reads nothing. A
 read that fails keeps the last rows and says so in a chip. `/healthz` answers 503

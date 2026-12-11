@@ -101,15 +101,16 @@ ok: [edge-1] => {
 }
 `
 
-// dashPeersText is a saved `tailscale status --json`: bench-1 wrote it (Self, online whatever its own Online says);
-// Bench-2 is offline under a mixed-case HostName, beside an older offline node of the same name; edge-1 is online
-// and named only by its DNSName's first label; bench-3 is on no line.
+// dashPeersText is a saved `tailscale status --json`: bench-1 wrote it (Self, online whatever its own Online says),
+// and an old offline node shares its name; Bench-2 is offline under a mixed-case HostName, beside an older offline
+// node of the same name; edge-1 is online and named only by its DNSName's first label; bench-3 is on no line.
 const dashPeersText = `{
   "Self": {"HostName": "bench-1", "DNSName": "bench-1.tail.ts.net.", "Online": false, "LastSeen": "0001-01-01T00:00:00Z"},
   "Peer": {
     "nodekey:a": {"HostName": "Bench-2", "DNSName": "bench-2.tail.ts.net.", "Online": false, "LastSeen": "2026-03-01T00:10:00Z"},
     "nodekey:b": {"HostName": "localhost", "DNSName": "edge-1.tail.ts.net.", "Online": true, "LastSeen": "0001-01-01T00:00:00Z"},
-    "nodekey:c": {"HostName": "bench-2", "DNSName": "bench-2-1.tail.ts.net.", "Online": false, "LastSeen": "2026-02-01T00:00:00Z"}
+    "nodekey:c": {"HostName": "bench-2", "DNSName": "bench-2-1.tail.ts.net.", "Online": false, "LastSeen": "2026-02-01T00:00:00Z"},
+    "nodekey:d": {"HostName": "bench-1", "DNSName": "bench-1-1.tail.ts.net.", "Online": false, "LastSeen": "2026-02-15T00:00:00Z"}
   }
 }`
 
@@ -149,8 +150,8 @@ func newDashRig(t *testing.T) *dashRig {
 			return dashHealthText + plantedHealth, t0.Add(-25 * time.Minute), nil
 		},
 		readPeers: func() (string, time.Time, error) { return dashPeersText, t0.Add(-30 * time.Second), nil },
-		probe:   r.probe,
-		ceiling: 100000,
+		probe:     r.probe,
+		ceiling:   100000,
 	}
 	r.c = newDashCache(src, 10*time.Second)
 	return r

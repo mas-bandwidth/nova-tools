@@ -1,9 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
-	"cmp"
 	"net/url"
 	"regexp"
 	"slices"
@@ -42,11 +42,11 @@ type machineView struct {
 	Cores     string `json:"cores"` // "" when unknown
 	Roles     string `json:"roles"`
 	Runners   int    `json:"runners"`
-	Scopes    string `json:"scopes"`      // the runners by owner, compact: "org-a 4 · org-b/repo 2"
-	ScopesAll string `json:"scopes_full"` // every scope with its count and labels, one a line
-	Online    string `json:"online"`      // online, offline, or "" when the peers file is missing, stale or names no peer for it
+	Scopes    string `json:"scopes"`              // the runners by owner, compact: "org-a 4 · org-b/repo 2"
+	ScopesAll string `json:"scopes_full"`         // every scope with its count and labels, one a line
+	Online    string `json:"online"`              // online, offline, or "" when the peers file is missing, stale or names no peer for it
 	LastSeen  string `json:"last_seen,omitempty"` // an offline peer's last contact, RFC 3339, as the peers file gave it
-	Health    string `json:"health"`      // ok, fail, unreachable, or "" when the health file names no line for it
+	Health    string `json:"health"`              // ok, fail, unreachable, or "" when the health file names no line for it
 	HealthWhy string `json:"health_why,omitempty"`
 	Disk      string `json:"disk"` // "root=45% home=80% swap=3%" as the disk report gave it; "" when none
 	DiskMax   int    `json:"disk_max"`
@@ -66,9 +66,9 @@ type rentedView struct {
 }
 
 type managedView struct {
-	Name   string `json:"name"`
-	OS     string `json:"os"`
-	Arch   string `json:"arch"`
+	Name     string `json:"name"`
+	OS       string `json:"os"`
+	Arch     string `json:"arch"`
 	Online   string `json:"online"`
 	LastSeen string `json:"last_seen,omitempty"`
 	Serves   string `json:"serves"` // the services on it that have a url, comma-separated
@@ -156,7 +156,7 @@ func buildFleet(machines, services, rented []Row, hist []HistoryEntry, histCompl
 		}
 	}
 	state := func(name string) (string, string) {
-		p, ok := peers.Hosts[strings.ToLower(name)]
+		p, ok := peers.Hosts[name] // a machine name is lower case already (machines_name_pattern)
 		if !ok || peers.At.IsZero() || now.Sub(peers.At) > dashPeersStale {
 			return "", ""
 		}
