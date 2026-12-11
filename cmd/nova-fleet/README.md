@@ -1443,7 +1443,10 @@ one. On a Mac machine, open the Tailscale app once at its console and approve it
    `ufw --dry-run` does not say it exists). The list comes from `-e`, so a run that should keep a machine's rule
    names that machine with it: `nova-fleet up ... web-2=203.0.113.9 -- -e '{"nova_firewall_allow_in": ["in on eno2
    proto udp from 10.0.0.0/24"]}'`. A rule already added stays until it is named in `nova_firewall_remove_in` (the words after `ufw allow`, as `ufw show
-   added` lists it without its comment), which deletes it where it is there. It is turned on only when the run itself comes in on the tailnet (or is local),
+   added` lists it without its comment), which deletes it where it is there. A rule from the tailnet's range on no
+   interface (`nova_firewall_tailnet_cidrs`: `100.64.0.0/10`, `fd7a:115c:a1e0::/48`) is always deleted: the
+   `tailscale0` rule already admits the tailnet, and on every interface the rule admits a packet that only claims a
+   tailnet source; `nova_firewall_allow_in` may not add one (`FIREWALL STOP`). It is turned on only when the run itself comes in on the tailnet (or is local),
    so it cannot cut its own connection; otherwise it stops with `FIREWALL HELD` and says why. macOS: the application
    firewall on (sudo: the login needs passwordless sudo, set at the console). Before the firewall, on every Linux
    machine (a WSL one, and one with `nova_firewall` false, too), the IPv6 fragment guard
@@ -1475,6 +1478,7 @@ nova-secrets exec --only NOVA_PG_PASSWORD --store S --key K --as SEAT -- \
 | `nova_tailscale_record_address` | `true` | write the MagicDNS name into nova-config |
 | `nova_firewall` | `true` | ufw on Linux, the application firewall on macOS |
 | `nova_firewall_allow_udp` | `[41641]` | UDP ports open on every interface |
+| `nova_firewall_tailnet_cidrs` | `[100.64.0.0/10, fd7a:115c:a1e0::/48]` | the tailnet's ranges: a ufw rule from one on no interface is deleted |
 | `nova_ipv6_frag_guard` | `true` | the IPv6 fragment guard on every Linux machine; `false` leaves it as it is |
 | `nova_ipv6_frag_guard_exempt` | `[lo, tailscale0]` | interfaces whose fragments the guard lets through |
 | `nova_firewall_allow_in` | `[]` | more ufw allow rules (the words after `ufw allow`); anything but letters, digits, spaces and `. / : _ -` stops the play with `FIREWALL STOP` |

@@ -20,8 +20,10 @@
         that:
           - nova_firewall_allow_in is iterable and nova_firewall_allow_in is not string and nova_firewall_allow_in is not mapping
           - nova_firewall_allow_in | reject('match', '^[A-Za-z0-9][A-Za-z0-9 ./:_-]*$') | list | length == 0
+          - nova_firewall_allow_in | reject('search', ' on ') | select('search', '(^| )from (' ~ (nova_firewall_tailnet_cidrs | map('regex_escape') | join('|')) ~ ')( |$)') | list | length == 0
         fail_msg: >-
-          FIREWALL STOP {{ inventory_hostname }}: nova_firewall_allow_in wants a list of the words after `ufw allow`
+          FIREWALL STOP {{ inventory_hostname }}: a rule from the tailnet's range ({{ nova_firewall_tailnet_cidrs | join(', ') }})
+          needs `in on tailscale0` (on no interface it admits that source on every one); nova_firewall_allow_in wants a list of the words after `ufw allow`
           (letters, digits, spaces and . / : _ -), as -e '{"nova_firewall_allow_in": ["in on eno2 proto udp from 10.0.0.0/24"]}';
           got {{ nova_firewall_allow_in | to_json }}
         quiet: true
@@ -52,6 +54,10 @@
 
     - name: the address this run came in on
       ansible.builtin.set_fact:
+        # `ufw show added` lines, the words after `ufw allow` printed, of each rule from the tailnet's range on no interface
+        fw_unbound_tailnet: >-
+          { sed -n -e 's/ comment .*//' -e 's/^ufw allow //p' | grep -v -E '(^| )on ' |
+          grep -E '(^| )from ({{ nova_firewall_tailnet_cidrs | map('regex_escape') | join('|') }})( |$)' || true; }
         fw_conn: >-
           {{ 'local' if (ansible_connection | default('ssh')) == 'local'
              else ((ansible_facts['env']['SSH_CONNECTION'] | default('')).split(' ') + ['', '', ''])[2] }}
@@ -72,6 +78,9 @@
         {% for r in nova_firewall_remove_in %}
         ufw show added 2>/dev/null | sed 's/ comment .*//' | grep -Fxq 'ufw allow {{ r }}' && want+=("remove-in:{{ r | replace(' ', '_') }}")
         {% endfor %}
+        # a rule admitting the tailnet's range on no interface (tailscale0's rule already admits the tailnet) admits any
+        # packet that claims a tailnet source on every interface, the public one too
+        while IFS= read -r r; do want+=("unbound-tailnet:${r// /_}"); done < <(ufw show added 2>/dev/null | {{ fw_unbound_tailnet }})
         echo "${want[*]}"
       args: { executable: /bin/bash }
       become: true
@@ -105,6 +114,7 @@
         {% for r in nova_firewall_remove_in %}
         if ufw show added | sed 's/ comment .*//' | grep -Fxq 'ufw allow {{ r }}'; then ufw delete allow {{ r }}; fi
         {% endfor %}
+        ufw show added | {{ fw_unbound_tailnet }} | while IFS= read -r r; do ufw delete allow $r; done
         ufw --force enable
       become: true
       when: fw_plan.stdout | default('') | trim | length > 0 and not ansible_check_mode

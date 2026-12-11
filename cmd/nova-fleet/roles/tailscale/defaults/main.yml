@@ -83,6 +83,11 @@ nova_firewall_allow_in: []
 # comment), deleted where present, as "from 192.0.2.1 to any port 22 proto tcp". Empty: nothing deleted.
 nova_firewall_remove_in: []
 
+# The tailnet's address ranges (Tailscale's CGNAT range and its IPv6 ULA): a ufw rule from one of them on no interface
+# is deleted (tailscale0's rule admits the tailnet; on every interface the rule admits a spoofed tailnet source too),
+# and nova_firewall_allow_in may not add one.
+nova_firewall_tailnet_cidrs: [100.64.0.0/10, "fd7a:115c:a1e0::/48"]
+
 # The IPv6 fragment guard on every Linux machine (tasks/frag-guard.yml): IPv6 packets with a fragment header dropped
 # before conntrack's defrag, but on these interfaces. false leaves a machine's guard as it is.
 nova_ipv6_frag_guard: true
