@@ -25,14 +25,14 @@ func groupVars(t *testing.T) map[string]any {
 	return all
 }
 
-// One definition every play reads: the runner login and its home, one of its own on Linux by default (ghrunner), the
-// fleet login on macOS.
+// One definition every play reads: the runner login and its home, one of its own on Linux and macOS by default
+// (ghrunner; a Mac's home in /Users), the fleet login on WSL.
 func TestRunnerLoginIsItsOwnOnLinuxByDefault(t *testing.T) {
 	t.Parallel()
 	all := groupVars(t)
 	assert.Equal(t, "{{ github_runner_record_login }}", asText(all["github_runner_user"]))
-	assert.Equal(t, "{{ 'ghrunner' if ansible_facts['system'] == 'Linux' and 'microsoft' not in (ansible_facts['kernel'] | lower) else ansible_facts['user_id'] }}", asText(all["github_runner_record_login"]), "WSL keeps the fleet login: its interop gives any login root")
-	assert.Equal(t, "{{ ansible_facts['user_dir'] if github_runner_user == ansible_facts['user_id'] else '/home/' ~ github_runner_user }}",
+	assert.Equal(t, "{{ 'ghrunner' if ansible_facts['system'] == 'Darwin' or (ansible_facts['system'] == 'Linux' and 'microsoft' not in (ansible_facts['kernel'] | lower)) else ansible_facts['user_id'] }}", asText(all["github_runner_record_login"]), "WSL keeps the fleet login: its interop gives any login root")
+	assert.Equal(t, "{{ ansible_facts['user_dir'] if github_runner_user == ansible_facts['user_id'] else ('/Users/' if ansible_facts['system'] == 'Darwin' else '/home/') ~ github_runner_user }}",
 		asText(all["github_runner_home"]))
 	d := runnerDefaults(t)
 	assert.Equal(t, "{{ github_runner_home ~ '/actions-runner' }}", asText(d["github_runner_base_dir"]))
@@ -49,7 +49,11 @@ func TestRunnerLoginIsMadeFirst(t *testing.T) {
 	assert.Equal(t, "{{ github_runner_user != ansible_facts['user_id'] }}", asText(facts["github_runner_other"]))
 	login := runnerTask(t, main, "the runner login of its own (Linux)")
 	assert.Equal(t, "unix-login.yml", asText(login["ansible.builtin.include_tasks"]))
-	assert.Equal(t, "github_runner_other | bool", asText(login["when"]))
+	assert.Equal(t, "github_runner_other | bool and ansible_facts['system'] != 'Darwin'", asText(login["when"]))
+	mac := runnerTask(t, main, "the runner login of its own (macOS)")
+	assert.Equal(t, "macos-login.yml", asText(mac["ansible.builtin.include_tasks"]))
+	assert.Equal(t, "github_runner_other | bool and ansible_facts['system'] == 'Darwin'", asText(mac["when"]))
+	assert.Less(t, taskIndex(main, "the runner login of its own (macOS)"), taskIndex(main, "every runner of the machine record"))
 	assert.Less(t, taskIndex(main, "the runner login of its own"), taskIndex(main, "one url"))
 	assert.Less(t, taskIndex(main, "the runner login of its own"), taskIndex(main, "every runner of the machine record"))
 	// an environment the login cannot use is refused before the machine is changed for it
@@ -143,9 +147,12 @@ func TestRunnerMovesOnlyWhenIdle(t *testing.T) {
 	assert.Equal(t, "{{ github_runner_old_dir }}", vars["github_runner_idle_dir"])
 	move := runnerTask(t, runner, "the move, and the registration here")
 	rescue := mapsOf(t, move["rescue"])
-	require.Len(t, rescue, 3, "a failed move has a rescue")
+	require.Len(t, rescue, 4, "a failed move has a rescue")
 	assert.Equal(t, "a failed move leaves no copy of the registration here", rescue[0]["name"])
 	assert.Equal(t, "a failed move starts the runner where it ran", rescue[1]["name"])
+	assert.Equal(t, "a failed move starts the runner where it ran (macOS)", rescue[2]["name"])
+	assert.Contains(t, asText(rescue[2]["ansible.builtin.shell"]), "launchctl bootstrap system /Library/LaunchDaemons/{{ github_runner_label_id }}.plist",
+		"the daemon file still names the old directory: the template rewrites it only after the move")
 	assert.Equal(t, "{{ github_runner_user }}", rescue[0]["become_user"], "the copy is removed as the login whose directory it is")
 
 	// the registration comes with it, after the stop and in place of a new one: no token, same name, id and labels
@@ -156,8 +163,9 @@ func TestRunnerMovesOnlyWhenIdle(t *testing.T) {
 	sh := asText(carry["ansible.builtin.shell"])
 	for _, want := range []string{
 		`for f in .runner .credentials .credentials_rsaparams .labels; do`,
-		`runuser -u "$o" -- cat "$old/$f" \`,
-		`| runuser -u "$u" -- sh -c 'umask 077; cat >"$1/$2.new" && mv -f "$1/$2.new" "$1/$2"' sh "$new" "$f"`,
+		`as "$o" cat "$old/$f" \`,
+		`| as "$u" sh -c 'umask 077; cat >"$1/$2.new" && mv -f "$1/$2.new" "$1/$2"' sh "$new" "$f"`,
+		`if command -v runuser >/dev/null 2>&1; then runuser -u "$a" -- "$@"; else sudo -n -u "$a" -- "$@"; fi`,
 		`[ -n "$a" ] && [ "$a" = "$b" ] || { echo "$new/$f does not match $old/$f" >&2; exit 1; }`,
 	} {
 		assert.Contains(t, sh, want)
@@ -168,7 +176,7 @@ func TestRunnerMovesOnlyWhenIdle(t *testing.T) {
 	assert.Contains(t, asText(token["when"]), "runner_index in github_runner_need", "a carried runner asks for no token")
 
 	unix := flattenTasks(t, roleTaskFile(t, "unix.yml"))
-	carried := runnerTask(t, unix, "the runners moving here with their registration (Linux)")
+	carried := runnerTask(t, unix, "the runners moving here with their registration")
 	assert.Equal(t, true, carried["become"])
 	csh := asText(carried["ansible.builtin.shell"])
 	assert.Contains(t, csh, `if [ -f "$d/.runner" ] && [ -f "$d/.credentials" ] && [ -f "$d/.credentials_rsaparams" ]; then echo "$i"; fi`)

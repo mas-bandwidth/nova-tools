@@ -4,14 +4,25 @@
 # ~/.ssh/nova-localhost, made here on the machine and never leaving it, authorized for loopback only
 # (from="127.0.0.1,::1"), so it lets nothing in from another machine: the fleet's refusal of machine-to-machine logins
 # (ssh-names) is unchanged. ssh offers it, with the machine's own host key, to localhost alone. Then a real
-# `ssh localhost true` as the login proves it.
+# `ssh localhost true` as the login proves it. A Mac's runner login of its own (macos-login.yml) has its home written as
+# itself, and its key authorized in a file of root's that sshd reads for it alone, which no job can add a key to.
+- name: whose ssh localhost this is
+  ansible.builtin.set_fact:
+    github_runner_ssh_localhost_other: "{{ github_runner_user != ansible_facts['user_id'] }}"
+
 - name: the runner login's ~/.ssh (ssh localhost)
   ansible.builtin.file: { path: "{{ github_runner_home }}/.ssh", state: directory, mode: "0700" }
+  become: "{{ github_runner_ssh_localhost_other }}"
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
 
 - name: the loopback key (ssh localhost)
   ansible.builtin.command:
     argv: [ssh-keygen, -q, -t, ed25519, -N, "", -C, "nova-localhost@{{ inventory_hostname }}", -f, "{{ github_runner_ssh_localhost_key }}"]
     creates: "{{ github_runner_ssh_localhost_key }}"
+  become: "{{ github_runner_ssh_localhost_other }}"
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
 
 - name: the loopback key's public half and the machine's host key (ssh localhost)
   ansible.builtin.slurp: { src: "{{ item }}" }
@@ -21,6 +32,10 @@
   register: github_runner_ssh_localhost_read
   check_mode: false
   failed_when: false
+  # as the runner login, never root: root would follow a link a job left in place of the key
+  become: "{{ github_runner_ssh_localhost_other }}"
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
 
 - name: the keys are read (ssh localhost)
   ansible.builtin.set_fact:
@@ -49,13 +64,27 @@
     mode: "0600"
     regexp: ' nova-localhost@'
     line: 'from="127.0.0.1,::1" {{ github_runner_ssh_localhost_pub }} nova-localhost@{{ inventory_hostname }}'
-  when: github_runner_ssh_localhost_pub is match('^ssh-ed25519 AAAA[A-Za-z0-9+/=]+$')
+  when: github_runner_ssh_localhost_pub is match('^ssh-ed25519 AAAA[A-Za-z0-9+/=]+$') and not github_runner_ssh_localhost_other | bool
+
+# A runner login of its own: sshd reads its keys from this file alone (macos-login.yml, AuthorizedKeysFile), root's.
+- name: the loopback key, authorized from loopback only in root's file (ssh localhost, a runner login of its own)
+  ansible.builtin.copy:
+    dest: "/etc/ssh/nova-runner-login/{{ github_runner_user }}.keys"
+    content: 'from="127.0.0.1,::1" {{ github_runner_ssh_localhost_pub }} nova-localhost@{{ inventory_hostname }}{{ "\n" }}'
+    owner: root
+    group: wheel
+    mode: "0644"
+  become: true
+  when: github_runner_ssh_localhost_pub is match('^ssh-ed25519 AAAA[A-Za-z0-9+/=]+$') and github_runner_ssh_localhost_other | bool
 
 - name: the machine's own host key, for localhost (ssh localhost)
   ansible.builtin.copy:
     dest: "{{ github_runner_ssh_localhost_key }}.known_hosts"
     content: "localhost,127.0.0.1,::1 {{ github_runner_ssh_localhost_hostkey }}\n"
     mode: "0644"
+  become: "{{ github_runner_ssh_localhost_other }}"
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
 
 # First in the file, as deploy-keys.yml's block: ssh takes the first value it reads. Match all closes the Host block.
 - name: localhost offers the loopback key (ssh localhost)
@@ -74,6 +103,9 @@
         StrictHostKeyChecking yes
         BatchMode yes
       Match all
+  become: "{{ github_runner_ssh_localhost_other }}"
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
 
 # The proof, never under --check.
 - name: ssh localhost as the runner login
@@ -82,6 +114,9 @@
   register: github_runner_ssh_localhost_proof
   changed_when: false
   failed_when: false
+  become: "{{ github_runner_ssh_localhost_other }}"
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
   when: not ansible_check_mode
 
 - name: the ssh localhost receipt

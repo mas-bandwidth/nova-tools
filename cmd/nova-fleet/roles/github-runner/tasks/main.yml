@@ -5,7 +5,8 @@
 # are the host's runners, every scope's made as scope.yml makes one url's, and every other runner on the host is retired
 # (record.yml). With -e github_runner_url: that one url's runners only (scope.yml); the host's other runners are left.
 
-# The runners run as github_runner_user: the fleet login, or on Linux a login of its own (unix-login.yml). Then what is in
+# The runners run as github_runner_user: the fleet login, or a login of its own (Linux: unix-login.yml; macOS:
+# macos-login.yml). Then what is in
 # its home is read and written as root and owned by it, and config.sh runs as it.
 - name: whose runners these are
   ansible.builtin.set_fact:
@@ -43,7 +44,11 @@
 
 - name: the runner login of its own (Linux)
   ansible.builtin.include_tasks: unix-login.yml
-  when: github_runner_other | bool
+  when: github_runner_other | bool and ansible_facts['system'] != 'Darwin'
+
+- name: the runner login of its own (macOS)
+  ansible.builtin.include_tasks: macos-login.yml
+  when: github_runner_other | bool and ansible_facts['system'] == 'Darwin'
 
 # --check cannot plan files owned by a login that does not exist yet: it says so and stops for this host.
 - name: the runner login, planned
@@ -71,14 +76,15 @@
   tags: [deploy-keys]
   when: github_runner_deploy_keys | length > 0
 
-# `ssh localhost` as the runner login on a Mac (ssh-localhost.yml), for jobs that reach their own machine over ssh.
+# `ssh localhost` as the runner login on a Mac (ssh-localhost.yml), for jobs that reach their own machine over ssh: the
+# fleet login's own runners, or a runner login of its own, whose key sshd reads from a file of root's (macos-login.yml).
 # --tags ssh-localhost runs it alone, leaving the runners as they are.
 - name: ssh localhost as the runner login (macOS)
   ansible.builtin.include_tasks:
     file: ssh-localhost.yml
     apply: { tags: [ssh-localhost] }
   tags: [ssh-localhost]
-  when: ansible_facts['system'] == 'Darwin' and github_runner_ssh_localhost | bool and not github_runner_other | bool
+  when: ansible_facts['system'] == 'Darwin' and github_runner_ssh_localhost | bool
 
 # The same for the fleet login on a Linux bench, where the runners run as a login of their own (whose sshd refuses it)
 # but people and AIs build and test as the fleet login: nexus's link tests run there reach the machine over `ssh

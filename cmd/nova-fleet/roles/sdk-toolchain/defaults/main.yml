@@ -17,11 +17,11 @@
 # directory: a sandbox that grants the SDK by its real path cannot traverse a symlink outside its grants.
 nova_sdk_dir: "{{ ansible_facts['user_dir'] }}/sdk"
 
-# Linux: the SDK in <nova_shared_dir>/sdk (group_vars/all.yml), the login's and readable by every login, with
+# Linux and macOS: the SDK in <nova_shared_dir>/sdk (group_vars/all.yml), the login's and readable by every login, with
 # nova_sdk_dir a link to it, so a runner login of its own (github-runners, "The runner login") runs the same tools
 # without reaching into the login's home. The shared SDK is installed fresh (its files name their own path) while
 # nova_sdk_dir stays in use; once every tool is in place nova_sdk_dir becomes a link to it and the old one is deleted.
-nova_sdk_shared: "{{ ansible_facts['system'] == 'Linux' and 'runner' in group_names and github_runner_user != ansible_facts['user_id'] }}"
+nova_sdk_shared: "{{ ansible_facts['system'] in ['Linux', 'Darwin'] and 'runner' in group_names and github_runner_user != ansible_facts['user_id'] }}"
 
 # nova_sdk_shared: where what no pin names is moved, each entry under its own name, rather than failing the run
 # (SDK-TOOLCHAIN UNPINNED for a hand entry in the shared SDK, SHARE-HELD for what only the old ~/sdk holds); an absolute

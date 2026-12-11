@@ -612,7 +612,9 @@ apply() {
 				chown 0:0 . nova-ci-rules.sh job-started.sh job-completed.sh limit push-branches
 				chmod 0755 .
 				chmod 0644 limit push-branches
-				chown -R "$who" state
+				# state itself only, never what it holds: the login writes there, and a hard link it made to a file of
+				# root's would be given to it by a recursive chown (macOS has no protected_hardlinks to refuse the link)
+				[ -d state ] && [ ! -L state ] && chown -h "$who" state
 			fi
 			e=$(as_owner "$who" sh ./nova-ci-rules.sh env-apply "$hd" "$dir") || exit 1
 			[ "$e" = set ] && h='set'

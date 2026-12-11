@@ -54,15 +54,20 @@
   vars: { ansible_pipelining: true }
   register: github_runner_registered
 
-# A wanted runner not registered here whose unit runs it from another login's directory (github_runner_user changed)
-# keeps its registration: the files that hold it (.runner, .credentials, .credentials_rsaparams) move here with it,
-# root copying them for the login (unix-runner.yml), so it needs no registration token and keeps its name, id and
-# labels in GitHub. Root reads them: the other login's home is closed to this one.
-- name: the runners moving here with their registration (Linux)
+# A wanted runner not registered here whose unit (Linux) or daemon (macOS) runs it from another login's directory
+# (github_runner_user changed) keeps its registration: the files that hold it (.runner, .credentials,
+# .credentials_rsaparams) move here with it, root copying them for the login (unix-runner.yml), so it needs no
+# registration token and keeps its name, id and labels in GitHub. Root reads them: the other login's home is closed to
+# this one.
+- name: the runners moving here with their registration
   ansible.builtin.shell: |
     set -eu
     for i in {{ github_runner_unregistered | map('string') | join(' ') }}; do
-      d=$(systemctl show -P WorkingDirectory "github-runner-{{ github_runner_slug }}-$i.service" 2>/dev/null) || continue
+      if [ "$(uname -s)" = Darwin ]; then
+        d=$(plutil -extract WorkingDirectory raw -o - "/Library/LaunchDaemons/github-runner.{{ github_runner_slug }}-$i.plist" 2>/dev/null) || continue
+      else
+        d=$(systemctl show -P WorkingDirectory "github-runner-{{ github_runner_slug }}-$i.service" 2>/dev/null) || continue
+      fi
       case "$d" in
         {{ github_runner_base_dir | quote }}/*) continue ;;
         /*/actions-runner/{{ github_runner_slug }}-"$i") ;;
@@ -77,7 +82,7 @@
   check_mode: false
   vars:
     github_runner_unregistered: "{{ github_runner_registered.results | rejectattr('stat.exists') | map(attribute='item') | list }}"
-  when: ansible_facts['system'] == 'Linux' and github_runner_other | bool and github_runner_unregistered | length > 0
+  when: github_runner_other | bool and github_runner_unregistered | length > 0
 
 - name: the runners that need registering
   ansible.builtin.set_fact:
@@ -185,6 +190,9 @@
   when: >-
     ansible_facts['system'] == 'Darwin'
     and github_runner_want | length > 0 and not (ansible_check_mode and github_runner_cache is changed)
+  become: "{{ github_runner_other }}"
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
 
 # Every cache the unit's write set names under the login's home (github_runner_write_caches) exists, the login's, before any
 # unit starts, and the unit names it without `-`: an optional entry whose path was missing was skipped, and the jobs' own

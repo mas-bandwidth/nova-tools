@@ -79,6 +79,18 @@ func renderRunnerDir(t *testing.T, extra ...string) (dir, home string) {
 	me, err := user.Current()
 	require.NoError(t, err)
 	args := append([]string{"-i", "localhost,", "-e", "fleet=" + fleet, "-e", "out=" + dir, "-e", "github_runner_user=" + me.Username}, extra...)
+	// a runner login of its own lives where Linux puts it (/home/<login>) whatever this machine is, so the Linux unit
+	// renders the same here as on a Linux CI host; a test of a Mac's (/Users/<login>) names its home itself
+	named, homed := "", false
+	for _, e := range extra {
+		if v, ok := strings.CutPrefix(e, "github_runner_user="); ok {
+			named = v
+		}
+		homed = homed || strings.Contains(e, "github_runner_home")
+	}
+	if named != "" && named != me.Username && !homed {
+		args = append(args, "-e", "github_runner_home=/home/"+named)
+	}
 	cmd := exec.CommandContext(ctx, "ansible-playbook", append(args, play)...)
 	cmd.Env = append(os.Environ(), "ANSIBLE_NOCOLOR=1", "HOME="+home, "ANSIBLE_LOCAL_TEMP="+filepath.Join(dir, "tmp"))
 	out, err := cmd.CombinedOutput()
@@ -174,4 +186,30 @@ func TestRunnerTmpdirAndTheRecordsEnvironmentRender(t *testing.T) {
 	// the fleet login's runners keep the rustup home their environment gives them
 	service, _, _ = renderRunnerUnits(t)
 	assert.NotContains(t, service, "RUSTUP_HOME")
+}
+
+// A Mac's runner login of its own: the daemon runs as it with its own home, root's copies of the tools first on PATH
+// (never the fleet login's ~/.local/bin), and each runner's own rustup and cargo homes, whatever the record names.
+func TestRunnerDaemonOfAMacRunnerLoginRenders(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("ansible-playbook"); err != nil {
+		t.Skip("ansible-core is not installed on this machine; TestMacRunnerDaemonRunsAsTheRunnerLogin still runs")
+	}
+	_, plist, home := renderRunnerUnits(t, "-e", "github_runner_user=ghrunner-t", "-e", "github_runner_home=/Users/ghrunner-t",
+		"-e", `{"github_runner_env": {"RUSTUP_HOME": "/r", "CARGO_HOME": "/c", "HOME": "/elsewhere", "FOO": "bar"}}`)
+	assert.Contains(t, plist, "<key>UserName</key>\n  <string>ghrunner-t</string>\n")
+	assert.Contains(t, plist, "<key>HOME</key>\n    <string>/Users/ghrunner-t</string>\n")
+	assert.Equal(t, 1, strings.Count(plist, "<key>HOME</key>"), "the record's HOME never replaces the login's")
+	assert.Contains(t, plist, "<key>RUSTUP_HOME</key>\n    <string>/Users/ghrunner-t/.rust-homes/o-r-1/rustup</string>\n")
+	assert.Contains(t, plist, "<key>CARGO_HOME</key>\n    <string>/Users/ghrunner-t/.rust-homes/o-r-1/cargo</string>\n")
+	assert.Equal(t, 1, strings.Count(plist, "<key>RUSTUP_HOME</key>"))
+	assert.Equal(t, 1, strings.Count(plist, "<key>CARGO_HOME</key>"))
+	assert.Contains(t, plist, "<key>FOO</key>\n    <string>bar</string>\n")
+	assert.Contains(t, plist, "<key>PATH</key>\n    <string>/opt/nova/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>\n")
+	assert.NotContains(t, plist, home, "nothing of the fleet login's home")
+
+	// the fleet login's runners keep their own home and the record's rustup home
+	_, plist, home = renderRunnerUnits(t, "-e", `{"github_runner_env": {"RUSTUP_HOME": "/r"}}`)
+	assert.Contains(t, plist, "<key>RUSTUP_HOME</key>\n    <string>/r</string>\n")
+	assert.NotContains(t, plist, ".rust-homes")
 }

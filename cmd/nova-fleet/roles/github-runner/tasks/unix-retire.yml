@@ -1,6 +1,6 @@
 ---
 # Retire runner number runner_index: after the job it is running ends, stop and remove its service (and any drop-in
-# beside it), remove it from GitHub, delete its directory. On Linux its unit may run it from another directory (another
+# beside it), remove it from GitHub, delete its directory. Its unit or daemon may run it from another directory (another
 # login's home, before a move to github_runner_user): the job there is waited on, and that directory is deleted too.
 - name: the retiring runner's names
   ansible.builtin.set_fact:
@@ -10,11 +10,24 @@
 
 - name: the directory its unit runs it from (Linux)
   ansible.builtin.command: { argv: [systemctl, show, -P, WorkingDirectory, "{{ github_runner_unit }}.service"] }
-  register: github_runner_retire_from
+  register: github_runner_retire_from_unit
   changed_when: false
   failed_when: false
   check_mode: false
   when: ansible_facts['system'] == 'Linux'
+
+- name: the directory its daemon runs it from (macOS)
+  ansible.builtin.command:
+    argv: [plutil, -extract, WorkingDirectory, raw, -o, "-", "/Library/LaunchDaemons/{{ github_runner_label_id }}.plist"]
+  register: github_runner_retire_from_daemon
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: ansible_facts['system'] == 'Darwin'
+
+- name: the directory it runs from
+  ansible.builtin.set_fact:
+    github_runner_retire_from: "{{ github_runner_retire_from_daemon if ansible_facts['system'] == 'Darwin' else github_runner_retire_from_unit }}"
 
 - name: the job it is running ends first
   ansible.builtin.include_tasks: wait-idle.yml

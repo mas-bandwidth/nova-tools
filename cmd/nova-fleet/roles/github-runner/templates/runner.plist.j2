@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- {{ github_runner_label_id }}: managed by Ansible (fleet/github-runners.yml). Edits are overwritten.
-     A system LaunchDaemon dropped to the login: it starts at boot with nobody logged in.
+     A system LaunchDaemon dropped to the runner login (the fleet login's, or a login of its own): it starts at boot
+     with nobody logged in.
      ProcessType Interactive: without it launchd throttles the job's CPU and I/O as background work (launchd.plist(5)),
      and every CI job the runner starts inherits that. -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -11,7 +12,7 @@
   <key>ProcessType</key>
   <string>Interactive</string>
   <key>UserName</key>
-  <string>{{ ansible_facts['user_id'] }}</string>
+  <string>{{ github_runner_user }}</string>
   <key>WorkingDirectory</key>
   <string>{{ github_runner_dir }}</string>
   <key>ProgramArguments</key>
@@ -29,10 +30,17 @@
   <key>EnvironmentVariables</key>
   <dict>
     <key>HOME</key>
-    <string>{{ ansible_facts['user_dir'] }}</string>
+    <string>{{ github_runner_home }}</string>
     <key>PATH</key>
     <string>{{ github_runner_env.get('PATH', github_runner_default_path_darwin) }}</string>
-{% for k, v in github_runner_env.items() | sort if k != 'PATH' %}
+{% if github_runner_user != ansible_facts['user_id'] %}
+    <!-- this runner's own rustup and cargo homes (tasks/runner-rust.yml): no two runners write one rustup home -->
+    <key>RUSTUP_HOME</key>
+    <string>{{ github_runner_rustup_home }}</string>
+    <key>CARGO_HOME</key>
+    <string>{{ github_runner_cargo_home }}</string>
+{% endif %}
+{% for k, v in github_runner_env.items() | sort if k != 'PATH' and not (github_runner_user != ansible_facts['user_id'] and k in ['RUSTUP_HOME', 'CARGO_HOME', 'HOME']) %}
     <key>{{ k }}</key>
     <string>{{ v }}</string>
 {% endfor %}
