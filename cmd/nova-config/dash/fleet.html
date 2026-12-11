@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fleet</title>
+<!-- Nunito 800 for the page's word (SIL OFL 1.1, OFL.txt beside it), preloaded with font-display: block so no fallback face paints first -->
+<link rel="preload" as="font" type="font/woff2" crossorigin="anonymous" href="nunito-800.woff2">
+<style>@font-face { font-family: "Nunito"; font-style: normal; font-weight: 800; font-display: block; src: url("nunito-800.woff2") format("woff2"); }</style>
+<link rel="icon" type="image/png" sizes="192x192" href="logo-robot-192.png"><link rel="apple-touch-icon" href="logo-robot-192.png">
+<!--CSS-->
+</head>
+<body data-page="fleet">
+<header class="top">
+  <div class="brand"><h1><img id="logo" class="logo-tile" src="logo-robot-192.png" srcset="logo-robot-192.png 1x, logo-robot-384.png 2x" alt=""><span class="wordmark" id="wordmark">fleet</span></h1>
+    <div class="meta"><span class="chip opt-chip" id="m-chip"><span class="chip-label">machines</span> <b id="m-count">-</b></span><span class="chip opt-chip" id="r-chip"><span class="chip-label">runners</span> <b id="r-count">-</b></span><span class="chip" id="err-chip" hidden>store <b>not read</b></span></div>
+  </div>
+  <div class="right"><span class="live" id="live"><span id="live-text">Connecting</span></span></div>
+</header>
+
+<section class="hero">
+  <div class="tile"><div class="label">Online</div><div class="big"><span id="online">-</span><small>of <span id="online-of">-</span></small></div><div class="sub" id="online-sub">&nbsp;</div></div>
+  <div class="tile"><div class="label">Runners</div><div class="big" id="runners">-</div><div class="sub" id="runners-sub">&nbsp;</div></div>
+  <div class="tile"><div class="label">Health</div><div class="big"><span id="healthy">-</span><small>of <span id="healthy-of">-</span></small></div><div class="sub" id="health-sub">&nbsp;</div></div>
+  <div class="tile"><div class="label">Rented</div><div class="big" id="rate">-</div><div class="sub" id="rate-sub">&nbsp;</div></div>
+  <div class="tile"><div class="label">Month to date</div><div class="big" id="month">-</div><div class="sub" id="month-sub">&nbsp;</div></div>
+</section>
+
+<section class="panel machines">
+  <div class="panel-head"><h2>Machines</h2><span class="muted" id="machines-sub"></span></div>
+  <div class="scroll"><div class="rows" id="machines"></div></div>
+</section>
+
+<section class="panel rented">
+  <div class="panel-head"><h2>Rented</h2><span class="muted" id="rented-sub"></span></div>
+  <div class="scroll"><div class="rows" id="rented"></div></div>
+</section>
+
+<section class="panel managed">
+  <div class="panel-head"><h2>Managed hosts</h2><span class="muted" id="managed-sub"></span></div>
+  <div class="scroll"><div class="rows" id="managed"></div></div>
+</section>
+
+<footer><a href="https://github.com/mas-bandwidth/nova-tools">https://github.com/mas-bandwidth/nova-tools</a></footer>
+<script src="dash.js"></script>
+</body>
+</html>

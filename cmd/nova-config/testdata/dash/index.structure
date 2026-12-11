@@ -1,0 +1,24 @@
+body data-page=index
+header class=top
+div class=brand
+h1 
+img id=logo class=logo-tile src=logo-robot-192.png
+span class=wordmark id=wordmark
+div class=meta
+span class=chip opt-chip id=s-chip
+span class=chip-label
+b id=s-count
+span class=chip id=err-chip
+b 
+div class=right
+span class=live id=live
+span id=live-text
+section class=panel services
+div class=panel-head
+h2 
+span class=muted id=services-sub
+div class=scroll
+div class=rows id=services
+footer 
+a href=https://github.com/mas-bandwidth/nova-tools
+script src=dash.js?v=BUILD

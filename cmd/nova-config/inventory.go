@@ -200,7 +200,7 @@ func build(machines []Row, services []Row, local string) (*inventory, error) {
 			groups["runner"] = append(groups["runner"], m)
 		}
 		// managed: a tailnet name to ssh to, never a worker, runner or seat (cmd/nova-fleet/README.md, "Inventory")
-		if strings.TrimSpace(v["roles"]) == "" && runners == 0 && v["runner_scopes"] == "" && v["windows_runners"] == "" && v["windows_admin_runners"] == "" {
+		if managed(v) {
 			groups["managed"] = append(groups["managed"], m)
 		}
 	}
