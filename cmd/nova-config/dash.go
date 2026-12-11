@@ -26,21 +26,23 @@ import (
 
 // The dashboard (nova-config dash): two read-only web pages over the rows, in the sprint dashboard's style. The
 // fleet page shows the machines, the rented boxes and the managed hosts; the index page shows every service that
-// has a url, each with a status from a HEAD of its url. One loop reads the store, the health file and the probes
-// while someone looked in the last minute; a request is answered from the copy it made, so a viewer never reaches
-// the store, the network or the disk.
+// has a url, each with a status from a HEAD of its url. A machine's online state is its tailnet peer's in the peers
+// file (`tailscale status --json`, written by whoever runs the dash). One loop reads the store, the health and peers
+// files and the HEADs while someone looked in the last minute; a request is answered from the copy it made, so a
+// viewer never reaches the store, the network or the disk.
 
 //go:embed dash
 var dashFiles embed.FS
 
 const (
 	dashIdle       = time.Minute      // the loop reads nothing once nobody has asked for the data this long
-	dashProbeEvery = time.Minute      // reachability and HEAD checks, at most this often
+	dashProbeEvery = time.Minute      // HEAD checks, at most this often
 	dashProbeWait  = 4 * time.Second  // one probe's limit
 	dashProbes     = 8                // probes at once
 	dashMaxRows    = 2000             // the most rows of one kind a page shows
 	dashHistoryMax = 5000             // the most rented history rows the month's spend reads
-	dashHealthMax  = 8 << 20          // the most bytes of the health file read
+	dashFileMax    = 8 << 20          // the most bytes of the health or peers file read
+	dashPeersStale = 2 * time.Minute  // a peers file older than this says nothing: every machine is unknown
 	dashReadWait   = 10 * time.Second // one store read's limit
 	dashStale      = 5 * time.Minute  // /healthz answers 503 when the data is older than this
 	dashEveryMin   = 2 * time.Second  // the least --every
@@ -49,19 +51,18 @@ const (
 	dashWriteWait  = 15 * time.Second // one response's limit
 )
 
-const dashHint = "takes --listen <addr> and/or --index-listen <addr>, [--health <file>] [--month-ceiling <usd>] [--every <duration>]"
+const dashHint = "takes --listen <addr> and/or --index-listen <addr>, [--health <file>] [--peers <file>] [--month-ceiling <usd>] [--every <duration>]"
 
-// dashProber is what the loop reaches the network through: a TCP connect for a machine's reachability, a HEAD for a
-// service's url (its status code, 0 with none).
+// dashProber is what the loop reaches the network through: a HEAD for a service's url (its status code, 0 with none).
 type dashProber interface {
-	Reach(ctx context.Context, address string) bool
 	Head(ctx context.Context, url string) int
 }
 
-// dashSource is the rest of the world the loop reads: the store and the health file.
+// dashSource is the rest of the world the loop reads: the store, the health file and the peers file.
 type dashSource struct {
 	open       func(ctx context.Context) (Store, error)
 	readHealth func() (text string, at time.Time, err error) // "" and zero time with no file named
+	readPeers  func() (text string, at time.Time, err error) // likewise
 	probe      dashProber
 	ceiling    int64 // the monthly ceiling in cents; 0 for none
 }
@@ -81,7 +82,7 @@ type dashCache struct {
 	histComplete     bool
 	health           healthFile
 	healthStamp      time.Time
-	online           map[string]bool
+	peers            peersFile
 	checks           map[string]int
 	probed           bool
 	probing          bool           // a probe round is running
@@ -94,10 +95,10 @@ type dashCache struct {
 type answer struct{ plain, gz []byte }
 
 func newDashCache(src dashSource, every time.Duration) *dashCache {
-	return &dashCache{src: src, every: every, rows: map[string][]Row{}, online: map[string]bool{}, checks: map[string]int{}}
+	return &dashCache{src: src, every: every, rows: map[string][]Row{}, checks: map[string]int{}}
 }
 
-// step is one turn of the loop at now: it reads the store and the health file at most once per every, and probes at
+// step is one turn of the loop at now: it reads the store and the files at most once per every, and probes at
 // most once per dashProbeEvery, and only while someone asked for the data in the last dashIdle (or nothing is
 // loaded yet). It reports whether it read anything.
 func (c *dashCache) step(ctx context.Context, now time.Time) bool {
@@ -105,14 +106,14 @@ func (c *dashCache) step(ctx context.Context, now time.Time) bool {
 	idle := c.loaded && now.Sub(c.asked) >= dashIdle
 	read := !idle && (!c.loaded || now.Sub(c.readAt) >= c.every)
 	probe := !idle && c.loaded && now.Sub(c.probedAt) >= dashProbeEvery
-	machines, services := c.rows["machine"], c.rows["service"]
+	services := c.rows["service"]
 	c.mu.Unlock()
 	if read {
 		c.read(ctx, now)
 		c.render(now)
 	}
 	if probe {
-		c.startProbes(ctx, now, machines, services)
+		c.startProbes(ctx, now, services)
 	}
 	return read || probe
 }
@@ -120,7 +121,7 @@ func (c *dashCache) step(ctx context.Context, now time.Time) bool {
 // startProbes starts a probe round off the loop, so a large fleet's round never holds up a store read or
 // /healthz; a round still running when the next is due is left to finish, and none starts beside it. The round
 // renders the answers when it ends.
-func (c *dashCache) startProbes(ctx context.Context, now time.Time, machines, services []Row) {
+func (c *dashCache) startProbes(ctx context.Context, now time.Time, services []Row) {
 	c.mu.Lock()
 	running := c.probing
 	c.probing, c.probedAt = true, now
@@ -131,18 +132,19 @@ func (c *dashCache) startProbes(ctx context.Context, now time.Time, machines, se
 	c.rounds.Add(1)
 	go func() {
 		defer c.rounds.Done()
-		c.probeAll(ctx, now, machines, services)
+		c.probeAll(ctx, services)
 		c.render(now)
 	}()
 }
 
-// read reads the rows, the month's rented history and the health file; a failure keeps the last rows and is said
-// on the page and, once per distinct failure, in the log.
+// read reads the rows, the month's rented history, the health file and the peers file; a failure keeps the last
+// rows and is said on the page and, once per distinct failure, in the log.
 func (c *dashCache) read(ctx context.Context, now time.Time) {
 	ctx, cancel := context.WithTimeout(ctx, dashReadWait)
 	defer cancel()
 	rows, hist, complete, err := c.readStore(ctx, now)
 	text, at, herr := c.src.readHealth()
+	ptext, pat, perr := c.src.readPeers()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.readAt = now
@@ -152,11 +154,20 @@ func (c *dashCache) read(ctx context.Context, now time.Time) {
 	if herr == nil && !at.Equal(c.healthStamp) {
 		c.health, c.healthStamp = parseHealth(text, at), at
 	}
+	if perr == nil && !pat.Equal(c.peers.At) {
+		var p peersFile
+		if p, perr = parsePeers(ptext, pat); perr == nil {
+			c.peers = p
+		}
+	}
 	problem := ""
-	if err != nil {
+	switch {
+	case err != nil:
 		problem = "the store read failed: " + oneLine(err.Error())
-	} else if herr != nil {
+	case herr != nil:
 		problem = "the health file read failed: " + oneLine(herr.Error())
+	case perr != nil:
+		problem = "the peers file read failed: " + oneLine(perr.Error())
 	}
 	c.readErr = cut(problem, 300)
 	if problem != c.failNote {
@@ -191,35 +202,24 @@ func (c *dashCache) readStore(ctx context.Context, now time.Time) (map[string][]
 	return rows, hist, len(hist) < dashHistoryMax, nil
 }
 
-// probeAll connects to each machine and HEADs each service url, dashProbes at a time, each within dashProbeWait, and
-// the whole round within dashProbeEvery: a probe not started by then keeps its last answer.
-func (c *dashCache) probeAll(ctx context.Context, now time.Time, machines, services []Row) {
+// probeAll HEADs each service url, dashProbes at a time, each within dashProbeWait, and the whole round within
+// dashProbeEvery: a url not checked by then keeps its last answer.
+func (c *dashCache) probeAll(ctx context.Context, services []Row) {
 	ctx, cancel := context.WithTimeout(ctx, dashProbeEvery)
 	defer cancel()
-	type job struct {
-		key  string
-		head bool
-	}
-	addr := map[string]string{}
-	var jobs []job
-	for _, m := range machines {
-		if a := cmp.Or(m.F["address"], m.F["public"]); a != "" {
-			addr[m.Name] = a
-			jobs = append(jobs, job{m.Name, false})
-		}
-	}
+	var urls []string
 	for _, s := range services {
 		if s.F["url"] != "" {
-			jobs = append(jobs, job{s.F["url"], true})
+			urls = append(urls, s.F["url"])
 		}
 	}
 	c.mu.Lock()
-	online, checks := maps.Clone(c.online), maps.Clone(c.checks)
+	checks := maps.Clone(c.checks)
 	c.mu.Unlock()
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, dashProbes)
-	for _, j := range jobs {
+	for _, u := range urls {
 		select {
 		case slots <- struct{}{}:
 		case <-ctx.Done():
@@ -232,22 +232,15 @@ func (c *dashCache) probeAll(ctx context.Context, now time.Time, machines, servi
 			defer func() { <-slots; wg.Done() }()
 			pctx, cancel := context.WithTimeout(ctx, dashProbeWait)
 			defer cancel()
-			if j.head {
-				code := c.src.probe.Head(pctx, j.key)
-				mu.Lock()
-				checks[j.key] = code
-				mu.Unlock()
-				return
-			}
-			ok := c.src.probe.Reach(pctx, addr[j.key])
+			code := c.src.probe.Head(pctx, u)
 			mu.Lock()
-			online[j.key] = ok
+			checks[u] = code
 			mu.Unlock()
 		}()
 	}
 	wg.Wait()
 	c.mu.Lock()
-	c.online, c.checks, c.probed, c.probing = online, checks, true, false
+	c.checks, c.probed, c.probing = checks, true, false
 	c.mu.Unlock()
 }
 
@@ -256,9 +249,9 @@ func (c *dashCache) render(now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	at := c.goodAt
-	fv := buildFleet(c.rows["machine"], c.rows["service"], c.rows["rented"], c.hist, c.histComplete, c.health, c.online, c.probed, c.src.ceiling, now)
+	fv := buildFleet(c.rows["machine"], c.rows["service"], c.rows["rented"], c.hist, c.histComplete, c.health, c.peers, c.src.ceiling, now)
 	sv := buildServices(c.rows["service"], c.checks, c.probed, now)
-	fv.Error, sv.Error = c.readErr, c.readErr
+	fv.Error, sv.Error = cmp.Or(c.readErr, fv.Error), c.readErr
 	c.fleet, c.services = encodeAnswer(fv, at, c.readErr), encodeAnswer(sv, at, c.readErr)
 }
 
@@ -375,7 +368,7 @@ func respond(w io.Writer, body []byte) {
 	_, _ = w.Write(body) // ignored: the client went away; nothing to tell it
 }
 
-// netProber is the real prober: a TCP connect to port 22, and a HEAD that follows no redirect.
+// netProber is the real prober: a HEAD that follows no redirect.
 type netProber struct{ client *http.Client }
 
 func newNetProber() netProber {
@@ -383,16 +376,6 @@ func newNetProber() netProber {
 		Timeout:       dashProbeWait,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
-}
-
-func (p netProber) Reach(ctx context.Context, address string) bool {
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(address, "22"))
-	if err != nil {
-		return false
-	}
-	_ = conn.Close() // ignored: the connect was the probe
-	return true
 }
 
 func (p netProber) Head(ctx context.Context, url string) int {
@@ -408,8 +391,9 @@ func (p netProber) Head(ctx context.Context, url string) int {
 	return resp.StatusCode
 }
 
-// healthReader reads the health file when it changed: its text and its modification time.
-func healthReader(path string) func() (string, time.Time, error) {
+// fileReader reads a file the dash is given (the health file, the peers file): its text, at most dashFileMax
+// bytes, and its modification time; the caller parses it only when that time moved.
+func fileReader(path string) func() (string, time.Time, error) {
 	if path == "" {
 		return func() (string, time.Time, error) { return "", time.Time{}, nil }
 	}
@@ -423,7 +407,7 @@ func healthReader(path string) func() (string, time.Time, error) {
 		if err != nil {
 			return "", time.Time{}, err
 		}
-		b, err := io.ReadAll(io.LimitReader(f, dashHealthMax))
+		b, err := io.ReadAll(io.LimitReader(f, dashFileMax))
 		return string(b), st.ModTime(), err
 	}
 }
@@ -434,6 +418,7 @@ func runDash(ctx context.Context, args []string, d deps, stdout io.Writer) error
 		fs.String("listen", "", "the fleet page's address, such as 127.0.0.1:8091")
 		fs.String("index-listen", "", "the index page's address, such as 127.0.0.1:8092")
 		fs.String("health", "", "a file holding the output of the last health play run")
+		fs.String("peers", "", "a file holding `tailscale status --json`, rewritten often; one older than 2m makes every machine unknown")
 		fs.Int("month-ceiling", 0, "the rented boxes' monthly ceiling in US dollars; 0 for none")
 		fs.Duration("every", dashEveryDef, "how often the store is read while someone looks, at least 2s")
 	})
@@ -463,7 +448,8 @@ func runDash(ctx context.Context, args []string, d deps, stdout io.Writer) error
 	}
 	src := dashSource{
 		open:       func(ctx context.Context) (Store, error) { return open(ctx, fs, d) },
-		readHealth: healthReader(str(fs, "health")),
+		readHealth: fileReader(str(fs, "health")),
+		readPeers:  fileReader(str(fs, "peers")),
 		probe:      newNetProber(),
 		ceiling:    int64(ceiling) * 100,
 	}

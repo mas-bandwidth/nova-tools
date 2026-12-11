@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"cmp"
 	"net/url"
 	"regexp"
@@ -29,6 +31,7 @@ type fleetView struct {
 	MonthComplete bool   `json:"month_complete"`
 	RateCents     int64  `json:"rate_cents"` // the rented boxes' price an hour, summed, in cents (rounded up)
 	HealthAt      string `json:"health_at"`  // when the health file was written; "" with none
+	PeersAt       string `json:"peers_at"`   // when the peers file was written; "" with none
 	Error         string `json:"error,omitempty"`
 }
 
@@ -41,7 +44,8 @@ type machineView struct {
 	Runners   int    `json:"runners"`
 	Scopes    string `json:"scopes"`      // the runners by owner, compact: "org-a 4 · org-b/repo 2"
 	ScopesAll string `json:"scopes_full"` // every scope with its count and labels, one a line
-	Online    string `json:"online"`      // online, offline, or "" before the first probe
+	Online    string `json:"online"`      // online, offline, or "" when the peers file is missing, stale or names no peer for it
+	LastSeen  string `json:"last_seen,omitempty"` // an offline peer's last contact, RFC 3339, as the peers file gave it
 	Health    string `json:"health"`      // ok, fail, unreachable, or "" when the health file names no line for it
 	HealthWhy string `json:"health_why,omitempty"`
 	Disk      string `json:"disk"` // "root=45% home=80% swap=3%" as the disk report gave it; "" when none
@@ -65,8 +69,9 @@ type managedView struct {
 	Name   string `json:"name"`
 	OS     string `json:"os"`
 	Arch   string `json:"arch"`
-	Online string `json:"online"`
-	Serves string `json:"serves"` // the services on it that have a url, comma-separated
+	Online   string `json:"online"`
+	LastSeen string `json:"last_seen,omitempty"`
+	Serves   string `json:"serves"` // the services on it that have a url, comma-separated
 }
 
 // servicesView is what GET /api/services carries as data: every service with a url.
@@ -131,12 +136,18 @@ func scopeCounts(text string) (keys []string, counts map[string]int, lines []str
 	return keys, counts, lines
 }
 
-// buildFleet is the fleet page's data from the rows, the health file's lines, the reachability probes and the month's
-// rented history, as at now. ceiling is the monthly ceiling in cents.
-func buildFleet(machines, services, rented []Row, hist []HistoryEntry, histComplete bool, health healthFile, online map[string]bool, probed bool, ceiling int64, now time.Time) fleetView {
+// buildFleet is the fleet page's data from the rows, the health file's lines, the peers file and the month's rented
+// history, as at now. ceiling is the monthly ceiling in cents.
+func buildFleet(machines, services, rented []Row, hist []HistoryEntry, histComplete bool, health healthFile, peers peersFile, ceiling int64, now time.Time) fleetView {
 	v := fleetView{At: now.UTC().Format(time.RFC3339), Machines: []machineView{}, Rented: []rentedView{}, Managed: []managedView{}, Ceiling: ceiling, MonthComplete: histComplete}
 	if !health.At.IsZero() {
 		v.HealthAt = health.At.UTC().Format(time.RFC3339)
+	}
+	if !peers.At.IsZero() {
+		v.PeersAt = peers.At.UTC().Format(time.RFC3339)
+		if now.Sub(peers.At) > dashPeersStale {
+			v.Error = "the peers file is stale (written " + v.PeersAt + "): every machine's online state is unknown"
+		}
 	}
 	serves := map[string][]string{}
 	for _, s := range services {
@@ -144,19 +155,26 @@ func buildFleet(machines, services, rented []Row, hist []HistoryEntry, histCompl
 			serves[s.F["machine"]] = append(serves[s.F["machine"]], s.Name)
 		}
 	}
-	state := func(name string) string {
-		if !probed {
-			return ""
+	state := func(name string) (string, string) {
+		p, ok := peers.Hosts[strings.ToLower(name)]
+		if !ok || peers.At.IsZero() || now.Sub(peers.At) > dashPeersStale {
+			return "", ""
 		}
-		return map[bool]string{true: "online", false: "offline"}[online[name]]
+		if p.Online {
+			return "online", ""
+		}
+		return "offline", p.LastSeen
 	}
 	for _, r := range machines {
 		f := r.F
 		if managed(f) {
-			v.Managed = append(v.Managed, managedView{Name: r.Name, OS: f["os"], Arch: f["arch"], Online: state(r.Name), Serves: strings.Join(serves[r.Name], ", ")})
+			mv := managedView{Name: r.Name, OS: f["os"], Arch: f["arch"], Serves: strings.Join(serves[r.Name], ", ")}
+			mv.Online, mv.LastSeen = state(r.Name)
+			v.Managed = append(v.Managed, mv)
 			continue
 		}
-		m := machineView{Name: r.Name, OS: f["os"], Arch: f["arch"], Cores: f["cores"], Roles: f["roles"], Online: state(r.Name)}
+		m := machineView{Name: r.Name, OS: f["os"], Arch: f["arch"], Cores: f["cores"], Roles: f["roles"]}
+		m.Online, m.LastSeen = state(r.Name)
 		var parts, all []string
 		for _, field := range []string{"runner_scopes", "windows_runners"} {
 			keys, counts, lines := scopeCounts(f[field])
@@ -274,6 +292,61 @@ func buildServices(services []Row, checks map[string]int, checked bool, now time
 	}
 	slices.SortFunc(v.Services, func(a, b serviceView) int { return cmp.Compare(a.Name, b.Name) })
 	return v
+}
+
+// peersFile is what the peers file (`tailscale status --json`) said of each tailnet peer, by lower-cased name, and
+// when it was written. A peer is named by its HostName and by the first label of its DNSName.
+type peersFile struct {
+	At    time.Time
+	Hosts map[string]peerState
+}
+
+type peerState struct {
+	Online   bool
+	LastSeen string
+}
+
+// tailscaleStatus is the part of `tailscale status --json` the dash reads.
+type tailscaleStatus struct {
+	Self *tailscalePeer
+	Peer map[string]tailscalePeer
+}
+
+type tailscalePeer struct {
+	HostName, DNSName string
+	Online            bool
+	LastSeen          string
+}
+
+// parsePeers reads a peers file written at at. Self is online (it wrote the file). Two peers with one name (a
+// machine re-joined under a new key) are the name online when either is, else last seen at the later time.
+func parsePeers(text string, at time.Time) (peersFile, error) {
+	var st tailscaleStatus
+	if err := json.Unmarshal([]byte(text), &st); err != nil {
+		return peersFile{}, fmt.Errorf("not tailscale status --json output: %w", err)
+	}
+	p := peersFile{At: at, Hosts: map[string]peerState{}}
+	add := func(t tailscalePeer, online bool) {
+		seen := t.LastSeen
+		if online || strings.HasPrefix(seen, "0001-") {
+			seen = ""
+		}
+		label, _, _ := strings.Cut(t.DNSName, ".")
+		for _, n := range []string{t.HostName, label} {
+			n = strings.ToLower(n)
+			if old, ok := p.Hosts[n]; n == "" || old.Online || (ok && !online && old.LastSeen > seen) {
+				continue
+			}
+			p.Hosts[n] = peerState{Online: online, LastSeen: seen}
+		}
+	}
+	if st.Self != nil {
+		add(*st.Self, true)
+	}
+	for _, t := range st.Peer {
+		add(t, t.Online)
+	}
+	return p, nil
 }
 
 // healthFile is what the last saved run of the health play said of each machine, and when it was written.

@@ -80,6 +80,7 @@ function setLive(at) {
 // ---------- the fleet page ----------
 var ONLINE = { online: ["online", "good"], offline: ["offline", "critical"] };
 var HEALTH = { ok: "okc", fail: "crit", unreachable: "crit" };
+function peerTitle(m, o) { return o ? m.name + " " + o[0] + " on the tailnet" + (m.last_seen ? ", last seen " + m.last_seen : "") : "unknown: no fresh peers file names it"; }
 function onlineRank(s) { return s === "online" ? 0 : s === "offline" ? 2 : 1; }
 function renderFleet(d) {
   var at = Date.parse(d.at), ms = d.machines || [], rented = d.rented || [], mg = d.managed || [];
@@ -88,7 +89,7 @@ function renderFleet(d) {
   var runners = ms.reduce(function (a, m) { return a + m.runners; }, 0), withRunners = ms.filter(function (m) { return m.runners > 0; }).length;
   setText($("m-count"), all.length); setText($("r-count"), runners);
   setText($("online"), probed ? on.length : "-"); setText($("online-of"), all.length);
-  setText($("online-sub"), !probed ? "checking" : off.length ? off.length + " offline: " + off.map(function (m) { return m.name; }).join(", ") : "every machine answers");
+  setText($("online-sub"), !probed ? (d.peers_at ? "unknown: no tailnet peer matched" : "unknown: no peers file") : off.length ? off.length + " offline: " + off.map(function (m) { return m.name; }).join(", ") : "every machine is on the tailnet");
   setText($("runners"), runners); setText($("runners-sub"), "on " + withRunners + " machine" + (withRunners === 1 ? "" : "s"));
   var checked = ms.filter(function (m) { return m.health; }), healthy = checked.filter(function (m) { return m.health === "ok"; });
   setText($("healthy"), d.health_at ? healthy.length : "-"); setText($("healthy-of"), checked.length);
@@ -108,7 +109,7 @@ function renderFleet(d) {
   table($("machines"), [["machine"], ["status"], ["os"], ["cores", "num"], ["roles"], ["runners"], ["health", "keep"], ["disk", "num"]], ms.map(function (m) { return m.name; }), function (r, k) {
     var m = byName[k], c = r.c, o = ONLINE[m.online];
     setText(c[0], m.name); setClass(c[0], "name");
-    setPill(c[1].pill, o ? o[0] : "-", o ? o[1] : "neutral", o ? m.name + " " + o[0] + " (ssh port, checked once a minute while the page is open)" : "not checked yet");
+    setPill(c[1].pill, o ? o[0] : "-", o ? o[1] : "neutral", peerTitle(m, o));
     setText(c[2], (m.os + " " + m.arch).trim() || "-"); setClass(c[2], "cut" + (m.os ? "" : " zero"));
     setText(c[3], m.cores || "-"); setClass(c[3], "num" + (m.cores ? "" : " zero"));
     setText(c[4], m.roles || "-"); setClass(c[4], "cut" + (m.roles ? "" : " zero"));
@@ -146,7 +147,7 @@ function renderFleet(d) {
   table($("managed"), [["host"], ["status"], ["os"], ["serves", "keep"]], mg.map(function (m) { return m.name; }), function (r, k) {
     var m = mByName[k], c = r.c, o = ONLINE[m.online];
     setText(c[0], m.name); setClass(c[0], "name");
-    setPill(c[1].pill, o ? o[0] : "-", o ? o[1] : "neutral");
+    setPill(c[1].pill, o ? o[0] : "-", o ? o[1] : "neutral", peerTitle(m, o));
     setText(c[2], (m.os + " " + m.arch).trim() || "-"); setClass(c[2], "cut" + (m.os ? "" : " zero"));
     setText(c[3], m.serves || "-"); setClass(c[3], "cut keep" + (m.serves ? "" : " zero"));
   });

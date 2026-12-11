@@ -91,7 +91,6 @@ func TestFunctionalHeadProbe(t *testing.T) {
 	assert.Equal(t, http.StatusFound, p.Head(ctx, srv.URL+"/moved"))
 	srv.Close()
 	assert.Equal(t, 0, p.Head(ctx, srv.URL+"/"))
-	assert.False(t, p.Reach(ctx, "127.0.0.1:1"), "an address that is not a host is not reachable")
 }
 
 // TestFunctionalSvcURL (short: macOS caps the socket path, which holds the test name, at 103 bytes): a service's url, aliases and description go through the store's checks as the
@@ -113,7 +112,7 @@ func TestFunctionalSvcURL(t *testing.T) {
 	st, err := openPG(ctx, env["NOVA_PG_DSN"], "")
 	require.NoError(t, err)
 	defer st.Close()
-	c := newDashCache(dashSource{open: func(context.Context) (Store, error) { return reuse{st}, nil }, readHealth: healthReader(""), probe: &fakeProber{}}, time.Hour)
+	c := newDashCache(dashSource{open: func(context.Context) (Store, error) { return reuse{st}, nil }, readHealth: fileReader(""), readPeers: fileReader(""), probe: &fakeProber{}}, time.Hour)
 	c.step(ctx, time.Now())
 	require.True(t, c.loaded, c.readErr)
 	v := buildServices(c.rows["service"], nil, false, time.Now())
