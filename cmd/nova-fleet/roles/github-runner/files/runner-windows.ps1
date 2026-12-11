@@ -599,6 +599,45 @@ function Assert-Above([string]$root) {
   $why = [NovaTree]::Above($Disk, $root, $Openers)
   if ($why) { "ABOVE-OPEN ${why}: a job on another runner could put a file there that this administrator's builds read; close it or move it"; exit 13 }
 }
+# The folders a build tool looks for in every folder above its own, so one at the drive's root is read by every build on
+# it: cargo's .cargo (config.toml), git's .git (a repository, its hooks and config, wherever git finds none below) and
+# node's node_modules. An ordinary runner's job may make a folder at the root (C:\ lets every signed-in account do that)
+# and could make one of these while an administrator's job runs. Seal-DriveRootFolders ROOT makes each, at ROOT's drive
+# root, sealed to SYSTEM and Administrators and empty, so none of them can make it; one found unsealed or holding
+# anything is PLANTED (exit 11), nothing changed. The job-started hook (nova-ci-rules.ps1, Get-RootFolderRefusal)
+# refuses every administrator job unless each is there in exactly that state.
+$DriveRootFolders = @('.cargo', '.git', 'node_modules')
+function Seal-DriveRootFolders([string]$root) {
+  $drive = [IO.Path]::GetPathRoot($root)
+  foreach ($n in $DriveRootFolders) {
+    $p = Join-Path $drive $n
+    Seal-Dir $p @()
+    if (@(Get-ChildItem -LiteralPath $p -Force).Count -gt 0) {
+      "PLANTED $p holds files: delete it and run the play again: Remove-Item -LiteralPath '$p' -Recurse -Force"; exit 11
+    }
+  }
+}
+# Close-DriveRoot ROOT: the drive root of ROOT lets the accounts ordinary jobs run as make folders there and nothing more
+# (Windows' own default: Authenticated Users and Users may append data, which on a folder is making a folder, on that
+# folder alone), so none of them can put a file at the root that every build above reads (a Directory.Build.props,
+# NuGet.Config). An allow entry on the root itself that gives one of them more is narrowed to that; entries inherited
+# by what is below are left. ROOT-ACL <root> ok|set.
+function Close-DriveRoot([string]$root) {
+  $drive = [IO.Path]::GetPathRoot($root)
+  $acl = Get-Acl -LiteralPath $drive
+  $did = 'ok'
+  $make = [Security.AccessControl.FileSystemRights]'AppendData, ReadAndExecute, Synchronize'
+  foreach ($r in @($acl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]))) {
+    if ($r.AccessControlType -ne 'Allow' -or $Openers -notcontains $r.IdentityReference.Value) { continue }
+    if ($r.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
+    if (($r.FileSystemRights -band (-bnot $make)) -eq 0) { continue }
+    [void]$acl.RemoveAccessRuleSpecific($r)
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($r.IdentityReference, $make, 'None', 'None', 'Allow')))
+    $did = 'set'
+  }
+  if ($did -eq 'set') { Set-Acl -LiteralPath $drive -AclObject $acl }
+  "ROOT-ACL $drive $did"
+}
 # Test-Busy DIR: the runner in DIR is running a job (its listener has a Runner.Worker child).
 function Test-Busy([string]$d) {
   $exe = Join-Path $d 'bin\Runner.Listener.exe'
@@ -718,7 +757,9 @@ switch ($Action) {
       # anything is put in them, and proved sealed before anything in them is trusted
       $u = Get-OurUser $Account
       Add-TreeApi
+      Close-DriveRoot (Split-Path $Dir)
       Assert-Above (Split-Path $Dir)
+      Seal-DriveRootFolders (Split-Path $Dir)
       Seal-Dir (Split-Path $Dir) @()
       Seal-Dir $Dir @($u.SID.Value)
       $why = [NovaTree]::Open($Disk, $Dir, $Sealers + @($u.SID.Value), $true)

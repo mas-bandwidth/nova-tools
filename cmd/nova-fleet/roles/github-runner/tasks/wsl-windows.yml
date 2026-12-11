@@ -253,7 +253,7 @@
   loop: "{{ github_runner_win_want }}"
   loop_control: { label: "{{ item.name }}" }
   register: github_runner_win_installed
-  changed_when: github_runner_win_installed.stdout is search('DOWNLOADED|EXTRACTED|ENV-CHANGED|WORKFLOW ')
+  changed_when: github_runner_win_installed.stdout is search('DOWNLOADED|EXTRACTED|ENV-CHANGED|WORKFLOW |ROOT-ACL \S+ set')
   when: not ansible_check_mode and not github_runner_win_native | bool
 
 - name: the stage, proved (plain Windows host; before the install)

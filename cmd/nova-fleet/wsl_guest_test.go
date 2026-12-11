@@ -200,8 +200,16 @@ func TestWSLGuestReviewGuards(t *testing.T) {
 	assert.Contains(t, unit, "RestrictAddressFamilies=~AF_VSOCK")
 	assert.Contains(t, fileText(t, roleDir+"/defaults/main.yml"), `github_runner_deny_vsock: "{{ 'microsoft' in (ansible_facts['kernel'] | lower) }}"`)
 	vs := fileText(t, roleDir+"/tasks/wsl-vsock-check.yml")
-	for _, want := range []string{"RestrictAddressFamilies=~AF_VSOCK", "socket.AF_VSOCK", "s.connect((2, 50001))", "{ name: witness, props: [] }", "RUNNER-VSOCK-OPEN"} {
+	for _, want := range []string{"RestrictAddressFamilies=~AF_VSOCK", "SystemCallArchitectures=native", "SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register",
+		"{ name: witness, props: [] }", "RUNNER-VSOCK-OPEN", `$1 == "Seccomp:"`, "(restart owed)", "lookup('ansible.builtin.file', 'vsock-probe.py')"} {
 		assert.Contains(t, vs, want)
+	}
+	probe := fileText(t, roleDir+"/files/vsock-probe.py")
+	for _, want := range []string{"socket.AF_VSOCK", `\xcd\x80`, "0x40", "libc.syscall(425, 4, params)", "os.fork()"} {
+		assert.Contains(t, probe, want, "each route tried in a child: socket(2), the 32-bit socketcall, io_uring")
+	}
+	for _, want := range []string{"SystemCallArchitectures=native", "SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register"} {
+		assert.Contains(t, unit, want)
 	}
 	unix := roleTaskFile(t, "unix.yml")
 	assert.Less(t, taskIndex(unix, "each wanted runner"), taskIndex(unix, "no job reaches the Windows host's vsock services (WSL2)"), "proved once the units are written")
@@ -229,5 +237,23 @@ func TestWSLGuestReviewGuards(t *testing.T) {
 	gc := fileText(t, roleDir+"/tasks/group-check.yml")
 	for _, want := range []string{"actions/runner-groups", "--paginate", "@refs/heads/main$", "RUNNER-GROUP-REFUSED", "github_runner_group_workflows"} {
 		assert.Contains(t, gc, want)
+	}
+}
+
+// TestWindowsAdminRunnerDriveRootSealed: on a machine with an administrator runner the drive root lets ordinary accounts
+// make folders only, and the folders every build reads above it (.cargo, .git, node_modules) are made sealed and empty
+// before the admin root is trusted; the job-started hook refuses every administrator job unless each is in exactly that
+// state (absent too), the same list in both scripts.
+func TestWindowsAdminRunnerDriveRootSealed(t *testing.T) {
+	t.Parallel()
+	ps := fileText(t, roleDir+"/files/runner-windows.ps1")
+	assert.Contains(t, ps, "$DriveRootFolders = @('.cargo', '.git', 'node_modules')")
+	i := strings.Index(ps, "      Close-DriveRoot (Split-Path $Dir)\n      Assert-Above (Split-Path $Dir)\n      Seal-DriveRootFolders (Split-Path $Dir)\n      Seal-Dir (Split-Path $Dir) @()\n")
+	assert.Positive(t, i, "the root closed, then proved, then its build folders sealed, before the admin root")
+	hook := fileText(t, roleDir+"/files/ci-rules/nova-ci-rules.ps1")
+	assert.Contains(t, hook, "return Get-RootFolderRefusal ([IO.Path]::GetPathRoot($here))")
+	assert.Contains(t, hook, "foreach ($n in '.cargo', '.git', 'node_modules')")
+	for _, want := range []string{"owner=$owner", "'inherits'", "ace=", "'not empty'", "missing or unreadable"} {
+		assert.Contains(t, hook, want)
 	}
 }

@@ -54,10 +54,15 @@ Environment=RUNNER_MANUALLY_TRAP_SIG=1
 # lock its own memory and gives it no privilege.
 LimitMEMLOCK=infinity
 {% if github_runner_deny_vsock | bool %}
-# No AF_VSOCK socket for any process of a job (a seccomp filter its children inherit and cannot drop): in a WSL2 VM every
+# No AF_VSOCK socket for any process of a job (seccomp filters its children inherit and cannot drop): in a WSL2 VM every
 # distro reaches the Windows host's services on fixed vsock ports (CID 2), drvfs's among them, which serves C:\ as the
-# Windows account that started WSL to any client that speaks 9p, interop or not (README "A WSL guest distro").
+# Windows account that started WSL to any client that speaks 9p, interop or not (README "A WSL guest distro"). The
+# family filter sees socket(2) only, so the 32-bit entry (socketcall through int 0x80) and io_uring (IORING_OP_SOCKET)
+# go too; no CI job these runners take uses either (wsl-vsock-check.yml proves all three routes shut).
 RestrictAddressFamilies=~AF_VSOCK
+SystemCallArchitectures=native
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+SystemCallErrorNumber=EPERM
 {% endif %}
 {% if github_runner_sandbox | bool %}
 # The jobs' sandbox: the whole file system read-only, /tmp and /var/tmp each a private directory inside the runner's own

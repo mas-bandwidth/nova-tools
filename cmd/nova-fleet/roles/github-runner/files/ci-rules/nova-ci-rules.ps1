@@ -286,6 +286,31 @@ function Get-AdminRefusal {
     }
     $p = [NovaCiAdmin]::Planted($paths.ToArray(), $owners.ToArray(), $sh.ToArray())
     if ($p) { return "$p is above this administrator runner and was made by an account any job runs as; the fleet admin removes it" }
+    return Get-RootFolderRefusal ([IO.Path]::GetPathRoot($here))
+}
+
+# Get-RootFolderRefusal DRIVE: the folders a build tool reads in every folder above its own (cargo's .cargo, git's .git,
+# node's node_modules) are at DRIVE's root exactly as the windows-runners play made them (runner-windows.ps1
+# Seal-DriveRootFolders): a folder, owned by SYSTEM or Administrators, nothing inherited, only SYSTEM and Administrators
+# in its list, and empty. Absent is refused as well: an ordinary job could make it while this one runs.
+function Get-RootFolderRefusal([string]$drive) {
+    $sealers = @('S-1-5-18', 'S-1-5-32-544')
+    foreach ($n in '.cargo', '.git', 'node_modules') {
+        $f = Join-Path $drive $n
+        $why = ''
+        try {
+            $item = Get-Item -LiteralPath $f -Force -ErrorAction Stop
+            $acl = $item.GetAccessControl()
+            $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+            $others = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { $sealers -notcontains $_.IdentityReference.Value })
+            if (-not $item.PSIsContainer) { $why = 'not a folder' }
+            elseif ($sealers -notcontains $owner) { $why = "owner=$owner" }
+            elseif (-not $acl.AreAccessRulesProtected) { $why = 'inherits' }
+            elseif ($others.Count -gt 0) { $why = "ace=$($others[0].IdentityReference.Value)" }
+            elseif (@(Get-ChildItem -LiteralPath $f -Force -ErrorAction Stop).Count -gt 0) { $why = 'not empty' }
+        } catch { $why = "missing or unreadable ($($_.Exception.GetType().Name))" }
+        if ($why) { return "$f is $why, not sealed and empty as the windows-runners play makes it (a build would read it); run the play again" }
+    }
     return $null
 }
 

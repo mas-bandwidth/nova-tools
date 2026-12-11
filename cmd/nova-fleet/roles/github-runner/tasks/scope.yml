@@ -92,6 +92,10 @@
 - name: Linux and macOS
   ansible.builtin.include_tasks: unix.yml
 
+- name: every runner of the scope is in its GitHub runner group
+  ansible.builtin.include_tasks: group-members.yml
+  when: ansible_facts['system'] == 'Linux' and github_runner_group | length > 0 and github_runner_state == 'present' and not ansible_check_mode
+
 # The check after registration: GitHub's own list of the runners of this url, read on the
 # control node with gh (its login needs admin on the repository or organization). Each wanted
 # runner must be there and online; a runner that has just started is given a minute. Under

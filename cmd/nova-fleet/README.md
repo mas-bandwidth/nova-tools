@@ -964,12 +964,16 @@ where on a default Windows those accounts may make a folder but not a file, and 
 first (`[NovaTree]::Above`): no folder above the admin root may let `NETWORK SERVICE`, SERVICE, LOCAL, Authenticated
 Users, Users or Everyone (the openers) make, change or delete a file in it, hold a folder one of them owns (made by one
 of them) or whose owner cannot be read, or hold a file one of them may change; else `ABOVE-OPEN <path> ...` fails the
-run. (captain's `C:\` gives Authenticated Users Modify on the drive itself, read on 2026-11-12, so an admin runner
-there refuses with `ABOVE-OPEN C:\` until `C:\` is back to Windows' default: Authenticated Users may only make a
-folder in it.) A folder an opener has made in `C:\` before a job starts (such as `C:\.cargo`, which cargo reads above
-a checkout) is refused by the job-started hook, below; one made while the job runs is not caught. So an admin
-workflow runs no tool that reads its configuration from a folder above the checkout (cargo, npm and node, pip): MSBuild
-and NuGet read files there, which `C:\` does not let those accounts make. Then the install step makes `C:\nova-admin-runners` and the runner's directory sealed in
+run. Before that proof the install step brings the drive root back to Windows' default where an allow entry on the root
+itself gives an opener more than making a folder (`ROOT-ACL <drive> ok|set`: a machine whose `C:\` gave Authenticated
+Users Modify on the drive itself, so any job could put a `Directory.Build.props` there, is narrowed to that). A folder
+an opener has made in `C:\` (made before, or one still there such as an empty `C:\tmp`) is `ABOVE-OPEN`, and the
+fleet admin deletes it. The folders a build tool reads in every folder above its own and that an opener could make at
+the root while an admin job runs, `.cargo` (cargo's `config.toml`), `.git` (a repository, its hooks and config, for any
+git run where none is below) and `node_modules`, are made at the drive root sealed to SYSTEM and `Administrators` and
+empty (`Seal-DriveRootFolders`; one found otherwise is `PLANTED`), so no opener can make one; and the job-started hook
+refuses every admin job unless each is there in exactly that state (owner, list, nothing inherited, empty), absent too.
+MSBuild and NuGet read files there, which the root does not let those accounts make. Then the install step makes `C:\nova-admin-runners` and the runner's directory sealed in
 the call that creates them: owned by `Administrators`, nothing inherited, full control for SYSTEM and `Administrators`,
 and on the runner's directory its account. One that was already there and is not sealed so was made by someone else
 and is never used or changed: `PLANTED <path> ...` fails the run and names the command that deletes it. Nothing in
@@ -1033,7 +1037,8 @@ guards. The install step writes the entry's workflow to `.nova-ci-rules\admin-wo
 anything else runs, every job but a `push`, `schedule` or `workflow_dispatch` job of `refs/heads/main` whose
 `GITHUB_WORKFLOW_REF` is that workflow at `refs/heads/main` (owner and repository compared without case, the rest
 exactly); with no `admin-workflow` it refuses every job. It also refuses every job while a folder above the runner
-is owned by an opener (or its owner cannot be read, a hidden system folder aside), or cannot be listed. A refusal is
+is owned by an opener (or its owner cannot be read, a hidden system folder aside), or cannot be listed, and unless the drive root's
+`.cargo`, `.git` and `node_modules` are sealed and empty as the install step made them. A refusal is
 `::error::CI rule: <why>`, and the hook then ends the job's `Runner.Worker`: the runner adds the hook as a pre-job step,
 and a failed one fails the job but still lets its `if: always()` and `if: failure()` steps run (actions/runner,
 `JobExtension.cs`), so ending the worker is what keeps every step of a refused job from running. So a pull request, a branch, a tag or another workflow never runs as an
@@ -1266,14 +1271,22 @@ shares, and it runs nothing without the distro's own socket.
 
 **Vsock.** Interop off is not the whole wall: every distro of the one VM opens `AF_VSOCK` sockets to the Windows host
 (CID 2), where WSL serves drvfs on fixed ports, `C:\` as the Windows account that started WSL, to any process that
-speaks 9p, interop or not. So each runner unit on WSL2 sets `RestrictAddressFamilies=~AF_VSOCK` (a seccomp filter every
-process of a job inherits and cannot drop), and a runner login of its own has no other way to start a process: no user
+speaks 9p, interop or not. So each runner unit on WSL2 shuts the three routes to such a socket with seccomp filters every
+process of a job inherits and cannot drop: `RestrictAddressFamilies=~AF_VSOCK` (socket(2)),
+`SystemCallArchitectures=native` (socketcall through the 32-bit entry, `int 0x80`, which the family filter does not
+see) and `SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register` (an io_uring's `IORING_OP_SOCKET`; with
+`SystemCallErrorNumber=EPERM`, so a program falls back). No CI job these runners take uses io_uring or a 32-bit
+program (`LimitMEMLOCK=infinity` is rocketnet's, whose Linux runners are not on a guest). A runner login of its own has
+no other way to start a process: no user
 manager (masked, never lingering), no ssh (`DenyUsers` and the nftables table), no password, no sudo, and a job's file
-system read-only for cron and at. After the units are written, `github-runners` proves it as the login under that same
-property (`tasks/wsl-vsock-check.yml`, `systemd-run -p User=<login> -p RestrictAddressFamilies=~AF_VSOCK python3`):
-`socket(AF_VSOCK)` must be refused, with a witness run without the property showing the probe sees the family; a unit
-without it, or a socket, fails the run (`RUNNER-VSOCK-OPEN`). Line: `RUNNER-VSOCK <machine> <login> units=<n>
-denied=VSOCK refused errno=<n> witness=VSOCK open ...`. By hand on the guest:
+system read-only for cron and at. After the units are written, `github-runners` proves it (`tasks/wsl-vsock-check.yml`): each unit
+of the login has the three properties, no daemon-reload owed, and its running process carries seccomp filters
+(`/proc/<MainPID>/status` `Seccomp: 2`; a changed unit not yet restarted, such as a held runner, fails); and
+`files/vsock-probe.py`, run as the login under the same properties, tries each route in a child of its own
+(`socket(AF_VSOCK)`, a 32-bit `socketcall(SYS_SOCKET, AF_VSOCK)`, `io_uring_setup`), none of which may be open, with a
+witness run without them showing what the probe sees. Anything open fails the run (`RUNNER-VSOCK-OPEN`). Line:
+`RUNNER-VSOCK <machine> <login> units=<n> shut=af_vsock=refused,socketcall32=killed-sig31,io_uring=refused
+witness=...`. By hand on the guest:
 
 ```
 sudo systemd-run --quiet --wait --pipe --collect -p User=ghrunner -p RestrictAddressFamilies=~AF_VSOCK \
@@ -1301,7 +1314,10 @@ job names, registered into a GitHub runner group restricted to that one workflow
 in the scope; the group's workflow list is GitHub's, set with `gh api`), and nothing else. `github-runners` reads
 every group a scope names back from GitHub before any runner of it is set (`tasks/group-check.yml`): the group must
 exist; runners that act as the Windows account must be in one restricted to workflows, each at `refs/heads/main`; and a
-group named in `github_runner_group_workflows` must allow exactly its list. Else `RUNNER-GROUP-REFUSED`, nothing
+group named in `github_runner_group_workflows` must allow exactly its list. Runners that act as the Windows account also
+carry only the scope's own labels (`:=<label>`). Once the scope's runners are set, every one of them must be in the group
+on GitHub (`tasks/group-members.yml`: a registered runner keeps the group it was registered into), else
+`RUNNER-GROUP-MEMBERS`. Else `RUNNER-GROUP-REFUSED`, nothing
 changed; each group read prints `RUNNER-GROUP <machine> <group> restricted=<bool> workflows=<list>`.
 
 **Removing a guest** from the record (`nova-config machine remove <name>`, or `--wsl_host ''`) does not retire it: the
