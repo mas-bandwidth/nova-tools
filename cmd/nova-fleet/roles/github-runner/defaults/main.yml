@@ -344,11 +344,18 @@ github_runner_macos_scratch: [/private/tmp, /private/var/tmp, /private/var/folde
 # Volumes under /Volumes the runner login may read or enter (a host_vars list, each judged by hand: a volume of the
 # fleet login's whose root is open to others). Empty: the run fails on any volume root it reaches (RUNNER-LOGIN-REACHES).
 github_runner_macos_volumes_open: []
+# Listeners of other logins the runner login may reach, each "<login> <command> <port>" (globs; a space in a command
+# name is written _), named only once each is proven to authenticate every client: a CI job reaches anything listening
+# on loopback, a wildcard or an address of the machine. sshd (launchd's socket on 22) asks every client for a key.
+# Anything else fails the run (RUNNER-LOGIN-REACHES ... LISTEN) until it is closed or named in host_vars.
+github_runner_macos_listen_ok: ["root launchd 22"]
 # tailscaled's LocalAPI dials for any process that opens its socket (`tailscale nc <peer> 22`), past the packet filter
 # below, and Homebrew's tailscaled makes it 0666 at every start: the play makes it root's and this group's, 0660, now
 # and at every start (a LaunchDaemon watching the path), so the fleet login (an admin) keeps its CLI.
 github_runner_macos_tailscaled_socket: /var/run/tailscaled.socket
 github_runner_macos_tailscaled_group: admin
+# How often the guard (macos-login.yml) runs besides boot and each tailscaled start, in seconds.
+github_runner_macos_guard_interval: 60
 # The runner login's own connections to ssh on any tailnet address are refused by pf (Tailscale SSH on a fleet machine
 # takes a connection on the source machine's tag alone): rules in an anchor under com.apple/, which macOS's own
 # /etc/pf.conf evaluates (anchor "com.apple/*"), so /etc/pf.conf is not edited; loaded, and pf enabled with a reference
@@ -357,3 +364,5 @@ github_runner_macos_pf_anchor: com.apple/900.nova-runner-login
 # On a Mac whose runners carry the simulator label, a simulator device is made, booted, run in and deleted as the runner
 # login before any runner moves to it (files/macos-simulator-probe.sh): CoreSimulator in a login with no window session.
 github_runner_macos_simulator_label: simulator
+# Where a Mac's runner daemons write their output: <dir>/<label>.log, the runner login's file in root's directory.
+github_runner_macos_log_dir: /Library/Logs/nova-runner

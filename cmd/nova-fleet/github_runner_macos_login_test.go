@@ -192,6 +192,7 @@ func TestMacRunnerLoginReachesNoTailnetSSH(t *testing.T) {
 		assert.Contains(t, gs, want)
 	}
 	daemon := asText(runnerTask(t, tasks, "launchd runs the guard at boot and at each start of tailscaled")["ansible.builtin.copy"].(map[string]any)["content"])
+	assert.Contains(t, daemon, "<key>StartInterval</key>\n  <integer>{{ github_runner_macos_guard_interval }}</integer>", "pf turned off by hand is put right")
 	assert.Contains(t, daemon, "<key>WatchPaths</key>\n  <array>\n    <string>{{ github_runner_macos_tailscaled_socket }}</string>")
 	assert.Contains(t, daemon, "<key>RunAtLoad</key>")
 	assert.Less(t, taskIndex(tasks, "pf evaluates the anchor"), taskIndex(tasks, "the guard is loaded and has run"))
@@ -226,6 +227,15 @@ func TestMacRunnerLoginReadsNothingOfTheFleetLogins(t *testing.T) {
 		`-o -perm -0002`,
 		`-user "$user"`,
 		`if [ "$r" -le 1 ]; then echo SCAN-DONE; fi`,
+		// ACLs: a volume root's entries, and access(2) as the login for any path with one
+		`acl=$(ls -led "$v" | sed -n 's/^ *[0-9][0-9]*: //p')`,
+		`-o \( -acl -exec test -w {} \; \)`,
+		// every writable volume is scanned too, and an accepted volume's tree for keys and tokens it can read
+		`mount | grep -F " on $v (" | grep -q read-only && continue`,
+		`-exec test -r {} \; -print`,
+		// every TCP listener of another login, but those proven to authenticate
+		`lsof +c 0 -nP -iTCP -sTCP:LISTEN -F cLn`,
+		`[ -n "$ok" ] || echo "LISTEN $l $c $a"`,
 	} {
 		assert.Contains(t, sh, want)
 	}
@@ -238,7 +248,11 @@ func TestMacRunnerLoginReadsNothingOfTheFleetLogins(t *testing.T) {
 	assert.Contains(t, asText(proof["ansible.builtin.script"].(map[string]any)["cmd"]), "macos-runner-login-proof.sh ")
 	reach := runnerTask(t, tasks, "anything of another login's it reaches, or anything outside its home it may write, fails the run")
 	assert.Contains(t, asText(reach["ansible.builtin.fail"].(map[string]any)["msg"]), "RUNNER-LOGIN-REACHES")
-	assert.Contains(t, asText(reach["vars"].(map[string]any)["github_runner_macos_found"]), "'^(OPEN|NOOWNERS|HOMEMODE|WRITABLE) '")
+	assert.Contains(t, asText(reach["vars"].(map[string]any)["github_runner_macos_found"]), "'^(OPEN|SECRET|NOOWNERS|HOMEMODE|WRITABLE|LISTEN) '")
+	env := proof["environment"].(map[string]any)
+	assert.Contains(t, asText(env["PROOF_LISTEN_OK"]), "github_runner_macos_listen_ok")
+	assert.Contains(t, asText(env["PROOF_VOLUMES_OPEN"]), "github_runner_macos_volumes_open")
+	assert.Equal(t, []any{"root launchd 22"}, runnerDefaults(t)["github_runner_macos_listen_ok"], "sshd alone: every other listener is judged by hand")
 	scan := runnerTask(t, tasks, "a scan that did not run to its end fails the run")
 	assert.Contains(t, asText(scan["when"]), "'SCAN-DONE' not in")
 	// the proof comes before any runner of the record is made or moved: macos-login.yml is included first
@@ -337,10 +351,11 @@ func TestMacRunnerLoginRunsTheSimulatorBeforeAnyRunnerMoves(t *testing.T) {
 		"<key>UserName</key><string>{{ github_runner_user }}</string>",
 		`launchctl bootstrap system "$d/probe.plist"`,
 		"launchctl bootout system/com.nova.runner-login-sim-probe",
-		`grep -q '^SIM-DONE' "$d/log"`,
+		`[ "$code" = 0 ]`,
 	} {
 		assert.Contains(t, sh, want)
 	}
+	assert.NotContains(t, sh, `grep -q '^SIM-DONE'`, "the verdict is launchd's exit status, never the log the runner login wrote")
 	cleanup := mapsOf(t, probe["always"])
 	require.Len(t, cleanup, 1)
 	assert.Equal(t, "absent", asText(cleanup[0]["ansible.builtin.file"].(map[string]any)["state"]))
@@ -367,4 +382,67 @@ func TestCIRulesChownsOnlyTheStateDirectory(t *testing.T) {
 	sh := readRoleFile(t, "files/ci-rules/nova-ci-rules.sh")
 	assert.NotContains(t, sh, `chown -R "$who" state`)
 	assert.Contains(t, sh, `[ -d state ] && [ ! -L state ] && chown -h "$who" state`)
+}
+
+// The daemon's output is a file of the runner login's in root's directory, made before the daemon names it: in the
+// runner's own directory a job could leave a link there that launchd would open.
+func TestMacRunnerDaemonLogsOutsideTheRunnersDirectory(t *testing.T) {
+	t.Parallel()
+	plist := readRoleFile(t, "templates/runner.plist.j2")
+	assert.NotContains(t, plist, "_diag/daemon.log")
+	assert.Equal(t, 2, strings.Count(plist, "<string>{{ github_runner_macos_log_dir }}/{{ github_runner_label_id }}.log</string>"))
+	assert.Equal(t, "/Library/Logs/nova-runner", runnerDefaults(t)["github_runner_macos_log_dir"])
+	runner := roleTaskFile(t, "unix-runner.yml")
+	dir := runnerTask(t, runner, "the daemons' log directory, root's (macOS)")["ansible.builtin.file"].(map[string]any)
+	assert.Equal(t, "root", asText(dir["owner"]))
+	log := asText(runnerTask(t, runner, "this daemon's log (macOS)")["ansible.builtin.shell"])
+	assert.Contains(t, log, `if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then rm -f -- "$f"; fi`)
+	assert.Less(t, taskIndex(runner, "this daemon's log (macOS)"), taskIndex(runner, "the daemon file (macOS)"))
+}
+
+// Making a runner idle and putting its labels back reads and writes nothing in its directory (a job writes there and
+// root would follow its links): the runner is found on GitHub by the play's name under the record's scope, and its
+// labels are kept in root's own directory.
+func TestIdleRunnersAreFoundByNameNeverByTheirDirectory(t *testing.T) {
+	t.Parallel()
+	for _, f := range []string{"wait-idle.yml", "idle-restore.yml"} {
+		b, err := os.ReadFile("roles/github-runner/tasks/" + f)
+		require.NoError(t, err)
+		text := string(b)
+		for _, never := range []string{"/.runner", "/.labels", ".nova-labels-off", "gitHubUrl", "agentId"} {
+			assert.NotContains(t, text, never, f)
+		}
+		assert.Contains(t, text, "?name={{ ", f)
+		assert.Contains(t, text, "github_runner_state_dir", f)
+	}
+	assert.Equal(t, "{{ '/var/db/nova-runner' if ansible_facts['system'] == 'Darwin' else '/var/lib/nova-fleet/runner' }}", asText(runnerDefaults(t)["github_runner_state_dir"]))
+	shape := asText(runnerTask(t, roleTaskFile(t, "wait-idle.yml"), "the name and scope are of the play's shape")["ansible.builtin.assert"].(map[string]any)["that"])
+	assert.Contains(t, shape, "github_runner_path is match('^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)?$')")
+	// a record stray's url only when exact, under an owner the record names; its name only when it is this machine's
+	trust := runnerTask(t, roleTaskFile(t, "record-retire.yml"), "a stray's url is trusted for a token")["ansible.builtin.set_fact"].(map[string]any)
+	assert.Contains(t, asText(trust["github_runner_stray_trusted"]), `github_runner_stray_url is match('^https://github\.com/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)?/?$')`)
+	assert.Contains(t, asText(trust["github_runner_stray_gh_name"]), "inventory_hostname | regex_escape")
+}
+
+// As root, nova-ci-rules restarts a runner from the system's daemons only, never reading a login's LaunchAgents.
+func TestCIRulesRestartReadsNoLoginsAgentsAsRoot(t *testing.T) {
+	t.Parallel()
+	sh := readRoleFile(t, "files/ci-rules/nova-ci-rules.sh")
+	assert.Contains(t, sh, `[ "$(id -u)" = 0 ] || agents="$(eval echo "~$(owner "$d")")/Library/LaunchAgents"`)
+	assert.Contains(t, sh, `for plist in /Library/LaunchDaemons/*.plist ${agents:+"$agents"/*.plist}; do`)
+}
+
+// Ansible splits a shell task's text on its quotes before the shell sees it: an apostrophe in a comment breaks the task.
+func TestMacRunnerLoginShellTasksHaveBalancedQuotes(t *testing.T) {
+	t.Parallel()
+	for _, f := range []string{"macos-login.yml", "ssh-localhost.yml", "wait-idle.yml", "idle-restore.yml", "unix-runner.yml", "unix-retire.yml"} {
+		for _, task := range flattenTasks(t, roleTaskFile(t, f)) {
+			sh := asText(task["ansible.builtin.shell"])
+			for _, line := range strings.Split(sh, "\n") {
+				if strings.HasPrefix(strings.TrimSpace(line), "#") {
+					assert.NotContains(t, line, "'", "%s: %q: a comment's apostrophe", f, task["name"])
+				}
+			}
+		}
+	}
 }

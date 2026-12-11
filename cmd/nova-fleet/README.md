@@ -554,8 +554,12 @@ removed once the service it names is gone. A service still installed fails the r
 service and the svc.sh uninstall to run; a failed removal ends that machine's retires, and says so.
 Before a runner is stopped or restarted onto a changed
 unit, the job it is running ends and no new one is handed to it (`tasks/wait-idle.yml`). A listener takes the next
-job within a second of finishing one, so the host alone cannot say a runner is idle. A registered runner's custom
-labels are first taken off on GitHub, so no job naming one is dispatched to it, and kept in `<dir>/.nova-labels-off`.
+job within a second of finishing one, so the host alone cannot say a runner is idle. The runner is found on GitHub by
+the play's name for it under the record's scope (never by what its directory's `.runner` says: a job writes there), and
+its custom labels are first taken off, so no job naming one is dispatched to it, and kept in root's
+`<github_runner_state_dir>/labels-off/<name>` (`/var/lib/nova-fleet/runner`, on macOS `/var/db/nova-runner`; 0700).
+A record stray's url, read from its `.runner`, is used only when it is exactly `https://github.com/<owner>[/<repo>]`
+under an owner the record names, and its name only when it is one of this machine's runner names.
 Then GitHub is asked until it shows the runner `busy=false`, and the host until no `Runner.Worker` from its `bin` runs,
 each polled every `github_runner_idle_delay` (15) seconds `github_runner_idle_retries` (240) times. Still busy then, the
 run fails and the runner keeps running. Once the runner runs again its labels are put back (`tasks/idle-restore.yml`);
@@ -685,7 +689,11 @@ macOS's own `/etc/pf.conf` evaluates, so that file is not edited; `RUNNER-LOGIN-
 anchor), and tailscaled's socket, which dials for any process that opens it, is made root's and `admin`'s, 0660, so
 the fleet login keeps its CLI. One LaunchDaemon, `com.nova.runner-login-guard` (root's
 `/opt/nova/libexec/nova-runner-login-guard.sh`), does both at boot and at each start of tailscaled (it watches the
-socket's path): pf enabled (`pfctl -E`) with the rules loaded, the socket closed. The run
+socket's path), and every `github_runner_macos_guard_interval` (60) seconds: pf enabled (`pfctl -E`) with the rules
+loaded, the socket closed. tailscaled accepts on its new socket as soon as it makes it, so a connection opened in the
+moments before the guard closes it stays open. A daemon's output goes to the runner login's
+`/Library/Logs/nova-runner/<label>.log`, in root's directory (`github_runner_macos_log_dir`), never into the runner's
+directory, where a job could leave a link launchd would open. The run
 then proves, as the login: its ssh to this machine's tailnet address is refused while root's connects, and it cannot
 open tailscaled's socket (`RUNNER-LOGIN-NET`); `sudo -l -U <login>` says it is not allowed to run sudo; and
 `macos-runner-login-proof.sh` (as root, every check made as the login with `sudo -u`, nothing changed) finds it can
@@ -694,7 +702,13 @@ home under `/Users` (each tried as the login), and no data volume under `/Volume
 `github_runner_macos_volumes_open` (read from the mount point's owner, group and mode, so the login never opens an
 external volume) (`OPEN`); no writable volume is mounted with ownership ignored (`NOOWNERS`); its home is its own at 0700 (`HOMEMODE`);
 and it owns or may write nothing on the data volume outside its home and `github_runner_macos_scratch` (`WRITABLE`,
-by owner, others' write bit or a group it is in; ACLs are not read). Any finding fails the run naming it
+by owner, others' write bit or a group it is in, and by `access(2)` as the login for any path with an ACL), and
+likewise on every writable volume under `/Volumes`; a volume root is judged by its ACL too, and each volume named in
+`github_runner_macos_volumes_open` has its tree scanned for a key, token or credential file the login can read
+(`SECRET`). Every TCP listener on the machine of another login is named (`LISTEN <login> <command> <address>`): a job
+can connect to anything on loopback, a wildcard or an address of the machine, so each must be proven to authenticate
+its clients and then named in `github_runner_macos_listen_ok` (`"<login> <command> <port>"`, globs, `_` for a space in a
+command; by default only sshd, `root launchd 22`), or closed. Any finding fails the run naming it
 (`RUNNER-LOGIN-REACHES`), as does a scan that did not finish (`RUNNER-LOGIN-SCAN`). On a Mac whose runners carry the
 `simulator` label (`github_runner_macos_simulator_label`), `macos-simulator-probe.sh` runs as the login from a
 system-domain launchd job, as its runners run: in a device set of its own it makes an iPhone device on the newest iOS
@@ -706,7 +720,8 @@ registration comes with it (read by the old directory's owner, written by the lo
 written for the new directory and loaded, and only then is the old directory deleted; a failed move loads the old daemon
 file again (`RUNNER-MOVE-FAILED`). `install` makes `/opt/nova` (`bin` root's and wheel's, `sdk` the fleet login's) on
 a Mac too, and `sdk-toolchain` shares the SDK there. A Mac moves to the runner login in the same four runs as a Linux
-host, one machine at a time.
+host, one machine at a time. One runner login serves every scope of a machine, on Linux and macOS alike: a job of one
+repository can read and change what another's jobs leave in that login's home (its caches, its runners' directories).
 
 **Case-folding scratch.** A test that needs a file system that takes `Probe` and `probe` for one name, as macOS and
 Windows do, runs on a Linux runner in `/srv/casefold/scratch` (`github_runner_casefold_dir`, a directory at least two

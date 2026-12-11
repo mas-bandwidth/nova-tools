@@ -2,6 +2,8 @@
 <!-- {{ github_runner_label_id }}: managed by Ansible (fleet/github-runners.yml). Edits are overwritten.
      A system LaunchDaemon dropped to the runner login (the fleet login's, or a login of its own): it starts at boot
      with nobody logged in.
+     Its output goes to a file in a directory of root's, never one in the runner's directory, where a job could leave a
+     link that launchd would open.
      ProcessType Interactive: without it launchd throttles the job's CPU and I/O as background work (launchd.plist(5)),
      and every CI job the runner starts inherits that. -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -24,9 +26,9 @@
   <key>KeepAlive</key>
   <true/>
   <key>StandardOutPath</key>
-  <string>{{ github_runner_dir }}/_diag/daemon.log</string>
+  <string>{{ github_runner_macos_log_dir }}/{{ github_runner_label_id }}.log</string>
   <key>StandardErrorPath</key>
-  <string>{{ github_runner_dir }}/_diag/daemon.log</string>
+  <string>{{ github_runner_macos_log_dir }}/{{ github_runner_label_id }}.log</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>HOME</key>

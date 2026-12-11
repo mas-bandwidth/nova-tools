@@ -525,7 +525,10 @@ restart() {
 		"$@" restart "$unit" || return 1
 	else
 		d=$1 old=$2 label='' domain=''
-		for plist in /Library/LaunchDaemons/*.plist "$(eval echo "~$(owner "$d")")"/Library/LaunchAgents/*.plist; do
+		# as root, the system's daemons only: a runner login's own LaunchAgents are its files, which root does not read
+		agents=''
+		[ "$(id -u)" = 0 ] || agents="$(eval echo "~$(owner "$d")")/Library/LaunchAgents"
+		for plist in /Library/LaunchDaemons/*.plist ${agents:+"$agents"/*.plist}; do
 			[ -f "$plist" ] || continue
 			[ "$(plutil -extract WorkingDirectory raw "$plist" 2>/dev/null)" = "$d" ] || continue
 			label=$(plutil -extract Label raw "$plist") || return 1

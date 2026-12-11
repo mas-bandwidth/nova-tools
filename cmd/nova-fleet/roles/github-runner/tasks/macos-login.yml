@@ -219,6 +219,8 @@
         </array>
         <key>RunAtLoad</key>
         <true/>
+        <key>StartInterval</key>
+        <integer>{{ github_runner_macos_guard_interval }}</integer>
       </dict>
       </plist>
     owner: root
@@ -293,14 +295,19 @@
   when: not (ansible_check_mode and 'ABSENT' in github_runner_existing.stdout)
 
 # The proof, as the runner login: it reads nothing of the fleet login's (home, ~/.ssh, the seat keys in
-# ~/.config/nova-secrets, ~/.nexus) or of another home, enters no data volume but those accepted, owns and may write
-# nothing outside its home and the shared scratch places, and its home is its own. Nothing is changed here.
+# ~/.config/nova-secrets, ~/.nexus) or of another home, enters no data volume but those accepted (whose trees hold no
+# key, token or credential it can read), owns and may write nothing outside its home and the shared scratch places
+# (by mode or ACL, on every writable volume), its home is its own, and no other login's TCP listener it can reach is
+# left but those proven to authenticate (github_runner_macos_listen_ok). Nothing is changed here.
 - name: what the runner login can read and write, as that login
   ansible.builtin.script:
     cmd: >-
       macos-runner-login-proof.sh {{ github_runner_user | quote }} {{ github_runner_home | quote }} {{ ansible_facts['user_id'] | quote }}
-      {{ github_runner_macos_scratch | join(' ') | quote }} {{ github_runner_macos_volumes_open | map('quote') | join(' ') }}
+      {{ github_runner_macos_scratch | join(' ') | quote }}
     executable: /bin/sh
+  environment:
+    PROOF_VOLUMES_OPEN: "{{ github_runner_macos_volumes_open | join('\n') }}"
+    PROOF_LISTEN_OK: "{{ github_runner_macos_listen_ok | join('\n') }}"
   become: true
   register: github_runner_macos_proof
   changed_when: false
@@ -316,11 +323,13 @@
   ansible.builtin.fail:
     msg: >-
       RUNNER-LOGIN-REACHES {{ inventory_hostname }} {{ github_runner_user }}: {{ github_runner_macos_found[:50] | join('; ') }};
-      close each (OPEN: chmod o-rx, or for a volume of the fleet login's that the runner login may read, name it in
-      github_runner_macos_volumes_open in host_vars/{{ inventory_hostname }}.yml; NOOWNERS: diskutil enableOwnership <volume>;
-      WRITABLE: chmod o-w or take its owner back), then run again
+      close each (OPEN: chmod o-rx or remove the ACL entry, or for a volume of the fleet login's that the runner login may
+      read, name it in github_runner_macos_volumes_open in host_vars/{{ inventory_hostname }}.yml, which scans its tree;
+      SECRET: chmod o-r or move it off the volume; NOOWNERS: diskutil enableOwnership <volume>; WRITABLE: chmod o-w, remove
+      the ACL entry or take its owner back; LISTEN: stop the program, or once it is proven to authenticate every client,
+      name "<login> <command> <port>" in github_runner_macos_listen_ok in host_vars/{{ inventory_hostname }}.yml), then run again
   vars:
-    github_runner_macos_found: "{{ github_runner_macos_proof.stdout_lines | map('trim') | select('match', '^(OPEN|NOOWNERS|HOMEMODE|WRITABLE) ') | list }}"
+    github_runner_macos_found: "{{ github_runner_macos_proof.stdout_lines | map('trim') | select('match', '^(OPEN|SECRET|NOOWNERS|HOMEMODE|WRITABLE|LISTEN) ') | list }}"
   when: github_runner_macos_found | default([]) | length > 0 and github_runner_macos_proof.stdout_lines is defined
 
 # The live refusals: pf refuses its ssh connection to this machine's own tailnet address (which root reaches), and
@@ -392,10 +401,17 @@
         </dict></plist>
         PLIST
         launchctl bootstrap system "$d/probe.plist"
-        for n in $(seq 1 600); do grep -Eq '^SIM-(DONE|FAILED)' "$d/log" && break; sleep 1; done
+        # the verdict is the exit status of the probe as launchd saw it, never its log (written by the runner login)
+        code=
+        for n in $(seq 1 600); do
+          code=$(launchctl print system/com.nova.runner-login-sim-probe 2>/dev/null | sed -n 's/^[[:space:]]*last exit code = \([0-9][0-9]*\).*/\1/p' | head -n 1)
+          [ -n "$code" ] && break
+          sleep 1
+        done
         launchctl bootout system/com.nova.runner-login-sim-probe 2>/dev/null
         cat "$d/log"
-        grep -q '^SIM-DONE' "$d/log"
+        echo "SIM-EXIT ${code:-none}"
+        [ "$code" = 0 ]
       args: { executable: /bin/sh }
       become: true
       register: github_runner_sim_probe

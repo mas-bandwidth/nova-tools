@@ -491,6 +491,27 @@
 # ---- macOS: a system LaunchDaemon dropped to the login, started at boot with nobody logged in (a LaunchAgent would
 # run only inside a logged-in GUI session, and a CI machine comes back from a reboot with none). Only a run needs
 # sudo: /Library/LaunchDaemons is world-readable, so --check reads and diffs the file as the login. ----
+# The daemon's output: a file of the runner login's in root's directory, made before the daemon names it (a job can
+# write its own log there, never replace the file with a link launchd would follow).
+- name: the daemons' log directory, root's (macOS)
+  ansible.builtin.file: { path: "{{ github_runner_macos_log_dir }}", state: directory, owner: root, group: wheel, mode: "0755" }
+  become: true
+  when: ansible_facts['system'] == 'Darwin' and not ansible_check_mode
+
+- name: this daemon's log (macOS)
+  ansible.builtin.shell: |
+    set -eu
+    f={{ (github_runner_macos_log_dir ~ '/' ~ github_runner_label_id ~ '.log') | quote }}
+    if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then rm -f -- "$f"; fi
+    [ -e "$f" ] || { : >"$f"; echo MADE; }
+    chown {{ github_runner_user | quote }} "$f"
+    chmod 0640 "$f"
+  args: { executable: /bin/sh }
+  become: true
+  register: github_runner_daemon_log
+  changed_when: "'MADE' in github_runner_daemon_log.stdout"
+  when: ansible_facts['system'] == 'Darwin' and not ansible_check_mode
+
 - name: the daemon file (macOS)
   ansible.builtin.template:
     src: runner.plist.j2

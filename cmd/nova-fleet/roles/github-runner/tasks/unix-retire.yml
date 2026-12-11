@@ -45,7 +45,7 @@
       f=/Library/LaunchDaemons/{{ github_runner_label_id }}.plist
       [ -e "$f" ] || { echo ABSENT; exit 0; }
       launchctl bootout system/{{ github_runner_label_id }} 2>/dev/null || true
-      rm -f "$f"
+      rm -f "$f" {{ (github_runner_macos_log_dir ~ '/' ~ github_runner_label_id ~ '.log') | quote }}
     else
       f=/etc/systemd/system/{{ github_runner_unit }}.service
       [ -e "$f" ] || { echo ABSENT; exit 0; }
