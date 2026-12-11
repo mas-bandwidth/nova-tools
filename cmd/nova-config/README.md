@@ -56,7 +56,7 @@ optional (`--dry-run` runs the write and rolls it back, so it refuses what the w
 | `runner_env` | The environment the machine's GitHub Actions runners' services start with (every job inherits it): a JSON object of string values, default `{}`; a name is letters, digits and underscores, not starting with a digit. Values are literal, written per machine (`/home/alice/sdk/bin`, never `~` or a template). nova-fleet's `github-runners` play reads it from the inventory. |
 | `runner_deploy_keys` | The read-only deploy keys the machine's runner login fetches private repositories with: `<url>=<SECRET>`, comma-separated, the url `https://github.com/<owner>/<repo>.git` (each once) and `SECRET` the name in the machine's nova-secrets seat that holds the key (never its value). Stored sorted by url; `''` is none. nova-fleet's `github-runners` play installs exactly these (`--tags deploy-keys`). |
 | `admin` | The login the fleet's plays log in as for a step that needs root (`root`, or a login with sudo only the control node's key reaches), so `user` needs no sudo; not `user`; `''` is none (the plays log in as `user` for everything). Release nova-config with this column and apply `nova-config schema` before giving any row an admin. A Linux machine with one gets `nova_admin_login` and `ansible_connection: nova_ssh` in the inventory (nova-fleet's README, "The admin login"). |
-| `roles` | Comma-separated `bench`, `runner`, `services`; default `bench`. |
+| `roles` | Comma-separated `bench`, `runner`, `services`, `git`, `infra`; default `bench`. `git` and `infra` say what a managed machine is (a git server; another tailnet box such as a mail or web front): each is its own inventory group, and the machine stays managed (never a worker, a runner or a seat). |
 | `routes` | The devices or tools the machine has that a piece of work may need (a headset, a GPU, a phone on USB): comma-separated names of lower-case letters, digits and dashes, stored sorted; `''` is none. nova-config only records them; a scheduler such as nova-sprint reads them. |
 
 ```sh
@@ -303,8 +303,9 @@ nova-config inventory --host bench-a
 
 `--list` (the default) prints Ansible JSON: every machine is in `all`, and its
 roles put it in `bench` or `services`. A `runner` role, a positive runner
-count or any runner_scopes adds `runner`. A machine with no roles, no runners, no runner_scopes, no
-windows_runners and no windows_admin_runners (and not a plain Windows host) is in `managed`: a tailnet box with a name
+count or any runner_scopes adds `runner`. A machine with no roles but `git` or `infra`, no runners, no runner_scopes, no
+windows_runners and no windows_admin_runners (and not a plain Windows host) is in `managed` (and in `git` or `infra`
+when its roles say so): a tailnet box with a name
 to ssh to and nothing more, never a worker, a runner or a seat (cmd/nova-fleet/README.md, "Inventory"). Every group
 is printed, an empty one as `"hosts": []`. `--host <name>` prints one host's variables:
 `ansible_host`, `ansible_user`, `runners`, `nova_services` (always a list of the

@@ -12,7 +12,10 @@
 # non-sudo AI's key, or whose comment names it (<name>, <name>-..., <name>@...), is removed by its exact key (removed=). One line per machine:
 # AI-LOGINS <machine> logins=<names> sudo=<names> withheld=<names|-> pq-keys=<yes|no (...)> stale=<names|-> removed=<...>,
 # pq-keys saying whether the machine's running sshd takes a post-quantum user key (else run: nova-fleet openssh) and
-# stale naming logins this play made that the list no longer has (left as they are).
+# stale naming logins this play made that the list no longer has (left as they are). Then every other login's keys
+# (root's too) against nova_authorized_keys: a key the record does not name, other than the control node's key in the
+# fleet login, the runner's loopback key and a forced-command line, fails the run by name (AI-LOGINS UNRECORDED), or with
+# -e nova_authorized_keys_exclusive=true is removed (unrecorded=<n> pruned=<logins>).
 #
 #   nova-fleet ai-logins --check --diff -- -e @<vars file>
 #   nova-fleet ai-logins -- -e @<vars file> -l <canary>
@@ -33,6 +36,9 @@
     - name: skipped when offline
       ansible.builtin.meta: end_host
       when: ansible_facts.env is not defined
+
+    - name: the control node's key (kept in the fleet login whatever the record says)
+      ansible.builtin.include_role: { name: controlkey }
 
     - name: the logins
       ansible.builtin.include_role: { name: ai-logins }

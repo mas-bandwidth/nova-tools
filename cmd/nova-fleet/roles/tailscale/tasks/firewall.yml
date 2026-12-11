@@ -2,7 +2,16 @@
 # The firewall (cmd/nova-fleet/tailscale.yml's second play, included with tasks_from: firewall). Linux: ufw denies incoming on
 # every interface but tailscale0, allows Tailscale's UDP port for direct connections, allows outgoing. It is turned on
 # only over a connection that already comes in on the tailnet (or the local one), so the run cannot lock itself out.
-# macOS: the application firewall on. Windows is left as it is.
+# macOS: the application firewall on. A WSL machine whose node is Windows's: firewall-wsl.yml. Windows is left as it is. First, on every Linux machine (a WSL one and one with
+# nova_firewall false too), the IPv6 fragment guard (frag-guard.yml).
+- name: the IPv6 fragment guard (Linux)
+  ansible.builtin.include_tasks: frag-guard.yml
+  when: nova_ipv6_frag_guard | bool and (nova_system | default(ansible_facts['system'])) == 'Linux'
+
+- name: the firewall of a WSL machine whose node is Windows's (Windows's Hyper-V firewall and the distro's input chain)
+  ansible.builtin.include_tasks: firewall-wsl.yml
+  when: nova_firewall | bool and (ts_wsl_win | default(false) | bool)
+
 - name: the firewall is wanted
   ansible.builtin.meta: end_host
   when: not (nova_firewall | bool) or ansible_facts['os_family'] == 'Windows' or (ts_wsl_win | default(false) | bool)
@@ -15,8 +24,10 @@
         that:
           - nova_firewall_allow_in is iterable and nova_firewall_allow_in is not string and nova_firewall_allow_in is not mapping
           - nova_firewall_allow_in | reject('match', '^[A-Za-z0-9][A-Za-z0-9 ./:_-]*$') | list | length == 0
+          - nova_firewall_allow_in | reject('search', ' on ') | select('search', '(^| )from (' ~ (nova_firewall_tailnet_cidrs | map('regex_escape') | join('|')) ~ ')( |$)') | list | length == 0
         fail_msg: >-
-          FIREWALL STOP {{ inventory_hostname }}: nova_firewall_allow_in wants a list of the words after `ufw allow`
+          FIREWALL STOP {{ inventory_hostname }}: a rule from the tailnet's range ({{ nova_firewall_tailnet_cidrs | join(', ') }})
+          needs `in on tailscale0` (on no interface it admits that source on every one); nova_firewall_allow_in wants a list of the words after `ufw allow`
           (letters, digits, spaces and . / : _ -), as -e '{"nova_firewall_allow_in": ["in on eno2 proto udp from 10.0.0.0/24"]}';
           got {{ nova_firewall_allow_in | to_json }}
         quiet: true
@@ -47,6 +58,10 @@
 
     - name: the address this run came in on
       ansible.builtin.set_fact:
+        # `ufw show added` lines, the words after `ufw allow` printed, of each rule from the tailnet's range on no interface
+        fw_unbound_tailnet: >-
+          { sed -n -e 's/ comment .*//' -e 's/^ufw allow //p' | grep -v -E '(^| )on ' |
+          grep -E '(^| )from ({{ nova_firewall_tailnet_cidrs | map('regex_escape') | join('|') }})( |$)' || true; }
         fw_conn: >-
           {{ 'local' if (ansible_connection | default('ssh')) == 'local'
              else ((ansible_facts['env']['SSH_CONNECTION'] | default('')).split(' ') + ['', '', ''])[2] }}
@@ -67,6 +82,9 @@
         {% for r in nova_firewall_remove_in %}
         ufw show added 2>/dev/null | sed 's/ comment .*//' | grep -Fxq 'ufw allow {{ r }}' && want+=("remove-in:{{ r | replace(' ', '_') }}")
         {% endfor %}
+        # a rule admitting the tailnet's range on no interface (tailscale0's rule already admits the tailnet) admits any
+        # packet that claims a tailnet source on every interface, the public one too
+        while IFS= read -r r; do want+=("unbound-tailnet:${r// /_}"); done < <(ufw show added 2>/dev/null | {{ fw_unbound_tailnet }})
         echo "${want[*]}"
       args: { executable: /bin/bash }
       become: true
@@ -100,6 +118,7 @@
         {% for r in nova_firewall_remove_in %}
         if ufw show added | sed 's/ comment .*//' | grep -Fxq 'ufw allow {{ r }}'; then ufw delete allow {{ r }}; fi
         {% endfor %}
+        ufw show added | {{ fw_unbound_tailnet }} | while IFS= read -r r; do ufw delete allow $r; done
         ufw --force enable
       become: true
       when: fw_plan.stdout | default('') | trim | length > 0 and not ansible_check_mode
@@ -125,6 +144,87 @@
       changed_when: false
       check_mode: false
 
+    # The programs the Mac serves the tailnet with (nova_firewall_mac_apps, and the program of each enabled service
+    # record of this machine), allowed before the firewall goes on, and again at boot and hourly by a LaunchDaemon, so
+    # a Homebrew upgrade (a new path and ad-hoc signature) is allowed again without a run (files/nova-firewall-apps).
+    - name: the programs the firewall lets in (the list)
+      ansible.builtin.copy:
+        dest: /usr/local/etc/nova-firewall-apps
+        content: |
+          # managed by nova-fleet (tailscale.yml): one program a line, an absolute path or a name on the services' PATH
+          {% for a in fw_mac_apps %}
+          {{ a }}
+          {% endfor %}
+        mode: "0644"
+        owner: root
+        group: wheel
+      become: true
+      register: fw_mac_list
+      vars:
+        fw_mac_apps: >-
+          {{ (nova_firewall_mac_apps + (nova_services | default([]) | selectattr('enabled', 'defined') | selectattr('enabled')
+              | map(attribute='argv') | map('first') | map('string') | list)) | unique | list }}
+
+    - name: the script that allows them
+      ansible.builtin.copy: { src: nova-firewall-apps, dest: /usr/local/sbin/nova-firewall-apps, mode: "0755", owner: root, group: wheel }
+      become: true
+      register: fw_mac_script
+
+    - name: its LaunchDaemon (at boot and hourly)
+      ansible.builtin.copy:
+        dest: /Library/LaunchDaemons/com.nova.firewall-apps.plist
+        mode: "0644"
+        owner: root
+        group: wheel
+        content: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <!-- managed by nova-fleet (tailscale.yml): the programs of /usr/local/etc/nova-firewall-apps let through the application firewall -->
+          <plist version="1.0">
+          <dict>
+            <key>Label</key><string>com.nova.firewall-apps</string>
+            <key>ProgramArguments</key><array><string>/usr/local/sbin/nova-firewall-apps</string></array>
+            <key>EnvironmentVariables</key><dict><key>NOVA_FIREWALL_APPS_PATH</key><string>{{ nova_service_path }}</string></dict>
+            <key>RunAtLoad</key><true/>
+            <key>StartInterval</key><integer>{{ nova_firewall_mac_apps_interval }}</integer>
+          </dict>
+          </plist>
+      become: true
+      register: fw_mac_plist
+
+    - name: its LaunchDaemon, loaded (again when its file changed)
+      ansible.builtin.shell: |
+        l=system/com.nova.firewall-apps
+        if launchctl print "$l" >/dev/null 2>&1; then
+          [ "{{ fw_mac_plist is changed }}" = True ] || { echo LOADED; exit 0; }
+          launchctl bootout "$l"
+          for n in $(seq 1 50); do launchctl print "$l" >/dev/null 2>&1 || break; sleep 0.2; done
+        fi
+        launchctl bootstrap system /Library/LaunchDaemons/com.nova.firewall-apps.plist && echo BOOTSTRAPPED
+      become: true
+      register: fw_mac_load
+      changed_when: "'BOOTSTRAPPED' in fw_mac_load.stdout"
+      when: not ansible_check_mode
+
+    - name: the programs, allowed now (before the firewall goes on)
+      ansible.builtin.command: /usr/local/sbin/nova-firewall-apps
+      environment: { NOVA_FIREWALL_APPS_PATH: "{{ nova_service_path }}" }
+      become: true
+      register: fw_mac_allowed
+      changed_when: false
+      failed_when: false
+      when: not ansible_check_mode
+
+    - name: every program the list names is there
+      ansible.builtin.assert:
+        that: fw_mac_allowed.rc == 0
+        fail_msg: >-
+          FIREWALL STOP {{ inventory_hostname }}: {{ fw_mac_allowed.stdout_lines | reject('match', 'FIREWALL-APP allowed') | join('; ') }};
+          the firewall was not turned on, so nothing the machine serves is cut off; fix nova_firewall_mac_apps or the
+          service, then run: nova-fleet tailscale -- -l {{ inventory_hostname }}
+        quiet: true
+      when: not ansible_check_mode
+
     - name: turned on
       ansible.builtin.command: /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate on
       become: true
@@ -132,4 +232,7 @@
 
     - name: the firewall's receipt (macOS)
       ansible.builtin.debug:
-        msg: "FIREWALL {{ inventory_hostname }} application firewall {{ 'on' if 'enabled' in fw_mac.stdout else ('WOULD-ENABLE' if ansible_check_mode else 'turned on') }}"
+        msg: >-
+          FIREWALL {{ inventory_hostname }} application firewall {{ 'on' if 'enabled' in fw_mac.stdout else ('WOULD-ENABLE' if ansible_check_mode else 'turned on') }}
+          apps={{ (fw_mac_allowed.stdout_lines | default([]) | select('match', 'FIREWALL-APP allowed') | map('regex_replace', '^FIREWALL-APP allowed ', '') | join(','))
+                  if not ansible_check_mode else ('WOULD-SET list' if fw_mac_list is changed else 'list as declared') }}

@@ -147,6 +147,113 @@
   loop_control: { label: "{{ item.split(' ')[1] }}: {{ item.split(' ')[2] }}'s key" }
   become: true
 
+# Every other login's keys against the record (cmd/nova-fleet/README.md, "ai-logins", "Every key on record"). A key is
+# on record when nova_authorized_keys names it for that login, when it is the control node's key (nova_control_key, the
+# plays' own way in) in a login the plays log in as (the fleet login, and the machine's admin login, nova_admin_login,
+# root or another), when it is the runner login's loopback key (github-runners, from="127.0.0.1,::1", comment
+# nova-localhost@<machine>), or when its line has a forced command (as above: no shell). An AI's own file is this
+# play's and is not read. Every other key is unrecorded. With nova_authorized_keys_exclusive one is removed by its exact
+# key, from authorized_keys and authorized_keys2 alike, but only from a login the record lists (one it does not list is
+# never pruned: nothing says what it should hold), and never from a login the plays log in as while the control node's
+# key is not in its file (the plays would be reaching it some other way). Every unrecorded key not removed fails the
+# run by name, after every write above.
+- name: every key of every other login (authorized_keys and authorized_keys2)
+  ansible.builtin.shell: |
+    set -f   # the words of each line are split, never globbed
+    getent passwd | while IFS=: read -r u _ _ _ _ h _; do
+      for n in authorized_keys authorized_keys2; do
+        f="$h/.ssh/$n"
+        [ -f "$f" ] || continue
+        grep -v '^[[:space:]]*\(#\|$\)' "$f" | while IFS= read -r l; do
+          set -- $l
+          opts=
+          while [ $# -gt 0 ]; do
+            case "$1" in ssh-*|ecdsa-*|sk-*) break ;; esac
+            opts="$opts $1"; shift
+          done
+          [ $# -ge 2 ] || { printf 'KEY\t%s\t%s\t-\t-\t%s\tunparsed\n' "$u" "$f" "$opts"; continue; }
+          t=$1; b=$2; shift 2
+          printf 'KEY\t%s\t%s\t%s\t%s\t%s\t%s\n' "$u" "$f" "$t" "$b" "$opts" "$*"
+        done
+      done
+    done
+  become: true
+  register: ai_logins_keys
+  changed_when: false
+  check_mode: false
+
+- name: the keys on record, and those that are not
+  ansible.builtin.set_fact:
+    ai_logins_unrecorded: "{{ ai_logins_audit.unrecorded }}"
+    ai_logins_controlled: "{{ ai_logins_audit.controlled }}"
+    ai_logins_ours: "{{ ai_logins_audit.ours }}"
+  vars:
+    ai_logins_audit: >-
+      {%- set ours = [ansible_user | default(ansible_facts['user_id'])] + ([nova_admin_login] if nova_admin_login | default('') | length > 0 else []) -%}
+      {%- set own = ai_logins_here | map(attribute='name') | list -%}
+      {%- set ctl = ((nova_control_key | default('') | trim).split() + ['', ''])[1] -%}
+      {%- set controlled = [] -%}
+      {%- set out = [] -%}
+      {%- for l in ai_logins_keys.stdout_lines if l is match('KEY\t') -%}
+      {%-   set f = l.split('\t') + [''] -%}
+      {%-   set u, path, typ, blob, opts, comment = f[1], f[2], f[3], f[4], f[5], f[6] -%}
+      {%-   set rec = [] -%}
+      {%-   for r in (nova_authorized_keys | default({})).get(u, []) -%}
+      {%-     set m = r | regex_search('(?:^|\\s)(?:ssh|ecdsa|sk)-\\S+\\s+(\\S+)', '\\1') -%}
+      {%-     if m -%}{%- set _ = rec.append(m[0]) -%}{%- endif -%}
+      {%-   endfor -%}
+      {%-   if u in ours and ctl and blob == ctl and u not in controlled -%}{%- set _ = controlled.append(u) -%}{%- endif -%}
+      {%-   if u in own -%}
+      {%-   elif blob in rec -%}
+      {%-   elif u in ours and ctl and blob == ctl -%}
+      {%-   elif u == github_runner_user and comment is match('nova-localhost@') and 'from="127.0.0.1,::1"' in opts -%}
+      {%-   elif 'command=' in opts -%}
+      {%-   else -%}{%- set _ = out.append({'login': u, 'path': path, 'type': typ, 'key': blob, 'comment': comment or '-'}) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ {'unrecorded': out, 'controlled': controlled, 'ours': ours} }}
+
+# the keys exclusive mode may remove: parsed, of a login the record lists, and not of a login the plays log in as that
+# lacks the control node's key
+- name: the unrecorded keys that may be removed
+  ansible.builtin.set_fact:
+    ai_logins_prunable: >-
+      {{ ai_logins_unrecorded | rejectattr('type', 'equalto', '-')
+         | selectattr('login', 'in', (nova_authorized_keys | default({})).keys() | list)
+         | rejectattr('login', 'in', ai_logins_ours | reject('in', ai_logins_controlled) | list)
+         | list if nova_authorized_keys_exclusive | bool else [] }}
+
+- name: an unrecorded key, removed by its exact key (nova_authorized_keys_exclusive)
+  ansible.posix.authorized_key:
+    user: "{{ item.login }}"
+    path: "{{ item.path }}"
+    key: "{{ item.type }} {{ item.key }}"
+    state: absent
+    manage_dir: false
+  loop: "{{ ai_logins_prunable }}"
+  loop_control: { label: "{{ item.login }}: {{ item.type }} {{ item.comment }}" }
+  become: true
+  register: ai_logins_pruned
+
+- name: every key of every login is on record
+  ansible.builtin.assert:
+    that: ai_logins_left | length == 0
+    fail_msg: >-
+      AI-LOGINS UNRECORDED {{ inventory_hostname }}: {{ ai_logins_left | join('; ') }}{{
+      ('; kept, the control node key not in their file: ' ~ (ai_logins_ours | reject('in', ai_logins_controlled) | join(',')))
+      if nova_authorized_keys_exclusive | bool and ai_logins_ours | reject('in', ai_logins_controlled) | list | length > 0 else '' }}; add each
+      key a login should hold to nova_authorized_keys in the vars file (login: [key lines]; a login it does not list is
+      never pruned) and remove the rest with nova_authorized_keys_exclusive; run: nova-fleet ai-logins --check --diff --
+      -e @<vars file> -e nova_authorized_keys_exclusive=true -l {{ inventory_hostname }}
+    quiet: true
+  vars:
+    ai_logins_left: >-
+      {%- set out = [] -%}
+      {%- for k in ai_logins_unrecorded if k not in ai_logins_prunable -%}
+      {%-   set _ = out.append(k.login ~ ' ' ~ k.path ~ ' ' ~ k.type ~ ' ' ~ k.comment) -%}
+      {%- endfor -%}
+      {{ out }}
+
 - name: what each login may do, and the logins this play made
   ansible.builtin.shell: |
     for u in {{ ai_logins_here | map(attribute='name') | map('quote') | join(' ') }}; do
@@ -205,7 +312,9 @@
       pq-keys={{ 'yes' if ai_logins_pq_types | length > 0 else 'no (its sshd takes none of ' ~ (nova_sshd_pubkey_spellings | join(',')) ~ '; run: nova-fleet openssh -- -l ' ~ inventory_hostname ~ ')' }}
       stale={{ ai_logins_stale | join(',') or '-' }}
       removed={{ ai_logins_removed | join(',') or '-' }}
+      unrecorded={{ ai_logins_unrecorded | length }}{{ (' ' ~ ('would-remove=' if ansible_check_mode else 'pruned=') ~ (ai_logins_pruned_names | join(',') or '-')) if nova_authorized_keys_exclusive | bool else '' }}
   vars:
+    ai_logins_pruned_names: "{{ ai_logins_pruned.results | default([]) | selectattr('changed', 'defined') | selectattr('changed') | map(attribute='item') | map(attribute='login') | list }}"
     ai_logins_removed: "{{ ai_logins_foreign.stdout_lines | select('match', 'FOREIGN ') | map('regex_replace', '^FOREIGN (\\S+) (\\S+) .*$', '\\2-key-from-\\1') | list }}"
     ai_logins_pq_types: "{{ (ai_logins_pq.stdout | trim).split(',') | select('in', nova_sshd_pubkey_spellings) | list }}"
     ai_logins_stale: "{{ ai_logins_read.stdout_lines | select('match', 'MADE ') | map('regex_replace', '^MADE ', '') | reject('in', nova_ai_logins | map(attribute='name') | list) | list }}"

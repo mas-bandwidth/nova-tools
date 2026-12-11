@@ -44,7 +44,7 @@
 
 # A WSL machine with interop whose Tailscale node is Windows's (mirrored networking: the distro shares the Windows node's
 # address, and its own tailscaled stays logged out): the Windows Tailscale is brought to the same release as the distro's
-# package (wsl.yml), and nothing else here applies to it: no join, tags, Tailscale SSH, address or firewall.
+# package (wsl.yml), and nothing else here applies to it: no join, tags, Tailscale SSH or address (its firewall is firewall-wsl.yml's, in the second play).
 - name: a WSL machine whose tailnet node is Windows's
   ansible.builtin.stat: { path: "{{ github_runner_wsl_interop | default('/proc/sys/fs/binfmt_misc/WSLInterop') }}" }
   register: ts_wsl_interop

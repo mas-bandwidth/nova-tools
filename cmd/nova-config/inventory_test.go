@@ -172,3 +172,26 @@ func TestInventoryAdminLogin(t *testing.T) {
 	assert.NotEqual(t, 0, code)
 	assert.Contains(t, errs, "--admin")
 }
+
+// The roles git and infra say what a managed machine is: each is its own group, and the machine stays managed; beside
+// a worker role it is no longer managed.
+func TestInventoryGitAndInfraAreManagedRoles(t *testing.T) {
+	t.Parallel()
+	h := fleet(t)
+	h.ok(t, "machine", "add", "forge", "--user", "nova", "--os", "linux", "--roles", "git", "--actor", "t")
+	h.ok(t, "machine", "add", "front", "--user", "nova", "--os", "linux", "--roles", "infra", "--actor", "t")
+	h.ok(t, "machine", "add", "both", "--user", "nova", "--os", "linux", "--roles", "bench,git", "--actor", "t")
+	code, out, errs := h.run(t, "inventory", "--list")
+	require.Equal(t, 0, code, errs)
+	var inv struct {
+		Bench, Managed, Git, Infra struct{ Hosts []string }
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &inv))
+	assert.Equal(t, []string{"forge", "front"}, inv.Managed.Hosts)
+	assert.Equal(t, []string{"both", "forge"}, inv.Git.Hosts)
+	assert.Equal(t, []string{"front"}, inv.Infra.Hosts)
+	assert.Contains(t, inv.Bench.Hosts, "both")
+	assert.NotContains(t, inv.Managed.Hosts, "both", "beside a worker role it is a fleet machine")
+	code, _, errs = h.run(t, "machine", "add", "odd", "--user", "nova", "--roles", "mail", "--actor", "t")
+	assert.Equal(t, 2, code, "a role that is not one of the five is refused: %s", errs)
+}

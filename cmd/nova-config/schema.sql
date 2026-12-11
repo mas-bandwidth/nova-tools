@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS config.machines (
     updated_at timestamptz NOT NULL DEFAULT now(),
     note       text NOT NULL DEFAULT '',
     roles      text NOT NULL DEFAULT 'bench'
-               CHECK (roles = '' OR roles ~ '^(bench|runner|services)(,(bench|runner|services))*$'),
+               CONSTRAINT machines_roles_check CHECK (roles = '' OR roles ~ '^(bench|runner|services|git|infra)(,(bench|runner|services|git|infra))*$'),
     address    text NOT NULL DEFAULT '',
     os         text NOT NULL DEFAULT '',
     arch       text NOT NULL DEFAULT '',
@@ -72,6 +72,17 @@ ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS routes text NOT NULL DEFAUL
 ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS runner_deploy_keys text NOT NULL DEFAULT '';
 -- A machines table made before the admin column gets it here ('': the plays log in as the user, as every machine did); on one that has it this does nothing.
 ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS "admin" text NOT NULL DEFAULT '' CHECK ("admin" ~ '^([a-z_][a-z0-9_-]{0,31})?$');
+-- A machines table made before the roles git and infra checks roles against bench, runner and services only (the same
+-- name, machines_roles_check): its check is replaced by the one above; on one that has it this does nothing.
+DO $$
+BEGIN
+    IF pg_get_constraintdef((SELECT oid FROM pg_constraint WHERE conrelid = 'config.machines'::regclass AND conname = 'machines_roles_check')) !~ 'git' THEN
+        ALTER TABLE config.machines DROP CONSTRAINT machines_roles_check;
+        ALTER TABLE config.machines ADD CONSTRAINT machines_roles_check
+            CHECK (roles = '' OR roles ~ '^(bench|runner|services|git|infra)(,(bench|runner|services|git|infra))*$');
+    END IF;
+END
+$$;
 
 -- A service: a program one machine keeps running; with every n seconds it runs
 -- every n seconds instead of staying up. url is where people reach it (an http or

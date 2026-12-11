@@ -1,0 +1,266 @@
+---
+# The firewall of a WSL machine whose node is Windows's (mirrored networking; firewall.yml includes this). Mirrored
+# networking puts the distro on every Windows interface, the LAN ones too, so the machine is closed in two places:
+#   Windows: the Hyper-V firewall of WSL's VM creator (nova_wsl_vmcreator) set to block inbound by default, one Hyper-V
+#     rule (nova-wsl-tailnet) admitting the tailnet's ranges (nova_firewall_tailnet_cidrs), and the Windows rule that
+#     admits WSL's sshd (nova_wsl_sshd_rule, by display name) scoped to those ranges. PowerShell runs through interop,
+#     the elevated session the github-runner role's Windows work uses.
+#   the distro: an nftables input chain (table inet nova_wsl_input, loaded at boot by nova-wsl-input.service) whose
+#     policy is drop, admitting loopback (lo, and loopback0, where mirrored networking delivers Windows's connections to
+#     127.0.0.1), replies (established, related), the tailnet's ranges and ICMPv6 (neighbour discovery).
+# The control node reaches the machine over the tailnet (Windows Tailscale, then WSL's sshd), and the Windows watchdog
+# probes WSL's sshd on 127.0.0.1 (wsl-watchdog.ps1): both are admitted, and both are proven before the change is kept. The
+# change is made under a dead-man's switch, as sshd.yml's: the settings as they were are written to a revert script, a
+# detached job runs it after nova_wsl_firewall_deadman seconds unless the play, logged in again on a new connection,
+# claims the decision first (one mkdir: whichever side makes it decides).
+- name: the Windows firewall as it is (WSL's Hyper-V setting, the tailnet rule, the sshd rule)
+  ansible.builtin.command:
+    argv:
+      - "{{ nova_wsl_powershell }}"
+      - -NoProfile
+      - -NonInteractive
+      - -Command
+      - |
+        $ErrorActionPreference = 'Stop'
+        $id = '{{ nova_wsl_vmcreator }}'
+        if (-not (Get-NetFirewallHyperVVMCreator | Where-Object { $_.VMCreatorId -eq $id })) { 'CREATOR=none'; exit 0 }
+        'CREATOR=' + $id
+        'DEFAULT_IN=' + (Get-NetFirewallHyperVVMSetting -Name $id).DefaultInboundAction
+        $r = Get-NetFirewallHyperVRule -Name 'nova-wsl-tailnet' -ErrorAction SilentlyContinue
+        'HVRULE=' + $(if ($r) { ((@($r.RemoteAddresses) | Sort-Object) -join ',') + ';' + $r.Action + ';' + $r.Enabled } else { 'none' })
+        $w = @(Get-NetFirewallRule -DisplayName '{{ nova_wsl_sshd_rule }}' -ErrorAction SilentlyContinue)
+        'SSHRULE=' + $(if ($w.Count -gt 0) { ((@($w | Get-NetFirewallAddressFilter | ForEach-Object { $_.RemoteAddress }) | Sort-Object -Unique) -join ',') } else { 'none' })
+  register: wfw_read
+  changed_when: false
+  check_mode: false
+
+- name: what Windows has, and what it would take
+  ansible.builtin.set_fact:
+    wfw_have: "{{ dict(wfw_read.stdout_lines | map('trim') | map('regex_findall', '^([A-Z_]+)=(.*)$') | select | map('first')) }}"
+    wfw_cidrs: "{{ nova_firewall_tailnet_cidrs | sort | join(',') }}"
+
+- name: WSL's VM creator is there
+  ansible.builtin.assert:
+    that: wfw_have.CREATOR | default('none') != 'none'
+    fail_msg: >-
+      FIREWALL STOP {{ inventory_hostname }}: Windows has no Hyper-V firewall VM creator {{ nova_wsl_vmcreator }} (WSL's);
+      nothing was changed; run: {{ nova_wsl_powershell }} -Command Get-NetFirewallHyperVVMCreator
+    quiet: true
+
+- name: the plan
+  ansible.builtin.set_fact:
+    wfw_want: >-
+      {{ (['hyperv-default-block'] if wfw_have.DEFAULT_IN | default('') != 'Block' else [])
+         + (['hyperv-tailnet-rule'] if wfw_have.HVRULE | default('none') != wfw_cidrs ~ ';Allow;True' else [])
+         + (['sshd-rule-tailnet'] if wfw_have.SSHRULE | default('none') not in ['none', wfw_cidrs] else []) }}
+
+- name: the distro's input chain, as it should be
+  ansible.builtin.set_fact:
+    wfw_nft_content: |
+      # managed by nova-fleet (tailscale.yml, roles/tailscale/tasks/firewall-wsl.yml). Edits are overwritten.
+      # Mirrored networking puts this distro on every Windows interface: only the tailnet, loopback and replies come in.
+      table inet nova_wsl_input
+      delete table inet nova_wsl_input
+      table inet nova_wsl_input {
+        chain input {
+          type filter hook input priority 0; policy drop;
+          # mirrored networking delivers Windows's own connections to 127.0.0.1 (the WSL watchdog's probe of sshd) on
+          # loopback0, not lo
+          iifname { "lo", "loopback0" } accept
+          ip saddr 127.0.0.0/8 accept
+          ip6 saddr ::1 accept
+          ct state established,related accept
+          ct state invalid drop
+      {% for c in nova_firewall_tailnet_cidrs %}
+          {{ 'ip6' if ':' in c else 'ip' }} saddr {{ c }} accept
+      {% endfor %}
+          meta l4proto ipv6-icmp accept
+        }
+      }
+
+- name: the distro's input chain, compared (checked by nft before it is installed)
+  ansible.builtin.copy:
+    dest: "{{ nova_wsl_input_file }}"
+    content: "{{ wfw_nft_content }}"
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/sbin/nft -c -f %s
+  become: true
+  check_mode: true
+  diff: true
+  register: wfw_nft_plan
+
+- name: this run's name
+  ansible.builtin.set_fact:
+    wfw_run: "{{ lookup('ansible.builtin.pipe', 'date -u +%Y%m%dT%H%M%SZ') }}"
+
+- name: the change a run would make (--check)
+  ansible.builtin.debug:
+    msg: "FIREWALL {{ inventory_hostname }} WSL WOULD-SET: {{ (wfw_want + (['distro-input-drop'] if wfw_nft_plan is changed else [])) | join(' ') or 'nothing' }} (check: nothing changed)"
+  changed_when: (wfw_want | length > 0) or wfw_nft_plan is changed
+  when: ansible_check_mode
+
+- name: the change, under the dead-man's switch
+  when: not ansible_check_mode and ((wfw_want | length > 0) or wfw_nft_plan is changed)
+  block:
+    - name: this run's directory
+      ansible.builtin.file: { path: "/var/tmp/nova-wsl-firewall/{{ wfw_run }}", state: directory, mode: "0700", owner: root, group: root }
+      become: true
+
+    - name: the revert (the settings as they were)
+      ansible.builtin.copy:
+        dest: "/var/tmp/nova-wsl-firewall/{{ wfw_run }}/revert"
+        mode: "0700"
+        content: |
+          #!/bin/sh
+          # the firewall of {{ inventory_hostname }} as it was before this run of tailscale.yml
+          "{{ nova_wsl_powershell }}" -NoProfile -NonInteractive -Command '
+            $id = "{{ nova_wsl_vmcreator }}"
+            Set-NetFirewallHyperVVMSetting -Name $id -DefaultInboundAction {{ wfw_have.DEFAULT_IN | default('Allow') }}
+          {% if wfw_have.HVRULE | default('none') == 'none' %}
+            Remove-NetFirewallHyperVRule -Name nova-wsl-tailnet -ErrorAction SilentlyContinue
+          {% else %}
+            Set-NetFirewallHyperVRule -Name nova-wsl-tailnet -RemoteAddresses {{ wfw_have.HVRULE.split(';')[0] }} -Action {{ wfw_have.HVRULE.split(';')[1] }} -Enabled {{ wfw_have.HVRULE.split(';')[2] }}
+          {% endif %}
+          {% if wfw_have.SSHRULE | default('none') not in ['none', wfw_cidrs] %}
+            Get-NetFirewallRule -DisplayName "{{ nova_wsl_sshd_rule }}" | Set-NetFirewallRule -RemoteAddress {{ wfw_have.SSHRULE.split(',') | join(',') }}
+          {% endif %}
+          '
+          {% if wfw_nft_plan is changed %}
+          systemctl disable --now nova-wsl-input.service 2>/dev/null
+          nft delete table inet nova_wsl_input 2>/dev/null
+          {% endif %}
+          exit 0
+      become: true
+      register: wfw_revert
+
+    - name: the dead-man's switch, armed (puts the firewall back unless the play claims the decision first)
+      ansible.builtin.command:
+        argv:
+          - sh
+          - -c
+          - 'sleep "$1"; if mkdir "$2/decided" 2>/dev/null; then sh "$2/revert"; echo reverted > "$2/decided/by-switch"; fi'
+          - sh
+          - "{{ nova_wsl_firewall_deadman }}"
+          - "/var/tmp/nova-wsl-firewall/{{ wfw_run }}"
+      become: true
+      async: "{{ nova_wsl_firewall_deadman | int + 60 }}"
+      poll: 0
+
+    - name: Windows, closed to all but the tailnet
+      ansible.builtin.command:
+        argv:
+          - "{{ nova_wsl_powershell }}"
+          - -NoProfile
+          - -NonInteractive
+          - -Command
+          - |
+            $ErrorActionPreference = 'Stop'
+            $id = '{{ nova_wsl_vmcreator }}'
+            $cidrs = @('{{ nova_firewall_tailnet_cidrs | join("','") }}')
+            if (Get-NetFirewallHyperVRule -Name 'nova-wsl-tailnet' -ErrorAction SilentlyContinue) {
+              Set-NetFirewallHyperVRule -Name 'nova-wsl-tailnet' -RemoteAddresses $cidrs -Action Allow -Enabled True
+            } else {
+              New-NetFirewallHyperVRule -Name 'nova-wsl-tailnet' -DisplayName 'nova-fleet: the tailnet into WSL' -Direction Inbound -VMCreatorId $id -RemoteAddresses $cidrs -Action Allow -Enabled True | Out-Null
+            }
+            Set-NetFirewallHyperVVMSetting -Name $id -DefaultInboundAction Block
+            Get-NetFirewallRule -DisplayName '{{ nova_wsl_sshd_rule }}' -ErrorAction SilentlyContinue | Set-NetFirewallRule -RemoteAddress $cidrs
+            'SET'
+      when: wfw_want | length > 0
+
+    - name: the distro's input chain
+      ansible.builtin.copy:
+        dest: "{{ nova_wsl_input_file }}"
+        content: "{{ wfw_nft_content }}"
+        owner: root
+        group: root
+        mode: "0644"
+        validate: /usr/sbin/nft -c -f %s
+      become: true
+      when: wfw_nft_plan is changed
+
+    - name: the unit that loads it at boot
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/nova-wsl-input.service
+        content: |
+          # managed by nova-fleet (tailscale.yml, roles/tailscale/tasks/firewall-wsl.yml). Edits are overwritten.
+          [Unit]
+          Description=the distro's input chain: the tailnet, loopback and replies only (mirrored networking)
+          DefaultDependencies=no
+          Before=network-pre.target
+          Wants=network-pre.target
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/usr/sbin/nft -f {{ nova_wsl_input_file }}
+          ExecReload=/usr/sbin/nft -f {{ nova_wsl_input_file }}
+          ExecStop=-/usr/sbin/nft delete table inet nova_wsl_input
+
+          [Install]
+          WantedBy=multi-user.target
+        owner: root
+        group: root
+        mode: "0644"
+      become: true
+
+    - name: the chain loaded
+      ansible.builtin.systemd_service: { name: nova-wsl-input.service, enabled: true, state: restarted, daemon_reload: true }
+      become: true
+      when: wfw_nft_plan is changed
+
+    # the proof: a new connection from the control node, as every later run makes it
+    - name: the old connection dropped
+      ansible.builtin.meta: reset_connection
+
+    - name: the control node logs in again on a new connection
+      ansible.builtin.command: "true"
+      changed_when: false
+      ignore_unreachable: true
+      register: wfw_proof
+
+    - name: Windows reaches WSL's sshd on 127.0.0.1, as the watchdog's probe does
+      ansible.builtin.command:
+        argv:
+          - "{{ nova_wsl_powershell }}"
+          - -NoProfile
+          - -NonInteractive
+          - -Command
+          - |
+            $c = New-Object Net.Sockets.TcpClient
+            try {
+              if (-not $c.ConnectAsync('127.0.0.1', {{ github_runner_wsl_sshd_port | default(22) | int }}).Wait(5000)) { 'PROBE timeout'; exit 1 }
+              $s = $c.GetStream(); $s.ReadTimeout = 5000
+              $b = New-Object byte[] 64; $n = $s.Read($b, 0, 64)
+              $l = [Text.Encoding]::ASCII.GetString($b, 0, $n)
+              if ($l.StartsWith('SSH-')) { 'PROBE banner' } else { 'PROBE no banner'; exit 1 }
+            } catch { 'PROBE ' + $_.Exception.Message; exit 1 } finally { $c.Close() }
+      register: wfw_probe
+      changed_when: false
+      failed_when: false
+      when: wfw_proof.unreachable is not defined or not wfw_proof.unreachable
+
+    - name: the decision, claimed by the play
+      ansible.builtin.command: mkdir /var/tmp/nova-wsl-firewall/{{ wfw_run }}/decided
+      become: true
+      register: wfw_claim
+      failed_when: false
+      when: (wfw_proof.unreachable is not defined or not wfw_proof.unreachable) and (wfw_probe.rc | default(1)) == 0
+
+    - name: kept, or put back
+      ansible.builtin.assert:
+        that: (wfw_claim.rc | default(1)) == 0
+        fail_msg: >-
+          FIREWALL ROLLED-BACK {{ inventory_hostname }}: {{ 'the control node could not log in again over the tailnet'
+          if wfw_proof.unreachable | default(false) else ("Windows's probe of WSL's sshd on 127.0.0.1 failed (" ~ (wfw_probe.stdout | default('') | trim) ~ ')'
+          if (wfw_probe.rc | default(1)) != 0 else 'the dead-man switch came first') }}; the switch puts the settings
+          that were there back within {{ nova_wsl_firewall_deadman }} s; run: nova-fleet tailscale --check --diff -- -l {{ inventory_hostname }}
+        quiet: true
+
+- name: the firewall's receipt (WSL)
+  ansible.builtin.debug:
+    msg: >-
+      FIREWALL {{ inventory_hostname }} WSL {{ ('set: ' ~ ((wfw_want + (['distro-input-drop'] if wfw_nft_plan is changed else [])) | join(' ')))
+      if (wfw_want | length > 0 or wfw_nft_plan is changed) else 'as declared' }} sshd-rule={{ wfw_have.SSHRULE | default('none') }}
+  when: not ansible_check_mode

@@ -318,6 +318,28 @@ func TestSSHDKeepsKeysOnly(t *testing.T) {
 	assert.Contains(t, backup, "for f in {{ sshd_dropin | quote }} {{ sshd_keys_dropin | quote }}; do")
 }
 
+// The fleet's hardening baseline lives in the keys-only drop-in, so a machine the play reaches gets it whatever the
+// machine's other drop-ins say, and sshd -T must read every line of it back (a later file cannot win: sshd takes the
+// first value it reads, and 00- sorts first).
+func TestSSHDHardeningBaselineIsWrittenAndReadBack(t *testing.T) {
+	t.Parallel()
+	vars := sshdPlay(t)["vars"].(map[string]any)
+	keys := asText(vars["sshd_keys_content"])
+	wrong := asText(vars["sshd_wrong"])
+	for line, check := range map[string]string{
+		"MaxAuthTries {{ sshd_max_auth_tries }}\n": "r.maxauthtries | default('') != sshd_max_auth_tries | string",
+		"X11Forwarding no\n":                       "r.x11forwarding | default('') != 'no'",
+		"PermitEmptyPasswords no\n":                "r.permitemptypasswords | default('') != 'no'",
+	} {
+		assert.Contains(t, keys, line)
+		assert.Contains(t, wrong, check)
+	}
+	linuxOnly := strings.Index(keys, "{% if ansible_facts['system'] == 'Linux' %}")
+	require.Positive(t, linuxOnly)
+	assert.Less(t, strings.Index(keys, "MaxAuthTries"), linuxOnly, "on every machine, not Linux only")
+	assert.Equal(t, "{{ 6 if ansible_facts['system'] == 'Darwin' else 3 }}", vars["sshd_max_auth_tries"], "a Mac's person logs in through an agent with several keys")
+}
+
 // The install runs under a dead-man's switch on the machine: armed (detached, outliving the connection) before the
 // first file is written, it puts the files back at the deadline unless the play's exclusive decision file comes
 // first, which the play creates only after every check passed (the tailscale role's switch, tla/SSHOff.tla).
@@ -443,4 +465,18 @@ func TestSSHDPubkeyOnlyAddsOnlyTheUserKeyTypes(t *testing.T) {
 	s, err := os.ReadFile("sshd.yml")
 	require.NoError(t, err)
 	assert.Contains(t, string(s), `sshd_hostkey_add: "{{ [] if sshd_pubkey_only | bool else`, "no host key type offered or made")
+}
+
+// Under a umask of 077 ssh-keygen writes the post-quantum host key's public half 0600 root: it is made 0644, as root,
+// before the login reads it (the Studio, 2026-12-11: Permission denied on the slurp).
+func TestSSHDPublicHostKeyIsReadableBeforeItIsRead(t *testing.T) {
+	t.Parallel()
+	all := sshdAllTasks(t)
+	mode := all["its public half readable, as sshd's own are (0644)"]
+	require.NotNil(t, mode)
+	assert.Equal(t, "0644", mode["ansible.builtin.file"].(map[string]any)["mode"])
+	assert.Equal(t, true, mode["become"])
+	b, err := os.ReadFile("sshd.yml")
+	require.NoError(t, err)
+	assert.Less(t, strings.Index(string(b), "- name: its public half readable"), strings.Index(string(b), "- name: its public half\n"))
 }

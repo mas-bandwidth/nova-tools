@@ -12,3 +12,12 @@ nova_ai_logins: []
 nova_ai_logins_comment: nova-fleet ai-logins
 # Where a sudo login's drop-in goes: <prefix><name>.
 nova_ai_logins_sudoers: /etc/sudoers.d/90-nova-ai-
+# Every key the logins that are not an AI's may hold, by login (root included), each a public key line (options and
+# comment allowed; the key itself is compared). A key in no login's list here is unrecorded: the run fails naming it,
+# or with nova_authorized_keys_exclusive removes it. Kept whatever this says: the control node's key in the fleet
+# login, the runner login's loopback key, and a line with a forced command.
+#   nova_authorized_keys:
+#     root: ["ssh-ed25519 AAAA... alice"]
+#     admin: ["ssh-ed25519 AAAA... alice", "ssh-ed25519 AAAA... backup-pull"]
+nova_authorized_keys: {}
+nova_authorized_keys_exclusive: false

@@ -306,8 +306,8 @@ empty fleet. nova-config (`cmd/nova-config/README.md`) keeps the machines and se
 prints each machine as a host in the groups its roles name (`bench`, `runner`, `services`, so `-l bench` runs on
 every bench), with its service rows as the host variable `nova_services` (always present; empty means none).
 
-A machine whose row has no roles, no runners, no runner_scopes and no Windows runners (and is not a plain Windows
-host) is in the group `managed`: a tailnet box with a name to ssh to and nothing more (`mail`, `web`), never a CI
+A machine whose row has no roles but `git` or `infra`, no runners, no runner_scopes and no Windows runners (and is
+not a plain Windows host) is in the group `managed` (and in `git` or `infra` when its roles say so): a tailnet box with a name to ssh to and nothing more (`mail`, `web`), never a CI
 runner and never a sprint worker. The worker plays never reach it (they target `bench`, `runner` and `services`), and
 neither do `seat` and `secrets-refresh` (they target `all:!windows:!managed`), so it holds no seat and no copy of
 the secrets store. `tailscale`, `sshd`, `openssh`, `prompt` and `ssh-names` do reach it: that is what such a machine
@@ -1443,9 +1443,41 @@ one. On a Mac machine, open the Tailscale app once at its console and approve it
    `ufw --dry-run` does not say it exists). The list comes from `-e`, so a run that should keep a machine's rule
    names that machine with it: `nova-fleet up ... web-2=203.0.113.9 -- -e '{"nova_firewall_allow_in": ["in on eno2
    proto udp from 10.0.0.0/24"]}'`. A rule already added stays until it is named in `nova_firewall_remove_in` (the words after `ufw allow`, as `ufw show
-   added` lists it without its comment), which deletes it where it is there. It is turned on only when the run itself comes in on the tailnet (or is local),
+   added` lists it without its comment), which deletes it where it is there. A rule from the tailnet's range on no
+   interface (`nova_firewall_tailnet_cidrs`: `100.64.0.0/10`, `fd7a:115c:a1e0::/48`) is always deleted: the
+   `tailscale0` rule already admits the tailnet, and on every interface the rule admits a packet that only claims a
+   tailnet source; `nova_firewall_allow_in` may not add one (`FIREWALL STOP`). It is turned on only when the run itself comes in on the tailnet (or is local),
    so it cannot cut its own connection; otherwise it stops with `FIREWALL HELD` and says why. macOS: the application
-   firewall on (sudo: the login needs passwordless sudo, set at the console).
+   firewall on (sudo: the login needs passwordless sudo, set at the console), and first the programs the Mac serves the
+   tailnet with let through it: `nova_firewall_mac_apps` (absolute paths, or names on `nova_service_path`) and the
+   program of each enabled service record of the machine, written to `/usr/local/etc/nova-firewall-apps`.
+   `/usr/local/sbin/nova-firewall-apps` follows each to the build it names (a Homebrew `opt/` symlink moves with every
+   upgrade, and an ad-hoc signed build is a new program to the firewall) and runs `socketfilterfw --add` and
+   `--unblockapp`; the LaunchDaemon `com.nova.firewall-apps` runs it again at boot and every
+   `nova_firewall_mac_apps_interval` seconds (3600), so an upgrade is let in again without a run. An entry that
+   resolves to nothing stops the run before the firewall goes on (`FIREWALL STOP <machine>: FIREWALL-APP missing <entry>`). Before the firewall, on every Linux
+   machine (a WSL one, and one with `nova_firewall` false, too), the IPv6 fragment guard
+   (`roles/tailscale/tasks/frag-guard.yml`): the nftables table `ip6 nova_frag_guard` drops every IPv6 packet with a
+   fragment header at prerouting priority -450, before conntrack's defrag (-400) reassembles it (CVE-2026-139281;
+   ufw's policy hooks in after defrag and cannot stand in for it), but on `nova_ipv6_frag_guard_exempt` (`lo`,
+   `tailscale0`). The file (`/etc/nova/ipv6-frag-guard.nft`, checked by `nft -c` before it is installed) is loaded at
+   boot before the network by `nova-ipv6-frag-guard.service`, and the kernel's table is read back:
+   `FRAG-GUARD <machine> set|as declared|WOULD-SET exempt=lo,tailscale0`, or `FRAG-GUARD FAIL` with the restart to run.
+   A WSL machine whose node is Windows's (mirrored networking, which puts the distro on every Windows interface, the
+   LAN ones too) is closed in two places (`roles/tailscale/tasks/firewall-wsl.yml`). Windows, through interop's
+   PowerShell: the Hyper-V firewall of WSL's VM creator (`nova_wsl_vmcreator`) blocks inbound by default, the Hyper-V
+   rule `nova-wsl-tailnet` admits `nova_firewall_tailnet_cidrs`, and the Windows rule named `nova_wsl_sshd_rule`
+   (`WSL sshd`) is scoped to them. The distro: the nftables table `inet nova_wsl_input`
+   (`/etc/nova/wsl-input.nft`, loaded at boot by `nova-wsl-input.service`), input policy drop, admitting loopback (`lo`,
+   and `loopback0`, where mirrored networking delivers Windows's connections to 127.0.0.1), replies, the tailnet's
+   ranges and ICMPv6. `--check` reads Windows's settings and shows the chain's diff
+   (`FIREWALL <machine> WSL WOULD-SET: hyperv-default-block hyperv-tailnet-rule sshd-rule-tailnet distro-input-drop`).
+   A run writes the settings as they were to a revert script and arms a detached dead-man's switch
+   (`nova_wsl_firewall_deadman`, 180 s) before it changes anything; then the control node must log in again on a new
+   connection (over the tailnet, as every later run does), Windows must read WSL's sshd banner on 127.0.0.1 as the
+   WSL watchdog's probe does (else the watchdog would restart WSL, then Windows), and the play must claim the decision
+   first, or the switch puts everything back, a tailnet rule that was there with its own ranges
+   (`FIREWALL ROLLED-BACK <machine>: ...`).
 
 `redis` and `postgres` listen on the machine's tailnet address only, read from `tailscale ip -4`.
 
@@ -1457,7 +1489,7 @@ nova-secrets exec --only NOVA_PG_PASSWORD --store S --key K --as SEAT -- \
 
 | Variable | Default | |
 |---|---|---|
-| `nova_tailscale_tags` | `tag:nova`, plus `tag:runner` in the `runner` group | the tags the key must be allowed |
+| `nova_tailscale_tags` | by role: `tag:git` for `nova_tailscale_git_hosts` (the record's machines with the role `git`), `tag:infra` for any other managed machine, else `tag:runner`, plus the machine's `nova_tailscale_service_tags`; the control node (`tag:control`) and `nova_tailscale_keep` keep the tags they have | the tags the key must be allowed |
 | `nova_tailscale_ssh` | `false` | Tailscale SSH (Linux, and a Mac on the open-source `tailscaled`); off, because it lets in a source node, not a key, so a CI job on one machine could log in to another and sudo there |
 | `nova_control_ssh_pubkey` | the one key `ssh-add -L` lists on the control node (several are refused) | the public key `join` authorizes for the login, and this play before it turns Tailscale SSH off |
 | `nova_tailscale_ssh_deadline` | `120` | seconds after the switch at which the detached job claims the decision file and turns Tailscale SSH back on, unless the play claimed it first |
@@ -1468,6 +1500,10 @@ nova-secrets exec --only NOVA_PG_PASSWORD --store S --key K --as SEAT -- \
 | `nova_tailscale_record_address` | `true` | write the MagicDNS name into nova-config |
 | `nova_firewall` | `true` | ufw on Linux, the application firewall on macOS |
 | `nova_firewall_allow_udp` | `[41641]` | UDP ports open on every interface |
+| `nova_firewall_mac_apps` | on a `services` machine, Homebrew's `postgresql@<nova_pg_version>` `postgres` and `redis-server` (under `/opt/homebrew/opt`); else `[]` | a Mac's programs let through the application firewall, besides its enabled services' |
+| `nova_firewall_tailnet_cidrs` | `[100.64.0.0/10, fd7a:115c:a1e0::/48]` | the tailnet's ranges: a ufw rule from one on no interface is deleted |
+| `nova_ipv6_frag_guard` | `true` | the IPv6 fragment guard on every Linux machine; `false` leaves it as it is |
+| `nova_ipv6_frag_guard_exempt` | `[lo, tailscale0]` | interfaces whose fragments the guard lets through |
 | `nova_firewall_allow_in` | `[]` | more ufw allow rules (the words after `ufw allow`); anything but letters, digits, spaces and `. / : _ -` stops the play with `FIREWALL STOP` |
 | `nova_firewall_remove_in` | `[]` | ufw allow rules to delete where present, checked as `nova_firewall_allow_in` and never in it |
 | `nova_tailscale_apt_url` | `https://pkgs.tailscale.com/stable` | |
@@ -1553,6 +1589,9 @@ read before any other file there (sshd takes the first value it reads for each o
   PasswordAuthentication no
   KbdInteractiveAuthentication no
   PermitRootLogin prohibit-password
+  MaxAuthTries 3                                         (a Mac: 6, a person's agent offers several keys)
+  X11Forwarding no
+  PermitEmptyPasswords no
   AllowAgentForwarding no                                (Linux)
   Match Group nova-ai                                    (nova_ai_logins_group; a Match in an included file ends with it)
     AllowAgentForwarding yes
@@ -1560,6 +1599,9 @@ read before any other file there (sshd takes the first value it reads for each o
 
 On Linux an agent is forwarded only into an AI's own login (`ai-logins`), so an AI's key travels hop to hop with it and
 no one else's does; `sshd -T` must read `allowagentforwarding no`. A Mac's is `ai-users-macos`'s own drop-in.
+`sshd -T` must also read `maxauthtries 3` (6 on a Mac), `x11forwarding no` and `permitemptypasswords no` on every machine, so a
+machine set up apart from the fleet (a provider's image whose own drop-in sorts after these) still comes to the same
+baseline.
 
 (`nova_sshd_kex`, `nova_sshd_ciphers`, `nova_sshd_pubkey_add` and `nova_sshd_hostkey_add` in `group_vars/all.yml`.)
 A client offering only classical key exchange (curve25519, nistp, Diffie-Hellman) is refused, so no session recorded
@@ -1684,6 +1726,36 @@ post-quantum user key; `no` names the run that changes it (`nova-fleet openssh -
 nova-fleet ai-logins --check --diff -- -e @ai-logins.vars.yml
 nova-fleet ai-logins -- -e @ai-logins.vars.yml -l <one machine>     # a canary first
 nova-fleet ai-logins -- -e @ai-logins.vars.yml
+```
+
+### Every key on record
+
+Then every other login's keys, root's too, are read (`~/.ssh/authorized_keys` and `authorized_keys2` of each login
+`getent passwd` lists) and held to `nova_authorized_keys`, a map in the same vars file from login to the key lines it
+may hold:
+
+```
+# ai-logins.vars.yml
+nova_authorized_keys:
+  root: ["ssh-ed25519 AAAA... alice"]
+  admin: ["ssh-ed25519 AAAA... alice", "ssh-ed25519 AAAA... backup-pull"]
+```
+
+A key is compared by the key itself (options and comment aside). Kept whatever the map says: the control node's key
+(`nova_control_key`, roles/controlkey: the plays' way in) in a login the plays log in as, the fleet login and the
+machine's admin login (`nova_admin_login`, root or another; "The admin login"); the runner login's loopback key
+(`from="127.0.0.1,::1"`, comment `nova-localhost@<machine>`, github-runners); and a line with a forced command. Every
+other key fails the run, after the play's writes, naming each (`AI-LOGINS UNRECORDED <machine>: <login> <file> <type>
+<comment>; ...`). With `-e nova_authorized_keys_exclusive=true` each is removed by its exact key instead
+(`ansible.posix.authorized_key`, `state: absent`; `--check` lists them as `would-remove=`), but only from a login the
+map lists (a login it does not list is never pruned: nothing says what it should hold, so its keys stay named), and
+never from a login the plays log in as while the control node's key is not in its file (the plays reach it some other
+way). The receipt adds `unrecorded=<n>` and, when exclusive, `pruned=<logins>`.
+
+```
+nova-fleet ai-logins --check --diff -- -e @<vars file>                                     # names every unrecorded key
+nova-fleet ai-logins --check --diff -- -e @<vars file> -e nova_authorized_keys_exclusive=true -l <canary>
+nova-fleet ai-logins -- -e @<vars file> -e nova_authorized_keys_exclusive=true -l <canary>
 ```
 
 ## ssh-names
@@ -1989,8 +2061,33 @@ database nova` and rolls back. Upgrading a store made by v1 to the v2 tables is 
 | `nova_pg_port`, `nova_pg_db` | `5432`, `nova` | |
 | `nova_pg_allow_cidr` | `100.64.0.0/10` | the range tailscale assigns |
 | `nova_pg_dir` | `/var/lib/nova-pg` | passwords and dumps |
+| `nova_pg_brew_data`, `nova_pg_brew_bin`, `nova_pg_brew_socket` | `/opt/homebrew/var/postgresql@<version>`, its `bin`, `/tmp` | macOS: the Homebrew cluster, its tools and its socket directory |
+| `nova_pg_loopback_trust` | `[nova_read]` | macOS: roles let in on loopback to `nova_pg_db` with no password |
+| `nova_pg_loopback_proof` | `{nova_config: NOVA_PG_PASSWORD, nova_sprint: NOVA_SPRINT_PG_PASSWORD}` | macOS: roles proven on loopback after the reload, each with the environment variable holding its password |
 | `nova_pg_dump_on_calendar`, `nova_pg_dump_keep_days` | `*-*-* 03:15:00 UTC`, `14` | |
 | `nova_pg_roles` | nova-config's three | each `{role, schema, secret, seats}`: the role, the schema it owns (`""` none), the nova-secrets name its password is sealed as (`""` none), the seats that name is granted to; optional `flags`, `want` (default `LOGIN NOCREATEDB NOCREATEROLE`, `t\|f\|f`). A name that is not a plain identifier, or one given twice, stops the run first |
+
+**On macOS** the role manages a Homebrew cluster's `pg_hba.conf` and `pg_ident.conf` and nothing else
+(`roles/postgres/tasks/darwin.yml`; the data directory `nova_pg_brew_data`, by default
+`/opt/homebrew/var/postgresql@<version>`). Over the socket every connection is `peer` through the map `nova`: an OS
+login is the role of its own name, and the cluster's owner (a superuser already) may be any role. On loopback a password
+(`scram-sha-256`), but for the roles `nova_pg_loopback_trust` names (default `nova_read`, the read role, which has no
+password a reader on the store's machine could be given) on `nova_pg_db`; from `nova_pg_allow_cidr` and
+`nova_pg_allow_cidr6` (`fd7a:115c:a1e0::/48`, the tailnet's IPv6 range) a password for `nova_pg_db`; everything else
+rejected. So no local user can reach a role it is not, and no role with a password is
+reached without it. The server parses the new files (`pg_hba_file_rules`, `pg_ident_file_mappings`) before `pg_ctl
+reload`; after it the owner must log in over the socket, loopback must refuse the owner with no password, each
+`nova_pg_loopback_trust` role must get in, and each role of `nova_pg_loopback_proof` (default `nova_config` with
+`NOVA_PG_PASSWORD`, `nova_sprint` with `NOVA_SPRINT_PG_PASSWORD`) must log in on loopback with the password the
+control node's environment holds under that name (in `PGPASSWORD`, never an argument). A name missing from the
+environment stops the run before anything is written (`PG STOP`); a failed parse or proof puts back the files that
+were there and reloads (`PG ROLLED-BACK <machine>: <why>`). One line: `PG <machine> access set|WOULD-SET|as declared
+local=peer loopback=scram-sha-256 loopback-trust=<roles> tailnet=<cidrs>`.
+
+```
+nova-secrets exec --only NOVA_PG_PASSWORD,NOVA_SPRINT_PG_PASSWORD -- nova-fleet postgres --check --diff -- -l <mac>
+nova-secrets exec --only NOVA_PG_PASSWORD,NOVA_SPRINT_PG_PASSWORD -- nova-fleet postgres -- -l <mac>
+```
 
 **Check.** `PG OK <machine> version=18 db=nova listen=<100.x>:5432 roles=3 timer=enabled changed=nothing` and `PG
 REACH from=control`; a run with a gap ends `PG FAIL` with what is wrong. **Rollback.** `systemctl disable --now
@@ -2156,6 +2253,26 @@ out-of-tree driver compiles it out (`src/i40e.h` undefines `HAVE_AF_XDP_ZC_SUPPO
 the fork mas-bandwidth/ethernet-linux-i40e is upstream 2.30.18 unchanged). `zc=yes` means the loaded module carries the
 zero-copy path (`i40e_xsk_wakeup` in `/proc/kallsyms`). **Rollback.** Remove the file of the guard (named above), then `systemctl daemon-reload` and restart the
 daemon it configures (`systemd-journald`, `ssh`) or `sysctl --system`; `systemctl disable --now nova-disk-report.timer`.
+
+### The nightly reboot, drained
+
+On every Linux machine of the play but a WSL one (a reboot inside WSL ends the distribution, not the machine),
+`nova-reboot-drained.timer` runs `/usr/local/sbin/nova-reboot-drained` (`roles/health/files/nova-reboot-drained`)
+once a night at the machine's own minute in `nova_health_reboot_timezone` (`America/New_York`, the timer's
+`OnCalendar` and the script's `TZ` alike): `nova_health_reboot_start_hour` (2) plus its place in the sorted inventory
+times the window split into `nova_health_reboot_slots` (32) slots, so no two of up to 32 machines start together and
+`-l` never moves a machine's minute. It does nothing unless `/var/run/reboot-required` exists (unattended-upgrades
+writes it) and the hour is in [`nova_health_reboot_start_hour`, `nova_health_reboot_end_hour`). Then it waits, stopping
+nothing, for a moment when no `github-runner-*.service` runs a job (no `Runner.Worker` in its cgroup), no file is in
+`/run/nova-netwatch/hold.d` or `/run/nova-reboot/hold.d`, and no process matches a line of
+`/etc/nova/reboot-busy-patterns` (`nova_health_reboot_busy_patterns`: nova-reserve runs), checking every 30 s. At that
+moment it stops every runner unit and reboots; the units start again at boot. Still busy when the window ends, it has
+stopped nothing and waits for the next night: a long job costs the night's reboot, never the machine's other runners.
+Each run writes one journal line (`journalctl -t nova-reboot`): `REBOOT none-required`, `outside-window`, `rebooting
+stopped=<units>`, `gave-up busy=<what>` or `gave-up stop-failed=<unit> restarted=<units>`. A unit stopped in the second
+after a job ends can lose the job GitHub has just dispatched to it (the play's own restarts take labels off first; this
+one has no GitHub token at night). The play's line: `REBOOT-NIGHTLY <machine> at=<hh:mm> window=2-6 tz=<zone>
+set|as declared|WOULD-SET required=<yes|no>`, or `off` (`nova_health_reboot: false`, WSL).
 
 ## netwatch
 
