@@ -2,11 +2,15 @@
 # The firewall (cmd/nova-fleet/tailscale.yml's second play, included with tasks_from: firewall). Linux: ufw denies incoming on
 # every interface but tailscale0, allows Tailscale's UDP port for direct connections, allows outgoing. It is turned on
 # only over a connection that already comes in on the tailnet (or the local one), so the run cannot lock itself out.
-# macOS: the application firewall on. Windows is left as it is. First, on every Linux machine (a WSL one and one with
+# macOS: the application firewall on. A WSL machine whose node is Windows's: firewall-wsl.yml. Windows is left as it is. First, on every Linux machine (a WSL one and one with
 # nova_firewall false too), the IPv6 fragment guard (frag-guard.yml).
 - name: the IPv6 fragment guard (Linux)
   ansible.builtin.include_tasks: frag-guard.yml
   when: nova_ipv6_frag_guard | bool and (nova_system | default(ansible_facts['system'])) == 'Linux'
+
+- name: the firewall of a WSL machine whose node is Windows's (Windows's Hyper-V firewall and the distro's input chain)
+  ansible.builtin.include_tasks: firewall-wsl.yml
+  when: nova_firewall | bool and (ts_wsl_win | default(false) | bool)
 
 - name: the firewall is wanted
   ansible.builtin.meta: end_host

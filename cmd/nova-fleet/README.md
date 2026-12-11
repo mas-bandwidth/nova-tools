@@ -1456,6 +1456,18 @@ one. On a Mac machine, open the Tailscale app once at its console and approve it
    `tailscale0`). The file (`/etc/nova/ipv6-frag-guard.nft`, checked by `nft -c` before it is installed) is loaded at
    boot before the network by `nova-ipv6-frag-guard.service`, and the kernel's table is read back:
    `FRAG-GUARD <machine> set|as declared|WOULD-SET exempt=lo,tailscale0`, or `FRAG-GUARD FAIL` with the restart to run.
+   A WSL machine whose node is Windows's (mirrored networking, which puts the distro on every Windows interface, the
+   LAN ones too) is closed in two places (`roles/tailscale/tasks/firewall-wsl.yml`). Windows, through interop's
+   PowerShell: the Hyper-V firewall of WSL's VM creator (`nova_wsl_vmcreator`) blocks inbound by default, the Hyper-V
+   rule `nova-wsl-tailnet` admits `nova_firewall_tailnet_cidrs`, and the Windows rule named `nova_wsl_sshd_rule`
+   (`WSL sshd`) is scoped to them. The distro: the nftables table `inet nova_wsl_input`
+   (`/etc/nova/wsl-input.nft`, loaded at boot by `nova-wsl-input.service`), input policy drop, admitting loopback,
+   replies, the tailnet's ranges and ICMPv6. `--check` reads Windows's settings and shows the chain's diff
+   (`FIREWALL <machine> WSL WOULD-SET: hyperv-default-block hyperv-tailnet-rule sshd-rule-tailnet distro-input-drop`).
+   A run writes the settings as they were to a revert script and arms a detached dead-man's switch
+   (`nova_wsl_firewall_deadman`, 180 s) before it changes anything; then the control node must log in again on a new
+   connection (over the tailnet, as every later run does) and claim the decision first, or the switch puts everything
+   back (`FIREWALL ROLLED-BACK <machine>: ...`).
 
 `redis` and `postgres` listen on the machine's tailnet address only, read from `tailscale ip -4`.
 

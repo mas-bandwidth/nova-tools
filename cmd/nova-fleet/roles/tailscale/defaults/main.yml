@@ -100,7 +100,17 @@ nova_tailscale_bin: >-
 
 # A WSL machine with interop whose Windows has Tailscale (mirrored networking: the Windows node is the machine's node
 # on the tailnet, the distro's own tailscaled stays logged out): the play upgrades Windows's Tailscale to the release
-# the distro's package has (tasks/wsl.yml) and joins nothing, sets no tags and Tailscale SSH, records no address and
-# leaves the firewall. false treats such a machine as any Linux one (a join of the distro).
+# the distro's package has (tasks/wsl.yml) and joins nothing, sets no tags and Tailscale SSH and records no address; its
+# firewall is tasks/firewall-wsl.yml's. false treats such a machine as any Linux one (a join of the distro).
 nova_tailscale_wsl_windows: true
 nova_tailscale_windows_exe: /mnt/c/Program Files/Tailscale/tailscale.exe
+
+# The firewall of such a machine (tasks/firewall-wsl.yml): Windows's PowerShell (through interop), WSL's Hyper-V
+# firewall VM creator id, the display name of the Windows rule that admits WSL's sshd, the distro's input chain file,
+# and the seconds the dead-man's switch waits before it puts the settings that were there back (a guess, as sshd.yml's:
+# the play's check takes well under a minute).
+nova_wsl_powershell: /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
+nova_wsl_vmcreator: "{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}"
+nova_wsl_sshd_rule: WSL sshd
+nova_wsl_input_file: /etc/nova/wsl-input.nft
+nova_wsl_firewall_deadman: 180
