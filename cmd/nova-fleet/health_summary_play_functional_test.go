@@ -111,13 +111,16 @@ func TestFunctionalHealthSummaryIsWrittenForTheDash(t *testing.T) {
 }
 
 // The step writes only for a whole run: with a variable unset, or with --limit (a part of the fleet would replace the
-// fleet's summary), there is no file and no receipt.
+// fleet's summary), there is no file and no receipt, and the skipped step fails no machine (a delegate_to templated
+// from an empty host once failed every health run that set neither variable: "Empty hostname produced from delegate_to").
 func TestFunctionalHealthSummaryOnlyForAWholeRun(t *testing.T) {
 	t.Parallel()
 	for name, extra := range map[string][]string{
-		"no host": {"-e", "nova_health_summary_path=FILE"},
-		"no path": {"-e", "nova_health_summary_host=dash-1"},
-		"--limit": {"-e", "nova_health_summary_host=dash-1", "-e", "nova_health_summary_path=FILE", "-l", "bench-1,bench-2"},
+		"neither":          {},
+		"neither, --limit": {"-l", "bench-1,bench-2"},
+		"no host":          {"-e", "nova_health_summary_path=FILE"},
+		"no path":          {"-e", "nova_health_summary_host=dash-1"},
+		"--limit":          {"-e", "nova_health_summary_host=dash-1", "-e", "nova_health_summary_path=FILE", "-l", "bench-1,bench-2"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -128,6 +131,7 @@ func TestFunctionalHealthSummaryOnlyForAWholeRun(t *testing.T) {
 			}
 			out := runSummaryPlay(t, args...)
 			assert.NotContains(t, out, "HEALTH-SUMMARY host=")
+			assert.NotContains(t, out, "Empty hostname", "a skipped summary step fails no machine")
 			assert.NoFileExists(t, file)
 		})
 	}

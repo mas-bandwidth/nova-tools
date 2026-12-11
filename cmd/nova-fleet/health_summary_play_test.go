@@ -46,7 +46,8 @@ func TestHealthPlayEndsWithTheSummaryForTheDash(t *testing.T) {
 	require.NotNil(t, write, "the summary is written with copy (a temp file, then a rename)")
 	assert.Equal(t, false, write["check_mode"], "written under --check too")
 	assert.Equal(t, true, write["run_once"])
-	assert.Equal(t, "{{ nova_health_summary_host }}", write["delegate_to"])
+	assert.Equal(t, "{{ nova_health_summary_host | default('localhost', true) }}", write["delegate_to"],
+		"the dash host, with a fallback so the skipped step never templates an empty delegate_to")
 	assert.Equal(t, "0640", write["ansible.builtin.copy"].(map[string]any)["mode"])
 
 	d, err := os.ReadFile("roles/health/defaults/main.yml")
