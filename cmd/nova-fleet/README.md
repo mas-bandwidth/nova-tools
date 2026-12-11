@@ -1589,7 +1589,7 @@ read before any other file there (sshd takes the first value it reads for each o
   PasswordAuthentication no
   KbdInteractiveAuthentication no
   PermitRootLogin prohibit-password
-  MaxAuthTries 3
+  MaxAuthTries 3                                         (a Mac: 6, a person's agent offers several keys)
   X11Forwarding no
   PermitEmptyPasswords no
   AllowAgentForwarding no                                (Linux)
@@ -1599,7 +1599,7 @@ read before any other file there (sshd takes the first value it reads for each o
 
 On Linux an agent is forwarded only into an AI's own login (`ai-logins`), so an AI's key travels hop to hop with it and
 no one else's does; `sshd -T` must read `allowagentforwarding no`. A Mac's is `ai-users-macos`'s own drop-in.
-`sshd -T` must also read `maxauthtries 3`, `x11forwarding no` and `permitemptypasswords no` on every machine, so a
+`sshd -T` must also read `maxauthtries 3` (6 on a Mac), `x11forwarding no` and `permitemptypasswords no` on every machine, so a
 machine set up apart from the fleet (a provider's image whose own drop-in sorts after these) still comes to the same
 baseline.
 

@@ -11,7 +11,7 @@
 #     PasswordAuthentication no
 #     KbdInteractiveAuthentication no
 #     PermitRootLogin prohibit-password
-#     MaxAuthTries 3
+#     MaxAuthTries 3 (a Mac: 6)
 #     X11Forwarding no
 #     PermitEmptyPasswords no
 #     AllowAgentForwarding no                   (Linux; a Mac's is ai-users-macos.yml's own drop-in)
@@ -99,13 +99,15 @@
       {% if sshd_hostkey_add | length > 0 %}
       HostKeyAlgorithms ^{{ sshd_hostkey_add | join(',') }}
       {% endif %}
+    sshd_max_auth_tries: "{{ 6 if ansible_facts['system'] == 'Darwin' else 3 }}"
     sshd_keys_content: |
       # managed by nova-fleet (sshd.yml): keys only. No password or keyboard-interactive login, root by key alone.
       PasswordAuthentication no
       KbdInteractiveAuthentication no
       PermitRootLogin prohibit-password
-      # three keys offered per connection, then the connection ends; no X11 forwarding, no empty password
-      MaxAuthTries 3
+      # keys offered per connection before it ends: 3, and 6 on a Mac, whose person logs in through an agent holding
+      # several keys; no X11 forwarding, no empty password
+      MaxAuthTries {{ sshd_max_auth_tries }}
       X11Forwarding no
       PermitEmptyPasswords no
       {% if ansible_facts['system'] == 'Linux' %}
@@ -131,7 +133,7 @@
       {%- if r.kbdinteractiveauthentication | default('') != 'no' -%}{%- set _ = bad.append('kbdinteractiveauthentication ' ~ r.kbdinteractiveauthentication | default('-')) -%}{%- endif -%}
       {%- if ansible_facts['system'] == 'Linux' and r.allowagentforwarding | default('') != 'no' -%}{%- set _ = bad.append('allowagentforwarding ' ~ r.allowagentforwarding | default('-')) -%}{%- endif -%}
       {%- if r.permitrootlogin | default('') not in ['prohibit-password', 'without-password', 'no'] -%}{%- set _ = bad.append('permitrootlogin ' ~ r.permitrootlogin | default('-')) -%}{%- endif -%}
-      {%- if r.maxauthtries | default('') != '3' -%}{%- set _ = bad.append('maxauthtries ' ~ r.maxauthtries | default('-')) -%}{%- endif -%}
+      {%- if r.maxauthtries | default('') != sshd_max_auth_tries | string -%}{%- set _ = bad.append('maxauthtries ' ~ r.maxauthtries | default('-')) -%}{%- endif -%}
       {%- if r.x11forwarding | default('') != 'no' -%}{%- set _ = bad.append('x11forwarding ' ~ r.x11forwarding | default('-')) -%}{%- endif -%}
       {%- if r.permitemptypasswords | default('') != 'no' -%}{%- set _ = bad.append('permitemptypasswords ' ~ r.permitemptypasswords | default('-')) -%}{%- endif -%}
       {{ bad }}

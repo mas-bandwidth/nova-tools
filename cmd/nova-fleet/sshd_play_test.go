@@ -327,16 +327,17 @@ func TestSSHDHardeningBaselineIsWrittenAndReadBack(t *testing.T) {
 	keys := asText(vars["sshd_keys_content"])
 	wrong := asText(vars["sshd_wrong"])
 	for line, check := range map[string]string{
-		"MaxAuthTries 3\n":          "r.maxauthtries | default('') != '3'",
-		"X11Forwarding no\n":        "r.x11forwarding | default('') != 'no'",
-		"PermitEmptyPasswords no\n": "r.permitemptypasswords | default('') != 'no'",
+		"MaxAuthTries {{ sshd_max_auth_tries }}\n": "r.maxauthtries | default('') != sshd_max_auth_tries | string",
+		"X11Forwarding no\n":                       "r.x11forwarding | default('') != 'no'",
+		"PermitEmptyPasswords no\n":                "r.permitemptypasswords | default('') != 'no'",
 	} {
 		assert.Contains(t, keys, line)
 		assert.Contains(t, wrong, check)
 	}
 	linuxOnly := strings.Index(keys, "{% if ansible_facts['system'] == 'Linux' %}")
 	require.Positive(t, linuxOnly)
-	assert.Less(t, strings.Index(keys, "MaxAuthTries 3"), linuxOnly, "on every machine, not Linux only")
+	assert.Less(t, strings.Index(keys, "MaxAuthTries"), linuxOnly, "on every machine, not Linux only")
+	assert.Equal(t, "{{ 6 if ansible_facts['system'] == 'Darwin' else 3 }}", vars["sshd_max_auth_tries"], "a Mac's person logs in through an agent with several keys")
 }
 
 // The install runs under a dead-man's switch on the machine: armed (detached, outliving the connection) before the
