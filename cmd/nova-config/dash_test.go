@@ -101,20 +101,32 @@ ok: [edge-1] => {
 }
 `
 
-// fakeProber answers from fixed tables and counts its calls.
+// dashPeersText is a saved `tailscale status --json`. bench-1 wrote it (Self, online whatever its own Online says,
+// named by its DNSName though its HostName differs), and an old offline node shares its name. Bench-2 is offline,
+// its DNSName in mixed case and its LastSeen given with an offset, beside an older offline node of the same name
+// whose LastSeen sorts later as text. edge-1 is online under the HostName "localhost". bench-3 is offline with a
+// LastSeen that is not a time. A device whose HostName is "bench-3" but whose DNSName is another name names nothing.
+// Every other field holds secret, and a peer no machine is named after carries secret in its HostName.
+const dashPeersText = `{
+  "Self": {"HostName": "studio-x", "DNSName": "bench-1.tail.ts.net.", "Online": false, "LastSeen": "0001-01-01T00:00:00Z",
+    "PublicKey": "nodekey:` + secret + `", "TailscaleIPs": ["` + secret + `"]},
+  "User": {"1": {"LoginName": "` + secret + `"}},
+  "Peer": {
+    "nodekey:a": {"HostName": "x", "DNSName": "Bench-2.tail.ts.net.", "Online": false, "LastSeen": "2026-03-01T00:40:00+00:30"},
+    "nodekey:b": {"HostName": "localhost", "DNSName": "edge-1.tail.ts.net.", "Online": true, "LastSeen": "0001-01-01T00:00:00Z"},
+    "nodekey:c": {"HostName": "bench-2", "DNSName": "bench-2.tail.ts.net.", "Online": false, "LastSeen": "2026-03-01T00:50:00+01:00"},
+    "nodekey:d": {"HostName": "studio-x", "DNSName": "bench-1.tail.ts.net.", "Online": false, "LastSeen": "2026-02-15T00:00:00Z"},
+    "nodekey:e": {"HostName": "bench-3", "DNSName": "phone.tail.ts.net.", "Online": true},
+    "nodekey:f": {"HostName": "x", "DNSName": "bench-3.tail.ts.net.", "Online": false, "LastSeen": "` + secret + `"},
+    "nodekey:g": {"HostName": "` + secret + `", "DNSName": "", "Online": true, "TailscaleIPs": ["` + secret + `"]}
+  }
+}`
+
+// fakeProber answers HEADs from a fixed table and counts them.
 type fakeProber struct {
 	mu    sync.Mutex
-	up    map[string]bool
 	codes map[string]int
-	reach int
 	heads int
-}
-
-func (p *fakeProber) Reach(_ context.Context, address string) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.reach++
-	return p.up[address]
 }
 
 func (p *fakeProber) Head(_ context.Context, url string) int {
@@ -133,7 +145,7 @@ type dashRig struct {
 }
 
 func newDashRig(t *testing.T) *dashRig {
-	r := &dashRig{st: dashFleet(t), probe: &fakeProber{up: map[string]bool{"bench-1.tail": true, "bench-2.tail": true, "edge-1.tail": true}, codes: map[string]int{"https://git.example.org/": 200, "https://board.example.org/": 502}}}
+	r := &dashRig{st: dashFleet(t), probe: &fakeProber{codes: map[string]int{"https://git.example.org/": 200, "https://board.example.org/": 502}}}
 	src := dashSource{
 		open: func(context.Context) (Store, error) {
 			r.opens++
@@ -145,8 +157,9 @@ func newDashRig(t *testing.T) *dashRig {
 		readHealth: func() (string, time.Time, error) {
 			return dashHealthText + plantedHealth, t0.Add(-25 * time.Minute), nil
 		},
-		probe:   r.probe,
-		ceiling: 100000,
+		readPeers: func() (string, time.Time, error) { return dashPeersText, t0.Add(-30 * time.Second), nil },
+		probe:     r.probe,
+		ceiling:   100000,
 	}
 	r.c = newDashCache(src, 10*time.Second)
 	return r
@@ -171,7 +184,7 @@ func TestFleetViewIsTheGolden(t *testing.T) {
 		return r
 	}
 	health := parseHealth(dashHealthText, t0.Add(-25*time.Minute))
-	v := buildFleet(rows("machine"), rows("service"), rows("rented"), monthHistory(st), true, health, map[string]bool{"bench-1": true, "edge-1": true}, true, 100000, t0)
+	v := buildFleet(rows("machine"), rows("service"), rows("rented"), monthHistory(st), true, health, mustPeers(t, dashPeersText, t0.Add(-30*time.Second)), 100000, t0)
 	golden(t, "fleet.json", v)
 	sv := buildServices(rows("service"), map[string]int{"https://git.example.org/": 200, "https://board.example.org/": 502}, true, t0)
 	golden(t, "services.json", sv)
@@ -293,8 +306,7 @@ func TestHealthLinesAreReadToTheirGrammar(t *testing.T) {
 // blockedProber holds every probe until release closes, as a fleet whose probes all wait out their limit.
 type blockedProber struct{ release chan struct{} }
 
-func (p blockedProber) Reach(ctx context.Context, _ string) bool { <-p.release; return false }
-func (p blockedProber) Head(ctx context.Context, _ string) int   { <-p.release; return 0 }
+func (p blockedProber) Head(ctx context.Context, _ string) int { <-p.release; return 0 }
 
 // A probe round runs off the loop: while one is stuck, store reads go on each every, /healthz stays fresh, and no
 // second round starts beside it.
@@ -321,6 +333,86 @@ func TestAStuckProbeRoundHoldsUpNoRead(t *testing.T) {
 	defer r.c.mu.Unlock()
 	assert.True(t, r.c.probed)
 	assert.False(t, r.c.probing)
+}
+
+func mustPeers(t *testing.T, text string, at time.Time) peersFile {
+	t.Helper()
+	p, err := parsePeers(text, at)
+	require.NoError(t, err)
+	return p
+}
+
+// A machine's online state is its tailnet peer's in a peers file under two minutes old: matched by HostName or the
+// first label of DNSName, without case; the file's own machine (Self) is online; an offline peer carries its last
+// contact; a machine no peer names, or any machine when the file is stale or absent, is unknown ("").
+func TestPeersFileSetsOnline(t *testing.T) {
+	t.Parallel()
+	st := dashFleet(t)
+	machines, err := st.List(context.Background(), kinds["machine"])
+	require.NoError(t, err)
+	type seen struct{ online, last string }
+	states := func(v fleetView) map[string]seen {
+		out := map[string]seen{}
+		for _, m := range v.Machines {
+			out[m.Name] = seen{m.Online, m.LastSeen}
+		}
+		for _, m := range v.Managed {
+			out[m.Name] = seen{m.Online, m.LastSeen}
+		}
+		return out
+	}
+	fresh := map[string]seen{"bench-1": {"online", ""}, "bench-2": {"offline", "2026-03-01T00:10:00Z"}, "bench-3": {"offline", ""}, "edge-1": {"online", ""}}
+	unknown := map[string]seen{"bench-1": {}, "bench-2": {}, "bench-3": {}, "edge-1": {}}
+	for _, c := range []struct {
+		name  string
+		peers peersFile
+		want  map[string]seen
+		err   string
+	}{
+		{"fresh", mustPeers(t, dashPeersText, t0.Add(-30*time.Second)), fresh, ""},
+		{"two minutes old is fresh", mustPeers(t, dashPeersText, t0.Add(-dashPeersStale)), fresh, ""},
+		{"stale", mustPeers(t, dashPeersText, t0.Add(-dashPeersStale-time.Second)), unknown, "the peers file is stale (written 2026-03-01T00:14:39Z)"},
+		{"no peers file", peersFile{}, unknown, ""},
+		{"no peer names them", mustPeers(t, `{"Peer": {"k": {"HostName": "bench-1x", "DNSName": "", "Online": true}}}`, t0), unknown, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			v := buildFleet(machines, nil, nil, nil, true, healthFile{}, c.peers, 0, t0)
+			assert.Equal(t, c.want, states(v))
+			if c.err == "" {
+				assert.Empty(t, v.Error)
+			} else {
+				assert.Contains(t, v.Error, c.err)
+			}
+		})
+	}
+	_, err = parsePeers(`{"Self": "`+secret+`"`, t0)
+	assert.EqualError(t, err, "the peers file is not tailscale status JSON", "no text of the file in the error")
+	solo := mustPeers(t, `{"Peer": {"k": {"HostName": "Solo", "DNSName": "", "Online": true}}}`, t0)
+	assert.Equal(t, map[string]peerState{"solo": {Online: true}}, solo.Hosts, "a peer with no DNSName is named by its HostName")
+}
+
+// The loop reads the peers file with the store: the page shows the peers' states, and a peers file that will not
+// parse keeps the last good one and says so.
+func TestDashLoopReadsThePeersFile(t *testing.T) {
+	t.Parallel()
+	r := newDashRig(t)
+	ctx := context.Background()
+	r.c.step(ctx, t0)
+	var env struct{ Data fleetView }
+	fleet := func(at time.Time) fleetView {
+		rec := httptest.NewRecorder()
+		r.c.handler("fleet", func() time.Time { return at }).ServeHTTP(rec, httptest.NewRequest("GET", "/api/fleet", nil))
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env))
+		return env.Data
+	}
+	v := fleet(t0)
+	assert.Equal(t, "online", v.Machines[0].Online, "bench-1")
+	assert.Equal(t, "2026-03-01T00:16:10Z", v.PeersAt)
+	r.c.src.readPeers = func() (string, time.Time, error) { return "{", t0, nil }
+	r.c.step(ctx, t0.Add(10*time.Second))
+	v = fleet(t0.Add(10 * time.Second))
+	assert.Contains(t, v.Error, "the peers file read failed: the peers file is not tailscale status JSON")
+	assert.Equal(t, "online", v.Machines[0].Online, "the last good peers file stays")
 }
 
 func TestScopeCounts(t *testing.T) {
@@ -354,7 +446,7 @@ func TestDashLoopIsBoundedAndIdle(t *testing.T) {
 	}
 	require.True(t, r.c.step(ctx, t0), "the first step loads")
 	assert.Equal(t, 1, r.opens)
-	assert.Zero(t, r.probe.reach, "no probe before anyone looks")
+	assert.Zero(t, r.probe.heads, "no probe before anyone looks")
 	for s := 1; s <= 120; s++ {
 		assert.False(t, r.c.step(ctx, t0.Add(time.Duration(s)*time.Second)), "idle: second %d reads nothing", s)
 	}
@@ -366,12 +458,11 @@ func TestDashLoopIsBoundedAndIdle(t *testing.T) {
 	}
 	r.c.rounds.Wait()
 	assert.Equal(t, 1+3, r.opens, "30 s of steps while looked at: one read per 10 s")
-	assert.Equal(t, 4, r.probe.reach, "one probe round: each machine with an address")
 	assert.Equal(t, 2, r.probe.heads, "one HEAD per service url")
 	ask(at.Add(dashProbeEvery))
 	r.c.step(ctx, at.Add(dashProbeEvery))
 	r.c.rounds.Wait()
-	assert.Equal(t, 8, r.probe.reach, "the next round a minute on")
+	assert.Equal(t, 4, r.probe.heads, "the next round a minute on")
 	assert.False(t, r.c.step(ctx, at.Add(dashIdle+dashProbeEvery)), "a minute after the last ask the loop is idle again")
 
 	r.st.failure = errors.New("connection refused")

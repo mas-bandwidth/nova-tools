@@ -27,6 +27,7 @@
       "scopes": "",
       "scopes_full": "",
       "online": "offline",
+      "last_seen": "2026-03-01T00:10:00Z",
       "health": "fail",
       "health_why": "DISK-WARN bench-2 root=96% swap=0% over 80%: root",
       "disk": "root=96% swap=0%",
@@ -97,5 +98,6 @@
   "ceiling_cents": 100000,
   "month_complete": true,
   "rate_cents": 182,
-  "health_at": "2026-02-28T23:51:40Z"
+  "health_at": "2026-02-28T23:51:40Z",
+  "peers_at": "2026-03-01T00:16:10Z"
 }
