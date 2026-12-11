@@ -44,7 +44,7 @@
       "runners": 2,
       "scopes": "org-a 2",
       "scopes_full": "org-a 2:win",
-      "online": "",
+      "online": "offline",
       "health": "unreachable",
       "health_why": "the health run could not reach it",
       "disk": "",

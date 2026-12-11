@@ -3,7 +3,7 @@ package main
 import (
 	"cmp"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"net/url"
 	"regexp"
 	"slices"
@@ -163,7 +163,10 @@ func buildFleet(machines, services, rented []Row, hist []HistoryEntry, histCompl
 		if p.Online {
 			return "online", ""
 		}
-		return "offline", p.LastSeen
+		if p.Seen.IsZero() {
+			return "offline", ""
+		}
+		return "offline", p.Seen.Format(time.RFC3339)
 	}
 	for _, r := range machines {
 		f := r.F
@@ -295,18 +298,19 @@ func buildServices(services []Row, checks map[string]int, checked bool, now time
 }
 
 // peersFile is what the peers file (`tailscale status --json`) said of each tailnet peer, by lower-cased name, and
-// when it was written. A peer is named by its HostName and by the first label of its DNSName.
+// when it was written. A peer is named by the first label of its DNSName, which the tailnet keeps unique; by its
+// HostName, which any device may share, only when it has no DNSName.
 type peersFile struct {
 	At    time.Time
 	Hosts map[string]peerState
 }
 
 type peerState struct {
-	Online   bool
-	LastSeen string
+	Online bool
+	Seen   time.Time // an offline peer's last contact; zero when the file gave none that parses
 }
 
-// tailscaleStatus is the part of `tailscale status --json` the dash reads.
+// tailscaleStatus is the part of `tailscale status --json` the dash reads; nothing else in the file is kept.
 type tailscaleStatus struct {
 	Self *tailscalePeer
 	Peer map[string]tailscalePeer
@@ -319,26 +323,25 @@ type tailscalePeer struct {
 }
 
 // parsePeers reads a peers file written at at. Self is online (it wrote the file). Two peers with one name (a
-// machine re-joined under a new key) are the name online when either is, else last seen at the later time.
+// machine re-joined under a new key) are the name online when either is, else last seen at the later time. A
+// LastSeen that is not an RFC 3339 time is dropped, so no text of the file but a name and a time reaches a page.
 func parsePeers(text string, at time.Time) (peersFile, error) {
 	var st tailscaleStatus
-	if err := json.Unmarshal([]byte(text), &st); err != nil {
-		return peersFile{}, fmt.Errorf("not tailscale status --json output: %w", err)
+	if json.Unmarshal([]byte(text), &st) != nil {
+		return peersFile{}, errors.New("the peers file is not tailscale status JSON")
 	}
 	p := peersFile{At: at, Hosts: map[string]peerState{}}
 	add := func(t tailscalePeer, online bool) {
-		seen := t.LastSeen
-		if online || strings.HasPrefix(seen, "0001-") {
-			seen = ""
+		var seen time.Time
+		if s, err := time.Parse(time.RFC3339, t.LastSeen); err == nil && !online && s.Year() > 1 {
+			seen = s.UTC()
 		}
-		label, _, _ := strings.Cut(t.DNSName, ".")
-		for _, n := range []string{t.HostName, label} {
-			n = strings.ToLower(n)
-			if old, ok := p.Hosts[n]; n == "" || old.Online || (ok && !online && old.LastSeen > seen) {
-				continue
-			}
-			p.Hosts[n] = peerState{Online: online, LastSeen: seen}
+		n, _, _ := strings.Cut(t.DNSName, ".")
+		n = strings.ToLower(cmp.Or(n, t.HostName))
+		if old, ok := p.Hosts[n]; n == "" || old.Online || (ok && !online && old.Seen.After(seen)) {
+			return
 		}
+		p.Hosts[n] = peerState{Online: online, Seen: seen}
 	}
 	if st.Self != nil {
 		add(*st.Self, true)

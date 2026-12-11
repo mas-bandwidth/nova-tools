@@ -89,7 +89,8 @@ function renderFleet(d) {
   var runners = ms.reduce(function (a, m) { return a + m.runners; }, 0), withRunners = ms.filter(function (m) { return m.runners > 0; }).length;
   setText($("m-count"), all.length); setText($("r-count"), runners);
   setText($("online"), probed ? on.length : "-"); setText($("online-of"), all.length);
-  setText($("online-sub"), !probed ? (d.peers_at ? "unknown: no tailnet peer matched" : "unknown: no peers file") : off.length ? off.length + " offline: " + off.map(function (m) { return m.name; }).join(", ") : "every machine is on the tailnet");
+  var peersStale = d.peers_at && at - Date.parse(d.peers_at) > 120000;
+  setText($("online-sub"), !probed ? (!d.peers_at ? "unknown: no peers file" : peersStale ? "unknown: the peers file is stale" : "unknown: no tailnet peer matched") : off.length ? off.length + " offline: " + off.map(function (m) { return m.name; }).join(", ") : "every machine is on the tailnet");
   setText($("runners"), runners); setText($("runners-sub"), "on " + withRunners + " machine" + (withRunners === 1 ? "" : "s"));
   var checked = ms.filter(function (m) { return m.health; }), healthy = checked.filter(function (m) { return m.health === "ok"; });
   setText($("healthy"), d.health_at ? healthy.length : "-"); setText($("healthy-of"), checked.length);

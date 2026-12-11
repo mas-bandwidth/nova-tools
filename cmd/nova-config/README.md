@@ -359,9 +359,11 @@ shows only its time, reason, what it removed and when it ended.
 `--peers` names a file holding `tailscale status --json` as the dash's machine
 sees it, which whoever runs the dash rewrites often (every 30 seconds, say; the
 server never runs `tailscale` itself). A machine is online or offline as the
-peer whose `HostName`, or the first label of its `DNSName`, is the machine's
-name (case aside); the file's own machine (`Self`) is online, an offline peer's
-`LastSeen` is shown, and two peers of one name are online if either is. A
+peer whose `DNSName` begins with the machine's name (case aside); a peer's
+`HostName`, which any device may share, names it only when it has no `DNSName`.
+The file's own machine (`Self`) is online, an offline peer's `LastSeen` is shown
+in UTC (dropped when it is not an RFC 3339 time: nothing else of the file reaches
+a page), and two peers of one name are online if either is. A
 machine no peer names is unknown, and so is every machine when the file was
 written more than two minutes ago (the page says the file is stale) or is not
 given. A file that does not parse keeps the last good one and says so in a chip.

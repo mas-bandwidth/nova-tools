@@ -101,16 +101,24 @@ ok: [edge-1] => {
 }
 `
 
-// dashPeersText is a saved `tailscale status --json`: bench-1 wrote it (Self, online whatever its own Online says),
-// and an old offline node shares its name; Bench-2 is offline under a mixed-case HostName, beside an older offline
-// node of the same name; edge-1 is online and named only by its DNSName's first label; bench-3 is on no line.
+// dashPeersText is a saved `tailscale status --json`. bench-1 wrote it (Self, online whatever its own Online says,
+// named by its DNSName though its HostName differs), and an old offline node shares its name. Bench-2 is offline,
+// its DNSName in mixed case and its LastSeen given with an offset, beside an older offline node of the same name
+// whose LastSeen sorts later as text. edge-1 is online under the HostName "localhost". bench-3 is offline with a
+// LastSeen that is not a time. A device whose HostName is "bench-3" but whose DNSName is another name names nothing.
+// Every other field holds secret, and a peer no machine is named after carries secret in its HostName.
 const dashPeersText = `{
-  "Self": {"HostName": "bench-1", "DNSName": "bench-1.tail.ts.net.", "Online": false, "LastSeen": "0001-01-01T00:00:00Z"},
+  "Self": {"HostName": "studio-x", "DNSName": "bench-1.tail.ts.net.", "Online": false, "LastSeen": "0001-01-01T00:00:00Z",
+    "PublicKey": "nodekey:` + secret + `", "TailscaleIPs": ["` + secret + `"]},
+  "User": {"1": {"LoginName": "` + secret + `"}},
   "Peer": {
-    "nodekey:a": {"HostName": "Bench-2", "DNSName": "b2.tail.ts.net.", "Online": false, "LastSeen": "2026-03-01T00:10:00Z"},
+    "nodekey:a": {"HostName": "x", "DNSName": "Bench-2.tail.ts.net.", "Online": false, "LastSeen": "2026-03-01T00:40:00+00:30"},
     "nodekey:b": {"HostName": "localhost", "DNSName": "edge-1.tail.ts.net.", "Online": true, "LastSeen": "0001-01-01T00:00:00Z"},
-    "nodekey:c": {"HostName": "bench-2", "DNSName": "bench-2-1.tail.ts.net.", "Online": false, "LastSeen": "2026-02-01T00:00:00Z"},
-    "nodekey:d": {"HostName": "bench-1", "DNSName": "bench-1-1.tail.ts.net.", "Online": false, "LastSeen": "2026-02-15T00:00:00Z"}
+    "nodekey:c": {"HostName": "bench-2", "DNSName": "bench-2.tail.ts.net.", "Online": false, "LastSeen": "2026-03-01T00:50:00+01:00"},
+    "nodekey:d": {"HostName": "studio-x", "DNSName": "bench-1.tail.ts.net.", "Online": false, "LastSeen": "2026-02-15T00:00:00Z"},
+    "nodekey:e": {"HostName": "bench-3", "DNSName": "phone.tail.ts.net.", "Online": true},
+    "nodekey:f": {"HostName": "x", "DNSName": "bench-3.tail.ts.net.", "Online": false, "LastSeen": "` + secret + `"},
+    "nodekey:g": {"HostName": "` + secret + `", "DNSName": "", "Online": true, "TailscaleIPs": ["` + secret + `"]}
   }
 }`
 
@@ -353,7 +361,7 @@ func TestPeersFileSetsOnline(t *testing.T) {
 		}
 		return out
 	}
-	fresh := map[string]seen{"bench-1": {"online", ""}, "bench-2": {"offline", "2026-03-01T00:10:00Z"}, "bench-3": {"", ""}, "edge-1": {"online", ""}}
+	fresh := map[string]seen{"bench-1": {"online", ""}, "bench-2": {"offline", "2026-03-01T00:10:00Z"}, "bench-3": {"offline", ""}, "edge-1": {"online", ""}}
 	unknown := map[string]seen{"bench-1": {}, "bench-2": {}, "bench-3": {}, "edge-1": {}}
 	for _, c := range []struct {
 		name  string
@@ -365,6 +373,7 @@ func TestPeersFileSetsOnline(t *testing.T) {
 		{"two minutes old is fresh", mustPeers(t, dashPeersText, t0.Add(-dashPeersStale)), fresh, ""},
 		{"stale", mustPeers(t, dashPeersText, t0.Add(-dashPeersStale-time.Second)), unknown, "the peers file is stale (written 2026-03-01T00:14:39Z)"},
 		{"no peers file", peersFile{}, unknown, ""},
+		{"no peer names them", mustPeers(t, `{"Peer": {"k": {"HostName": "bench-1x", "DNSName": "", "Online": true}}}`, t0), unknown, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			v := buildFleet(machines, nil, nil, nil, true, healthFile{}, c.peers, 0, t0)
@@ -376,8 +385,10 @@ func TestPeersFileSetsOnline(t *testing.T) {
 			}
 		})
 	}
-	_, err = parsePeers("not json", t0)
-	assert.ErrorContains(t, err, "not tailscale status --json output")
+	_, err = parsePeers(`{"Self": "`+secret+`"`, t0)
+	assert.EqualError(t, err, "the peers file is not tailscale status JSON", "no text of the file in the error")
+	solo := mustPeers(t, `{"Peer": {"k": {"HostName": "Solo", "DNSName": "", "Online": true}}}`, t0)
+	assert.Equal(t, map[string]peerState{"solo": {Online: true}}, solo.Hosts, "a peer with no DNSName is named by its HostName")
 }
 
 // The loop reads the peers file with the store: the page shows the peers' states, and a peers file that will not
@@ -400,7 +411,7 @@ func TestDashLoopReadsThePeersFile(t *testing.T) {
 	r.c.src.readPeers = func() (string, time.Time, error) { return "{", t0, nil }
 	r.c.step(ctx, t0.Add(10*time.Second))
 	v = fleet(t0.Add(10 * time.Second))
-	assert.Contains(t, v.Error, "the peers file read failed: not tailscale status --json output")
+	assert.Contains(t, v.Error, "the peers file read failed: the peers file is not tailscale status JSON")
 	assert.Equal(t, "online", v.Machines[0].Online, "the last good peers file stays")
 }
 
