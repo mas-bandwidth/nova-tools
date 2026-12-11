@@ -143,8 +143,8 @@ func TestFunctionalStore(t *testing.T) {
 	defer func() { _ = c.Close(context.Background()) }() // ignored: closing the check connection
 	var before, after, actor string
 	require.NoError(t, c.QueryRow(context.Background(), "SELECT before::text, after::text, actor FROM config.history WHERE id = 3").Scan(&before, &after, &actor))
-	assert.JSONEq(t, `{"argv":"[\"prog\",\"a b\"]","enabled":"true","env":"{}","every":"0","keepalive":"true","keys":"","log":"","machine":"m1","seat":"","url":"","aliases":"","description":""}`, before)
-	assert.JSONEq(t, `{"argv":"[\"prog\",\"a b\"]","enabled":"false","env":"{}","every":"0","keepalive":"true","keys":"","log":"","machine":"m1","seat":"","url":"","aliases":"","description":"","reason":"why"}`, after)
+	assert.JSONEq(t, `{"argv":"[\"prog\",\"a b\"]","enabled":"true","env":"{}","every":"0","keepalive":"true","keys":"","log":"","machine":"m1","seat":"","url":"","aliases":"","description":"","user":""}`, before)
+	assert.JSONEq(t, `{"argv":"[\"prog\",\"a b\"]","enabled":"false","env":"{}","every":"0","keepalive":"true","keys":"","log":"","machine":"m1","seat":"","url":"","aliases":"","description":"","user":"","reason":"why"}`, after)
 	assert.Equal(t, "a1", actor)
 	var public *string
 	require.NoError(t, c.QueryRow(context.Background(), "SELECT public FROM config.machines WHERE name = 'm1'").Scan(&public))
