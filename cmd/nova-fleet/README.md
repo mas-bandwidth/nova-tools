@@ -1489,7 +1489,7 @@ nova-secrets exec --only NOVA_PG_PASSWORD --store S --key K --as SEAT -- \
 
 | Variable | Default | |
 |---|---|---|
-| `nova_tailscale_tags` | `tag:nova`, plus `tag:runner` in the `runner` group | the tags the key must be allowed |
+| `nova_tailscale_tags` | by role: `tag:git` for `nova_tailscale_git_hosts` (the record's machines with the role `git`), `tag:infra` for any other managed machine, else `tag:runner`, plus the machine's `nova_tailscale_service_tags`; the control node (`tag:control`) and `nova_tailscale_keep` keep the tags they have | the tags the key must be allowed |
 | `nova_tailscale_ssh` | `false` | Tailscale SSH (Linux, and a Mac on the open-source `tailscaled`); off, because it lets in a source node, not a key, so a CI job on one machine could log in to another and sudo there |
 | `nova_control_ssh_pubkey` | the one key `ssh-add -L` lists on the control node (several are refused) | the public key `join` authorizes for the login, and this play before it turns Tailscale SSH off |
 | `nova_tailscale_ssh_deadline` | `120` | seconds after the switch at which the detached job claims the decision file and turns Tailscale SSH back on, unless the play claimed it first |

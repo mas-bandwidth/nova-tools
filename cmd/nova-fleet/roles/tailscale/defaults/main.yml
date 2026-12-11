@@ -5,14 +5,14 @@
 #   tag:control  the control node: the node this play runs from (the controller's own tailnet node, by its local
 #                `tailscale status` Self.ID), never found by its current tag
 #   kept         a machine in nova_tailscale_keep keeps the tags it has (it is never retagged)
-#   tag:git      the git hosts (nova_tailscale_git_hosts): Forgejo and git-gate
-#   tag:infra    a managed machine (inventory group managed: a row with no roles and no runners): never runs work
+#   tag:git      the git hosts (nova_tailscale_git_hosts: the record's machines with the role git): Forgejo and git-gate
+#   tag:infra    any other managed machine (inventory group managed: no worker role, no runners): never runs work
 #   tag:runner   every other machine (benches, runners, services): it runs code we did not write
 # There is no tag:nova fallback (the retired tag is dropped on a retag), and this role never sets tag:robot.
 # Then the machine's service tags (nova_tailscale_service_tags), which name what it serves so the policy holds no
 # addresses. The key must be allowed these tags (tagOwners in the policy file). nova-fleet up reads
 # nova_tailscale_keep and nova_tailscale_service_tags from this file too.
-nova_tailscale_git_hosts: [git-mas, git-robot]
+nova_tailscale_git_hosts: "{{ groups['git'] | default([]) }}"
 nova_tailscale_keep: [macbook]   # the owner's laptop: tagged tag:nova, no runners; its tags are left as they are
 nova_tailscale_service_tags:
   git-robot: [tag:git-robot]
