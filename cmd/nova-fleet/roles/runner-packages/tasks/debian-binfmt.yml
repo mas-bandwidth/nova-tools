@@ -1,0 +1,55 @@
+---
+# Debian, Ubuntu with systemd, not WSL, not arm64 itself: qemu-user-binfmt's handlers registered with the kernel. The
+# package puts them in /usr/lib/binfmt.d, and the kernel learns them from systemd-binfmt, a oneshot unit that runs at
+# boot, so a machine that got the package since its last boot runs no arm64 binary until it reboots. Where the package
+# is installed and the kernel's qemu-aarch64 entry is absent or disabled, systemd-binfmt is restarted (it loads every
+# binfmt.d file again) and the entry is then held to enabled; an enabled entry changes nothing. WSL is left out: its
+# Windows interop is a binfmt entry of its own, which systemd-binfmt's stop unregisters.
+- name: the packages installed, after the install above
+  ansible.builtin.package_facts: { manager: auto }
+  check_mode: false
+
+- name: the kernel's qemu-aarch64 entry
+  ansible.builtin.command:
+    argv: [head, -n, "1", /proc/sys/fs/binfmt_misc/qemu-aarch64]
+  register: rp_binfmt_before
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: what the entry needs
+  ansible.builtin.set_fact:
+    rp_binfmt_package: "{{ 'present' if 'qemu-user-binfmt' in ansible_facts.packages else ('would' if ansible_check_mode and 'qemu-user-binfmt' in rp_missing else 'absent') }}"
+    rp_binfmt_entry: "{{ rp_binfmt_before.stdout if rp_binfmt_before.rc == 0 else 'absent' }}"
+
+- name: systemd-binfmt loads binfmt.d again
+  ansible.builtin.systemd_service:
+    name: systemd-binfmt.service
+    state: restarted
+  become: true
+  when: not ansible_check_mode and rp_binfmt_package == 'present' and rp_binfmt_entry != 'enabled'
+
+- name: the kernel's qemu-aarch64 entry, after the restart
+  ansible.builtin.command:
+    argv: [head, -n, "1", /proc/sys/fs/binfmt_misc/qemu-aarch64]
+  register: rp_binfmt_after
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode and rp_binfmt_package == 'present' and rp_binfmt_entry != 'enabled'
+
+- name: the kernel runs arm64 binaries through qemu
+  ansible.builtin.assert:
+    that: rp_binfmt_entry == 'enabled' or (rp_binfmt_after.rc == 0 and rp_binfmt_after.stdout == 'enabled')
+    fail_msg: "BINFMT FAIL host={{ inventory_hostname }} entry={{ rp_binfmt_after.stdout | default('') if rp_binfmt_after.rc | default(1) == 0 else 'absent' }}: systemd-binfmt did not register /usr/lib/binfmt.d/qemu-aarch64.conf; run: sudo systemctl status systemd-binfmt.service"
+    quiet: true
+  when: not ansible_check_mode and rp_binfmt_package == 'present'
+
+- name: would register the handlers
+  ansible.builtin.debug: { msg: "WOULD-REGISTER-BINFMT systemctl restart systemd-binfmt.service" }
+  changed_when: true
+  when: ansible_check_mode and rp_binfmt_package != 'absent' and rp_binfmt_entry != 'enabled'
+
+- name: the binfmt receipt
+  ansible.builtin.debug:
+    msg: "BINFMT host={{ inventory_hostname }} package={{ rp_binfmt_package }} entry={{ rp_binfmt_entry }} registered={{ 'no' if rp_binfmt_package == 'absent' or rp_binfmt_entry == 'enabled' else ('would' if ansible_check_mode else 'yes') }}"
+  changed_when: false

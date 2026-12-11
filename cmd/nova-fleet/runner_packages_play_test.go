@@ -105,7 +105,7 @@ func TestRunnerPackagesDefaults(t *testing.T) {
 			assert.Contains(t, vars.Foreign, arch, "%s: a package of an architecture the defaults do not enable", p)
 		}
 	}
-	for _, want := range []string{"libsodium-dev:s390x", "libbpf-dev:s390x", "libxdp-dev:s390x", "libstdc++6:s390x", "gcc-s390x-linux-gnu", "g++-s390x-linux-gnu", "qemu-user"} {
+	for _, want := range []string{"libsodium-dev:s390x", "libbpf-dev:s390x", "libxdp-dev:s390x", "libstdc++6:s390x", "gcc-s390x-linux-gnu", "g++-s390x-linux-gnu", "qemu-user", "qemu-user-binfmt"} {
 		assert.Contains(t, debian, want, "the big-endian build's toolchain")
 	}
 	require.NotNil(t, vars.VMKernel, "nova_runner_vm_kernel has a default")
@@ -209,6 +209,10 @@ func TestRunnerPackagesVMKernel(t *testing.T) {
 	assert.Contains(t, msg, "add linux-image-{{ ansible_facts['kernel'] }} to nova_runner_packages.debian", "the refusal names the package that provides it")
 }
 
+// binfmtTasks are the tasks of debian-binfmt.yml that may name systemd-binfmt: its restart (a oneshot unit that loads
+// binfmt.d and exits, no server; TestRunnerPackagesRegistersBinfmt pins it) and the two lines that print the command.
+var binfmtTasks = []string{"systemd-binfmt loads binfmt.d again", "would register the handlers", "the kernel runs arm64 binaries through qemu"}
+
 // TestRunnerPackagesStartsNoServer fails when a task starts, enables or registers a service: a service module, a
 // LaunchAgent or unit file, `brew services`, pg_ctl, initdb or launchctl.
 func TestRunnerPackagesStartsNoServer(t *testing.T) {
@@ -221,6 +225,9 @@ func TestRunnerPackagesStartsNoServer(t *testing.T) {
 	for file, tasks := range runnerPackagesTasks(t) {
 		for _, task := range tasks {
 			name := asText(task["name"])
+			if file == "debian-binfmt.yml" && slices.Contains(binfmtTasks, name) {
+				continue
+			}
 			for _, m := range modules {
 				assert.NotContains(t, task, m, "%s: task %q: the role installs packages and starts nothing", file, name)
 			}
@@ -394,4 +401,59 @@ func TestRunnerPackagesBwrapProfile(t *testing.T) {
 	assert.Nil(t, proof["become"], "the proof runs as the login")
 	assert.Equal(t, []any{"/usr/bin/bwrap", "--unshare-net", "--ro-bind", "/", "/", "/bin/true"}, proof["ansible.builtin.command"].(map[string]any)["argv"])
 	assert.Contains(t, asText(proof["when"]), "rp_bwrap_restricted")
+}
+
+// TestRunnerPackagesRegistersBinfmt pins the binfmt step: systemd-binfmt registers qemu-user-binfmt's handlers only at
+// boot, so a machine that got the package since its last boot runs no arm64 binary. After the apt install, only where
+// systemd runs, not on WSL (its interop is a binfmt entry systemd-binfmt's stop drops) and not on arm64, systemd-binfmt
+// is restarted only where the package is installed and the kernel's qemu-aarch64 entry is not enabled (so a second run
+// changes nothing), never under --check, and the entry is then held to enabled.
+func TestRunnerPackagesRegistersBinfmt(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile(runnerPackagesRole + "/tasks/main.yml")
+	require.NoError(t, err)
+	main := string(b)
+	assert.Less(t, strings.Index(main, "include_tasks: debian.yml"), strings.Index(main, "include_tasks: debian-binfmt.yml"), "the handlers come from the debian list, installed first")
+	include := taskNamed(t, "main.yml", "qemu-user-binfmt's handlers, registered without a reboot (Debian, Ubuntu with systemd; not WSL, not arm64)")
+	when := asText(include["when"])
+	for _, w := range []string{"rp_os == 'debian'", "ansible_facts['service_mgr'] | default('') == 'systemd'", "ansible_facts['architecture'] != 'aarch64'",
+		"not rp_binfmt_wsl.stat.exists", "'microsoft' not in (ansible_facts['kernel'] | lower)"} {
+		assert.Contains(t, when, w)
+	}
+	wsl := taskNamed(t, "main.yml", "a WSL machine (its interop is a binfmt entry)")
+	assert.Equal(t, "/proc/sys/fs/binfmt_misc/WSLInterop", asText(wsl["ansible.builtin.stat"].(map[string]any)["path"]))
+
+	facts := taskNamed(t, "debian-binfmt.yml", "the packages installed, after the install above")
+	assert.NotNil(t, facts["ansible.builtin.package_facts"], "the package may have come on in this run")
+	for _, name := range []string{"the kernel's qemu-aarch64 entry", "the kernel's qemu-aarch64 entry, after the restart"} {
+		probe := taskNamed(t, "debian-binfmt.yml", name)
+		assert.Equal(t, []any{"head", "-n", "1", "/proc/sys/fs/binfmt_misc/qemu-aarch64"}, probe["ansible.builtin.command"].(map[string]any)["argv"], name)
+		assert.Equal(t, false, probe["changed_when"], name)
+		assert.Nil(t, probe["become"], "%s: the entry is readable by any login", name)
+	}
+	restart := taskNamed(t, "debian-binfmt.yml", "systemd-binfmt loads binfmt.d again")
+	assert.Equal(t, map[string]any{"name": "systemd-binfmt.service", "state": "restarted"}, restart["ansible.builtin.systemd_service"], "restarted, never enabled or started for good")
+	assert.Equal(t, true, restart["become"])
+	assert.Equal(t, "not ansible_check_mode and rp_binfmt_package == 'present' and rp_binfmt_entry != 'enabled'", asText(restart["when"]), "only where the entry is not already enabled")
+	held := taskNamed(t, "debian-binfmt.yml", "the kernel runs arm64 binaries through qemu")
+	a := held["ansible.builtin.assert"].(map[string]any)
+	assert.Contains(t, asText(a["that"]), "rp_binfmt_after.stdout == 'enabled'")
+	assert.Contains(t, asText(a["fail_msg"]), "BINFMT FAIL host=")
+	assert.Contains(t, asText(a["fail_msg"]), "; run: ")
+	would := taskNamed(t, "debian-binfmt.yml", "would register the handlers")
+	assert.Contains(t, taskText(t, would), "WOULD-REGISTER-BINFMT")
+	assert.Contains(t, asText(would["when"]), "ansible_check_mode")
+	receipt := taskText(t, taskNamed(t, "debian-binfmt.yml", "the binfmt receipt"))
+	for _, field := range []string{"BINFMT host={{ inventory_hostname }}", "package=", "entry=", "registered="} {
+		assert.Contains(t, receipt, field)
+	}
+
+	var reqs []string
+	for _, f := range requirementLines(t) {
+		if f[0] == "qemu-aarch64 binfmt" {
+			reqs = f
+		}
+	}
+	require.NotNil(t, reqs, "the audit holds every runner to the entry")
+	assert.Equal(t, []string{"qemu-aarch64 binfmt", "amd64,not-wsl", "runner-packages", "grep -qx enabled /proc/sys/fs/binfmt_misc/qemu-aarch64"}, reqs)
 }

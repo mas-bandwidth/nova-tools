@@ -201,6 +201,9 @@ nova_runner_packages:
     - qemu-utils
     - virtiofsd
     - qemu-user
+    # qemu-user's binfmt handlers (/usr/lib/binfmt.d), so the kernel runs another architecture's binaries through it
+    # (debian-binfmt.yml registers them where the machine has not booted since)
+    - qemu-user-binfmt
     - qemu-system-s390x
     - gcc-s390x-linux-gnu
     - g++-s390x-linux-gnu
