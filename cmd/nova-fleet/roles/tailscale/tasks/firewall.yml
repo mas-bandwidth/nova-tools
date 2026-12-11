@@ -4,6 +4,12 @@
 # only over a connection that already comes in on the tailnet (or the local one), so the run cannot lock itself out.
 # macOS: the application firewall on. A WSL machine whose node is Windows's: firewall-wsl.yml. Windows is left as it is. First, on every Linux machine (a WSL one and one with
 # nova_firewall false too), the IPv6 fragment guard (frag-guard.yml).
+# A WSL guest distro (record wsl_host) shares its host's network namespace and Windows: the guard, the input chain and
+# the Windows firewall it has are its host's, set there; a rule set in the guest would bind the host distro too.
+- name: nothing here for a WSL guest distro (its network is its host's)
+  ansible.builtin.meta: end_host
+  when: nova_wsl_host is defined
+
 - name: the IPv6 fragment guard (Linux)
   ansible.builtin.include_tasks: frag-guard.yml
   when: nova_ipv6_frag_guard | bool and (nova_system | default(ansible_facts['system'])) == 'Linux'

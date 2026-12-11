@@ -35,11 +35,21 @@
 #             into <dir>\retired-<yyyymmdd>\ and its service removed: REPAIR <dir>
 #   ensure    -Dir                                    its service starts at boot and is running: SERVICE <dir> ok|started,
 #             or NO-SERVICE <dir> (the role counts it as not registered, and the next run repairs it)
-#   keepalive -MachineId -User                        the running distro whose /etc/machine-id is -MachineId held running
+#   keepalive -MachineId|-Distro -User                the running distro whose /etc/machine-id is -MachineId (or, with
+#             -Distro, the registered distro of that name: a guest distro, whose interop is off) held running
 #             from boot (tasks/wsl-keepalive.yml): the task "WSL2 keepalive (<distro>)" runs wsl.exe -d <distro> -u <user>
 #             --exec /bin/sleep infinity as this Windows account, logon type S4U (no password stored), at boot and each
 #             minute after while it is not running; set when it differs, started when it is not running:
 #             KEEPALIVE <distro> ok|set|started|set,started task=<name>, or NO-DISTRO (exit 6)
+#   guest     -Distro -Dir -Url -Sha                  a guest distro (tasks/wsl-guest.yml): where no distro of that name is
+#             registered, the root file system at -Url (a .tar.gz, its sha256 -Sha checked before it is used) is
+#             downloaded beside -Dir and imported there as WSL2 distro -Distro (wsl.exe --import), then the download is
+#             deleted. -Dir and its parent are made sealed to SYSTEM and Administrators first (one found unsealed is
+#             PLANTED, exit 11, nothing changed), so an ordinary runner's job never changes the disk a guest boots from.
+#             A registered distro is left as it is, -Dir and its parent proved closed every run (no ordinary account may
+#             write, own or move them aside: [NovaTree]::OpenPath, else GUEST-OPEN, exit 11):
+#             GUEST <distro> ok|imported dir=<dir>; GUEST-ROOTFS-SHA (exit 11) on a checksum that differs,
+#             GUEST-IMPORT-FAILED (exit 6) when wsl.exe --import fails.
 #   pagefile  -SizeMb                                 C:\pagefile.sys fixed at -SizeMb (initial = maximum), system management
 #             off: PAGEFILE ok|set size_mb=<n> active_mb=<the size Windows has allocated now> restart=owed|no, then
 #             COMMIT limit_gb=<n> free_gb=<n>. A set that Windows has not applied yet says restart=owed; nothing here
@@ -78,7 +88,7 @@
 #             installer or with not exactly one instance, VSCOMPONENT-FAILED (exit 18) when the installer fails,
 #             VSCOMPONENT-UNSET (exit 15) when vswhere still does not find one.
 param(
-  [Parameter(Mandatory = $true)][ValidateSet('install', 'register', 'ensure', 'keepalive', 'pagefile', 'account', 'logon', 'appverif', 'vscomponents')][string]$Action,
+  [Parameter(Mandatory = $true)][ValidateSet('install', 'register', 'ensure', 'keepalive', 'guest', 'pagefile', 'account', 'logon', 'appverif', 'vscomponents')][string]$Action,
   [string]$Dir = '',
   [string]$Cache = '',
   [string]$Version = '',
@@ -88,6 +98,7 @@ param(
   [string]$Name = '',
   [string]$Labels = '',
   [string]$MachineId = '',
+  [string]$Distro = '',
   [string]$User = '',
   [int]$SizeMb = 0,
   [string]$Account = '',
@@ -588,6 +599,45 @@ function Assert-Above([string]$root) {
   $why = [NovaTree]::Above($Disk, $root, $Openers)
   if ($why) { "ABOVE-OPEN ${why}: a job on another runner could put a file there that this administrator's builds read; close it or move it"; exit 13 }
 }
+# The folders a build tool looks for in every folder above its own, so one at the drive's root is read by every build on
+# it: cargo's .cargo (config.toml), git's .git (a repository, its hooks and config, wherever git finds none below) and
+# node's node_modules. An ordinary runner's job may make a folder at the root (C:\ lets every signed-in account do that)
+# and could make one of these while an administrator's job runs. Seal-DriveRootFolders ROOT makes each, at ROOT's drive
+# root, sealed to SYSTEM and Administrators and empty, so none of them can make it; one found unsealed or holding
+# anything is PLANTED (exit 11), nothing changed. The job-started hook (nova-ci-rules.ps1, Get-RootFolderRefusal)
+# refuses every administrator job unless each is there in exactly that state.
+$DriveRootFolders = @('.cargo', '.git', 'node_modules')
+function Seal-DriveRootFolders([string]$root) {
+  $drive = [IO.Path]::GetPathRoot($root)
+  foreach ($n in $DriveRootFolders) {
+    $p = Join-Path $drive $n
+    Seal-Dir $p @()
+    if (@(Get-ChildItem -LiteralPath $p -Force).Count -gt 0) {
+      "PLANTED $p holds files: delete it and run the play again: Remove-Item -LiteralPath '$p' -Recurse -Force"; exit 11
+    }
+  }
+}
+# Close-DriveRoot ROOT: the drive root of ROOT lets the accounts ordinary jobs run as make folders there and nothing more
+# (Windows' own default: Authenticated Users and Users may append data, which on a folder is making a folder, on that
+# folder alone), so none of them can put a file at the root that every build above reads (a Directory.Build.props,
+# NuGet.Config). An allow entry on the root itself that gives one of them more is narrowed to that; entries inherited
+# by what is below are left. ROOT-ACL <root> ok|set.
+function Close-DriveRoot([string]$root) {
+  $drive = [IO.Path]::GetPathRoot($root)
+  $acl = Get-Acl -LiteralPath $drive
+  $did = 'ok'
+  $make = [Security.AccessControl.FileSystemRights]'AppendData, ReadAndExecute, Synchronize'
+  foreach ($r in @($acl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]))) {
+    if ($r.AccessControlType -ne 'Allow' -or $Openers -notcontains $r.IdentityReference.Value) { continue }
+    if ($r.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
+    if (($r.FileSystemRights -band (-bnot $make)) -eq 0) { continue }
+    [void]$acl.RemoveAccessRuleSpecific($r)
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($r.IdentityReference, $make, 'None', 'None', 'Allow')))
+    $did = 'set'
+  }
+  if ($did -eq 'set') { Set-Acl -LiteralPath $drive -AclObject $acl }
+  "ROOT-ACL $drive $did"
+}
 # Test-Busy DIR: the runner in DIR is running a job (its listener has a Runner.Worker child).
 function Test-Busy([string]$d) {
   $exe = Join-Path $d 'bin\Runner.Listener.exe'
@@ -707,7 +757,9 @@ switch ($Action) {
       # anything is put in them, and proved sealed before anything in them is trusted
       $u = Get-OurUser $Account
       Add-TreeApi
+      Close-DriveRoot (Split-Path $Dir)
       Assert-Above (Split-Path $Dir)
+      Seal-DriveRootFolders (Split-Path $Dir)
       Seal-Dir (Split-Path $Dir) @()
       Seal-Dir $Dir @($u.SID.Value)
       $why = [NovaTree]::Open($Disk, $Dir, $Sealers + @($u.SID.Value), $true)
@@ -857,12 +909,13 @@ switch ($Action) {
   }
   'keepalive' {
     Need-Admin
-    if ($MachineId -notmatch '^[0-9a-f]{32}$' -or $User -notmatch '^[a-z_][a-z0-9_-]*$') { 'BAD-ARGS -MachineId -User'; exit 2 }
+    if (($MachineId -notmatch '^[0-9a-f]{32}$' -and $Distro -notmatch '^[A-Za-z0-9._-]+$') -or $User -notmatch '^[a-z_][a-z0-9_-]*$') { 'BAD-ARGS -MachineId|-Distro -User'; exit 2 }
     # The running distros (wsl.exe writes UTF-16) and the one whose /etc/machine-id is this machine's: never a stopped
     # one, which reading its files would start. Prefer C:\Program Files\WSL\wsl.exe over the per-user System32 stub so
     # S4U at cold boot starts WSL with nobody signed in, and bound wsl.exe --list with WaitForExit.
     $wslExe = if (Test-Path -LiteralPath 'C:\Program Files\WSL\wsl.exe' -PathType Leaf) { 'C:\Program Files\WSL\wsl.exe' } else { 'C:\Windows\System32\wsl.exe' }
-    $psi = New-Object Diagnostics.ProcessStartInfo($wslExe, '--list --running --quiet')
+    # -Distro: every registered distro (a guest's keepalive starts it); else the running ones.
+    $psi = New-Object Diagnostics.ProcessStartInfo($wslExe, $(if ($Distro) { '--list --quiet' } else { '--list --running --quiet' }))
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true
     $psi.StandardOutputEncoding = [Text.Encoding]::Unicode
     $proc = [Diagnostics.Process]::Start($psi)
@@ -871,10 +924,12 @@ switch ($Action) {
     $proc.WaitForExit()
     $rawList = $outTask.GetAwaiter().GetResult()
     $running = @($rawList -split '\r?\n' | ForEach-Object { ("$_" -replace '\0', '').Trim() } | Where-Object { $_ })
-    $distro = $running | Where-Object {
-      try { (Get-Content -LiteralPath "\\wsl.localhost\$_\etc\machine-id" -TotalCount 1 -ErrorAction Stop).Trim() -eq $MachineId } catch { $false }
-    } | Select-Object -First 1
-    if (-not $distro -or $distro -notmatch '^[A-Za-z0-9._-]+$') { "NO-DISTRO machine-id=$MachineId running=$(@($running) -join ',')"; exit 6 }
+    $distro = if ($Distro) { $running | Where-Object { $_ -eq $Distro } | Select-Object -First 1 } else {
+      $running | Where-Object {
+        try { (Get-Content -LiteralPath "\\wsl.localhost\$_\etc\machine-id" -TotalCount 1 -ErrorAction Stop).Trim() -eq $MachineId } catch { $false }
+      } | Select-Object -First 1
+    }
+    if (-not $distro -or $distro -notmatch '^[A-Za-z0-9._-]+$') { "NO-DISTRO machine-id=$MachineId distro=$Distro listed=$(@($running) -join ',')"; exit 6 }
     $name = "WSL2 keepalive ($distro)"
     $sidObj = [Security.Principal.WindowsIdentity]::GetCurrent().User
     $sid = $sidObj.Value
@@ -954,6 +1009,47 @@ switch ($Action) {
     }
     if ($did.Count -eq 0) { $did = @('ok') }
     "KEEPALIVE $distro $($did -join ',') task=$name"
+  }
+  'guest' {
+    Need-Admin
+    if ($Distro -notmatch '^[A-Za-z0-9._-]+$' -or $Dir -notmatch '^[A-Za-z]:\\[A-Za-z0-9._\\-]+$' -or $Url -notmatch '^https://[^\s"]+\.tar\.gz$' -or $Sha -notmatch '^[0-9a-f]{64}$') {
+      'BAD-ARGS -Distro -Dir -Url -Sha'; exit 2
+    }
+    $wslExe = if (Test-Path -LiteralPath 'C:\Program Files\WSL\wsl.exe' -PathType Leaf) { 'C:\Program Files\WSL\wsl.exe' } else { 'C:\Windows\System32\wsl.exe' }
+    $psi = New-Object Diagnostics.ProcessStartInfo($wslExe, '--list --quiet')
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true
+    $psi.StandardOutputEncoding = [Text.Encoding]::Unicode
+    $proc = [Diagnostics.Process]::Start($psi)
+    $outTask = $proc.StandardOutput.ReadToEndAsync()
+    if (-not $proc.WaitForExit(15000)) { try { $proc.Kill() } catch { }; 'WSL-LIST-TIMEOUT'; exit 6 }
+    $proc.WaitForExit()
+    $listed = @($outTask.GetAwaiter().GetResult() -split '\r?\n' | ForEach-Object { ("$_" -replace '\0', '').Trim() } | Where-Object { $_ })
+    Add-TreeApi
+    $root = Split-Path $Dir
+    if ($listed -contains $Distro) {
+      # every run: no ordinary account may write, own or move aside the guest's disk or a folder above it (the folders
+      # carry WSL's own grant to its VM, so the check is the openers', not the seal's exact list)
+      $open = [NovaTree]::OpenPath($Disk, [string[]]@($root, $Dir), $Openers)
+      if ($open) { "GUEST-OPEN ${open}: an ordinary runner's job could change the disk $Distro boots from; close it (icacls) and run again"; exit 11 }
+      "GUEST $Distro ok dir=$Dir"; break
+    }
+    Seal-Dir $root @()
+    Seal-Dir $Dir @()
+    $tar = Join-Path $root "$Distro.rootfs.tar.gz"
+    Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $tar
+    $got = (Get-FileHash -LiteralPath $tar -Algorithm SHA256).Hash.ToLower()
+    if ($got -ne $Sha) { Remove-Item -LiteralPath $tar -Force; "GUEST-ROOTFS-SHA $Url sha256=$got want=$Sha"; exit 11 }
+    $psi = New-Object Diagnostics.ProcessStartInfo($wslExe, "--import $Distro `"$Dir`" `"$tar`" --version 2")
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true
+    $psi.StandardOutputEncoding = [Text.Encoding]::Unicode
+    $proc = [Diagnostics.Process]::Start($psi)
+    $outTask = $proc.StandardOutput.ReadToEndAsync()
+    if (-not $proc.WaitForExit(900000)) { try { $proc.Kill() } catch { } }
+    $proc.WaitForExit()
+    $said = ("$($outTask.GetAwaiter().GetResult())" -replace '\0', '' -replace '\s+', ' ').Trim()
+    Remove-Item -LiteralPath $tar -Force
+    if ($proc.ExitCode -ne 0) { "GUEST-IMPORT-FAILED $Distro rc=$($proc.ExitCode) $said"; exit 6 }
+    "GUEST $Distro imported dir=$Dir"
   }
   'pagefile' {
     Need-Admin

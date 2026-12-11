@@ -89,13 +89,14 @@
     and (github_runner_cloud_init_tmp.stat.mode != '0755' or github_runner_cloud_init_tmp.stat.pw_name != 'root'
          or github_runner_cloud_init_tmp.stat.gr_name != 'root')
 
-# The proof, as the runner login, over every local filesystem (findmnt --real, network ones aside): each path it can
+# The proof, as the runner login, over every local filesystem (findmnt --real, network ones aside, and the tmpfs mounts
+# under /mnt/wsl and /mnt/wslg on WSL, which every distro of the VM shares): each path it can
 # write or owns, but its home, the kernel's (/proc, /sys, /dev), each snap image's /dev (device nodes such as
 # /snap/core24/<rev>/dev/null in a read-only squashfs that snapd mounts nodev, so none of them opens), the scratch places
 # every login shares (/tmp, /var/tmp, and <github_runner_casefold_dir>/scratch while that is the image's mount)
 # and the ones the system keeps a login's own files in (/var/crash, /var/lib/php/sessions, /var/mail/<login>). In /run
 # (a tmpfs) the same but for sockets, which systemd and dbus give every login and guard themselves, and for the shared
-# /run/lock, /run/screen and the login's own /run/user/<uid>; a container engine's socket it can write is named. Any
+# /run/lock, /run/screen and the login's own run dir (/run/user/<uid>, or /run/nova-runner/<uid>: containers.yml); a container engine's socket it can write is named. Any
 # such path is a way for a job to change what another login (root among them) runs or reads, and fails the run naming
 # it; nothing is changed here, so a file a job planted is never adopted. The scan ends with SCAN-DONE only when each
 # find ran to its end (1 is find's code for the directories it may not read), and a mount it cannot start from fails
@@ -107,6 +108,11 @@
     for m in $(findmnt --real -rn -o TARGET -t nonfs,nfs4,cifs,smb3,9p,fuse.sshfs); do
       [ -d "$m" ] || { echo "a mount the scan cannot start from: $m" >&2; exit 1; }
       mounts="$mounts $m"
+    done
+    # the WSL mounts are tmpfs, which --real leaves out: /mnt/wsl (shared by every distro of the VM) and /mnt/wslg
+    # (the WSLg sockets and runtime dir), each mount under them too
+    for m in $(findmnt -rn -o TARGET | grep -E '^/mnt/wslg?(/|$)' || true); do
+      [ -d "$m" ] && mounts="$mounts $m"
     done
     [ -n "$mounts" ]
     # the case-folding scratch (casefold.yml) is shared scratch only while its directory is the loop mount of the
@@ -129,7 +135,7 @@
           -o -path "/snap/*/*/dev" \) -prune \
         -o \( -writable -o -user "$me" \) ! -type l -print 2>/dev/null
       r1=$?
-      find /run -xdev \( -path "/run/user/$uid" -o -path /run/lock -o -path /run/screen \) -prune \
+      find /run -xdev \( -path "/run/user/$uid" -o -path "/run/nova-runner/$uid" -o -path /run/lock -o -path /run/screen \) -prune \
         -o \( -writable -o -user "$me" \) ! -type l ! -type s -print 2>/dev/null
       r2=$?
       for s in /run/docker.sock /run/podman/podman.sock /run/containerd/containerd.sock; do

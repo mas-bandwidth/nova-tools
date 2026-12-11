@@ -4,9 +4,15 @@ Description=GitHub Actions runner {{ github_runner_name }} ({{ github_runner_pat
 After=network-online.target
 Wants=network-online.target
 {% if github_runner_sandbox | bool and github_runner_uid is defined %}
-# the login's per-boot run dir (/run/user/<uid>, it lingers: containers.yml) is there before the runner starts
+# the login's per-boot run dir (github_runner_run_dir: containers.yml) is there before the runner starts: a runner login of
+# its own's from systemd-tmpfiles (it has no user manager: never lingering, user@<uid>.service masked), the fleet
+# login's from its user manager (it lingers)
+{% if github_runner_user != ansible_facts['user_id'] %}
+After=systemd-tmpfiles-setup.service
+{% else %}
 Wants=user@{{ github_runner_uid }}.service
 After=user@{{ github_runner_uid }}.service
+{% endif %}
 {% endif %}
 {% if github_runner_user != ansible_facts['user_id'] %}
 # a runner login of its own starts only once the table refusing it ssh on the tailnet is loaded (tasks/unix-login.yml)
@@ -30,7 +36,10 @@ Environment={{ k }}={{ v }}
 {% endfor %}
 {% if github_runner_sandbox | bool and github_runner_uid is defined %}
 # rootless podman's run root on the per-boot tmpfs, never on disk under TMPDIR (containers.yml)
-Environment=XDG_RUNTIME_DIR=/run/user/{{ github_runner_uid }}
+Environment=XDG_RUNTIME_DIR={{ github_runner_run_dir }}
+{% if github_runner_user != ansible_facts['user_id'] %}
+Environment=CONTAINERS_CONF_OVERRIDE={{ github_runner_podman_conf }}
+{% endif %}
 {% endif %}
 {% if github_runner_sandbox | bool %}
 {% for k, v in github_runner_sandbox_env.items() | sort if k not in github_runner_env %}
@@ -44,6 +53,17 @@ Environment=RUNNER_MANUALLY_TRAP_SIG=1
 # one budget that grows with the runner count; systemd's default (8 MiB) refuses that. Only a limit: it lets the login
 # lock its own memory and gives it no privilege.
 LimitMEMLOCK=infinity
+{% if github_runner_deny_vsock | bool %}
+# No AF_VSOCK socket for any process of a job (seccomp filters its children inherit and cannot drop): in a WSL2 VM every
+# distro reaches the Windows host's services on fixed vsock ports (CID 2), drvfs's among them, which serves C:\ as the
+# Windows account that started WSL to any client that speaks 9p, interop or not (README "A WSL guest distro"). The
+# family filter sees socket(2) only, so the 32-bit entry (socketcall through int 0x80) and io_uring (IORING_OP_SOCKET)
+# go too; no CI job these runners take uses either (wsl-vsock-check.yml proves all three routes shut).
+RestrictAddressFamilies=~AF_VSOCK
+SystemCallArchitectures=native
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+SystemCallErrorNumber=EPERM
+{% endif %}
 {% if github_runner_sandbox | bool %}
 # The jobs' sandbox: the whole file system read-only, /tmp and /var/tmp each a private directory inside the runner's own
 # (a job's write to /tmp lands in its own work dir and nowhere else; nexus keeps its sockets in /var/tmp by design), and these paths, its own directory and the caches listed in the role's defaults
@@ -61,7 +81,7 @@ ReadWritePaths={{ p }}
 {% endfor %}
 {% if github_runner_uid is defined %}
 # rootless podman: its run root (per boot) and its storage (containers.yml)
-ReadWritePaths=-/run/user/{{ github_runner_uid }}
+ReadWritePaths=-{{ github_runner_run_dir }}
 ReadWritePaths=-{{ github_runner_home }}/.local/share/containers
 {% endif %}
 {% endif %}

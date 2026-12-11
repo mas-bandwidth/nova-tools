@@ -1,0 +1,73 @@
+---
+# No job on WSL2 reaches the Windows host's vsock services (cmd/nova-fleet/README.md, "A WSL guest distro"): every distro
+# of the one VM can open AF_VSOCK to the host (CID 2), where drvfs serves C:\ on fixed ports as the Windows account that
+# started WSL, to any client that speaks 9p, whatever the distro's interop. Each runner unit of the login shuts the three
+# routes to such a socket (runner.service.j2): RestrictAddressFamilies=~AF_VSOCK (socket(2)), SystemCallArchitectures=native
+# (socketcall through the 32-bit entry, which the family filter does not see) and SystemCallFilter=~io_uring_* (an
+# io_uring's IORING_OP_SOCKET). Proved two ways, else RUNNER-VSOCK-OPEN:
+#   the units   each of the login's runner units has the three properties loaded, no daemon-reload owed, and its running
+#               process carries seccomp filters (/proc/<MainPID>/status Seccomp: 2): a unit changed but not restarted (a
+#               held runner) fails, since its process still runs without them;
+#   the probe   files/vsock-probe.py as the login under the same properties: each route must not be open; and once
+#               without them (the witness), which shows what the probe sees.
+- name: each runner unit of the login shuts the vsock routes, and its running process has them
+  ansible.builtin.shell: |
+    set -u
+    for u in $(systemctl list-units --all --no-legend --plain 'github-runner-*.service' | awk '{print $1}'); do
+      [ "$(systemctl show -p User --value "$u")" = {{ github_runner_user | quote }} ] || continue
+      f=$(systemctl show -p RestrictAddressFamilies --value "$u")
+      a=$(systemctl show -p SystemCallArchitectures --value "$u")
+      r=$(systemctl show -p NeedDaemonReload --value "$u")
+      pid=$(systemctl show -p MainPID --value "$u")
+      s=$(awk '$1 == "Seccomp:" { print $2 }' "/proc/$pid/status" 2>/dev/null)
+      why=
+      case "$f" in "~"*AF_VSOCK*) ;; *) why="$why RestrictAddressFamilies=${f:-none}" ;; esac
+      [ "$a" = native ] || why="$why SystemCallArchitectures=${a:-none}"
+      systemctl cat "$u" 2>/dev/null | grep -q '^SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register$' || why="$why SystemCallFilter=no-io_uring-line"
+      [ "$r" = no ] || why="$why daemon-reload-owed"
+      [ "$pid" != 0 ] && [ "$s" = 2 ] || why="$why process=${pid}:seccomp=${s:-none}(restart owed)"
+      if [ -n "$why" ]; then echo "open $u$why"; else echo "ok $u"; fi
+    done
+    exit 0
+  args: { executable: /bin/sh }
+  become: true
+  register: github_runner_vsock_units
+  changed_when: false
+  check_mode: false
+
+- name: the probe, as the login under the units' properties (and the witness without them)
+  ansible.builtin.command:
+    argv: "{{ ['systemd-run', '--quiet', '--wait', '--pipe', '--collect', '-p', 'User=' ~ github_runner_user] + item.props
+              + ['python3', '-I', '-c', lookup('ansible.builtin.file', 'vsock-probe.py')] }}"
+  loop:
+    - name: shut
+      props: ['-p', 'RestrictAddressFamilies=~AF_VSOCK', '-p', 'SystemCallArchitectures=native',
+              '-p', 'SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register', '-p', 'SystemCallErrorNumber=EPERM']
+    - { name: witness, props: [] }
+  loop_control: { label: "{{ item.name }}" }
+  become: true
+  register: github_runner_vsock_probe_run
+  changed_when: false
+  failed_when: github_runner_vsock_probe_run.rc != 0
+  check_mode: false
+
+- name: the vsock receipt
+  ansible.builtin.debug:
+    msg: >-
+      RUNNER-VSOCK {{ inventory_hostname }} {{ github_runner_user }}
+      units={{ github_runner_vsock_units.stdout_lines | select('match', '^ok ') | list | length }}
+      shut={{ github_runner_vsock_probe_run.results[0].stdout_lines | join(',') }}
+      witness={{ github_runner_vsock_probe_run.results[1].stdout_lines | join(',') }}
+
+- name: a job that can reach a vsock socket fails the run
+  ansible.builtin.fail:
+    msg: >-
+      RUNNER-VSOCK-OPEN {{ inventory_hostname }} {{ github_runner_user }}:
+      {{ (github_runner_vsock_units.stdout_lines | select('match', '^open ') | list
+          + (github_runner_vsock_probe_run.results[0].stdout_lines | select('search', '=(open|error)') | list)) | join('; ') }}:
+      a job could reach the Windows host's drvfs as the Windows account; restart the runners once idle, or run:
+      nova-fleet github-runners -- -l {{ inventory_hostname }}
+  when: >-
+    github_runner_vsock_units.stdout_lines | select('match', '^open ') | list | length > 0
+    or github_runner_vsock_probe_run.results[0].stdout_lines | select('search', '=(open|error)') | list | length > 0
+    or github_runner_vsock_probe_run.results[0].stdout_lines | length != 3

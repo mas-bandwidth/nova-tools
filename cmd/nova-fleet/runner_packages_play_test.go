@@ -356,6 +356,7 @@ func TestRunnerPackagesVMKernelSkipsWSL(t *testing.T) {
 	assert.Equal(t, "/proc/sys/fs/binfmt_misc/WSLInterop", stat["path"])
 	vm := taskNamed(t, "main.yml", "the kernel image a VM of the host's own kernel boots (Debian, Ubuntu; not WSL)")
 	assert.Contains(t, asText(vm["when"]), "not rp_wsl.stat.exists")
+	assert.Contains(t, asText(vm["when"]), "'microsoft' not in (ansible_facts['kernel'] | lower)", "a WSL guest distro, interop off, by its kernel")
 }
 
 // TestRunnerPackagesBwrapProfile pins the bwrap step: on Debian and Ubuntu, only where the sysctl restricts user

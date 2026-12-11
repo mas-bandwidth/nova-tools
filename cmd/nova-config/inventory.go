@@ -135,6 +135,10 @@ func build(machines []Row, services []Row, local string) (*inventory, error) {
 	if cs := adminClashes(machines, ""); len(cs) > 0 {
 		return nil, refused("%s; run: nova-config machine set %s --windows_admin_runners <value>", cs[0].msg, cs[0].machine)
 	}
+	guests, err := wslGuests(machines)
+	if err != nil {
+		return nil, err
+	}
 	groups := map[string][]string{"bench": {}, "runner": {}, "services": {}, "windows": {}, "managed": {}, "git": {}, "infra": {}}
 	all := []string{}
 	for _, r := range machines {
@@ -188,6 +192,12 @@ func build(machines []Row, services []Row, local string) (*inventory, error) {
 			}
 			hv["nova_runner_deploy_keys"] = ks
 		}
+		if host, port, _ := parseWslHost(v["wsl_host"]); host != "" { // checked by wslGuests
+			hv["ansible_port"], hv["nova_wsl_host"] = port, host
+		}
+		if gs := guests[m]; len(gs) > 0 {
+			hv["nova_wsl_guests"] = gs
+		}
 		if m == local {
 			hv["ansible_connection"] = "local"
 		}
@@ -219,4 +229,50 @@ func build(machines []Row, services []Row, local string) (*inventory, error) {
 	inv.Bench, inv.Runner, inv.Services, inv.Windows, inv.Managed = group{Hosts: groups["bench"]}, group{Hosts: groups["runner"]}, group{Hosts: groups["services"]}, group{Hosts: groups["windows"]}, group{Hosts: groups["managed"]}
 	inv.Git, inv.Infra = group{Hosts: groups["git"]}, group{Hosts: groups["infra"]}
 	return inv, nil
+}
+
+// wslGuests are the machines whose wsl_host names another, by that host: a WSL2 distro of the host's Windows, kept with
+// interop off and held running by the host distro's keepalive and watchdog (cmd/nova-fleet/README.md, "A WSL guest
+// distro"). The host is a machine of its own, a Linux one with no wsl_host itself, and the guest has the host's
+// address: one Windows, one tailnet node, so its sshd listens on a port of its own, which no other guest of the host
+// takes. Sorted by name.
+func wslGuests(machines []Row) (map[string][]wslGuest, error) {
+	byName := map[string]Row{}
+	for _, r := range machines {
+		byName[r.Name] = r
+	}
+	out := map[string][]wslGuest{}
+	for _, r := range machines {
+		host, port, err := parseWslHost(r.F["wsl_host"])
+		if err != nil {
+			return nil, refused("machine %s has corrupt wsl_host (%v); run: nova-config machine set %s --wsl_host <machine>:<port>", r.Name, err, r.Name)
+		}
+		if host == "" {
+			continue
+		}
+		h, ok := byName[host]
+		if err := checkMachine(r); err != nil {
+			return nil, refused("%v; run: nova-config machine set %s --wsl_host <machine>:<port>", err, r.Name)
+		}
+		switch {
+		case !ok:
+			return nil, refused("machine %s: wsl_host names %s, which is no machine row; run: nova-config machine set %s --wsl_host <machine>:<port>", r.Name, host, r.Name)
+		case h.F["wsl_host"] != "":
+			return nil, refused("machine %s: wsl_host names %s, itself a WSL guest; name the machine whose distro has interop on; run: nova-config machine set %s --wsl_host <machine>:<port>", r.Name, host, r.Name)
+		case h.F["os"] != "linux" || r.F["os"] != "linux":
+			return nil, refused("machine %s: a WSL guest and its host %s are both os linux (the distros), not %q and %q; run: nova-config machine set %s --os linux", r.Name, host, r.F["os"], h.F["os"], r.Name)
+		case r.F["address"] == "" || r.F["address"] != h.F["address"]:
+			return nil, refused("machine %s: a WSL guest has its host's address (one Windows, one tailnet node), not %q beside %s's %q; run: nova-config machine set %s --address %s", r.Name, r.F["address"], host, h.F["address"], r.Name, cmp.Or(h.F["address"], "<address>"))
+		}
+		for _, g := range out[host] {
+			if g.Port == port {
+				return nil, refused("machine %s: port %d is guest %s's on %s already; run: nova-config machine set %s --wsl_host %s:<another port>", r.Name, port, g.Name, host, r.Name, host)
+			}
+		}
+		out[host] = append(out[host], wslGuest{Name: r.Name, User: r.F["user"], Port: port})
+	}
+	for _, gs := range out {
+		slices.SortFunc(gs, func(a, b wslGuest) int { return strings.Compare(a.Name, b.Name) })
+	}
+	return out, nil
 }

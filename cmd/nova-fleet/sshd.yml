@@ -80,7 +80,8 @@
     sshd_hostkey: "/etc/ssh/ssh_host_{{ nova_openssh_hostkey_type | replace('-', '_') }}_key"
     sshd_known: "{{ nova_openssh_cache }}/known_hosts.{{ inventory_hostname }}"
     sshd_reload: "{{ ['systemctl', 'try-reload-or-restart', 'ssh.service'] + (['nova-sshd.service'] if (sshd_nova_unit.stat | default({})).exists | default(false) else []) }}"
-    sshd_check: [ssh, -v, -n, -o, BatchMode=yes, -o, ControlMaster=no, -o, ControlPath=none, -o, ConnectTimeout=15]
+    # on the machine's own port (a WSL guest distro's is not 22: README, "A WSL guest distro")
+    sshd_check: [ssh, -v, -n, -o, BatchMode=yes, -o, ControlMaster=no, -o, ControlPath=none, -o, ConnectTimeout=15, -p, "{{ ansible_port | default(22) | string }}"]
     # this run's revert: the files as they were, the script that puts them back, and the decision file
     sshd_run_dir: "/etc/ssh/nova-sshd-was/{{ sshd_run_id | default('') }}"
     sshd_keep: "{{ sshd_run_dir }}/keep"

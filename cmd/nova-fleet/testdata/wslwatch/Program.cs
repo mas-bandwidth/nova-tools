@@ -29,6 +29,12 @@ public static class Program {
       s.Misses, s.Rung, s.Wait, s.BusyWaits, s.Reboots, s.Outage, BoolTla(s.Alerted), BoolTla(s.Halted));
   }
 
+  static string DistsTla(bool[] d) {
+    List<string> parts = new List<string>();
+    foreach (bool b in d) { parts.Add(BoolTla(b)); }
+    return "<<" + string.Join(", ", parts.ToArray()) + ">>";
+  }
+
   static string ObsTla(TailObs o) {
     return string.Format(CultureInfo.InvariantCulture, "O(\"{0}\", {1}, {2}, \"{3}\")",
       o.Backend, BoolTla(o.Self), BoolTla(o.Peers), o.Control);
@@ -95,15 +101,22 @@ public static class Program {
     Check(NovaWslWatch.Protected(false, false, true), "operator hold always defers");
     Check(!NovaWslWatch.Rung1Wsl(true) && NovaWslWatch.Rung1Wsl(false), "Rung1Wsl");
     Check(!NovaWslWatch.Rung1Tail("ok") && NovaWslWatch.Rung1Tail("local"), "Rung1Tail");
+    Check(NovaWslWatch.WslUp(new bool[] { true, true }) && !NovaWslWatch.WslUp(new bool[] { true, false }) &&
+      !NovaWslWatch.WslUp(new bool[] { false, true }) && !NovaWslWatch.WslUp(new bool[0]), "WslUp: every distro, the guests too");
 
     // Constants matching WslWatchTrace.cfg: Threshold=2, BackoffStep=1, BusyBackoff=2, MaxReboots=2, BusyWaitLimit=2
-    Func<WatchState, bool, TailObs, bool, bool, WatchState> tick = delegate(WatchState cur, bool wsl, TailObs obs, bool wrk, bool hld) {
+    // dists: each distro's probes (the host distro first, then its guests); the watch's wsl is WslUp of them.
+    Func<WatchState, bool[], TailObs, bool, bool, WatchState> tickd = delegate(WatchState cur, bool[] dists, TailObs obs, bool wrk, bool hld) {
+      bool wsl = NovaWslWatch.WslUp(dists);
       string tail = NovaWslWatch.Classify(obs);
       WatchState post = NovaWslWatch.Step(cur, wsl, tail, wrk, hld, 2, 1, 2, 2, 2);
-      string row = string.Format(CultureInfo.InvariantCulture, "    T({0}, {1}, \"{2}\", {3}, {4}, {5}, {6})",
-        RecTla(cur), BoolTla(wsl), tail, ObsTla(obs), BoolTla(wrk), BoolTla(hld), RecTla(post));
+      string row = string.Format(CultureInfo.InvariantCulture, "    T({0}, {1}, {2}, \"{3}\", {4}, {5}, {6}, {7})",
+        RecTla(cur), DistsTla(dists), BoolTla(wsl), tail, ObsTla(obs), BoolTla(wrk), BoolTla(hld), RecTla(post));
       if (!seen.Contains(row)) { seen.Add(row); }
       return post;
+    };
+    Func<WatchState, bool, TailObs, bool, bool, WatchState> tick = delegate(WatchState cur, bool wsl, TailObs obs, bool wrk, bool hld) {
+      return tickd(cur, new bool[] { wsl }, obs, wrk, hld);
     };
 
     // Walk 1: WSL2 Rung 1 recovery
@@ -176,6 +189,24 @@ public static class Program {
     s = tick(s, false, okObs, false, true);
     s = tick(s, false, okObs, false, true);
     Check(s.Reboots == 0 && s.BusyWaits == 1, "walk6 hold defers");
+
+    // Walk 7: a guest distro (interop off) that stops while the host distro answers is a miss, and rung 1 restarts WSL
+    bool[] guestDown = new bool[] { true, false };
+    bool[] bothUp = new bool[] { true, true };
+    s = new WatchState();
+    s = tickd(s, bothUp, okObs, true, false);
+    Check(s.Misses == 0, "walk7 host and guest up");
+    s = tickd(s, guestDown, okObs, true, false); // miss 1
+    s = tickd(s, guestDown, okObs, true, false); // miss 2
+    s = tickd(s, guestDown, okObs, true, false); // rung 1 (restart WSL: every distro)
+    Check(s.Rung == 1 && s.Wait == 1, "walk7 rung 1 for a guest");
+    s = tickd(s, guestDown, okObs, true, false); // wait -> 0
+    s = tickd(s, guestDown, okObs, true, false); // rung 2: a busy Windows Runner.Worker does not hold back a dead guest
+    Check(s.Reboots == 1 && s.Outage == 1, "walk7 reboot for a guest that stays down");
+    s = tickd(s, new bool[] { false, true }, okObs, false, false);
+    Check(s.Misses == 1, "walk7 host down, guest up is a miss");
+    s = tickd(s, bothUp, okObs, false, false);
+    Check(s.Misses == 0 && s.Rung == 0, "walk7 recovered");
 
     // ParseState / FormatState / ResolveStateBootId across reboot, read failure, and corruption
     bool corrupt;
@@ -270,12 +301,12 @@ public static class Program {
       StringBuilder tla = new StringBuilder();
       tla.AppendLine("------------------------------ MODULE WslWatchLog ------------------------------");
       tla.AppendLine("(* The distinct ticks NovaWslWatch (roles/github-runner/files/wsl-watchdog.ps1) took in                      *)");
-      tla.AppendLine("(* wsl_watchdog_functional_test.go, checked by WslWatchTrace.tla against WslWatch.tla Step and Classify.     *)");
+      tla.AppendLine("(* wsl_watchdog_functional_test.go, checked by WslWatchTrace.tla against WslWatch.tla Step, Classify, WslUp. *)");
       tla.AppendLine("R(m, r, wt, bw, rb, o, a, h) == [misses |-> m, rung |-> r, wait |-> wt, busyWaits |-> bw, reboots |-> rb,");
       tla.AppendLine("                                 outage |-> o, alerted |-> a, halted |-> h]");
       tla.AppendLine("O(be, self, peers, control) == [backend |-> be, self |-> self, peers |-> peers, control |-> control]");
-      tla.AppendLine("T(pre, wsl, tail, o, wrk, hld, post) == [pre |-> pre, wsl |-> wsl, tail |-> tail, obs |-> o,");
-      tla.AppendLine("                                         worker |-> wrk, hold |-> hld, post |-> post]");
+      tla.AppendLine("T(pre, ds, wsl, tail, o, wrk, hld, post) == [pre |-> pre, dists |-> ds, wsl |-> wsl, tail |-> tail, obs |-> o,");
+      tla.AppendLine("                                             worker |-> wrk, hold |-> hld, post |-> post]");
       tla.AppendLine("TickLog == <<");
       for (int i = 0; i < seen.Count; i++) {
         tla.AppendLine(seen[i] + (i + 1 < seen.Count ? "," : ""));

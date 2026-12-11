@@ -1,14 +1,19 @@
 ---
 # Rootless containers (podman) inside a Linux runner's sandbox (runner.service.j2). The unit's file system is read-only
 # but for the paths it names, so podman needs two of its own there:
-#   its run root   a per-boot tmpfs: the login's /run/user/<uid>, which systemd-logind makes at boot for a login that
-#                  lingers (enabled here), given to the unit as XDG_RUNTIME_DIR. Without it podman put its run root
-#                  under TMPDIR on disk, and its database kept that path, so after a reboot every podman call failed
-#                  "boot ID differs" (amd-1, hulk, 2026-12-04).
+#   its run root   a per-boot tmpfs, github_runner_run_dir, given to the unit as XDG_RUNTIME_DIR. For a runner login of
+#                  its own: /run/nova-runner/<uid>, made at every boot by systemd-tmpfiles, and the login has no user
+#                  manager at all (it never lingers; its user@<uid>.service is masked), so no job reaches a systemd of
+#                  its own (`systemd-run --user`) outside the unit's sandbox, now or after a reboot; podman, with no
+#                  user session, takes the cgroupfs manager and the file events logger (github_runner_podman_conf,
+#                  root's, given as CONTAINERS_CONF_OVERRIDE). For the fleet login (a WSL distro with interop): its
+#                  /run/user/<uid>, which logind makes at boot for a login that lingers (join sets it). Without a
+#                  per-boot run root podman put it under TMPDIR on disk, and its database kept that path, so after a
+#                  reboot every podman call failed "boot ID differs" (amd-1, hulk, 2026-12-04).
 #   its storage    <home>/.local/share/containers, made here (0700, the login's), so the unit can open it: a path a
 #                  ReadWritePaths entry names must exist when the unit starts.
-# A database made with the old run root is reset once (`podman system reset --force` as the login, with the new
-# XDG_RUNTIME_DIR), and the marker <home>/.local/share/nova-podman-runroot-reset says it was; a second run changes
+# A database made with another run root is reset once (`podman system reset --force` as the login, with the new
+# XDG_RUNTIME_DIR), and the marker <home>/.local/share/<github_runner_podman_marker> says it was; a second run changes
 # nothing. A machine without podman gets the run dir and the storage directory, and no reset.
 - name: the runner login's uid (Linux)
   ansible.builtin.command:
@@ -21,18 +26,88 @@
   ansible.builtin.set_fact:
     github_runner_uid: "{{ github_runner_uid_read.stdout | trim }}"
 
-- name: the runner login lingers, so its /run/user/<uid> is made at every boot
-  ansible.builtin.command:
-    argv: [loginctl, enable-linger, "{{ github_runner_user }}"]
-    creates: "/var/lib/systemd/linger/{{ github_runner_user }}"
-  become: true
+# A runner login of its own: its per-boot run dir from systemd-tmpfiles (made now too), no lingering, and its user
+# manager masked, so nothing of a job outlives the job's unit or escapes its sandbox through a systemd of the login's
+- name: a runner login of its own has no user manager (Linux)
+  when: github_runner_other | bool
+  block:
+    - name: its per-boot run dir, made at every boot by systemd-tmpfiles
+      ansible.builtin.copy:
+        dest: /etc/tmpfiles.d/nova-runner-run.conf
+        content: |
+          # managed by nova-fleet (github-runners.yml, containers.yml): the runner login's per-boot run dir (rootless podman's run root)
+          d /run/nova-runner 0755 root root -
+          d {{ github_runner_run_dir }} 0700 {{ github_runner_user }} {{ github_runner_user }} -
+        owner: root
+        group: root
+        mode: "0644"
+      become: true
+      register: github_runner_run_dir_rule
 
-- name: its /run/user/<uid> is there now (its user manager started)
-  ansible.builtin.systemd_service:
-    name: "user@{{ github_runner_uid }}.service"
-    state: started
-  become: true
-  when: not ansible_check_mode
+    - name: its per-boot run dir, now
+      ansible.builtin.command:
+        argv: [systemd-tmpfiles, --create, /etc/tmpfiles.d/nova-runner-run.conf]
+      become: true
+      changed_when: github_runner_run_dir_rule is changed
+      when: not ansible_check_mode
+
+    - name: podman's settings without a user session (root's, read by the unit through CONTAINERS_CONF_OVERRIDE)
+      ansible.builtin.copy:
+        dest: "{{ github_runner_podman_conf }}"
+        content: |
+          # managed by nova-fleet (github-runners.yml, containers.yml): the runner login has no user manager, so no systemd
+          # cgroup manager and no journald events of its own
+          [engine]
+          cgroup_manager = "cgroupfs"
+          events_logger = "file"
+        owner: root
+        group: root
+        mode: "0644"
+      become: true
+
+    - name: the login lingers no longer, and its user manager is stopped and masked
+      ansible.builtin.shell: |
+        set -eu
+        did=
+        if [ -e /var/lib/systemd/linger/{{ github_runner_user | quote }} ]; then loginctl disable-linger {{ github_runner_user | quote }}; did="$did linger-off"; fi
+        u=user@{{ github_runner_uid }}.service
+        if [ "$(systemctl is-enabled "$u" 2>/dev/null || true)" != masked ]; then
+          systemctl stop "$u" || true
+          systemctl mask "$u" >/dev/null
+          did="$did masked"
+        fi
+        echo "USER-MANAGER {{ github_runner_user }} ${did:-ok}"
+      args: { executable: /bin/sh }
+      become: true
+      register: github_runner_user_manager
+      changed_when: github_runner_user_manager.stdout is search('linger-off|masked')
+      when: not ansible_check_mode
+
+    - name: the login has no user manager, no lingering and no user unit (else RUNNER-LOGIN-USER-UNITS)
+      ansible.builtin.shell: |
+        set -u
+        [ ! -e /var/lib/systemd/linger/{{ github_runner_user | quote }} ] || echo "lingers (/var/lib/systemd/linger/{{ github_runner_user }})"
+        s=$(systemctl is-enabled user@{{ github_runner_uid }}.service 2>/dev/null || true)
+        [ "$s" = masked ] || echo "user@{{ github_runner_uid }}.service is ${s:-unknown}, not masked"
+        a=$(systemctl is-active user@{{ github_runner_uid }}.service 2>/dev/null || true)
+        [ "$a" != active ] || echo "user@{{ github_runner_uid }}.service is running"
+        d={{ github_runner_home | quote }}/.config/systemd/user
+        runuser -u {{ github_runner_user | quote }} -- sh -c 'd=$1; [ ! -d "$d" ] || find "$d" -mindepth 1 ! -type d -print' sh "$d" 2>/dev/null
+        exit 0
+      args: { executable: /bin/sh }
+      become: true
+      register: github_runner_user_units
+      changed_when: false
+      check_mode: false
+      when: not ansible_check_mode
+
+    - name: a runner login with a user manager or a user unit fails the run
+      ansible.builtin.fail:
+        msg: >-
+          RUNNER-LOGIN-USER-UNITS {{ inventory_hostname }} {{ github_runner_user }}: {{ github_runner_user_units.stdout_lines | join('; ') }}:
+          a job could start work outside its unit's sandbox that outlives it (systemd-run --user, a unit under
+          ~/.config/systemd/user); nothing found is removed: look, delete it by hand, and run again
+      when: not ansible_check_mode and github_runner_user_units.stdout | length > 0
 
 - name: podman's storage directory of the runner login
   ansible.builtin.file:
@@ -50,7 +125,7 @@
 - name: is podman here, and was its database reset onto the per-boot run root
   ansible.builtin.shell: |
     command -v podman >/dev/null 2>&1 && echo podman=yes || echo podman=no
-    [ -e "$HOME/.local/share/nova-podman-runroot-reset" ] && echo marker=yes || echo marker=no
+    [ -e "$HOME/.local/share/{{ github_runner_podman_marker }}" ] && echo marker=yes || echo marker=no
   args: { executable: /bin/sh }
   environment: { HOME: "{{ github_runner_home }}" }
   register: github_runner_podman_state
@@ -64,7 +139,7 @@
   ansible.builtin.debug:
     msg: >-
       PODMAN-RESET {{ inventory_hostname }} {{ github_runner_user }}: {{ 'would reset' if ansible_check_mode else 'reset' }}
-      (podman system reset --force, XDG_RUNTIME_DIR=/run/user/{{ github_runner_uid }}); its images and containers go
+      (podman system reset --force, XDG_RUNTIME_DIR={{ github_runner_run_dir }}); its images and containers go
   when: "'podman=yes' in github_runner_podman_state.stdout and 'marker=no' in github_runner_podman_state.stdout"
 
 - name: podman system reset, as the runner login
@@ -80,13 +155,13 @@
       done
       podman system reset --force
     fi
-    touch "$HOME/.local/share/nova-podman-runroot-reset"
+    touch "$HOME/.local/share/{{ github_runner_podman_marker }}"
     mkdir -p -m 0700 "$HOME/.local/share/containers"
     echo PODMAN-RESET-DONE
   args: { executable: /bin/sh, chdir: / }
   environment:
     HOME: "{{ github_runner_home }}"
-    XDG_RUNTIME_DIR: "/run/user/{{ github_runner_uid }}"
+    XDG_RUNTIME_DIR: "{{ github_runner_run_dir }}"
   become: "{{ github_runner_other }}"
   become_user: "{{ github_runner_user }}"
   vars: { ansible_pipelining: true }
@@ -96,7 +171,7 @@
 
 - name: the marker, where podman is absent (nothing to reset)
   ansible.builtin.file:
-    path: "{{ github_runner_home }}/.local/share/nova-podman-runroot-reset"
+    path: "{{ github_runner_home }}/.local/share/{{ github_runner_podman_marker }}"
     state: touch
     modification_time: preserve
     access_time: preserve

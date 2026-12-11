@@ -4,6 +4,17 @@
 # role mints with TAILSCALE_API_KEY (single-use, nova_tailscale_key_life seconds); it reaches the machine only on the
 # module's stdin (pipelining, so never on its disk, argv or environment). A joined device is approved through the API
 # (device approval is on). A machine Running with the wanted tags is not joined again.
+# A WSL guest distro (record wsl_host) shares its host's Windows and so its tailnet node (mirrored networking): it runs
+# no tailscaled of its own, and nothing here applies to it (README, "A WSL guest distro").
+- name: a WSL guest distro's node is its host's Windows
+  ansible.builtin.debug:
+    msg: "TAILSCALE {{ inventory_hostname }} guest of {{ nova_wsl_host }}: its node is {{ nova_wsl_host }}'s Windows; nothing to do"
+  when: nova_wsl_host is defined
+
+- name: nothing of the join applies to a WSL guest distro
+  ansible.builtin.meta: end_host
+  when: nova_wsl_host is defined
+
 - name: the platform
   ansible.builtin.set_fact:
     ts_os: "{{ 'darwin' if (nova_system | default(ansible_facts['system'])) == 'Darwin' else ('debian' if ansible_facts['os_family'] == 'Debian' else 'other') }}"

@@ -126,8 +126,9 @@
         openssh_left: >-
           {{ 'control node' if openssh_is_control | bool else
              ('macOS: its own OpenSSH takes the type' if ansible_facts['system'] == 'Darwin' else
+             ('WSL guest of ' ~ nova_wsl_host ~ ': its sshd keeps port ' ~ ansible_port ~ ' (22 is the host distro port)' if nova_wsl_host is defined else
              ('WSL: run with -e nova_openssh_wsl=true' if 'microsoft' in (ansible_facts['kernel'] | lower) and not (nova_openssh_wsl | default(false) | bool) else
-             ('not Linux' if ansible_facts['system'] != 'Linux' else ''))) }}
+             ('not Linux' if ansible_facts['system'] != 'Linux' else '')))) }}
 
     - name: a machine this play leaves
       ansible.builtin.debug: { msg: "OPENSSH {{ inventory_hostname }} LEFT {{ openssh_left }}" }

@@ -147,7 +147,12 @@
         for unit in $(systemctl list-units --all --no-legend --plain 'github-runner*' 2>/dev/null | awk '{print $1}'); do
           u=$(systemctl show -p User --value "$unit"); echo "RUNNER $unit ${u:-root}"
         done
+        {% if nova_wsl_host is defined %}
+        # a WSL guest distro: its own interop socket (the kernel's binfmt entry is its host distro's too; wsl-guest-check.yml)
+        for s in /run/WSL/*_interop; do if [ -S "$s" ]; then echo "WSL interop"; break; fi; done
+        {% else %}
         if [ -e {{ al_wsl_probe | quote }} ]; then echo "WSL interop"; fi
+        {% endif %}
       args: { executable: /bin/bash }
       become: true
       register: al_read

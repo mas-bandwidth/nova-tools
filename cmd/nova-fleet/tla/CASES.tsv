@@ -22,6 +22,8 @@ WslWatch.cfg	WslWatch.tla	pass	-	check
 WslWatchLarge.cfg	WslWatch.tla	pass	-	check
 WslWatchRecover.cfg	WslWatch.tla	pass	-	check
 WslWatchTail.cfg	WslWatch.tla	pass	-	check
+WslWatchGuest.cfg	WslWatch.tla	pass	-	check
+WslWatchGuestRecover.cfg	WslWatch.tla	pass	-	check
 WslWatchBrokenNoGuard.cfg	WslWatch.tla	action	NoRebootWhileProtected	check
 WslWatchBrokenNoAlert.cfg	WslWatch.tla	temporal	RecoverOrAlert	check
 WslWatchBrokenNoWslRestart.cfg	WslWatch.tla	temporal	WslRecovers	check
@@ -33,8 +35,10 @@ WslWatchBrokenRemoteReboot.cfg	WslWatch.tla	action	NoRebootForARemoteTailnet	che
 WslWatchBrokenWindowLoop.cfg	WslWatch.tla	invariant	OutageRebootsBounded	check
 WslWatchBrokenOldClassify.cfg	WslWatch.tla	action	NoRebootForARemoteTailnet	check
 WslWatchBrokenAnyReply.cfg	WslWatch.tla	action	NoRebootForARemoteTailnet	check
+WslWatchBrokenHostOnly.cfg	WslWatch.tla	temporal	WslRecovers	check
 WslWatchTrace.cfg	WslWatchTrace.tla	pass	-	check
 WslWatchTraceBrokenSkipRung1.cfg	WslWatchTrace.tla	invariant	TraceMatches	check
 WslWatchTraceBrokenWedgedWorker.cfg	WslWatchTrace.tla	invariant	TraceMatches	check
 WslWatchTraceBrokenOldClassify.cfg	WslWatchTrace.tla	invariant	TraceMatches	check
 WslWatchTraceBrokenAnyReply.cfg	WslWatchTrace.tla	invariant	TraceMatches	check
+WslWatchTraceBrokenHostOnly.cfg	WslWatchTrace.tla	invariant	TraceMatches	check

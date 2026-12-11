@@ -54,9 +54,10 @@
   register: rp_wsl
   when: rp_os == 'debian' and nova_runner_vm_kernel | bool
 
+# a WSL guest distro (interop off) may not see the binfmt entry, so its WSL kernel says it too
 - name: the kernel image a VM of the host's own kernel boots (Debian, Ubuntu; not WSL)
   ansible.builtin.include_tasks: debian-vm-kernel.yml
-  when: rp_os == 'debian' and nova_runner_vm_kernel | bool and not rp_wsl.stat.exists
+  when: rp_os == 'debian' and nova_runner_vm_kernel | bool and not rp_wsl.stat.exists and 'microsoft' not in (ansible_facts['kernel'] | lower)
 
 - name: the Windows side of a WSL machine with Windows runners (ccache for MSVC)
   ansible.builtin.include_tasks: windows-ccache.yml

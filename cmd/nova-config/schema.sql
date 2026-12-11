@@ -37,7 +37,10 @@ CREATE INDEX IF NOT EXISTS history_kind_name ON config.history (kind, name, id);
 -- the name in the machine's seat that holds the key ('' is none). admin is
 -- the login the fleet's plays log in as for a step that needs root (root, or
 -- a login with sudo that only the control node's key reaches), so user needs
--- no sudo ('' is none: the plays log in as user for everything).
+-- no sudo ('' is none: the plays log in as user for everything). wsl_host makes
+-- the machine a WSL2 distro on another machine's Windows, kept with interop
+-- off: <machine>:<port>, the machine whose WSL2 distro manages that Windows
+-- and the port this distro's sshd listens on ('' is none).
 CREATE TABLE IF NOT EXISTS config.machines (
     name       text PRIMARY KEY CONSTRAINT machines_name_pattern CHECK (name ~ '^[a-z0-9][a-z0-9-]*$'),
     "user"     text NOT NULL,
@@ -58,7 +61,8 @@ CREATE TABLE IF NOT EXISTS config.machines (
     runner_env text NOT NULL DEFAULT '{}' CHECK (runner_env LIKE '{%}'),
     routes     text NOT NULL DEFAULT '' CHECK (routes ~ '^([a-z0-9][a-z0-9-]*(,[a-z0-9][a-z0-9-]*)*)?$'),
     runner_deploy_keys text NOT NULL DEFAULT '',
-    "admin"    text NOT NULL DEFAULT '' CHECK ("admin" ~ '^([a-z_][a-z0-9_-]{0,31})?$')
+    "admin"    text NOT NULL DEFAULT '' CHECK ("admin" ~ '^([a-z_][a-z0-9_-]{0,31})?$'),
+    wsl_host   text NOT NULL DEFAULT ''
 );
 -- A machines table made before the runner_env column gets it here; on one that has it this does nothing.
 ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS runner_env text NOT NULL DEFAULT '{}' CHECK (runner_env LIKE '{%}');
@@ -72,6 +76,8 @@ ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS routes text NOT NULL DEFAUL
 ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS runner_deploy_keys text NOT NULL DEFAULT '';
 -- A machines table made before the admin column gets it here ('': the plays log in as the user, as every machine did); on one that has it this does nothing.
 ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS "admin" text NOT NULL DEFAULT '' CHECK ("admin" ~ '^([a-z_][a-z0-9_-]{0,31})?$');
+-- A machines table made before the wsl_host column gets it here ('': none); on one that has it this does nothing.
+ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS wsl_host text NOT NULL DEFAULT '';
 -- A machines table made before the roles git and infra checks roles against bench, runner and services only (the same
 -- name, machines_roles_check): its check is replaced by the one above; on one that has it this does nothing.
 DO $$

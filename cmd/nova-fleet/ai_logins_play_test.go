@@ -132,7 +132,7 @@ func TestAIHopsForwardOnlyIntoAnAILogin(t *testing.T) {
 	require.NoError(t, err)
 	text := string(sn)
 	for _, want := range []string{
-		`-o ForwardAgent=yes`, `-l "$ai" "$addr"`, `ssh-add -q -t 300 -`,
+		`-o ForwardAgent=yes`, `-l "$ai" -p "$port" "$addr"`, `ssh-add -q -t 300 -`,
 		`if i % (ssh_names_ai_all | length) == ssh_names_ai_index | int`,
 		"select('match', '^(hop failed|deny OPEN) ')",
 	} {

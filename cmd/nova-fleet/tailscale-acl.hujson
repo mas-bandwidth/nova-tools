@@ -65,7 +65,7 @@
 			"accept": ["tag:control:6379", "tag:control:5432", "tag:git:22", "tag:git:443", "tag:nova:8096", "tag:inky:8097", "tag:monitor:3100"],
 			"deny": [
 				"tag:control:22", "tag:control:8080", "tag:control:9100", "tag:control:5000", "tag:control:7000",
-				"tag:runner:22", "tag:runner:5432", "tag:runner:6379", "tag:runner:8080", "tag:runner:9100",
+				"tag:runner:22", "tag:runner:2022", "tag:runner:5432", "tag:runner:6379", "tag:runner:8080", "tag:runner:9100",
 				"tag:monitor:22", "tag:monitor:3000", "tag:monitor:9090", "tag:inky:22",
 				"tag:nova:22",
 				"tag:git:2222", "tag:git:3000", "tag:git:3443",
@@ -87,7 +87,7 @@
 		},
 		{
 			"src": "tag:control",
-			"accept": ["tag:runner:22", "tag:git:22", "tag:infra:22", "tag:nova:22"],
+			"accept": ["tag:runner:22", "tag:runner:2022", "tag:git:22", "tag:infra:22", "tag:nova:22"],
 		},
 		{
 			"src": "tag:monitor",
