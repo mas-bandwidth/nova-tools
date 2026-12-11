@@ -90,6 +90,17 @@ ok: [bench-2] => {
 fatal: [bench-3]: UNREACHABLE! => {"changed": false, "msg": "Failed to connect to the host via ssh", "unreachable": true}
 `
 
+// plantedHealth is health lines whose free text holds secret: a HEALTH FAIL with sshd's own words and a reason the
+// play never writes, and a HOUSEKEEPING line with a path in it. No page may carry any of it.
+const plantedHealth = `fatal: [bench-3]: FAILED! => {"msg": "HEALTH FAIL bench-3: sshd -t refuses the live config: /etc/ssh/` + secret + ` line 3; token=` + secret + `; journal not persistent"}
+ok: [bench-3] => {
+    "msg": "HOUSEKEEPING bench-3 last run at 2026-02-28 18:00:00 UTC (timer): removed 1 (1.0 GiB) from /home/` + secret + `, ended 2026-02-28 18:00:09 UTC"
+}
+ok: [edge-1] => {
+    "msg": "HOUSEKEEPING edge-1 ` + secret + `"
+}
+`
+
 // fakeProber answers from fixed tables and counts its calls.
 type fakeProber struct {
 	mu    sync.Mutex
@@ -131,9 +142,11 @@ func newDashRig(t *testing.T) *dashRig {
 			}
 			return r.st, nil
 		},
-		readHealth: func() (string, time.Time, error) { return dashHealthText, t0.Add(-25 * time.Minute), nil },
-		probe:      r.probe,
-		ceiling:    100000,
+		readHealth: func() (string, time.Time, error) {
+			return dashHealthText + plantedHealth, t0.Add(-25 * time.Minute), nil
+		},
+		probe:   r.probe,
+		ceiling: 100000,
 	}
 	r.c = newDashCache(src, 10*time.Second)
 	return r
@@ -185,12 +198,14 @@ func TestFleetViewShowsOnlyItsFields(t *testing.T) {
 	r.c.step(context.Background(), t0)
 	r.c.handler("fleet", func() time.Time { return t0 }).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/fleet", nil))
 	r.c.step(context.Background(), t0.Add(dashProbeEvery))
+	r.c.rounds.Wait()
 	for _, which := range []string{"fleet", "index"} {
 		for _, path := range []string{"/api/fleet", "/api/services", "/"} {
 			rec := httptest.NewRecorder()
 			r.c.handler(which, func() time.Time { return t0 }).ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
 			assert.NotContains(t, rec.Body.String(), secret, "%s %s", which, path)
 			assert.NotContains(t, rec.Body.String(), "KEY_X", "%s %s", which, path)
+			assert.NotContains(t, rec.Body.String(), "198.51.100.7", "%s %s: a public address", which, path)
 		}
 	}
 }
@@ -247,6 +262,67 @@ func TestParseHealth(t *testing.T) {
 	assert.Empty(t, parseHealth("nothing here\nok: [x] => {}", t0).Hosts)
 }
 
+// A HEALTH FAIL reason and a HOUSEKEEPING body reach a page only in the grammar the health play writes them.
+func TestHealthLinesAreReadToTheirGrammar(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ in, want string }{
+		{"DISK-WARN bench-2 root=96% swap=0% over 80%: root", "DISK-WARN bench-2 root=96% swap=0% over 80%: root"},
+		{"DISK-CRIT b-1 root=97% home=99% at or over 95%: root, home", "DISK-CRIT b-1 root=97% home=99% at or over 95%: root, home"},
+		{"journal not persistent", "journal not persistent"},
+		{"kernel.panic is not 10", "kernel.panic is not 10"},
+		{"the user slice has no MemoryMax", "the user slice has no MemoryMax"},
+		{"sshd -t refuses the live config: /etc/ssh/x line 2: Bad key " + secret, "sshd -t refuses the live config"},
+		{"the crypto drop-in is set aside as /etc/ssh/00-nova-crypto.conf.disabled (run: nova-fleet sshd -- -l b)", "the crypto drop-in is set aside as /etc/ssh/00-nova-crypto.conf.disabled"},
+		{"DISK-WARN bench-2 root=96% " + secret, "another reason (read the health run)"},
+		{"journal not persistent " + secret, "another reason (read the health run)"},
+	} {
+		assert.Equal(t, c.want, healthReason(c.in), "reason %q", c.in)
+	}
+	for _, c := range []struct{ in, want string }{
+		{"last run at 2026-02-28 18:00:00 UTC (timer): removed 2 (3.0 GiB), ended 2026-02-28 18:00:09 UTC", "last run at 2026-02-28 18:00:00 UTC (timer): removed 2 (3.0 GiB), ended 2026-02-28 18:00:09 UTC"},
+		{"running since 2026-12-11 18:20:08 UTC (timer)", "running since 2026-12-11 18:20:08 UTC (timer)"},
+		{"last run at 2026-02-28 18:00:00 UTC (timer): removed 1 (1.0 GiB) from /home/" + secret + ", ended 2026-02-28 18:00:09 UTC", "last run at 2026-02-28 18:00:00 UTC (timer): removed 1 (1.0 GiB), ended 2026-02-28 18:00:09 UTC"},
+		{"none: no /home/nova/.nexus/server/housekeeping.status", "none"},
+		{secret, "unrecognised (read the health run)"},
+		{"last run at yesterday " + secret, "unrecognised (read the health run)"},
+	} {
+		assert.Equal(t, c.want, housekeepingNote(c.in), "housekeeping %q", c.in)
+	}
+}
+
+// blockedProber holds every probe until release closes, as a fleet whose probes all wait out their limit.
+type blockedProber struct{ release chan struct{} }
+
+func (p blockedProber) Reach(ctx context.Context, _ string) bool { <-p.release; return false }
+func (p blockedProber) Head(ctx context.Context, _ string) int   { <-p.release; return 0 }
+
+// A probe round runs off the loop: while one is stuck, store reads go on each every, /healthz stays fresh, and no
+// second round starts beside it.
+func TestAStuckProbeRoundHoldsUpNoRead(t *testing.T) {
+	t.Parallel()
+	r := newDashRig(t)
+	p := blockedProber{release: make(chan struct{})}
+	r.c.src.probe = p
+	ctx := context.Background()
+	r.c.step(ctx, t0)
+	for s := range 3 * 60 {
+		at := t0.Add(time.Duration(s) * time.Second)
+		r.c.handler("fleet", func() time.Time { return at }).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/fleet", nil))
+		r.c.step(ctx, at)
+	}
+	assert.Equal(t, 1+17, r.opens, "three minutes of steps with the probes stuck: one read per 10 s")
+	rec := httptest.NewRecorder()
+	end := t0.Add(3 * time.Minute)
+	r.c.handler("fleet", func() time.Time { return end }).ServeHTTP(rec, httptest.NewRequest("GET", "/healthz", nil))
+	assert.Equal(t, http.StatusOK, rec.Code)
+	close(p.release)
+	r.c.rounds.Wait()
+	r.c.mu.Lock()
+	defer r.c.mu.Unlock()
+	assert.True(t, r.c.probed)
+	assert.False(t, r.c.probing)
+}
+
 func TestScopeCounts(t *testing.T) {
 	t.Parallel()
 	keys, counts, lines := scopeCounts("https://github.com/org-a=2:gpu,https://github.com/org-a/tool=1,https://github.com/org-a=3,broken,https://github.com/org-b=x")
@@ -288,11 +364,13 @@ func TestDashLoopIsBoundedAndIdle(t *testing.T) {
 	for s := range 30 {
 		r.c.step(ctx, at.Add(time.Duration(s)*time.Second))
 	}
+	r.c.rounds.Wait()
 	assert.Equal(t, 1+3, r.opens, "30 s of steps while looked at: one read per 10 s")
 	assert.Equal(t, 4, r.probe.reach, "one probe round: each machine with an address")
 	assert.Equal(t, 2, r.probe.heads, "one HEAD per service url")
 	ask(at.Add(dashProbeEvery))
 	r.c.step(ctx, at.Add(dashProbeEvery))
+	r.c.rounds.Wait()
 	assert.Equal(t, 8, r.probe.reach, "the next round a minute on")
 	assert.False(t, r.c.step(ctx, at.Add(dashIdle+dashProbeEvery)), "a minute after the last ask the loop is idle again")
 

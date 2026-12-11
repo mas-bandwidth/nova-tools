@@ -345,16 +345,20 @@ CONFIG DASH OK fleet=http://127.0.0.1:8091/ index=http://127.0.0.1:8092/ every=1
   HEAD of the url (any answer below 500 is up; a redirect is not followed).
 
 A page shows only the fields named here. A note, an argv, an environment, a seat,
-keys, deploy keys, a provider id or spot request, an address, a user and a rented
-box's purpose never reach a page. `--health` names a file holding the output of
-the last `nova-fleet health` run, as whoever runs it saves it; without it the
-health column is empty.
+keys, deploy keys, a provider id or spot request, an address or public address,
+a user and a rented box's purpose never reach a page. `--health` names a file
+holding the output of the last `nova-fleet health` run, as whoever runs it saves
+it; without it the health column is empty. Its lines are read to the shapes the
+health play writes: a failure reason it does not write shows as `another reason
+(read the health run)`, sshd's own words are not copied, and a housekeeping line
+shows only its time, reason, what it removed and when it ended.
 
 The pages ask for their data once a second, and a request is answered from the
 copy the server last made: no request reaches the store, the disk or the network.
 The server reads the store and the health file at most every `--every` (default
 10s, at least 2s) and probes (a TCP connect to each machine's port 22, a HEAD of
-each url, 8 at a time, 4 seconds each) at most once a minute, and only while a
+each url, 8 at a time, 4 seconds each, a round at most a minute) at most once a
+minute, apart from the reads so a slow round never delays them, and only while a
 page was asked for in the last minute; with nobody looking it reads nothing. A
 read that fails keeps the last rows and says so in a chip. `/healthz` answers 503
 when the data is older than five minutes while a page is open. The server speaks

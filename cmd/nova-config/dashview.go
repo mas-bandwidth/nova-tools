@@ -12,7 +12,8 @@ import (
 
 // The dashboard's pages show only the fields named here, each copied by name from its row: a field
 // that is not named (a note, an argv, an environment, a seat, keys, deploy keys, a provider id, a
-// spot request, an address, a user, a purpose) never reaches a page, whatever it holds.
+// spot request, an address or a public address, a user, a purpose) never reaches a page, whatever it holds. The
+// health file's lines are read to a fixed grammar (healthReason, housekeepingNote): a part outside it is never copied.
 
 // fleetView is what GET /api/fleet carries as data: the machines, the rented boxes and the managed
 // hosts, as at At.
@@ -64,7 +65,6 @@ type managedView struct {
 	Name   string `json:"name"`
 	OS     string `json:"os"`
 	Arch   string `json:"arch"`
-	Public string `json:"public"`
 	Online string `json:"online"`
 	Serves string `json:"serves"` // the services on it that have a url, comma-separated
 }
@@ -142,7 +142,7 @@ func buildFleet(machines, services, rented []Row, hist []HistoryEntry, histCompl
 	for _, r := range machines {
 		f := r.F
 		if managed(f) {
-			v.Managed = append(v.Managed, managedView{Name: r.Name, OS: f["os"], Arch: f["arch"], Public: f["public"], Online: state(r.Name), Serves: strings.Join(serves[r.Name], ", ")})
+			v.Managed = append(v.Managed, managedView{Name: r.Name, OS: f["os"], Arch: f["arch"], Online: state(r.Name), Serves: strings.Join(serves[r.Name], ", ")})
 			continue
 		}
 		m := machineView{Name: r.Name, OS: f["os"], Arch: f["arch"], Cores: f["cores"], Roles: f["roles"], Online: state(r.Name)}
@@ -301,7 +301,11 @@ func parseHealth(text string, at time.Time) healthFile {
 			e, body := h.Hosts[m[2]], strings.TrimSpace(strings.ReplaceAll(m[3], `\"`, `"`))
 			switch m[1] {
 			case "HEALTH FAIL":
-				e.State, e.Why = "fail", cut(body, 300)
+				var why []string
+				for _, r := range strings.Split(body, "; ") {
+					why = append(why, healthReason(r))
+				}
+				e.State, e.Why = "fail", cut(strings.Join(why, "; "), 300)
 			case "HEALTH":
 				if e.State == "" {
 					e.State = "ok"
@@ -314,7 +318,7 @@ func parseHealth(text string, at time.Time) healthFile {
 					}
 				}
 			case "HOUSEKEEPING":
-				e.Clean = cut(body, 300)
+				e.Clean = housekeepingNote(body)
 				if t := cleanRunTime.FindStringSubmatch(body); t != nil {
 					e.CleanAt, _ = time.Parse("2006-01-02 15:04:05", t[1]) // ignored: the pattern is a time
 				}
@@ -323,6 +327,54 @@ func parseHealth(text string, at time.Time) healthFile {
 		}
 	}
 	return h
+}
+
+// The reasons a HEALTH FAIL line gives (cmd/nova-fleet/roles/health/tasks/main.yml, health_wrong and health_sshd),
+// each copied only in the shape the play writes it; sshd's own refusal text is never copied.
+var (
+	failDisk   = regexp.MustCompile(`^DISK-(?:WARN|CRIT) [a-z0-9-]+ (?:[a-z]+=[0-9?]+% ?)+(?:(?:over|at or over) [0-9]+%: [a-z]+(?:, ?[a-z]+)*)?$`)
+	failPanic  = regexp.MustCompile(`^kernel\.panic is not [0-9]+$`)
+	failFixed  = []string{"journal not persistent", "ssh sessions not killable (OOMScoreAdjust is not 0)", "the user slice has no MemoryMax"}
+	failOpener = regexp.MustCompile(`^(sshd -t refuses the live config|the crypto drop-in is set aside as /etc/ssh/00-nova-crypto\.conf\.(?:disabled|invalid))`)
+	// a housekeeping status line: when it ran and why, then what it removed and when it ended, each optional
+	cleanHead    = regexp.MustCompile(`^(?:last run at|running since) [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} UTC \([a-z][a-z -]{0,23}\)`)
+	cleanRemoved = regexp.MustCompile(`removed [0-9]+ \([0-9]+(?:\.[0-9]+)? (?:[KMGTP]i)?B\)`)
+	cleanEnded   = regexp.MustCompile(`ended [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} UTC`)
+)
+
+// healthReason is one HEALTH FAIL reason as a page shows it: the reason when it is one the play writes, its fixed
+// opening when the rest is a program's own text, and "another reason (read the health run)" otherwise.
+func healthReason(r string) string {
+	r = strings.TrimSpace(r)
+	if failDisk.MatchString(r) || failPanic.MatchString(r) || slices.Contains(failFixed, r) {
+		return r
+	}
+	if m := failOpener.FindStringSubmatch(r); m != nil {
+		return m[1]
+	}
+	return "another reason (read the health run)"
+}
+
+// housekeepingNote is a HOUSEKEEPING line's body as a page shows it: "none" for a machine with no status file, the
+// run's time and reason with what it removed and when it ended, or "unrecognised (read the health run)".
+func housekeepingNote(body string) string {
+	if strings.HasPrefix(body, "none") {
+		return "none"
+	}
+	head := cleanHead.FindString(body)
+	if head == "" {
+		return "unrecognised (read the health run)"
+	}
+	var more []string
+	for _, re := range []*regexp.Regexp{cleanRemoved, cleanEnded} {
+		if m := re.FindString(body[len(head):]); m != "" {
+			more = append(more, m)
+		}
+	}
+	if len(more) == 0 {
+		return head
+	}
+	return head + ": " + strings.Join(more, ", ")
 }
 
 // cut is s at most n bytes long, cut at a rune boundary, with an ellipsis when cut.

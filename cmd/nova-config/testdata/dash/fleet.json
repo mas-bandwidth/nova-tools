@@ -89,7 +89,6 @@
       "name": "edge-1",
       "os": "linux",
       "arch": "amd64",
-      "public": "198.51.100.7",
       "online": "online",
       "serves": "forge"
     }

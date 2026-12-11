@@ -14,6 +14,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -83,6 +84,8 @@ type dashCache struct {
 	online           map[string]bool
 	checks           map[string]int
 	probed           bool
+	probing          bool           // a probe round is running
+	rounds           sync.WaitGroup // the probe rounds running, for a caller that waits for one to end
 	fleet, services  answer
 	failNote         string // the last failure logged, so a failure that repeats is logged once
 }
@@ -106,14 +109,31 @@ func (c *dashCache) step(ctx context.Context, now time.Time) bool {
 	c.mu.Unlock()
 	if read {
 		c.read(ctx, now)
-	}
-	if probe {
-		c.probeAll(ctx, now, machines, services)
-	}
-	if read || probe {
 		c.render(now)
 	}
+	if probe {
+		c.startProbes(ctx, now, machines, services)
+	}
 	return read || probe
+}
+
+// startProbes starts a probe round off the loop, so a large fleet's round never holds up a store read or
+// /healthz; a round still running when the next is due is left to finish, and none starts beside it. The round
+// renders the answers when it ends.
+func (c *dashCache) startProbes(ctx context.Context, now time.Time, machines, services []Row) {
+	c.mu.Lock()
+	running := c.probing
+	c.probing, c.probedAt = true, now
+	c.mu.Unlock()
+	if running {
+		return
+	}
+	c.rounds.Add(1)
+	go func() {
+		defer c.rounds.Done()
+		c.probeAll(ctx, now, machines, services)
+		c.render(now)
+	}()
 }
 
 // read reads the rows, the month's rented history and the health file; a failure keeps the last rows and is said
@@ -171,8 +191,11 @@ func (c *dashCache) readStore(ctx context.Context, now time.Time) (map[string][]
 	return rows, hist, len(hist) < dashHistoryMax, nil
 }
 
-// probeAll connects to each machine and HEADs each service url, dashProbes at a time, each within dashProbeWait.
+// probeAll connects to each machine and HEADs each service url, dashProbes at a time, each within dashProbeWait, and
+// the whole round within dashProbeEvery: a probe not started by then keeps its last answer.
 func (c *dashCache) probeAll(ctx context.Context, now time.Time, machines, services []Row) {
+	ctx, cancel := context.WithTimeout(ctx, dashProbeEvery)
+	defer cancel()
 	type job struct {
 		key  string
 		head bool
@@ -190,13 +213,21 @@ func (c *dashCache) probeAll(ctx context.Context, now time.Time, machines, servi
 			jobs = append(jobs, job{s.F["url"], true})
 		}
 	}
-	online, checks := map[string]bool{}, map[string]int{}
+	c.mu.Lock()
+	online, checks := maps.Clone(c.online), maps.Clone(c.checks)
+	c.mu.Unlock()
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, dashProbes)
 	for _, j := range jobs {
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+		}
+		if ctx.Err() != nil {
+			break
+		}
 		wg.Add(1)
-		slots <- struct{}{}
 		go func() {
 			defer func() { <-slots; wg.Done() }()
 			pctx, cancel := context.WithTimeout(ctx, dashProbeWait)
@@ -216,7 +247,7 @@ func (c *dashCache) probeAll(ctx context.Context, now time.Time, machines, servi
 	}
 	wg.Wait()
 	c.mu.Lock()
-	c.online, c.checks, c.probed, c.probedAt = online, checks, true, now
+	c.online, c.checks, c.probed, c.probing = online, checks, true, false
 	c.mu.Unlock()
 }
 

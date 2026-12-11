@@ -143,13 +143,12 @@ function renderFleet(d) {
 
   mg.sort(function (a, b) { return onlineRank(a.online) - onlineRank(b.online) || a.name.localeCompare(b.name); });
   var mByName = {}; mg.forEach(function (m) { mByName[m.name] = m; });
-  table($("managed"), [["host"], ["status"], ["os"], ["public"], ["serves", "keep"]], mg.map(function (m) { return m.name; }), function (r, k) {
+  table($("managed"), [["host"], ["status"], ["os"], ["serves", "keep"]], mg.map(function (m) { return m.name; }), function (r, k) {
     var m = mByName[k], c = r.c, o = ONLINE[m.online];
     setText(c[0], m.name); setClass(c[0], "name");
     setPill(c[1].pill, o ? o[0] : "-", o ? o[1] : "neutral");
     setText(c[2], (m.os + " " + m.arch).trim() || "-"); setClass(c[2], "cut" + (m.os ? "" : " zero"));
-    setText(c[3], m.public || "-"); setClass(c[3], "mono cut" + (m.public ? "" : " zero"));
-    setText(c[4], m.serves || "-"); setClass(c[4], "cut keep" + (m.serves ? "" : " zero"));
+    setText(c[3], m.serves || "-"); setClass(c[3], "cut keep" + (m.serves ? "" : " zero"));
   });
   setText($("managed-sub"), mg.filter(function (m) { return m.online === "online"; }).length + " online · " + mg.filter(function (m) { return m.online === "offline"; }).length + " offline");
 }
