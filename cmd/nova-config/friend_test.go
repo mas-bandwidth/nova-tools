@@ -160,7 +160,7 @@ func TestDiagnoseFriendStillNamed(t *testing.T) {
 func TestFriendStartup(t *testing.T) {
 	t.Parallel()
 	h := friends(t)
-	const src = `{"repository":"https://example.org/f/review","home":"/srv/review","prefix":"Begin here.\nNext line.","files":["README.md","docs/start.md"]}`
+	const src = `{"repository":"https://github.com/owner-a/review","home":"/srv/review","prefix":"Begin here.\nNext line.","files":["README.md","docs/start.md"]}`
 	h.ok(t, "friend", "set", "alex", "--startup", src, "--actor", "a")
 	assert.Contains(t, h.ok(t, "friend", "show", "alex", "--json"), `"startup":`+src)
 	f := kinds["friend"].findField("startup")
