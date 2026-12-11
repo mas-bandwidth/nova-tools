@@ -275,6 +275,13 @@
       become: true
       when: sshd_hostkey_add | length > 0
 
+    # ssh-keygen honours the run's umask: under 077 (a control node whose service runs with it) it writes the public
+    # half 0600 root, which the slurp below, as the login, cannot read. sshd's own .pub files are 0644.
+    - name: its public half readable, as sshd's own are (0644)
+      ansible.builtin.file: { path: "{{ sshd_hostkey }}.pub", mode: "0644" }
+      become: true
+      when: sshd_hostkey_add | length > 0 and not ansible_check_mode
+
     - name: its public half
       ansible.builtin.slurp: { src: "{{ sshd_hostkey }}.pub" }
       register: sshd_hostkey_pub

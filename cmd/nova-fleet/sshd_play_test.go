@@ -465,3 +465,17 @@ func TestSSHDPubkeyOnlyAddsOnlyTheUserKeyTypes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(s), `sshd_hostkey_add: "{{ [] if sshd_pubkey_only | bool else`, "no host key type offered or made")
 }
+
+// Under a umask of 077 ssh-keygen writes the post-quantum host key's public half 0600 root: it is made 0644, as root,
+// before the login reads it (the Studio, 2026-12-11: Permission denied on the slurp).
+func TestSSHDPublicHostKeyIsReadableBeforeItIsRead(t *testing.T) {
+	t.Parallel()
+	all := sshdAllTasks(t)
+	mode := all["its public half readable, as sshd's own are (0644)"]
+	require.NotNil(t, mode)
+	assert.Equal(t, "0644", mode["ansible.builtin.file"].(map[string]any)["mode"])
+	assert.Equal(t, true, mode["become"])
+	b, err := os.ReadFile("sshd.yml")
+	require.NoError(t, err)
+	assert.Less(t, strings.Index(string(b), "- name: its public half readable"), strings.Index(string(b), "- name: its public half\n"))
+}
