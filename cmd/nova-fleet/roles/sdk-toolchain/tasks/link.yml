@@ -116,7 +116,7 @@
       for e in "$@"; do
         if [ -e "$dst/$e" ] || [ -L "$dst/$e" ]; then echo "$dst/$e is in the way: nothing moved over it" >&2; exit 1; fi
       done
-      for e in "$@"; do mkdir -p "$dst/$(dirname -- "$e")"; mv -T -- "$src/$e" "$dst/$e"; echo "MOVED $e"; done
+      for e in "$@"; do mkdir -p "$dst/$(dirname -- "$e")"; mv -- "$src/$e" "$dst/$e"; echo "MOVED $e"; done
   register: sdk_share_aside
   changed_when: sdk_share_aside.stdout_lines | length > 0
   when: sdk_dir_extra.stdout_lines | default([]) | length > 0 and nova_sdk_aside_dir | length > 0 and not ansible_check_mode
@@ -133,7 +133,7 @@
     [ "$(readlink "$sdk" 2>/dev/null)" = "$shared" ] && exit 0
     if [ -L "$sdk" ] || [ ! -e "$sdk" ]; then ln -sfn "$shared" "$sdk"; echo SET; exit 0; fi
     [ ! -e "$sdk.home" ] || { echo "$sdk.home is in the way" >&2; exit 1; }
-    mv -T "$sdk" "$sdk.home" && ln -s "$shared" "$sdk"
+    mv -- "$sdk" "$sdk.home" && ln -s "$shared" "$sdk"
     echo SET
   args: { executable: /bin/sh }
   register: sdk_link

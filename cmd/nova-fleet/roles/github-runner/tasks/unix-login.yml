@@ -12,8 +12,7 @@
       - github_runner_user != 'root'
     fail_msg: >-
       github-runner: github_runner_user={{ github_runner_user }} on {{ ansible_facts['system'] }}: a runner login other than
-      the fleet login ({{ ansible_facts['user_id'] }}) is for Linux, a plain lower-case name other than root; macOS runs
-      its runners as the login
+      the fleet login ({{ ansible_facts['user_id'] }}) is a plain lower-case name other than root (macOS: macos-login.yml)
 
 # Root changes the owner of what the CI rules' state directory holds (nova-ci-rules.sh apply): without the kernel's
 # hardlink protection a runner login could link a file of root's in there and be given it.

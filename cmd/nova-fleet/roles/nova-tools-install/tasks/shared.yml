@@ -1,5 +1,5 @@
 ---
-# The fleet's tools for a runner login of its own (Linux; cmd/nova-fleet/README.md, "The runner login"): root's copies
+# The fleet's tools for a runner login of its own (Linux and macOS; cmd/nova-fleet/README.md, "The runner login"): root's copies
 # of the fleet login's, in nova_shared_dir/bin, which that login runs and cannot change. github-runners makes them;
 # install refreshes them on a runner whose runners are another login's. Each is replaced whole (a new file, then a rename), and only
 # when it differs. Beside them, the directory a shared SDK goes in (sdk-toolchain, nova_sdk_shared), the fleet login's.
@@ -7,18 +7,21 @@
   ansible.builtin.shell: |
     set -eu
     shared={{ nova_shared_dir | quote }}
+    # the group of root: root on Linux, wheel on macOS
+    rg=$(id -gn root)
+    owner() { stat -c %U "$1" 2>/dev/null || stat -f %Su "$1"; }
     mkdir -p "$shared/bin" "$shared/sdk"
-    chown root:root "$shared" "$shared/bin"
+    chown "root:$rg" "$shared" "$shared/bin"
     chmod 0755 "$shared" "$shared/bin"
     # the SDK belongs to the fleet login (sdk-toolchain never becomes root): every login reads it, only it writes there
-    [ "$(stat -c %U "$shared/sdk")" = {{ ansible_facts['user_id'] | quote }} ] || chown {{ ansible_facts['user_id'] | quote }}: "$shared/sdk"
+    [ "$(owner "$shared/sdk")" = {{ ansible_facts['user_id'] | quote }} ] || chown {{ ansible_facts['user_id'] | quote }}: "$shared/sdk"
     chmod 0755 "$shared/sdk"
     # and the sops, age and age-keygen that join pins, beside them: the jobs that test the tools run them from PATH
     for t in {{ nova_tools_names | map('quote') | join(' ') }} sops age age-keygen; do
       src={{ nova_bin_dir | quote }}/$t
       [ -f "$src" ] || continue
       cmp -s "$src" "$shared/bin/$t" && continue
-      install -o root -g root -m 0755 "$src" "$shared/bin/.$t.new"
+      install -o root -g "$rg" -m 0755 "$src" "$shared/bin/.$t.new"
       mv -f "$shared/bin/.$t.new" "$shared/bin/$t"
       echo "SET $t"
     done

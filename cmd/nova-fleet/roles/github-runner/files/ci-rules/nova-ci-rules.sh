@@ -525,7 +525,10 @@ restart() {
 		"$@" restart "$unit" || return 1
 	else
 		d=$1 old=$2 label='' domain=''
-		for plist in /Library/LaunchDaemons/*.plist "$(eval echo "~$(owner "$d")")"/Library/LaunchAgents/*.plist; do
+		# as root, the system's daemons only: a runner login's own LaunchAgents are its files, which root does not read
+		agents=''
+		[ "$(id -u)" = 0 ] || agents="$(eval echo "~$(owner "$d")")/Library/LaunchAgents"
+		for plist in /Library/LaunchDaemons/*.plist ${agents:+"$agents"/*.plist}; do
 			[ -f "$plist" ] || continue
 			[ "$(plutil -extract WorkingDirectory raw "$plist" 2>/dev/null)" = "$d" ] || continue
 			label=$(plutil -extract Label raw "$plist") || return 1
@@ -612,7 +615,9 @@ apply() {
 				chown 0:0 . nova-ci-rules.sh job-started.sh job-completed.sh limit push-branches
 				chmod 0755 .
 				chmod 0644 limit push-branches
-				chown -R "$who" state
+				# state itself only, never what it holds: the login writes there, and a hard link it made to a file of
+				# root's would be given to it by a recursive chown (macOS has no protected_hardlinks to refuse the link)
+				[ -d state ] && [ ! -L state ] && chown -h "$who" state
 			fi
 			e=$(as_owner "$who" sh ./nova-ci-rules.sh env-apply "$hd" "$dir") || exit 1
 			[ "$e" = set ] && h='set'

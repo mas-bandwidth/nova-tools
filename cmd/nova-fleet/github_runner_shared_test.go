@@ -30,10 +30,11 @@ func TestSharedToolsAreRootsCopies(t *testing.T) {
 	require.Len(t, shared, 1)
 	sh := asText(shared[0]["ansible.builtin.shell"])
 	for _, want := range []string{
-		`chown root:root "$shared" "$shared/bin"`,
+		`rg=$(id -gn root)`,
+		`chown "root:$rg" "$shared" "$shared/bin"`,
 		`src={{ nova_bin_dir | quote }}/$t`,
 		`cmp -s "$src" "$shared/bin/$t" && continue`,
-		`install -o root -g root -m 0755 "$src" "$shared/bin/.$t.new"`,
+		`install -o root -g "$rg" -m 0755 "$src" "$shared/bin/.$t.new"`,
 		`mv -f "$shared/bin/.$t.new" "$shared/bin/$t"`,
 		`chmod 0755 "$shared/sdk"`,
 		`for t in {{ nova_tools_names | map('quote') | join(' ') }} sops age age-keygen; do`,
@@ -46,7 +47,7 @@ func TestSharedToolsAreRootsCopies(t *testing.T) {
 	install := taskFileOf(t, "roles/nova-tools-install/tasks/main.yml")
 	refresh := runnerTask(t, install, "the shared tools are refreshed")
 	assert.Equal(t, "shared.yml", asText(refresh["ansible.builtin.include_tasks"]))
-	assert.Equal(t, "ansible_facts['system'] == 'Linux' and 'runner' in group_names and github_runner_user != ansible_facts['user_id']", asText(refresh["when"]))
+	assert.Equal(t, "ansible_facts['system'] in ['Linux', 'Darwin'] and 'runner' in group_names and github_runner_user != ansible_facts['user_id']", asText(refresh["when"]))
 
 	login := roleTaskFile(t, "unix-login.yml")
 	assert.Equal(t, "{{ role_path }}/../nova-tools-install/tasks/shared.yml", asText(runnerTask(t, login, "the shared tools")["ansible.builtin.include_tasks"]))
@@ -75,10 +76,11 @@ func TestSharedToolsAreRootsCopies(t *testing.T) {
 	}
 	assert.NotContains(t, rsh, "rm -rf", "only dangling links of its own are removed")
 	runner := roleTaskFile(t, "unix-runner.yml")
-	include := runnerTask(t, runner, "this runner's own rustup and cargo homes (Linux, a runner login of its own)")
+	include := runnerTask(t, runner, "this runner's own rustup and cargo homes (a runner login of its own)")
 	assert.Equal(t, "runner-rust.yml", asText(include["ansible.builtin.include_tasks"]))
 	assert.Contains(t, asText(include["when"]), "github_runner_user != ansible_facts['user_id']")
-	assert.Less(t, taskIndex(runner, "this runner's own rustup and cargo homes (Linux, a runner login of its own)"), taskIndex(runner, "the unit (Linux)"), "made before the unit names them")
+	assert.Less(t, taskIndex(runner, "this runner's own rustup and cargo homes (a runner login of its own)"), taskIndex(runner, "the unit (Linux)"), "made before the unit names them")
+	assert.Less(t, taskIndex(runner, "this runner's own rustup and cargo homes (a runner login of its own)"), taskIndex(runner, "the daemon file (macOS)"), "made before the daemon names them")
 	d := runnerDefaults(t)
 	assert.Equal(t, "{{ github_runner_rust_homes }}/{{ github_runner_dir | basename }}/rustup", asText(d["github_runner_rustup_home"]), "one per runner")
 	assert.Equal(t, "{{ github_runner_rust_homes }}/{{ github_runner_dir | basename }}/cargo", asText(d["github_runner_cargo_home"]), "one per runner")
@@ -136,7 +138,7 @@ func TestSDKToolchainSharesTheSDKAsTheLogin(t *testing.T) {
 	held := runnerTask(t, link, "an old SDK holding what the shared one lacks is kept")
 	assert.Contains(t, asText(held["ansible.builtin.fail"].(map[string]any)["msg"]), "SDK-TOOLCHAIN SHARE-HELD")
 	swap := runnerTask(t, link, "the login's own SDK is moved aside and nova_sdk_dir names the shared SDK")
-	assert.Contains(t, asText(swap["ansible.builtin.shell"]), `mv -T "$sdk" "$sdk.home" && ln -s "$shared" "$sdk"`, "moved and linked in one command")
+	assert.Contains(t, asText(swap["ansible.builtin.shell"]), `mv -- "$sdk" "$sdk.home" && ln -s "$shared" "$sdk"`, "moved and linked in one command")
 	assert.Less(t, taskIndex(link, "everything in the shared SDK is readable by other logins"), taskIndex(link, "the login's own SDK is moved aside and nova_sdk_dir names the shared SDK"))
 	assert.Less(t, taskIndex(link, "an old SDK holding what the shared one lacks is kept"), taskIndex(link, "the login's own SDK is moved aside and nova_sdk_dir names the shared SDK"))
 	assert.Less(t, taskIndex(link, "the login's own SDK is moved aside and nova_sdk_dir names the shared SDK"), taskIndex(link, "the SDK moved aside is deleted"))
@@ -158,7 +160,9 @@ func TestSDKToolchainSharesTheSDKAsTheLogin(t *testing.T) {
 		assert.NotContains(t, task, "become", "task %q: the SDK is the login's", asText(task["name"]))
 	}
 	scan := asText(runnerTask(t, inUse, "no process runs from {{ sdk_in_use_dir }}")["ansible.builtin.shell"])
-	for _, want := range []string{`for f in "$p/exe" "$p/cwd" "$p"/fd/*; do`, `grep -q -F " $d/" "$p/maps"`} {
+	for _, want := range []string{`for f in "$p/exe" "$p/cwd" "$p"/fd/*; do`, `grep -q -F " $d/" "$p/maps"`,
+		// macOS has no /proc: lsof, for the login's own processes
+		`lsof -nP -w -u "$(id -u)" -F pn`} {
 		assert.Contains(t, scan, want)
 	}
 	assert.NotContains(t, scan, "kill")
@@ -168,5 +172,5 @@ func TestSDKToolchainSharesTheSDKAsTheLogin(t *testing.T) {
 	require.NoError(t, err)
 	var d map[string]any
 	require.NoError(t, yaml.Unmarshal(b, &d))
-	assert.Equal(t, "{{ ansible_facts['system'] == 'Linux' and 'runner' in group_names and github_runner_user != ansible_facts['user_id'] }}", d["nova_sdk_shared"], "shared wherever the runners are a login of their own")
+	assert.Equal(t, "{{ ansible_facts['system'] in ['Linux', 'Darwin'] and 'runner' in group_names and github_runner_user != ansible_facts['user_id'] }}", d["nova_sdk_shared"], "shared wherever the runners are a login of their own")
 }

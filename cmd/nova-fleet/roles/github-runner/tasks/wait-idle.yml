@@ -3,36 +3,53 @@
 # before its service is restarted or stopped, and is handed no new one in between. A listener that has just finished a
 # job takes the next one within a second, so "no Runner.Worker on the host" alone is no proof: a stop in that second
 # loses the job GitHub has just dispatched (aws-schema-5-4, 2026-11-14: a job completed 21:13:48, the next was
-# dispatched 21:13:49 as the unit stopped; it ran no step and timed out). So, for a registered runner (its .runner names
-# its id and url):
+# dispatched 21:13:49 as the unit stopped; it ran no step and timed out). So, for a runner GitHub lists:
 #   1. its custom labels are taken off on GitHub (read-only ones such as self-hosted cannot be), so no job that names
-#      one of them is dispatched to it; the labels are kept in <dir>/.nova-labels-off, and idle-restore.yml puts them
-#      back once the restart is done (a later run does it if this one stops in between);
+#      one of them is dispatched to it; the labels are kept in root's github_runner_state_dir/labels-off/<name>, and
+#      idle-restore.yml puts them back once the restart is done (a later run does it if this one stops in between);
 #   2. GitHub shows it busy=false, and then no Runner.Worker started from <dir>/bin runs on the host.
+# The runner is found on GitHub by its name (github_runner_idle_name, the play's own: never read from the runner's
+# directory) under the scope's API path (github_runner_scope and github_runner_path, the record's), and nothing in the
+# runner's directory is read or written here: a job writes there, and root would follow its links.
 # Each is polled every github_runner_idle_delay seconds, github_runner_idle_retries times; a runner still busy then
-# fails the run and is left running, never cancelled. --check does not wait and changes no label. A directory with no
-# .runner (never registered) is waited on by its Worker only.
-- name: the runner's registration ({{ github_runner_idle_dir | default(github_runner_dir) | basename }})
-  ansible.builtin.slurp: { src: "{{ github_runner_idle_dir | default(github_runner_dir) }}/.runner" }
-  become: "{{ github_runner_other | default(true) }}"
-  register: github_runner_idle_reg
-  failed_when: false
-  when: not ansible_check_mode
-
-# Set on every pass (empty for a directory with no .runner), so an earlier runner's id is never used for this one.
-- name: the runner's id and scope
+# fails the run and is left running, never cancelled. --check does not wait and changes no label. A runner GitHub does
+# not list (never registered) is waited on by its Worker only.
+- name: the runner's name and scope on GitHub ({{ github_runner_idle_dir | default(github_runner_dir) | basename }})
   ansible.builtin.set_fact:
-    github_runner_idle_id: >-
-      {{ ((github_runner_idle_reg.content | b64decode | regex_search('"agentId"[ ]*:[ ]*([0-9]+)', '\1') or ['']) | first)
-         if github_runner_idle_reg.content is defined else '' }}
-    github_runner_idle_api: >-
-      {%- set u = ((github_runner_idle_reg.content | b64decode | regex_search('"gitHubUrl"[ ]*:[ ]*"(https://[^"]+)"', '\\1') or ['']) | first)
-                  if github_runner_idle_reg.content is defined else '' -%}
-      {%- set p = u | regex_replace('^https://[^/]+/', '') | regex_replace('/$', '') -%}
-      {{ (('repos/' if '/' in p else 'orgs/') ~ p ~ '/actions/runners') if p else '' }}
-  when: not ansible_check_mode
+    github_runner_idle_gh_name: "{{ github_runner_idle_name | default(github_runner_name) | default('') }}"
+    github_runner_idle_api: "{{ ('orgs' if github_runner_scope | default('') == 'org' else 'repos') ~ '/' ~ github_runner_path | default('') ~ '/actions/runners' }}"
 
-- name: no new job is dispatched to it (its custom labels off on GitHub, kept beside it)
+- name: the name and scope are of the play's shape
+  ansible.builtin.assert:
+    quiet: true
+    that: >-
+      github_runner_idle_gh_name == '' or (github_runner_idle_gh_name is match('^[A-Za-z0-9._-]+$')
+      and github_runner_path is match('^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)?$')
+      and (github_runner_scope == 'org') == ('/' not in github_runner_path))
+    fail_msg: >-
+      RUNNER-IDLE-SCOPE {{ inventory_hostname }}: runner {{ github_runner_idle_gh_name }} scope {{ github_runner_scope }}
+      path {{ github_runner_path }} is not an owner or owner/repo and a plain runner name; nothing was asked of GitHub
+
+- name: the runner's id on GitHub, by its name
+  ansible.builtin.command:
+    argv:
+      - "{{ github_runner_gh }}"
+      - api
+      - "{{ github_runner_idle_api }}?name={{ github_runner_idle_gh_name | urlencode }}"
+      - -q
+      - "[.runners[] | select(.name == {{ github_runner_idle_gh_name | to_json }}) | .id] | first // empty"
+  delegate_to: localhost
+  become: false
+  register: github_runner_idle_lookup
+  changed_when: false
+  check_mode: false
+  when: not ansible_check_mode and github_runner_idle_gh_name != ''
+
+- name: the runner's id
+  ansible.builtin.set_fact:
+    github_runner_idle_id: "{{ github_runner_idle_lookup.stdout | default('') | trim if (github_runner_idle_lookup.stdout | default('') | trim) is match('^[0-9]+$') else '' }}"
+
+- name: no new job is dispatched to it (its custom labels off on GitHub, kept on root's side)
   ansible.builtin.shell: |
     set -eu
     r={{ (github_runner_idle_api ~ '/' ~ github_runner_idle_id) | quote }}
@@ -46,28 +63,27 @@
   become: false
   register: github_runner_idle_off
   changed_when: "github_runner_idle_off.stdout_lines | select('match', '^custom=.+') | list | length > 0"
-  when: not ansible_check_mode and github_runner_idle_id | default('') != '' and github_runner_idle_api | default('') != ''
+  when: not ansible_check_mode and github_runner_idle_id != ''
 
 # The labels to put back: the custom ones GitHub held; when it held none (an earlier run stopped between taking them
-# off and putting them back), those the runner was registered with (<dir>/.labels) less GitHub's read-only ones.
-- name: the labels to put back, kept beside the runner
+# off and putting them back, its file kept), the file stays as it is. Kept in a directory of root's, by the runner's
+# name, which no job can write or point elsewhere.
+- name: the labels to put back, kept on root's side
   ansible.builtin.shell: |
     set -eu
-    d={{ github_runner_idle_dir | default(github_runner_dir) | quote }}
+    d={{ (github_runner_state_dir ~ '/labels-off') | quote }}
+    f="$d/"{{ github_runner_idle_gh_name | quote }}
     l={{ (github_runner_idle_off.stdout_lines | select('match', '^custom=') | first | default('custom=') | regex_replace('^custom=', '')) | quote }}
-    ro=,{{ (github_runner_idle_off.stdout_lines | select('match', '^readonly=') | first | default('readonly=') | regex_replace('^readonly=', '')) | quote }},
-    if [ -z "$l" ] && [ -f "$d/.labels" ] && [ ! -f "$d/.nova-labels-off" ]; then
-      for x in $(tr ',' ' ' <"$d/.labels"); do
-        case "$ro" in *",$(printf '%s' "$x" | tr 'A-Z' 'a-z'),"*) continue ;; esac
-        l="${l:+$l,}$x"
-      done
-    fi
-    if [ -n "$l" ] && [ ! -f "$d/.nova-labels-off" ]; then printf '%s\n' "$l" >"$d/.nova-labels-off"; echo KEPT; fi
+    mkdir -p "$d"
+    chmod 0700 {{ github_runner_state_dir | quote }} "$d"
+    if [ -n "$l" ]; then umask 077; printf '%s\n' "$l" >"$f.new"; mv -f "$f.new" "$f"; echo KEPT; fi
   args: { executable: /bin/sh }
-  become: "{{ github_runner_other | default(true) }}"
+  become: "{{ github_runner_state_become | default(true) }}"
   register: github_runner_idle_kept
   changed_when: "'KEPT' in github_runner_idle_kept.stdout"
-  when: github_runner_idle_off is not skipped and github_runner_idle_off.stdout is defined
+  when: >-
+    github_runner_idle_keep | default(true) | bool and github_runner_idle_off is not skipped
+    and github_runner_idle_off.stdout is defined
 
 - name: GitHub shows it idle ({{ github_runner_idle_dir | default(github_runner_dir) | basename }})
   ansible.builtin.command:
@@ -80,7 +96,7 @@
   until: github_runner_idle_busy.rc == 0 and github_runner_idle_busy.stdout | trim == 'false'
   retries: "{{ github_runner_idle_retries }}"
   delay: "{{ github_runner_idle_delay }}"
-  when: not ansible_check_mode and github_runner_idle_id | default('') != '' and github_runner_idle_api | default('') != ''
+  when: not ansible_check_mode and github_runner_idle_id != ''
 
 - name: the runner's job ends first ({{ github_runner_idle_dir | default(github_runner_dir) | basename }})
   ansible.builtin.command:

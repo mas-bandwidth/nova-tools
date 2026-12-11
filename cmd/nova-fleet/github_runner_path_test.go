@@ -48,7 +48,7 @@ func TestRunnerPathStartsWithTheToolsDir(t *testing.T) {
 		asText(d["github_runner_bin_dir"]))
 	// Homebrew's prefix (/opt/homebrew on Apple silicon, /usr/local on Intel) comes before the system's, so a job finds
 	// the formulae installed there (cmake, pkg-config) and Homebrew's python3, whose ctypes finds Homebrew's libraries.
-	assert.Equal(t, "{{ nova_bin_dir }}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", asText(d["github_runner_default_path_darwin"]))
+	assert.Equal(t, "{{ github_runner_bin_dir }}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", asText(d["github_runner_default_path_darwin"]))
 }
 
 // A Linux runner's unit lifts RLIMIT_MEMLOCK (systemd's default is 8 MiB). The kernel charges io_uring's locked pages

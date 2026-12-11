@@ -2,7 +2,7 @@
 # Nothing is moved or deleted out from under a running process: a process whose executable, working directory, open
 # file or mapped file is in sdk_in_use_dir (the login's own SDK before it is moved aside, the moved-aside one before it
 # is deleted) fails the run naming it, and is never stopped. A JVM or a TLC run reads its runtime's files long after it
-# starts, so a file deleted under it fails it later. The login reads its own processes' /proc entries; another login's
+# starts, so a file deleted under it fails it later. The login reads its own processes' /proc entries (lsof on macOS); another login's
 # cannot reach this directory (the login's home is closed to it).
 - name: no process runs from {{ sdk_in_use_dir }}
   ansible.builtin.shell: |
@@ -11,6 +11,16 @@
     [ -d "$d" ] && [ ! -L "$d" ] || exit 0
     # the kernel names resolved paths in /proc, so the directory is compared by its own (a home under a linked /home)
     d=$(cd "$d" && pwd -P)
+    # macOS has no /proc: lsof names the executable (txt), working directory, open and mapped files of the processes
+    # of the login, by their resolved paths
+    if [ ! -d /proc/self ]; then
+      for p in $(lsof -nP -w -u "$(id -u)" -F pn 2>/dev/null | awk -v d="$d" -v me="$$" '
+          /^p/ { pid = substr($0, 2); next }
+          /^n/ { n = substr($0, 2); if (pid != me && !(pid in seen) && (n == d || index(n, d "/") == 1)) { seen[pid] = 1; print pid } }'); do
+        echo "$p:$(ps -o command= -p "$p" 2>/dev/null | cut -c1-60)"
+      done
+      exit 0
+    fi
     for p in /proc/[0-9]*; do
       [ "${p#/proc/}" = "$$" ] && continue
       hit=

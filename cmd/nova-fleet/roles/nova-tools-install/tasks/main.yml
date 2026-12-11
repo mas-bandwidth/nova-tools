@@ -181,4 +181,4 @@
 # must not reach them).
 - name: the shared tools are refreshed
   ansible.builtin.include_tasks: shared.yml
-  when: ansible_facts['system'] == 'Linux' and 'runner' in group_names and github_runner_user != ansible_facts['user_id']
+  when: ansible_facts['system'] in ['Linux', 'Darwin'] and 'runner' in group_names and github_runner_user != ansible_facts['user_id']

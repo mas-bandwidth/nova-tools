@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -105,9 +104,6 @@ func TestFunctionalSDKShareHeldNamesWhatOnlyTheOldSDKHolds(t *testing.T) {
 
 func TestFunctionalSDKInUseFindsAProcessRunningFromIt(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS != "linux" {
-		t.Skip("the scan reads /proc; the shared SDK is Linux only")
-	}
 	tmp := t.TempDir()
 	real := filepath.Join(tmp, "real")
 	require.NoError(t, os.MkdirAll(filepath.Join(real, "home", "sdk", "bin"), 0o755))

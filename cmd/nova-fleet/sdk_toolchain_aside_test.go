@@ -46,7 +46,9 @@ func TestSDKAsideMovesOnlyAfterARootInUseScanAndNeverUnderCheck(t *testing.T) {
 	assert.Contains(t, asText(move["when"]), "not ansible_check_mode")
 	script := asText(move["vars"].(map[string]any)["sdk_aside_script"])
 	assert.NotContains(t, script, "rm ", "nothing is deleted")
-	assert.Contains(t, script, `[ "$(stat -c %d "$src")" = "$(stat -c %d "$dst")" ]`, "a rename inside one filesystem, never a copy and delete")
+	assert.Contains(t, script, `dev() { stat -c %d "$1" 2>/dev/null || stat -f %d "$1"; }`, "GNU stat on Linux, BSD stat on macOS")
+	assert.Contains(t, script, `[ "$(dev "$src")" = "$(dev "$dst")" ]`, "a rename inside one filesystem, never a copy and delete")
+	assert.NotContains(t, script, "mv -T", "BSD mv has no -T: the destination is checked absent first")
 	assert.Less(t, taskIndex(aside, "no process of the login runs from an entry"), taskIndex(aside, "each entry is moved aside"))
 	assert.Less(t, taskIndex(aside, "an entry in use is not moved"), taskIndex(aside, "each entry is moved aside"))
 }

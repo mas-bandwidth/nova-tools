@@ -11,18 +11,19 @@ nova_tools_names: [nova-bus, nova-cairn, nova-config, nova-sandbox, nova-secrets
 # Where a machine keeps the tools: its login's home.
 nova_home: "{{ ansible_facts['env']['HOME'] }}"
 nova_bin_dir: "{{ nova_home }}/.local/bin"
-# What the fleet login shares with a runner login of its own (Linux), outside its home: root's copies of the tools in
+# What the fleet login shares with a runner login of its own (Linux and macOS), outside its home: root's copies of the tools in
 # <dir>/bin (roles/nova-tools-install/tasks/shared.yml) and the SDK in <dir>/sdk (sdk-toolchain with nova_sdk_shared).
 nova_shared_dir: /opt/nova
 # The login a machine's GitHub runners run as (github-runners.yml; cmd/nova-fleet/README.md, "The runner login"), and its
-# home. On Linux a login of its own, ghrunner, that the play makes, with no sudo, no ssh and no way into the fleet
-# login's home, so a CI job has no root; -e github_runner_user=<the fleet login> keeps the old way. WSL keeps the fleet login: its
-# interop runs wsl.exe -u root for any login (unix-login.yml refuses a login of its own there). macOS runs its runners as the login.
+# home. On Linux and macOS a login of its own, ghrunner, that the play makes, with no sudo, no ssh from another machine
+# and no way into the fleet login's home, so a CI job has no root; -e github_runner_user=<the fleet login> keeps the old
+# way. WSL keeps the fleet login: its interop runs wsl.exe -u root for any login (unix-login.yml refuses a login of its
+# own there). A Mac's is a hidden standard account (macos-login.yml), its home in /Users.
 github_runner_user: "{{ github_runner_record_login }}"
 # The login the machine record's runner fields are for (runner_deploy_keys among them): the runner login a run without
 # -e github_runner_user uses.
-github_runner_record_login: "{{ 'ghrunner' if ansible_facts['system'] == 'Linux' and 'microsoft' not in (ansible_facts['kernel'] | lower) else ansible_facts['user_id'] }}"
-github_runner_home: "{{ ansible_facts['user_dir'] if github_runner_user == ansible_facts['user_id'] else '/home/' ~ github_runner_user }}"
+github_runner_record_login: "{{ 'ghrunner' if ansible_facts['system'] == 'Darwin' or (ansible_facts['system'] == 'Linux' and 'microsoft' not in (ansible_facts['kernel'] | lower)) else ansible_facts['user_id'] }}"
+github_runner_home: "{{ ansible_facts['user_dir'] if github_runner_user == ansible_facts['user_id'] else ('/Users/' if ansible_facts['system'] == 'Darwin' else '/home/') ~ github_runner_user }}"
 
 # The PATH a service unit runs with; a service row's env may set its own.
 nova_service_path: "{{ nova_bin_dir }}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
