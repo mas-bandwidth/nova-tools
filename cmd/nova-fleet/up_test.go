@@ -54,6 +54,7 @@ type fakeAPI struct {
 	calls    []string
 	keys     int
 	expired  bool // every call answers 401
+	noETag   bool // the policy is read with no ETag
 }
 
 func (a *fakeAPI) call(method, path, ctype, ifMatch string, body []byte) (int, string, []byte, error) {
@@ -63,6 +64,8 @@ func (a *fakeAPI) call(method, path, ctype, ifMatch string, body []byte) (int, s
 		return 415, "", []byte(`{"message":"content type ` + ctype + `"}`), nil
 	case a.expired:
 		return 401, "", []byte(`{"message":"API token invalid"}`), nil
+	case method == "GET" && path == "/tailnet/-/acl" && a.noETag:
+		return 200, "", []byte(a.policy), nil
 	case method == "GET" && path == "/tailnet/-/acl":
 		return 200, `"e` + strconv.Itoa(a.etag) + `"`, []byte(a.policy), nil
 	case method == "POST" && path == "/tailnet/-/acl" && a.conflict > 0:
@@ -197,8 +200,12 @@ func (f *upFake) install(t *testing.T) {
 			return "", "Logged out.", 1
 		case strings.HasPrefix(line, "tailscale status --json"):
 			var peers []string
+			ptags := `["tag:runner"]` // a worker as up leaves it
+			if f.untagged {
+				ptags = `["tag:nova"]` // the retired tag a worker had before
+			}
 			for name, ip := range f.peers {
-				peers = append(peers, `"k-`+name+`":{"ID":"n-`+name+`","HostName":"`+name+`","Tags":["tag:nova"],"DNSName":"`+name+`.ts.example.","TailscaleIPs":["`+ip+`"],"SSH_HostKeys":["ssh-ed25519 KEY-`+name+`"],"TxBytes":`+strconv.FormatInt(f.bytes[name][0], 10)+`,"RxBytes":`+strconv.FormatInt(f.bytes[name][1], 10)+`}`)
+				peers = append(peers, `"k-`+name+`":{"ID":"n-`+name+`","HostName":"`+name+`","Tags":`+ptags+`,"DNSName":"`+name+`.ts.example.","TailscaleIPs":["`+ip+`"],"SSH_HostKeys":["ssh-ed25519 KEY-`+name+`"],"TxBytes":`+strconv.FormatInt(f.bytes[name][0], 10)+`,"RxBytes":`+strconv.FormatInt(f.bytes[name][1], 10)+`}`)
 			}
 			tags := `["tag:control"]`
 			if f.untagged {
@@ -595,7 +602,7 @@ func TestUpPlaysAreEmbedded(t *testing.T) {
 	if header(string(b), "argument") != "nova_join_host" {
 		t.Error("join.yml does not take its machine as the argument (# argument: nova_join_host)")
 	}
-	if f, ok := showable(tree, "tailscale-acl"); !ok || f != "tailscale-acl.json" {
+	if f, ok := showable(tree, "tailscale-acl"); !ok || f != "tailscale-acl.hujson" {
 		t.Errorf("nova-fleet show tailscale-acl resolves to %q %v", f, ok)
 	}
 }

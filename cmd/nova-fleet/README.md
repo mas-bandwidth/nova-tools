@@ -116,7 +116,7 @@ machine is the one nova-config's rows say ("Adding a machine" below). Nothing he
 | # | Step | What runs | Why here |
 |---|---|---|---|
 | 1 | control | `nova-fleet check`: every helper (with `--runners`, `gh` and its login), the store, key, seat and pins, `TAILSCALE_API_KEY` read from the seat, `NOVA_PG_DSN` when a fleet exists; anything missing stops the run with its fix line | a run never starts that a missing secret would stop later |
-| 2 | tailnet | through the Tailscale API v2 with `TAILSCALE_API_KEY` as Bearer auth (`cmd/nova-fleet/tailnet.go`): `GET /tailnet/-/acl` (HuJSON, its ETag), the fleet's needs (`nova-fleet show tailscale-acl`) merged in as a JSON Patch applied by `github.com/tailscale/hujson` (comments and formatting kept), `POST` with `If-Match` only when that added something (a 412 reads again and retries once); this node joined with a minted `tag:control` key when it is not on the tailnet, else `POST /device/<id>/tags` adding `tag:control`; each machine on the tailnet (the one peer whose MagicDNS label is its name; two such peers are refused) given `tag:nova` (and `tag:runner`) the same way; a machine that is this node itself (`tailscale status` Self, by the same label) is already on the tailnet and gets neither; for each machine not on it, `POST /tailnet/-/keys` mints a single-use, pre-authorized key good for an hour, held in memory and given only to that machine's play as `NOVA_FLEET_AUTHKEY` in its environment (a name of up's own: `nova-secrets exec` drops every inherited name its seat holds, and a seat may hold a `TAILSCALE_AUTHKEY`). Receipt `UP TAILNET OK policy=<merged\|unchanged> control=<tagged\|already\|joined> keys=<n minted> retagged=<n>`; under `--check`, `UP TAILNET WOULD ...` after GETs only. Then one `UP TAILNET MACHINE-SSH <rule> (kept, ...)` line for each ssh rule kept in the policy that names `tag:nova` or `tag:runner` in both its src and its dst: a rule of a shape the fleet did not write is never removed, and it acts only on a machine serving Tailscale SSH, which `ssh-names` fails | the tags exist before a device carries one, and the keys before any join |
+| 2 | tailnet | through the Tailscale API v2 with `TAILSCALE_API_KEY` as Bearer auth (`cmd/nova-fleet/tailnet.go`): `GET /tailnet/-/acl` (HuJSON, its ETag); when its meaning differs from the fleet's file (`nova-fleet show tailscale-acl`, comments and layout aside) the policy is REPLACED, whole, with the file (`POST` with `If-Match`; a 412 reads again and retries once; never a merge, so the console's default allow-all cannot survive); this node joined with a minted `tag:control` key when it is not on the tailnet (then approved, `POST /device/<id>/authorized`), else its tags set to exactly `tag:control`; each machine on the tailnet (the one peer whose MagicDNS label is its name; two such peers are refused) given exactly `tag:runner` (up makes workers only; any other tag, the retired `tag:nova` among them, is dropped); a machine that is this node itself (`tailscale status` Self, by the same label) gets neither; for each machine not on it, `POST /tailnet/-/keys` mints a single-use (not reusable), non-ephemeral, pre-authorized `tag:runner` key good for 10 minutes, held in memory and given only to that machine's play as `NOVA_FLEET_AUTHKEY` in its environment (a name of up's own: `nova-secrets exec` drops every inherited name its seat holds, and a seat may hold a `TAILSCALE_AUTHKEY`). Receipt `UP TAILNET OK policy=<replaced\|unchanged> control=<tagged\|already\|joined> keys=<n minted> retagged=<n>`; under `--check`, `UP TAILNET WOULD policy=would-replace ...` after GETs only | the tags exist before a device carries one, and the keys before any join |
 | 3 | reach | one `ssh -o BatchMode=yes ... true` per machine: as its login at its tailnet name once it has a row (join closed the address given then), else as its first login at the address given (with `-i <file> -o IdentitiesOnly=yes` under `--first-key`), and a first login other than root must answer `sudo -n true`; `UP REACH <machine> OK <who>@<where>` | a run never starts a play on a machine it cannot reach, or one whose first login cannot make the fleet's login |
 | 4 | first | on a new fleet's first machine, from a hand inventory: `tailscale` (no address recorded, firewall later), then `postgres` (nova-config's roles, grants and tables, loaded on the machine as `nova_admin`) and `redis`, their passwords sealed into your seat as `NOVA_PG_PASSWORD` and `NOVA_BUS_PASSWORD` | nova-config's rows live in this PostgreSQL, so it comes before any row |
 | 5 | join | `join` for each machine (`services,bench` for the first; the others `bench`; `runner` with `--runners`): its row, its login with passwordless sudo, its tailnet name and host key, its firewall, its seat; with `--runners`, a row that lacks the `runner` role gets it (`UP ROLE <machine> OK runner`). This node itself, named as a machine, is skipped (`UP JOIN <machine> SKIPPED this control node ...`): join's peer check cannot see the node it runs on, so its row must exist already (else the run stops with the `nova-config machine add` line) | the store exists now |
@@ -289,7 +289,7 @@ nova-fleet github-runners -- -e github_runner_url=https://github.com/OWNER/REPO 
 ```
 
 `nova-fleet plays` is the list in the binary you hold; `nova-fleet show <play>` prints one, and `nova-fleet show
-tailscale-acl` what `up` merges into the tailnet policy. Every play is idempotent and prints one receipt line per machine; under
+tailscale-acl` the whole tailnet policy `up` writes. Every play is idempotent and prints one receipt line per machine; under
 `--check` the receipt ends `(check: nothing changed)`. A play whose machine groups match no host (no row has the
 role, or `-l` names none in them) is refused before it runs, exit 1: `nova-fleet github-runners: no host is in runner
 (no machine row has that role, or -l names none in it), so the play would do nothing; run: nova-config machine set
@@ -1111,14 +1111,14 @@ machine with interop:
    (`ssh <machine> /mnt/c/Windows/System32/cmd.exe /c ver`, or `powershell.exe`). With `github_runner_win_sshd_port` at
    `0` (the default) the play stops the Windows `sshd` service and sets it `Disabled`, removes the Windows Firewall
    rule `nova-fleet-winssh-tailscale`, keeps the stock `OpenSSH-Server-In-TCP` disabled, and deletes any DSA host key
-   (`ssh_host_dsa_key`); `tailscale-acl.json` grants no `tcp:2222`. With `-e github_runner_win_sshd_port=<port>` it is
+   (`ssh_host_dsa_key`); `tailscale-acl.hujson` grants no `tcp:2222` but to the forge on git-robot. With `-e github_runner_win_sshd_port=<port>` it is
    on: Windows OpenSSH `sshd` installed, `Automatic` (with
    `DelayedAutostart` cleared) and `Running` on that port (separate from WSL2 `sshd` on 22),
    `PasswordAuthentication no`, host private keys (`ssh_host_*_key`) and `C:\ProgramData\ssh\administrators_authorized_keys`
    populated from `nova_control_ssh_pubkey` (else the machine login's `~/.ssh/authorized_keys`) and sealed strictly to
    `SYSTEM` and `Administrators`, config verified with `sshd.exe -t -f` before write, stock `OpenSSH-Server-In-TCP`
    disabled, and Windows Firewall rule `nova-fleet-winssh-tailscale` allowing that TCP port strictly from `100.64.0.0/10`
-   and `fd7a:115c:a1e0::/48` (add a `tag:control` grant for that port to `tailscale-acl.json`).
+   and `fd7a:115c:a1e0::/48` (add a `tag:control` grant for that port to `tailscale-acl.hujson`).
    Reach Windows `sshd` as the Windows Administrator account (`ssh -p <port> <win-admin>@<machine>`; `ssh-names` sets the
    WSL Linux login on port 22).
 
@@ -1339,48 +1339,55 @@ the tailnet. `join` runs it; run it alone for machines that already have a row.
 
 **What is yours, once, in the Tailscale admin console:** the account, with MagicDNS on (the default), and one API
 access token: Settings > Keys > Generate API access token, stored once with `nova-secrets set TAILSCALE_API_KEY` (paste
-it at the prompt, one line `tskey-api-...`). It acts with its maker's rights (an admin's), so the merge
-needs no other grant. It expires (90 days by default); a run with an expired one stops with the line that makes a new
+it at the prompt, one line `tskey-api-...`). It acts with its maker's rights (an admin's), so the
+replace needs no other grant. It expires (90 days by default); a run with an expired one stops with the line that makes a new
 one. On a Mac machine, open the Tailscale app once at its console and approve its VPN configuration.
 
 **What `up` does with it** (its `tailnet` step, before anything reaches a machine):
 
-1. The policy: `GET /api/v2/tailnet/-/acl` as HuJSON with its ETag, then the fleet's needs added as a JSON Patch
-   (RFC 6902) applied with `github.com/tailscale/hujson`, so its comments and formatting survive. Each of
-   `tag:nova`, `tag:runner` and `tag:control` gets `autogroup:admin` as an owner if it lacks it (so the token can
-   apply them; other owners stay); the fleet's grants and ssh rules are appended where an equal rule (the same JSON)
-   is not already there. Among them, so your own devices keep reaching every tagged machine whatever the policy was
-   built on (allow-all, or `autogroup:self`, which no tagged device is): a grant from `autogroup:admin` to `tag:nova`,
-   `tag:runner` and `tag:control` on every port (`ip: ["*"]`), an ssh rule accepting `autogroup:admin` into
-   `tag:nova` and `tag:runner` as `autogroup:nonroot` and `root`, and one into `tag:control` as `autogroup:nonroot`
-   only with Tailscale's `check` action (you confirm in a browser, then it holds for a while). The one tag with an
-   ssh rule is `tag:control`, into `tag:nova` and `tag:runner` as a non-root login. Nothing reaches `tag:control`
-   without a person: no tag has its port 22 or an ssh rule into it. Nothing is opened to an untagged or member
-   device. The members reach the store's ports (`tcp:5432`, `tcp:6379`) on `tag:control` too, for a fleet whose
-   store is the control node itself, so the store does not depend on an allow-all rule staying in the policy.
-   One kind of rule is removed, wherever it stands: the fleet's own machine-to-machine ssh rule, an `accept` whose
-   `src` holds only fleet tags and names `tag:nova` or `tag:runner`, whose `dst` holds only `tag:nova` and
-   `tag:runner`, as `autogroup:nonroot` only (Tailscale SSH takes the source node for the person, so that rule lets a
-   CI job on one machine log in to another as its login, which sudoes with no password). An ssh rule of any other
-   shape that still names `tag:nova` or `tag:runner` on both sides (a person in its `src`, `root`, `check`) is
-   someone's own: it is kept and reported (`UP TAILNET MACHINE-SSH`), and it acts only on a machine serving
-   Tailscale SSH, which `ssh-names` fails. Nothing else the policy has is removed or replaced, so the
-   default policy's allow-all `acls` rule still allows all. It is written (`POST` with `If-Match`, HuJSON) only when
-   the merge added or removed something (under `--check`, `policy=would-merge`); a 412 reads it again and retries
-   once; a second run writes nothing.
+1. The policy: `GET /api/v2/tailnet/-/acl` as HuJSON with its ETag. The fleet's file
+   (`cmd/nova-fleet/tailscale-acl.hujson`, `nova-fleet show tailscale-acl`) is the whole policy: when the live one's
+   meaning differs (comments and layout aside), it is REPLACED by the file (`POST` with `If-Match`, HuJSON; a 412 reads
+   it again and retries once; under `--check`, `policy=would-replace`; a second run writes nothing). It is never merged:
+   a merge kept the admin console's default allow-all grant, its member-to-self root ssh rule and its funnel
+   nodeAttrs, so every machine reached every port on every other (fleet audit 2026-12-11). A rule someone adds in the
+   console is gone after the next `up`: put it in the file.
+
+   The file names trust, one tag per device: `tag:control` (the control node), `tag:runner` (anything that runs code
+   we did not write: CI runners, benches, sprint workers), `tag:git` (the git hosts), `tag:infra` (managed hosts that
+   never run work), `tag:robot` (a robotgamedevelopers-only worker: git-robot, never git-mas; the role never sets
+   it), and the legacy `tag:nova` (the owner's laptop alone, kept as it is: `nova_tailscale_keep`). A device may add
+   service tags that name what it serves (`tag:git-robot`, `tag:git-mas`, `tag:monitor`, `tag:inky`:
+   `nova_tailscale_service_tags`), so the policy holds no addresses and no user. `up` and the `tailscale` role read
+   both lists from `roles/tailscale/defaults/main.yml`. The control node is found as the node the run comes from (its
+   own `tailscale status` Self.ID), never by its current tag. A replace prints one `UP TAILNET REMOVED <section>
+   <rule>` line for each rule of the live policy the file does not hold (`WOULD-REMOVE` under `--check`). A read with
+   no ETag is refused: the write is always conditional. Your own devices (`autogroup:admin`) and the control node reach everything;
+   a runner reaches the bus and the store on the control node (`tcp:6379`, `tcp:5432`), git-gate and Forgejo on the git
+   hosts (`tcp:22`, `tcp:443`), the inky servers, and the monitoring host's Loki; nothing on another runner, nothing on
+   the managed hosts, and no sshd but the git hosts'. Each grant names the flow it serves. Its `tests` run on every
+   save, so a policy that lets a runner move sideways is refused by the API itself. No `nodeAttrs`: Funnel is granted
+   to no one. Tailscale SSH rules are non-root only, `check` for people.
 
    **Machine to machine is refused, by design.** The rule is "CI jobs should not have root or sudo, nor any way to
    get it" (the fleet's owner, 2026-11-10). A CI job runs as a machine's login, and that login sudoes with no
-   password, so a machine that can log in to another gives a job root there. No machine's login can: Tailscale SSH
-   is off (`nova_tailscale_ssh`), no ssh rule names a machine's tag, and a login's `authorized_keys` holds its
-   provider's first keys and the control node's key, never another machine's. The control node is the one way in,
-   and a transfer between machines goes through it. `ssh-names` checks both every run.
-2. This node tagged `tag:control` (`POST /api/v2/device/<Self.ID>/tags`, its tags kept); a node not on the tailnet is
-   first joined with a minted `tag:control` key (`tailscale up --reset --auth-key=file:/dev/stdin`, the key on stdin;
+   password, so a machine that can log in to another gives a job root there. No machine's login can: no grant opens a
+   machine's sshd to another machine (the git hosts' sshd serves git-gate only), Tailscale SSH is off
+   (`nova_tailscale_ssh`), no ssh rule has a machine's tag as its source but the control node's, and a login's
+   `authorized_keys` holds its provider's first keys and the control node's key, never another machine's. The control
+   node is the one way in, and a transfer between machines goes through it. `ssh-names` checks both every run.
+
+   **Device approval is on** (tailnet setting): a new device waits for approval. `up` and the `tailscale` play mint
+   single-use, pre-authorized keys (the admin token's approval of one device, for ten minutes) and then approve the
+   device through the API (`POST /api/v2/device/<id>/authorized`). Never mint a reusable key: one lets whoever holds
+   it add nodes with no human step.
+2. This node tagged exactly `tag:control` (`POST /api/v2/device/<Self.ID>/tags`); a node not on the tailnet is
+   first joined with a minted `tag:control` key, then approved, (`tailscale up --reset --auth-key=file:/dev/stdin`, the key on stdin;
    `sudo` on Linux). A device of yours tagged this way is owned by the tag from then on, not by your account.
 3. Each machine named that is on the tailnet (the one peer whose MagicDNS label, the DNS name before its first dot,
-   is the machine's name; two such peers stop the run, naming both, and nothing is tagged) given `tag:nova` (and `tag:runner` with `--runners`) the same way; for
-   each that is not, a key from `POST /api/v2/tailnet/-/keys`: single use, pre-authorized, those tags, an hour. It is
+   is the machine's name; two such peers stop the run, naming both, and nothing is tagged) given exactly `tag:runner` and its service tags the
+   same way (up makes workers only; a machine in `nova_tailscale_keep` is left as it is); for each that is not, a key from `POST /api/v2/tailnet/-/keys`: single use, not
+   reusable, pre-authorized, `tag:runner`, ten minutes. It is
    held in memory and reaches only that machine's play, as `NOVA_FLEET_AUTHKEY` in its environment.
 
 **What the play does, per machine:**

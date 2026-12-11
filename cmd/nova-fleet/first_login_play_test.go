@@ -222,7 +222,7 @@ func TestTailscaleRoleReadsUpsKeyFirst(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal(b, &tasks))
 	i := taskIndex(tasks, "join (Linux, macOS)")
 	require.GreaterOrEqual(t, i, 0)
-	assert.Equal(t, "{{ lookup('ansible.builtin.env', 'NOVA_FLEET_AUTHKEY') or lookup('ansible.builtin.env', 'TAILSCALE_AUTHKEY') }}",
+	assert.Equal(t, "{{ lookup('ansible.builtin.env', 'NOVA_FLEET_AUTHKEY') or lookup('ansible.builtin.env', 'TAILSCALE_AUTHKEY') or (ts_minted.json.key | default('')) }}",
 		asText(tasks[i]["vars"].(map[string]any)["ts_authkey"]))
 	up := roleTask(t, "roles/tailscale/tasks/main.yml", "tailscale up as")
 	assert.Equal(t, "{{ ts_authkey }}", asText(up["ansible.builtin.command"].(map[string]any)["stdin"]))
@@ -256,4 +256,41 @@ func toTasks(v any) []map[string]any {
 		out = append(out, x.(map[string]any))
 	}
 	return out
+}
+
+// TestTailscaleRoleMintsSingleUseKeysAndApproves: a join with no key given mints a single-use (never reusable),
+// non-ephemeral key for the machine's own tags, short-lived, with its result hidden; the joined device is then
+// approved through the API (device approval is on); and the tags come by role, never the retired tag:nova.
+func TestTailscaleRoleMintsSingleUseKeysAndApproves(t *testing.T) {
+	t.Parallel()
+	mint := roleTask(t, "roles/tailscale/tasks/main.yml", "a single-use key minted for this join (no key given, TAILSCALE_API_KEY present)")
+	uri := mint["ansible.builtin.uri"].(map[string]any)
+	assert.Equal(t, "https://api.tailscale.com/api/v2/tailnet/-/keys", uri["url"])
+	create := uri["body"].(map[string]any)["capabilities"].(map[string]any)["devices"].(map[string]any)["create"].(map[string]any)
+	assert.Equal(t, false, create["reusable"])
+	assert.Equal(t, false, create["ephemeral"])
+	assert.Equal(t, "{{ ts_tags }}", create["tags"])
+	assert.Equal(t, "{{ nova_tailscale_key_life | int }}", uri["body"].(map[string]any)["expirySeconds"])
+	assert.Equal(t, true, mint["no_log"])
+	ok := roleTask(t, "roles/tailscale/tasks/main.yml", "the joined device approved through the Tailscale API")
+	assert.Contains(t, asText(ok["ansible.builtin.uri"].(map[string]any)["url"]), "/authorized")
+	assert.Equal(t, true, ok["no_log"])
+	d, err := os.ReadFile("roles/tailscale/defaults/main.yml")
+	require.NoError(t, err)
+	var defaults map[string]any
+	require.NoError(t, yaml.Unmarshal(d, &defaults))
+	assert.LessOrEqual(t, defaults["nova_tailscale_key_life"], 3600, "a join key lives an hour at most")
+	assert.NotContains(t, asText(defaults["nova_tailscale_tags"]), "tag:nova")
+	assert.NotContains(t, asText(defaults["nova_tailscale_tags"]), "tag:robot", "the role never sets tag:robot")
+	// the control node is found by its own tailnet node, never by its tag or an inventory connection type
+	tags := roleTask(t, "roles/tailscale/tasks/main.yml", "the tags this machine carries")
+	ctl := asText(tags["vars"].(map[string]any)["ts_ctl"])
+	assert.Contains(t, ctl, "ts_control_id")
+	assert.NotContains(t, ctl, "tag:control")
+	assert.NotContains(t, ctl, "ansible_connection")
+	assert.Contains(t, asText(tags["ansible.builtin.set_fact"].(map[string]any)["ts_tags"]), "nova_tailscale_keep")
+	for _, tag := range []string{"tag:git", "tag:infra", "tag:runner"} {
+		assert.Contains(t, asText(defaults["nova_tailscale_tags"]), tag)
+		assert.Contains(t, string(fleetSource()), `"`+tag+`"`, "the policy owns every tag the role sets")
+	}
 }
