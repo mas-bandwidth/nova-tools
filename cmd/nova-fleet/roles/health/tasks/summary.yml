@@ -1,0 +1,105 @@
+---
+# The run's per-host summary for the fleet page (nova-config dash --health <file>), written once, on
+# nova_health_summary_host at nova_health_summary_path (health.yml's last post_task; cmd/nova-fleet/README.md,
+# "health"). Only a whole run writes one: both variables set, no --limit (a limited run would replace the fleet's
+# summary with a part of it), and no --tags (health.yml's include is untagged). Under --check too: the hourly
+# health-watch runs --check. The copy is atomic (a temp file, then a rename), 0640.
+#
+# Nothing a machine printed is copied: each field is re-derived from what the run registered, to the grammar the dash
+# reads (cmd/nova-config/dashview.go), so a line holds ASCII only and one machine's text cannot make another's line:
+#   HEALTH <machine> DISK <machine> <part=n% ...>     the receipt's disk report, or `HEALTH <machine> ok` without one
+#   HEALTH FAIL <machine>: <reason>; ...             each reason the play writes, else "another reason (read the health run)"
+#   HEALTH FAIL <machine>: the run failed on it before its receipt (read the health run)
+#   HOUSEKEEPING <machine> <when (why): removed n (size), ended when>, or none, or "unrecognised (read the health run)"
+#   fatal: [<machine>]: UNREACHABLE!                 the run registered nothing of it
+# A Mac ends after its sshd check (end_host): ok when sshd took its config, failed with the reason when not.
+- name: the health summary for the fleet page
+  when:
+    - nova_health_summary_host | default('') | length > 0
+    - nova_health_summary_path | default('') | length > 0
+    - ansible_limit is not defined
+  block:
+    - name: the health summary, assembled on the control node
+      ansible.builtin.set_fact:
+        health_summary_lines: >-
+          {%- set out = ['# nova-fleet health summary: one block per machine of this run, written by the health play'] -%}
+          {%- for h in ansible_play_hosts_all | sort if h is match(re_host) -%}
+          {%-   set hv = hostvars[h] -%}
+          {%-   set darwin = (hv.nova_system | default((hv.ansible_facts | default({})).get('system', ''))) == 'Darwin' -%}
+          {%-   if hv.health_sshd is not defined -%}
+          {%-     set _ = out.append('fatal: [' ~ h ~ ']: UNREACHABLE!') -%}
+          {%-   else -%}
+          {%-     set reasons = (hv.health_sshd.stdout_lines | default([])) if darwin else (hv.health_wrong | default([])) -%}
+          {%-     set why = [] -%}
+          {%-     for r0 in reasons -%}
+          {%-       set r = r0 | string | trim -%}
+          {%-       if r is match(re_fail_disk) or r is match(re_fail_panic) or r in fail_fixed -%}
+          {%-         set _ = why.append(r) -%}
+          {%-       elif r is match(re_fail_opener) -%}
+          {%-         set _ = why.append(r | regex_search(re_fail_opener)) -%}
+          {%-       else -%}
+          {%-         set _ = why.append('another reason (read the health run)') -%}
+          {%-       endif -%}
+          {%-     endfor -%}
+          {%-     if why -%}
+          {%-       set _ = out.append('HEALTH FAIL ' ~ h ~ ': ' ~ (why | join('; '))) -%}
+          {%-     elif not darwin and hv.health_wrong is not defined -%}
+          {%-       set _ = out.append('HEALTH FAIL ' ~ h ~ ': the run failed on it before its receipt (read the health run)') -%}
+          {%-     endif -%}
+          {%-     set disk = (hv.health_show.stdout | default('') | string) | regex_search(re_disk) | default('', true) -%}
+          {%-     if disk -%}
+          {%-       set _ = out.append('HEALTH ' ~ h ~ ' DISK ' ~ h ~ ' ' ~ (disk | regex_replace(re_disk_head, '') | trim)) -%}
+          {%-     elif not why and (darwin or hv.health_wrong is defined) -%}
+          {%-       set _ = out.append('HEALTH ' ~ h ~ ' ok') -%}
+          {%-     endif -%}
+          {%-     if (hv.health_housekeeping.stdout | default('') | string | trim) -%}
+          {%-       set body = hv.health_housekeeping.stdout | string | trim | regex_replace('^housekeeping: ', '') -%}
+          {%-       set head = body | regex_search(re_clean_head) | default('', true) -%}
+          {%-       if body is match('none(:|$)') -%}
+          {%-         set note = 'none' -%}
+          {%-       elif head -%}
+          {%-         set rest = body[head | length:] -%}
+          {%-         set more = [rest | regex_search(re_clean_removed) | default('', true), rest | regex_search(re_clean_ended) | default('', true)] | select | list -%}
+          {%-         set note = head ~ ((': ' ~ (more | join(', '))) if more else '') -%}
+          {%-       else -%}
+          {%-         set note = 'unrecognised (read the health run)' -%}
+          {%-       endif -%}
+          {%-       set _ = out.append('HOUSEKEEPING ' ~ h ~ ' ' ~ note) -%}
+          {%-     endif -%}
+          {%-   endif -%}
+          {%- endfor -%}
+          {{ out }}
+      vars:
+        # The grammar, as cmd/nova-config/dashview.go reads it (healthReason, diskPart, housekeepingNote). Each pattern is
+        # ASCII only, so what it matches is too.
+        re_host: '^[a-z0-9][a-z0-9-]*$'
+        re_fail_disk: '^DISK-(WARN|CRIT) [a-z0-9-]+ ([a-z]+=[0-9?]+% ?)+((over|at or over) [0-9]+%: [a-z]+(, ?[a-z]+)*)?$'
+        re_fail_panic: '^kernel[.]panic is not [0-9]+$'
+        re_fail_opener: '^(sshd -t refuses the live config|the crypto drop-in is set aside as /etc/ssh/00-nova-crypto[.]conf[.](disabled|invalid))'
+        fail_fixed: ['journal not persistent', 'ssh sessions not killable (OOMScoreAdjust is not 0)', 'the user slice has no MemoryMax']
+        re_disk: 'DISK(-WARN|-CRIT)? [a-z0-9-]+ ([a-z]+=[0-9?]+% ?)+'
+        re_disk_head: '^DISK(-WARN|-CRIT)? [a-z0-9-]+ '
+        re_clean_head: '^(last run at|running since) [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} UTC [(][a-z][a-z -]{0,23}[)]'
+        re_clean_removed: 'removed [0-9]+ [(][0-9]+([.][0-9]+)? ([KMGTP]i)?B[)]'
+        re_clean_ended: 'ended [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} UTC'
+      run_once: true
+      delegate_to: localhost
+      delegate_facts: false
+
+    - name: the health summary on the dash host (atomic, 0640; under --check too)
+      ansible.builtin.copy:
+        dest: "{{ nova_health_summary_path }}"
+        content: |
+          {% for line in health_summary_lines %}
+          {{ line }}
+          {% endfor %}
+        mode: "0640"
+      run_once: true
+      delegate_to: "{{ nova_health_summary_host }}"
+      check_mode: false
+      diff: false
+
+    - name: the summary receipt
+      ansible.builtin.debug:
+        msg: "HEALTH-SUMMARY host={{ nova_health_summary_host }} path={{ nova_health_summary_path }} machines={{ ansible_play_hosts_all | length }}"
+      run_once: true

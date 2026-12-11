@@ -104,3 +104,9 @@ nova_health_reboot_start_hour: 2
 nova_health_reboot_end_hour: 6
 nova_health_reboot_slots: 32
 nova_health_reboot_busy_patterns: ['nova-reserve(( --dir [^ ]+)? run | .* -- )']
+
+# The run's per-host summary for the fleet page (nova-config dash --health <file>): the machine it is written on and the
+# path there, both set or the summary is off (roles/health/tasks/summary.yml). Given for a run with -e, e.g.
+# nova-fleet health -- --check -e nova_health_summary_host=hetzner2 -e nova_health_summary_path=/home/nova/.local/state/nova/health-summary.txt
+nova_health_summary_host: ""
+nova_health_summary_path: ""
