@@ -34,7 +34,10 @@
     state: touch
     modification_time: preserve
     access_time: preserve
-  when: ansible_facts['system'] == 'Darwin'
+  become: "{{ github_runner_other }}"
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
+  when: ansible_facts['system'] == 'Darwin' and not (ansible_check_mode and github_runner_made is changed)
 
 # a dry run cannot unpack a release the dry run did not download: get_url above reports "would download" and this waits
 - name: is the release in the cache
@@ -78,6 +81,9 @@
       - -C
       - "{{ github_runner_dir }}"
     creates: "{{ github_runner_dir }}/config.sh"
+  become: "{{ github_runner_other }}"
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
   when: >-
     ansible_facts['system'] == 'Darwin'
     and not github_runner_config.stat.exists
@@ -113,11 +119,26 @@
 # once the new unit runs it. A held runner is not moved.
 - name: the directory its unit runs it from (Linux)
   ansible.builtin.command: { argv: [systemctl, show, -P, WorkingDirectory, "{{ github_runner_unit }}.service"] }
-  register: github_runner_from
+  register: github_runner_from_unit
   changed_when: false
   failed_when: false
   check_mode: false
   when: ansible_facts['system'] == 'Linux'
+
+# macOS: the daemon file names it (/Library/LaunchDaemons is world-readable); the file is rewritten for the new
+# directory only after the move below.
+- name: the directory its daemon runs it from (macOS)
+  ansible.builtin.command:
+    argv: [plutil, -extract, WorkingDirectory, raw, -o, "-", "/Library/LaunchDaemons/{{ github_runner_label_id }}.plist"]
+  register: github_runner_from_daemon
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: ansible_facts['system'] == 'Darwin'
+
+- name: the directory it runs from
+  ansible.builtin.set_fact:
+    github_runner_from: "{{ github_runner_from_daemon if ansible_facts['system'] == 'Darwin' else github_runner_from_unit }}"
 
 - name: where it moves from
   ansible.builtin.set_fact:
@@ -154,7 +175,17 @@
     - name: the moving runner is stopped where it runs
       ansible.builtin.systemd: { name: "{{ github_runner_unit }}.service", state: stopped }
       become: true
-      when: github_runner_old_dir != ''
+      when: github_runner_old_dir != '' and ansible_facts['system'] == 'Linux'
+
+    - name: the moving runner is stopped where it runs (macOS)
+      ansible.builtin.shell: |
+        l=system/{{ github_runner_label_id }}
+        launchctl bootout "$l" 2>/dev/null || true
+        for n in $(seq 1 50); do launchctl print "$l" >/dev/null 2>&1 || exit 0; sleep 0.2; done
+        echo "$l is still loaded" >&2; exit 1
+      args: { executable: /bin/sh }
+      become: true
+      when: github_runner_old_dir != '' and ansible_facts['system'] == 'Darwin'
 
     # Copied, not moved: the old directory keeps its own until it is deleted, so a failure here leaves it whole. Root
     # reads and writes nothing itself: the old directory's owner reads each file and the runner login writes it into its
@@ -165,16 +196,19 @@
         old={{ github_runner_old_dir | quote }}
         new={{ github_runner_dir | quote }}
         u={{ github_runner_user | quote }}
-        o=$(stat -c %U "$old")
+        o=$(stat -c %U "$old" 2>/dev/null || stat -f %Su "$old")
+        # as <login> <command>...: runuser on Linux, sudo on macOS (root is never asked for a password)
+        as() { a=$1; shift; if command -v runuser >/dev/null 2>&1; then runuser -u "$a" -- "$@"; else sudo -n -u "$a" -- "$@"; fi; }
+        sum() { as "$1" shasum -a 256 "$2" 2>/dev/null || as "$1" sha256sum "$2"; }
         for f in .runner .credentials .credentials_rsaparams .labels; do
-          runuser -u "$o" -- test -f "$old/$f" || continue
-          runuser -u "$o" -- cat "$old/$f" \
-            | runuser -u "$u" -- sh -c 'umask 077; cat >"$1/$2.new" && mv -f "$1/$2.new" "$1/$2"' sh "$new" "$f"
+          as "$o" test -f "$old/$f" || continue
+          as "$o" cat "$old/$f" \
+            | as "$u" sh -c 'umask 077; cat >"$1/$2.new" && mv -f "$1/$2.new" "$1/$2"' sh "$new" "$f"
         done
         # a read cut short leaves an empty copy, not a failed pipe: each copy is compared with its source
         for f in .runner .credentials .credentials_rsaparams; do
-          a=$(runuser -u "$o" -- sha256sum "$old/$f" | cut -d' ' -f1)
-          b=$(runuser -u "$u" -- sha256sum "$new/$f" | cut -d' ' -f1)
+          a=$(sum "$o" "$old/$f" | cut -d' ' -f1)
+          b=$(sum "$u" "$new/$f" | cut -d' ' -f1)
           [ -n "$a" ] && [ "$a" = "$b" ] || { echo "$new/$f does not match $old/$f" >&2; exit 1; }
         done
         echo CARRIED
@@ -206,7 +240,16 @@
     - name: a failed move starts the runner where it ran
       ansible.builtin.systemd: { name: "{{ github_runner_unit }}.service", state: started }
       become: true
-      when: github_runner_old_dir != ''
+      when: github_runner_old_dir != '' and ansible_facts['system'] == 'Linux'
+
+    # the daemon file still names the old directory: it is rewritten only after the move
+    - name: a failed move starts the runner where it ran (macOS)
+      ansible.builtin.shell: |
+        launchctl print system/{{ github_runner_label_id }} >/dev/null 2>&1 && exit 0
+        launchctl bootstrap system /Library/LaunchDaemons/{{ github_runner_label_id }}.plist
+      args: { executable: /bin/sh }
+      become: true
+      when: github_runner_old_dir != '' and ansible_facts['system'] == 'Darwin'
 
     - name: the failure, named
       ansible.builtin.fail:
@@ -335,10 +378,10 @@
 
 # ---- Linux: a systemd system unit run as the login, enabled at boot ----
 # A runner login of its own: this runner's own rustup and cargo homes, made before its unit names them.
-- name: this runner's own rustup and cargo homes (Linux, a runner login of its own)
+- name: this runner's own rustup and cargo homes (a runner login of its own)
   ansible.builtin.include_tasks: runner-rust.yml
   when: >-
-    ansible_facts['system'] == 'Linux' and github_runner_user != ansible_facts['user_id'] and not ansible_check_mode
+    github_runner_user != ansible_facts['user_id'] and not ansible_check_mode
     and github_runner_shared_sdk.stat.isdir | default(false)
 
 # Its job temp, made as the login before the unit starts: a runner whose TMPDIR is missing fails its jobs' first mktemp. The
@@ -443,11 +486,32 @@
 - name: the moved runner's old directory is deleted (Linux)
   ansible.builtin.include_tasks: remove-dir.yml
   vars: { github_runner_rm: "{{ github_runner_old_dir }}" }
-  when: github_runner_old_dir != '' and not ansible_check_mode
+  when: ansible_facts['system'] == 'Linux' and github_runner_old_dir != '' and not ansible_check_mode
 
 # ---- macOS: a system LaunchDaemon dropped to the login, started at boot with nobody logged in (a LaunchAgent would
 # run only inside a logged-in GUI session, and a CI machine comes back from a reboot with none). Only a run needs
 # sudo: /Library/LaunchDaemons is world-readable, so --check reads and diffs the file as the login. ----
+# The daemon's output: a file of the runner login's in root's directory, made before the daemon names it (a job can
+# write its own log there, never replace the file with a link launchd would follow).
+- name: the daemons' log directory, root's (macOS)
+  ansible.builtin.file: { path: "{{ github_runner_macos_log_dir }}", state: directory, owner: root, group: wheel, mode: "0755" }
+  become: true
+  when: ansible_facts['system'] == 'Darwin' and not ansible_check_mode
+
+- name: this daemon's log (macOS)
+  ansible.builtin.shell: |
+    set -eu
+    f={{ (github_runner_macos_log_dir ~ '/' ~ github_runner_label_id ~ '.log') | quote }}
+    if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then rm -f -- "$f"; fi
+    [ -e "$f" ] || { : >"$f"; echo MADE; }
+    chown {{ github_runner_user | quote }} "$f"
+    chmod 0640 "$f"
+  args: { executable: /bin/sh }
+  become: true
+  register: github_runner_daemon_log
+  changed_when: "'MADE' in github_runner_daemon_log.stdout"
+  when: ansible_facts['system'] == 'Darwin' and not ansible_check_mode
+
 - name: the daemon file (macOS)
   ansible.builtin.template:
     src: runner.plist.j2
@@ -461,6 +525,9 @@
 
 - name: the log directory (macOS)
   ansible.builtin.file: { path: "{{ github_runner_dir }}/_diag", state: directory }
+  become: "{{ github_runner_other }}"
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
   when: ansible_facts['system'] == 'Darwin' and not (ansible_check_mode and github_runner_made is changed)
 
 - name: is the daemon loaded (macOS)
@@ -503,6 +570,12 @@
   when: >-
     ansible_facts['system'] == 'Darwin' and (github_runner_loaded.rc != 0
     or (github_runner_unit_file is changed and (github_runner_dir | basename) not in github_runner_hold))
+
+# its registration there was replaced by the one here, and the daemon runs it here now
+- name: the moved runner's old directory is deleted (macOS)
+  ansible.builtin.include_tasks: remove-dir.yml
+  vars: { github_runner_rm: "{{ github_runner_old_dir }}" }
+  when: ansible_facts['system'] == 'Darwin' and github_runner_old_dir != '' and not ansible_check_mode
 
 # The labels wait-idle.yml took off while this runner was made idle, back on GitHub now that it runs again.
 - name: its labels, back once it runs again

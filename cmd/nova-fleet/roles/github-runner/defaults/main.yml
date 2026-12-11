@@ -144,7 +144,7 @@ github_runner_rust_channel_components: [clippy, rustfmt]
 # runners; a runner login of its own gets root's copies in nova_shared_dir/bin, never a directory of the fleet login's.
 github_runner_bin_dir: "{{ nova_bin_dir if github_runner_user == ansible_facts['user_id'] else nova_shared_dir ~ '/bin' }}"
 github_runner_default_path_linux: "{{ github_runner_bin_dir }}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin"
-github_runner_default_path_darwin: "{{ nova_bin_dir }}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+github_runner_default_path_darwin: "{{ github_runner_bin_dir }}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 # The CPUs a Linux runner and everything its jobs start run on (the unit's CPUAffinity=), space-separated: the online
 # CPUs less those the kernel isolates from the scheduler (isolcpus), read from /sys/devices/system/cpu/{online,isolated}
@@ -186,6 +186,10 @@ github_runner_deregister: true
 # checked every github_runner_idle_delay seconds, this many times (an hour), then the run fails and the runner is left
 # running. A job is never cancelled by a run.
 github_runner_idle_retries: 240
+# Root's own record of a runner's labels taken off on GitHub while it was made idle (wait-idle.yml, idle-restore.yml),
+# one file per runner name in <dir>/labels-off, 0700: outside every runner login's home, so no job can write it or
+# point it elsewhere.
+github_runner_state_dir: "{{ '/var/db/nova-runner' if ansible_facts['system'] == 'Darwin' else '/var/lib/nova-fleet/runner' }}"
 github_runner_idle_delay: 15
 
 # Runner directories (basenames, e.g. mas-bandwidth-2) held this run: a runner busy with a job nothing can resume
@@ -336,6 +340,46 @@ github_runner_snaps_off:
 # deleted (userdel, never -r) and the home moved to /var/backups/<user>-old-home-dir-<machine> (0700). Undo: useradd
 # with the old uid and move the home back.
 github_runner_retire_stale_login: false
+
+# macOS, a runner login of its own (tasks/macos-login.yml; cmd/nova-fleet/README.md, "The runner login"): a hidden
+# standard account and a private group of the same name and id. The id is below 500, so macOS keeps it off the login
+# window and out of System Settings > Users as IsHidden does; 440 is clear of the AI users' 450..455 (ai-users-macos)
+# and of the system's own (_oahd is 441). The play refuses an id or name another account or group holds.
+github_runner_macos_uid: 440
+github_runner_macos_shell: /bin/zsh
+# The groups it is in besides its own (and everyone and localaccounts, which macOS gives every local account):
+# _developer, so Xcode's debugger and test runner attach to its own processes without an authorization prompt
+# (DevToolsSecurity, which the play turns on). Never admin, staff, wheel or the AIs' group.
+github_runner_macos_groups: [_developer]
+# The places every login shares, which the scan of what the runner login can write leaves out (each a sticky, 1777
+# directory macOS makes): the system's temp, and the per-user temp root, whose own directory is the login's.
+github_runner_macos_scratch: [/private/tmp, /private/var/tmp, /private/var/folders, /Users/Shared]
+# Volumes under /Volumes the runner login may read or enter (a host_vars list, each judged by hand: a volume of the
+# fleet login's whose root is open to others). Empty: the run fails on any volume root it reaches (RUNNER-LOGIN-REACHES).
+github_runner_macos_volumes_open: []
+# Listeners of other logins the runner login may reach, each "<login> <command> <port>" (globs; a space in a command
+# name is written _), named only once each is proven to authenticate every client: a CI job reaches anything listening
+# on loopback, a wildcard or an address of the machine. sshd (launchd's socket on 22) asks every client for a key.
+# Anything else fails the run (RUNNER-LOGIN-REACHES ... LISTEN) until it is closed or named in host_vars.
+github_runner_macos_listen_ok: ["root launchd 22"]
+# tailscaled's LocalAPI dials for any process that opens its socket (`tailscale nc <peer> 22`), past the packet filter
+# below, and Homebrew's tailscaled makes it 0666 at every start: the play makes it root's and this group's, 0660, now
+# and at every start (a LaunchDaemon watching the path), so the fleet login (an admin) keeps its CLI.
+github_runner_macos_tailscaled_socket: /var/run/tailscaled.socket
+github_runner_macos_tailscaled_group: admin
+# How often the guard (macos-login.yml) runs besides boot and each tailscaled start, in seconds.
+github_runner_macos_guard_interval: 60
+# The runner login's own connections to ssh on any tailnet address are refused by pf (Tailscale SSH on a fleet machine
+# takes a connection on the source machine's tag alone): rules in an anchor under com.apple/, which macOS's own
+# /etc/pf.conf evaluates (anchor "com.apple/*"), so /etc/pf.conf is not edited; loaded, and pf enabled with a reference
+# of its own (pfctl -E), at every boot by a LaunchDaemon.
+github_runner_macos_pf_anchor: com.apple/900.nova-runner-login
+# On a Mac whose runners carry the simulator label, a simulator device is made, booted, run in and deleted as the runner
+# login before any runner moves to it (files/macos-simulator-probe.sh): CoreSimulator in a login with no window session.
+github_runner_macos_simulator_label: simulator
+# Where a Mac's runner daemons write their output: <dir>/<label>.log, the runner login's file in root's directory.
+github_runner_macos_log_dir: /Library/Logs/nova-runner
+
 # Rootless podman's per-boot run root (tasks/containers.yml): a runner login of its own's, made by systemd-tmpfiles (it has
 # no user manager); the fleet login's /run/user/<uid> (it lingers). github_runner_uid is the login's, read there.
 github_runner_run_dir: "{{ ('/run/nova-runner/' if github_runner_user != ansible_facts['user_id'] else '/run/user/') ~ github_runner_uid | default('') }}"

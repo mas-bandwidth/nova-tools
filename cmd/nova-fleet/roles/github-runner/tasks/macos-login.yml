@@ -1,0 +1,439 @@
+---
+# The runner login of a Mac when github_runner_user is not the fleet login (cmd/nova-fleet/README.md, "The runner
+# login"): a hidden standard account of its own (files/macos-runner-login.sh), so a CI job has no root and no way to get
+# it. No password and no AuthenticationAuthority (no login at the window, by ssh password or by su; no keychain), its
+# own group and _developer only, never admin; sudo grants it nothing; sshd takes it from loopback only, with a key of
+# root's; pf refuses its ssh to the tailnet and tailscaled's socket is closed to it; its home is its own (0700); and it
+# reads nothing of the fleet login's or another home, which the run proves as that login (files/macos-runner-login-proof.sh).
+# Every refusal comes before the first write.
+- name: a runner login of its own is a plain name and an id of the play's shape (macOS)
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - github_runner_user is match('^[a-z_][a-z0-9_-]{0,31}$')
+      - github_runner_user not in ['root', 'admin', 'staff', 'wheel']
+      - (github_runner_macos_uid | int) > 400 and (github_runner_macos_uid | int) < 500
+      - github_runner_home == '/Users/' ~ github_runner_user
+      - github_runner_macos_groups | difference(['_developer']) | length == 0
+      - github_runner_macos_shell in ['/bin/zsh', '/bin/bash', '/bin/sh']
+    fail_msg: >-
+      RUNNER-LOGIN-SHAPE {{ inventory_hostname }}: github_runner_user={{ github_runner_user }} uid={{ github_runner_macos_uid }}
+      home={{ github_runner_home }} groups={{ github_runner_macos_groups | join(',') }} (want a plain lower-case name, a uid
+      401..499, home /Users/<name>, groups _developer at most); run: nova-fleet github-runners --check --diff -- -l {{ inventory_hostname }}
+
+- name: the arguments of macos-runner-login.sh
+  ansible.builtin.set_fact:
+    github_runner_macos_args: >-
+      {{ github_runner_user | quote }} {{ github_runner_macos_uid | int }} {{ github_runner_macos_shell | quote }}
+      {{ github_runner_home | quote }} {{ ansible_facts['user_id'] | quote }} {{ github_runner_macos_groups | map('quote') | join(' ') }}
+
+- name: who holds the name and id, and the fleet login's home (a read)
+  ansible.builtin.script: { cmd: "macos-runner-login.sh read {{ github_runner_macos_args }}", executable: /bin/sh }
+  register: github_runner_macos_read
+  changed_when: false
+  check_mode: false
+
+# main.yml reads github_runner_existing as unix-login.yml leaves it: ABSENT while no account holds the name
+- name: the read, parsed
+  ansible.builtin.set_fact:
+    github_runner_macos_clash: "{{ github_runner_macos_lines | select('match', '^(CLASH|NOLOGIN) ') | list }}"
+    github_runner_existing: "{{ {'stdout': 'ABSENT' if ('ABSENT ' ~ github_runner_user) in github_runner_macos_lines else 'EXISTS', 'rc': 0} }}"
+  vars:
+    github_runner_macos_lines: "{{ github_runner_macos_read.stdout_lines | map('trim') | select | list }}"
+
+# an account that holds the name or id is never taken over: it may be a person's or the system's
+- name: the name and id are free or the runner login's, and it is in no group but its own and the named ones
+  ansible.builtin.assert:
+    quiet: true
+    that: github_runner_macos_clash | length == 0
+    fail_msg: >-
+      RUNNER-LOGIN-CLASH {{ inventory_hostname }}: {{ github_runner_macos_clash | join('; ') }}; nothing was written;
+      run: dscl . -read /Users/{{ github_runner_user }} (or /Groups/<name>) to see who holds it, then choose a free id
+      with -e github_runner_macos_uid=<401..499> on this Mac, or take the login out of the group with
+      dseditgroup -o edit -d {{ github_runner_user }} -t user <group>
+
+- name: the runner login, its group, its home and DevToolsSecurity
+  ansible.builtin.script: { cmd: "macos-runner-login.sh {{ 'plan' if ansible_check_mode else 'apply' }} {{ github_runner_macos_args }}", executable: /bin/sh }
+  become: true
+  register: github_runner_macos_apply
+  changed_when: github_runner_macos_apply.stdout_lines | select('match', '^CHANGE ') | list | length > 0
+  check_mode: false
+
+- name: the runner login, planned or made
+  ansible.builtin.debug:
+    msg: >-
+      RUNNER-LOGIN {{ inventory_hostname }} {{ github_runner_user }} uid={{ github_runner_macos_uid }} home={{ github_runner_home }}
+      changes={{ github_runner_macos_apply.stdout_lines | select('match', '^CHANGE ') | list | length }}
+      {{ github_runner_macos_apply.stdout_lines | select('match', '^CHANGE ') | map('regex_replace', '^CHANGE ', '') | join('; ') }}
+      {{ '(check: nothing changed)' if ansible_check_mode else '' }}
+
+# What its jobs run, outside the fleet login's home: root's copies of the tools (the runners' default PATH starts
+# there), and ~/sdk naming the shared SDK where sdk-toolchain put one (nova_sdk_shared), as on Linux.
+- name: the shared tools
+  ansible.builtin.include_tasks: "{{ role_path }}/../nova-tools-install/tasks/shared.yml"
+
+- name: is there a shared SDK
+  ansible.builtin.stat: { path: "{{ nova_shared_dir }}/sdk/bin" }
+  register: github_runner_shared_sdk
+
+- name: the runner login's ~/sdk names it
+  ansible.builtin.shell: |
+    set -eu
+    cd {{ github_runner_home | quote }}
+    [ "$(readlink sdk 2>/dev/null)" = {{ (nova_shared_dir ~ '/sdk') | quote }} ] && exit 0
+    if [ -e sdk ] && [ ! -L sdk ]; then echo "~/sdk is not a link: left as it is" >&2; exit 1; fi
+    ln -sfn {{ (nova_shared_dir ~ '/sdk') | quote }} sdk
+    echo SET
+  args: { executable: /bin/sh }
+  become: true
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
+  register: github_runner_sdk_link
+  changed_when: "'SET' in github_runner_sdk_link.stdout"
+  when: github_runner_shared_sdk.stat.isdir | default(false) and not ansible_check_mode
+
+# sshd takes the runner login from loopback only: its authorized keys are a file of root's (ssh-localhost.yml writes the
+# loopback key there, from="127.0.0.1,::1"), so a job that writes ~/.ssh/authorized_keys opens nothing, and a session
+# of it forwards nothing. macOS's sshd is started per connection, so the next connection reads the drop-in.
+- name: the runner login's authorized keys directory, root's
+  ansible.builtin.file: { path: /etc/ssh/nova-runner-login, state: directory, owner: root, group: wheel, mode: "0755" }
+  become: true
+
+- name: sshd takes the runner login with root's keys only, forwarding nothing
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/90-nova-runner-login.conf
+    content: |
+      # managed by Ansible (fleet/github-runners.yml): a CI job's login logs in only with a key of root's, from loopback
+      # (from= on the key), and forwards nothing. A Match block in a file read by Include ends at the end of that file.
+      Match User {{ github_runner_user }}
+        AuthorizedKeysFile /etc/ssh/nova-runner-login/%u.keys
+        AuthorizedKeysCommand none
+        AuthenticationMethods publickey
+        AllowAgentForwarding no
+        AllowTcpForwarding no
+        AllowStreamLocalForwarding no
+        PermitTunnel no
+        X11Forwarding no
+        PermitUserRC no
+    owner: root
+    group: wheel
+    mode: "0644"
+    validate: /usr/sbin/sshd -t -f %s
+  become: true
+  register: github_runner_sshd
+
+# sshd's own answer for the runner login and for the fleet login: the Match holds for the first and leaks to no one.
+- name: sshd's settings for the runner login and the fleet login (a read)
+  ansible.builtin.command: { argv: [/usr/sbin/sshd, -T, -C, "user={{ item }},host=nova-fleet,addr=127.0.0.1"] }
+  become: true
+  loop: ["{{ github_runner_user }}", "{{ ansible_facts['user_id'] }}"]
+  register: github_runner_sshd_t
+  changed_when: false
+  check_mode: false
+  when: not (ansible_check_mode and github_runner_sshd is changed)
+
+- name: sshd reads the runner login's keys from root's file alone
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - github_runner_sshd_t.results[0].rc == 0 and github_runner_sshd_t.results[1].rc == 0
+      - (github_runner_sshd_t.results[0].stdout_lines | select('match', '(?i)^authorizedkeysfile ') | first | default('') | lower)
+        == 'authorizedkeysfile /etc/ssh/nova-runner-login/%u.keys'
+      - (github_runner_sshd_t.results[0].stdout_lines | select('match', '(?i)^allowtcpforwarding ') | first | default('') | lower)
+        == 'allowtcpforwarding no'
+      - "'/etc/ssh/nova-runner-login' not in (github_runner_sshd_t.results[1].stdout_lines | select('match', '(?i)^authorizedkeysfile ') | first | default(''))"
+    fail_msg: >-
+      RUNNER-LOGIN-SSHD {{ inventory_hostname }}: sshd -T for {{ github_runner_user }} says
+      {{ github_runner_sshd_t.results[0].stdout_lines | select('match', '(?i)^(authorizedkeysfile|allowtcpforwarding) ') | join(', ') }}
+      and for {{ ansible_facts['user_id'] }} {{ github_runner_sshd_t.results[1].stdout_lines | select('match', '(?i)^authorizedkeysfile ') | join(', ') }};
+      an earlier drop-in may set them first (sshd takes the first value); run: sudo /usr/sbin/sshd -T -C user={{ github_runner_user }},host=x,addr=127.0.0.1
+  when: not (ansible_check_mode and github_runner_sshd is changed)
+
+# pf refuses the runner login's own connections to ssh on any tailnet address, its own machine's among them. The rules
+# go in an anchor below com.apple/, which macOS's /etc/pf.conf evaluates (anchor "com.apple/*"), so that file is left as
+# macOS ships it. tailscaled dials for any process that can open its socket, as root, past pf: the socket is made
+# root's and the admin group's (the fleet login keeps its CLI). One LaunchDaemon, the guard, does both at boot and at
+# each start of tailscaled (it watches the socket's path): pf enabled with a reference of its own (pfctl -E) and the
+# rules loaded, the socket closed. One daemon, so the console sees one new background item.
+- name: the packet filter's rules for the runner login
+  ansible.builtin.copy:
+    dest: /etc/pf.anchors/nova-runner-login
+    content: |
+      # managed by Ansible (fleet/github-runners.yml): a CI job's login opens no ssh connection to the tailnet
+      block return out quick proto tcp from any to 100.64.0.0/10 port 22 user {{ github_runner_user }}
+      block return out quick inet6 proto tcp from any to fd7a:115c:a1e0::/48 port 22 user {{ github_runner_user }}
+    owner: root
+    group: wheel
+    mode: "0644"
+  become: true
+  register: github_runner_pf_rules
+  when: not (ansible_check_mode and 'ABSENT' in github_runner_existing.stdout)
+
+- name: the guard's directory, root's
+  ansible.builtin.file: { path: "{{ nova_shared_dir }}/libexec", state: directory, owner: root, group: wheel, mode: "0755" }
+  become: true
+
+- name: the guard, root's
+  ansible.builtin.copy:
+    dest: "{{ nova_shared_dir }}/libexec/nova-runner-login-guard.sh"
+    content: |
+      #!/bin/sh
+      # managed by Ansible (fleet/github-runners.yml), run by launchd (com.nova.runner-login-guard) at boot and whenever
+      # tailscaled makes its socket again: the socket root's and {{ github_runner_macos_tailscaled_group }}'s, 0660 (a link in its
+      # place is never followed), then pf enabled with the runner login's rules loaded in their anchor.
+      s={{ github_runner_macos_tailscaled_socket | quote }}
+      g={{ github_runner_macos_tailscaled_group | quote }}
+      a={{ github_runner_macos_pf_anchor | quote }}
+      if [ -S "$s" ] && [ ! -L "$s" ] && [ "$(stat -f '%Su:%Sg %Lp' "$s")" != "root:$g 660" ]; then
+        chown "root:$g" "$s" && chmod 0660 "$s"
+      fi
+      /sbin/pfctl -s info 2>/dev/null | grep -q '^Status: Enabled' || /sbin/pfctl -E
+      if [ "$(/sbin/pfctl -a "$a" -s rules 2>/dev/null | grep -c -E 'port (= )?(22|ssh)')" != 2 ]; then
+        /sbin/pfctl -a "$a" -f /etc/pf.anchors/nova-runner-login
+      fi
+    owner: root
+    group: wheel
+    mode: "0755"
+  become: true
+  register: github_runner_guard_script
+
+- name: launchd runs the guard at boot and at each start of tailscaled
+  ansible.builtin.copy:
+    dest: /Library/LaunchDaemons/com.nova.runner-login-guard.plist
+    content: |
+      <?xml version="1.0" encoding="UTF-8"?>
+      <!-- managed by Ansible (fleet/github-runners.yml): the runner login's pf rules and tailscaled's socket -->
+      <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+      <plist version="1.0">
+      <dict>
+        <key>Label</key>
+        <string>com.nova.runner-login-guard</string>
+        <key>ProgramArguments</key>
+        <array>
+          <string>/bin/sh</string>
+          <string>{{ nova_shared_dir }}/libexec/nova-runner-login-guard.sh</string>
+        </array>
+        <key>WatchPaths</key>
+        <array>
+          <string>{{ github_runner_macos_tailscaled_socket }}</string>
+        </array>
+        <key>RunAtLoad</key>
+        <true/>
+        <key>StartInterval</key>
+        <integer>{{ github_runner_macos_guard_interval }}</integer>
+      </dict>
+      </plist>
+    owner: root
+    group: wheel
+    mode: "0644"
+  become: true
+  register: github_runner_guard_daemon
+
+- name: pf and the socket, as they are now (a read)
+  ansible.builtin.shell: |
+    /sbin/pfctl -s info 2>/dev/null | sed -n 's/^Status: \([A-Za-z]*\).*/STATUS \1/p'
+    /sbin/pfctl -s rules 2>/dev/null | grep -q '^anchor "com.apple/\*"' && echo MAIN-ANCHOR
+    echo "RULES $(/sbin/pfctl -a {{ github_runner_macos_pf_anchor | quote }} -s rules 2>/dev/null | grep -c -E 'port (= )?(22|ssh)')"
+    s={{ github_runner_macos_tailscaled_socket | quote }}
+    [ -S "$s" ] && echo "SOCKET $(stat -f '%Su:%Sg %Lp' "$s")"
+    launchctl print system/com.nova.runner-login-guard >/dev/null 2>&1 && echo GUARD-LOADED
+    exit 0
+  args: { executable: /bin/sh }
+  become: true
+  register: github_runner_guard_now
+  changed_when: false
+  check_mode: false
+
+- name: pf evaluates the anchor (macOS's own /etc/pf.conf)
+  ansible.builtin.assert:
+    quiet: true
+    that: "'MAIN-ANCHOR' in github_runner_guard_now.stdout_lines"
+    fail_msg: >-
+      RUNNER-LOGIN-PF {{ inventory_hostname }}: pf's main rules have no anchor "com.apple/*" (/etc/pf.conf is not the one
+      macOS ships?), so the runner login's rules would never be read; run: sudo pfctl -s rules (on {{ inventory_hostname }})
+
+# Loaded once (a changed daemon file is loaded again), and run now when anything it keeps is not as it keeps it.
+- name: the guard is loaded and has run
+  ansible.builtin.shell: |
+    set -eu
+    l=system/com.nova.runner-login-guard
+    if [ {{ github_runner_guard_reload | string | quote }} = True ] && launchctl print "$l" >/dev/null 2>&1; then
+      launchctl bootout "$l" || true
+    fi
+    if launchctl print "$l" >/dev/null 2>&1; then
+      launchctl kickstart "$l"
+    else
+      launchctl bootstrap system /Library/LaunchDaemons/com.nova.runner-login-guard.plist
+    fi
+    for n in $(seq 1 50); do
+      [ "$(/sbin/pfctl -a {{ github_runner_macos_pf_anchor | quote }} -s rules 2>/dev/null | grep -c -E 'port (= )?(22|ssh)')" = 2 ] && break
+      sleep 0.2
+    done
+    echo RAN
+  args: { executable: /bin/sh }
+  become: true
+  register: github_runner_guard_run
+  changed_when: "'RAN' in github_runner_guard_run.stdout"
+  vars:
+    github_runner_guard_reload: "{{ github_runner_guard_daemon is changed }}"
+  when: >-
+    not ansible_check_mode and (github_runner_pf_rules is changed or github_runner_guard_script is changed
+    or github_runner_guard_daemon is changed or 'GUARD-LOADED' not in github_runner_guard_now.stdout_lines
+    or 'STATUS Enabled' not in github_runner_guard_now.stdout_lines or 'RULES 2' not in github_runner_guard_now.stdout_lines
+    or (github_runner_guard_now.stdout_lines | select('match', '^SOCKET ') | reject('equalto', 'SOCKET root:' ~ github_runner_macos_tailscaled_group ~ ' 660') | list | length > 0))
+
+# sudo's own answer for the login, read as root in the C locale: any rule that names it (a group, a drop-in, ALL) fails
+# the run.
+- name: sudo grants the runner login nothing
+  ansible.builtin.command: { argv: [sudo, -n, -l, -U, "{{ github_runner_user }}"] }
+  environment: { LC_ALL: C, LANG: C }
+  become: true
+  register: github_runner_sudo
+  changed_when: false
+  failed_when: "'is not allowed to run sudo' not in github_runner_sudo.stdout"
+  check_mode: false
+  when: not (ansible_check_mode and 'ABSENT' in github_runner_existing.stdout)
+
+# The proof, as the runner login: it reads nothing of the fleet login's (home, ~/.ssh, the seat keys in
+# ~/.config/nova-secrets, ~/.nexus) or of another home, enters no data volume but those accepted (whose trees hold no
+# key, token or credential it can read), owns and may write nothing outside its home and the shared scratch places
+# (by mode or ACL, on every writable volume), its home is its own, and no other login's TCP listener it can reach is
+# left but those proven to authenticate (github_runner_macos_listen_ok). Nothing is changed here.
+- name: what the runner login can read and write, as that login
+  ansible.builtin.script:
+    cmd: >-
+      macos-runner-login-proof.sh {{ github_runner_user | quote }} {{ github_runner_home | quote }} {{ ansible_facts['user_id'] | quote }}
+      {{ github_runner_macos_scratch | join(' ') | quote }}
+    executable: /bin/sh
+  environment:
+    PROOF_VOLUMES_OPEN: "{{ github_runner_macos_volumes_open | join('\n') }}"
+    PROOF_LISTEN_OK: "{{ github_runner_macos_listen_ok | join('\n') }}"
+  become: true
+  register: github_runner_macos_proof
+  changed_when: false
+  check_mode: false
+  when: not (ansible_check_mode and 'ABSENT' in github_runner_existing.stdout)
+
+- name: a scan that did not run to its end fails the run
+  ansible.builtin.fail:
+    msg: "RUNNER-LOGIN-SCAN {{ inventory_hostname }} {{ github_runner_user }}: the scan did not finish (rc={{ github_runner_macos_proof.rc }}): {{ github_runner_macos_proof.stderr | default('') | trim }}"
+  when: github_runner_macos_proof.rc is defined and (github_runner_macos_proof.rc != 0 or 'SCAN-DONE' not in github_runner_macos_proof.stdout_lines | map('trim') | list)
+
+- name: anything of another login's it reaches, or anything outside its home it may write, fails the run
+  ansible.builtin.fail:
+    msg: >-
+      RUNNER-LOGIN-REACHES {{ inventory_hostname }} {{ github_runner_user }}: {{ github_runner_macos_found[:50] | join('; ') }};
+      close each (OPEN: chmod o-rx or remove the ACL entry, or for a volume of the fleet login's that the runner login may
+      read, name it in github_runner_macos_volumes_open in host_vars/{{ inventory_hostname }}.yml, which scans its tree;
+      SECRET: chmod o-r or move it off the volume; NOOWNERS: diskutil enableOwnership <volume>; WRITABLE: chmod o-w, remove
+      the ACL entry or take its owner back; LISTEN: stop the program, or once it is proven to authenticate every client,
+      name "<login> <command> <port>" in github_runner_macos_listen_ok in host_vars/{{ inventory_hostname }}.yml), then run again
+  vars:
+    github_runner_macos_found: "{{ github_runner_macos_proof.stdout_lines | map('trim') | select('match', '^(OPEN|SECRET|NOOWNERS|HOMEMODE|WRITABLE|LISTEN) ') | list }}"
+  when: github_runner_macos_found | default([]) | length > 0 and github_runner_macos_proof.stdout_lines is defined
+
+# The live refusals: pf refuses its ssh connection to this machine's own tailnet address (which root reaches), and
+# tailscaled's socket refuses it. Read under --check too, once the login exists.
+- name: the runner login reaches no ssh on the tailnet and not tailscaled (as that login)
+  ansible.builtin.shell: |
+    set -u
+    ts=$(command -v tailscale || echo /opt/homebrew/bin/tailscale)
+    ip=$("$ts" ip -4 2>/dev/null | head -n 1)
+    if [ -z "$ip" ]; then echo "NO-TAILNET"; exit 0; fi
+    if /usr/bin/nc -z -G 3 "$ip" 22 >/dev/null 2>&1; then echo ROOT-REACHES; fi
+    if sudo -n -u {{ github_runner_user | quote }} /usr/bin/nc -z -G 3 "$ip" 22 >/dev/null 2>&1; then echo "LOGIN-REACHES-SSH $ip"; fi
+    s={{ github_runner_macos_tailscaled_socket | quote }}
+    if [ -S "$s" ] && sudo -n -u {{ github_runner_user | quote }} test -w "$s"; then echo "LOGIN-REACHES-TAILSCALED $s"; fi
+    exit 0
+  args: { executable: /bin/sh }
+  become: true
+  register: github_runner_macos_net
+  changed_when: false
+  check_mode: false
+  when: not (ansible_check_mode and 'ABSENT' in github_runner_existing.stdout)
+
+- name: pf and tailscaled refuse the runner login
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - "'ROOT-REACHES' in github_runner_macos_net.stdout_lines or 'NO-TAILNET' in github_runner_macos_net.stdout_lines"
+      - github_runner_macos_net.stdout_lines | select('match', '^LOGIN-REACHES') | list | length == 0
+    fail_msg: >-
+      RUNNER-LOGIN-NET {{ inventory_hostname }}: {{ github_runner_macos_net.stdout_lines | join('; ') or 'nothing read' }}
+      (want ROOT-REACHES and no LOGIN-REACHES: root's connection to ssh on the tailnet address is the control, the runner
+      login's must be refused); run: sudo pfctl -a {{ github_runner_macos_pf_anchor }} -s rules; ls -l {{ github_runner_macos_tailscaled_socket }}
+  when: github_runner_macos_net.stdout_lines is defined and not ansible_check_mode
+
+# A Mac whose runners carry the simulator label: a simulator device made, booted, run in and deleted as the runner
+# login, from a launchd job of the system domain as its runners run (files/macos-simulator-probe.sh), before any runner
+# moves to it. A failure fails the run with the probe's log, and nothing moves.
+- name: the simulator works for the runner login (macOS, a simulator runner)
+  when: >-
+    not ansible_check_mode and github_runner_macos_simulator_label in (nova_runner_scopes | default([])
+    | map(attribute='labels') | map('default', []) | flatten | list + github_runner_labels | default([]) | list)
+  block:
+    - name: the probe's directory, root's
+      ansible.builtin.tempfile: { state: directory, path: /private/var/run, prefix: nova-sim-probe. }
+      become: true
+      register: github_runner_sim_dir
+
+    - name: the probe, root's
+      ansible.builtin.copy: { src: macos-simulator-probe.sh, dest: "{{ github_runner_sim_dir.path }}/probe.sh", owner: root, group: wheel, mode: "0755" }
+      become: true
+
+    - name: the probe, run by launchd as the runner login (the system domain, as its runners run)
+      ansible.builtin.shell: |
+        set -u
+        d={{ github_runner_sim_dir.path | quote }}
+        chmod 0755 "$d"
+        : >"$d/log"; chown {{ github_runner_user | quote }} "$d/log"
+        cat >"$d/probe.plist" <<PLIST
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+        <key>Label</key><string>com.nova.runner-login-sim-probe</string>
+        <key>UserName</key><string>{{ github_runner_user }}</string>
+        <key>ProgramArguments</key><array><string>/bin/sh</string><string>$d/probe.sh</string><string>{{ github_runner_home }}/.nova-sim-probe</string></array>
+        <key>EnvironmentVariables</key><dict><key>HOME</key><string>{{ github_runner_home }}</string></dict>
+        <key>StandardOutPath</key><string>$d/log</string>
+        <key>StandardErrorPath</key><string>$d/log</string>
+        <key>RunAtLoad</key><true/>
+        </dict></plist>
+        PLIST
+        launchctl bootstrap system "$d/probe.plist"
+        # the verdict is the exit status of the probe as launchd saw it, never its log (written by the runner login)
+        code=
+        for n in $(seq 1 600); do
+          code=$(launchctl print system/com.nova.runner-login-sim-probe 2>/dev/null | sed -n 's/^[[:space:]]*last exit code = \([0-9][0-9]*\).*/\1/p' | head -n 1)
+          [ -n "$code" ] && break
+          sleep 1
+        done
+        launchctl bootout system/com.nova.runner-login-sim-probe 2>/dev/null
+        cat "$d/log"
+        echo "SIM-EXIT ${code:-none}"
+        [ "$code" = 0 ]
+      args: { executable: /bin/sh }
+      become: true
+      register: github_runner_sim_probe
+      changed_when: false
+      failed_when: false
+  always:
+    - name: the probe's directory is removed
+      ansible.builtin.file: { path: "{{ github_runner_sim_dir.path }}", state: absent }
+      become: true
+      when: github_runner_sim_dir.path is defined
+
+- name: the simulator probe's receipt
+  ansible.builtin.debug:
+    msg: "RUNNER-LOGIN-SIMULATOR {{ inventory_hostname }} {{ github_runner_user }}: {{ github_runner_sim_probe.stdout_lines | join('; ') }}"
+  when: github_runner_sim_probe.rc is defined
+
+- name: a simulator runner's login runs the simulator
+  ansible.builtin.assert:
+    quiet: true
+    that: github_runner_sim_probe.rc == 0
+    fail_msg: >-
+      RUNNER-LOGIN-SIMULATOR-FAILED {{ inventory_hostname }} {{ github_runner_user }}: the receipt above; no runner moved.
+      Keep this Mac's simulator runners on the fleet login for the run (-e github_runner_user={{ ansible_facts['user_id'] }})
+      and see cmd/nova-fleet/README.md, "The runner login"
+  when: github_runner_sim_probe.rc is defined

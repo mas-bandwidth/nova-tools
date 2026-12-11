@@ -17,6 +17,9 @@
     github_runner_stray_url: >-
       {{ ((github_runner_stray_file.content | b64decode | regex_search('"gitHubUrl"[ ]*:[ ]*"(https://[^"]+)"', '\1') or ['']) | first)
          if github_runner_stray_file.content is defined else '' }}
+    github_runner_stray_name: >-
+      {{ ((github_runner_stray_file.content | b64decode | regex_search('"agentName"[ ]*:[ ]*"([^"]+)"', '\1') or ['']) | first)
+         if github_runner_stray_file.content is defined else '' }}
 
 - name: a registered stray names its url
   ansible.builtin.assert:
@@ -41,12 +44,18 @@
 
 # A runner login of its own wrote its .runner, so the url there is the login's choice: a removal token is asked only for
 # a url under an owner the record names, never for an org or repo a job picked. Otherwise the stray is only removed here.
+# Its url is used for GitHub's API only when it is exactly https://github.com/<owner>[/<repo>] and the owner is one the
+# record names (a runner login of its own wrote the file: a url with a further path would name another API); its name
+# only when it is one of this machine's runner names, and then only as the name GitHub is asked about.
 - name: a stray's url is trusted for a token
   ansible.builtin.set_fact:
     github_runner_stray_trusted: >-
-      {{ not (github_runner_other | bool)
+      {{ github_runner_stray_url is match('^https://github\.com/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)?/?$')
+         and (not (github_runner_other | bool)
          or (github_runner_stray_url | regex_replace('^https://github\.com/([^/]+)(/.*)?$', '\1'))
-            in (nova_runner_scopes | default([]) | map(attribute='url') | map('regex_replace', '^https://github\.com/([^/]+)(/.*)?$', '\1') | list) }}
+            in (nova_runner_scopes | default([]) | map(attribute='url') | map('regex_replace', '^https://github\.com/([^/]+)(/.*)?$', '\1') | list)) }}
+    github_runner_stray_gh_name: >-
+      {{ github_runner_stray_name if github_runner_stray_name is match('^' ~ (inventory_hostname | regex_escape) ~ '(-[A-Za-z0-9._-]+)?-[0-9]+$') else '' }}
 
 - name: an untrusted stray url, named
   ansible.builtin.debug:
@@ -63,6 +72,7 @@
   ansible.builtin.include_tasks: unix-retire.yml
   vars:
     runner_index: "{{ github_runner_stray_index }}"
+    github_runner_retire_gh_name: "{{ github_runner_stray_gh_name if github_runner_stray_trusted | bool else '' }}"
     github_runner_retire_name: "{{ github_runner_stray if github_runner_stray is not match('^.+-[0-9]+$') else '' }}"
 
 - name: the next retire is trusted again

@@ -10,8 +10,8 @@ import (
 // (roles/github-runner/tasks/ssh-localhost.yml; cmd/nova-fleet/README.md, "ssh localhost"). The play's own last task
 // is the proof on the machine: a real `ssh localhost true` as the login.
 
-// The include runs on a Mac only, for the fleet login's own runners, on by default, and --tags ssh-localhost runs it
-// alone.
+// The include runs on a Mac only, for the fleet login's own runners or a runner login of its own, on by default, and
+// --tags ssh-localhost runs it alone.
 func TestSSHLocalhostIncludeIsMacOnlyAndTagged(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, true, runnerDefaults(t)["github_runner_ssh_localhost"], "every Mac by default")
@@ -24,7 +24,7 @@ func TestSSHLocalhostIncludeIsMacOnlyAndTagged(t *testing.T) {
 	when := asText(inc["when"])
 	assert.Contains(t, when, "ansible_facts['system'] == 'Darwin'", "never a Linux runner login: there a machine's sshd refuses it")
 	assert.Contains(t, when, "github_runner_ssh_localhost | bool")
-	assert.Contains(t, when, "not github_runner_other | bool", "the fleet login's own runners only")
+	assert.NotContains(t, when, "github_runner_other", "a Mac's runner login of its own gets it too")
 
 	// On a Linux bench, the fleet login (never the runner login, which sshd refuses): its own home and name.
 	lin := runnerTask(t, roleTaskFile(t, "main.yml"), "ssh localhost as the fleet login (Linux bench)")
