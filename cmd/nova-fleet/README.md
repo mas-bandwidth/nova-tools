@@ -1355,8 +1355,14 @@ one. On a Mac machine, open the Tailscale app once at its console and approve it
 
    The file names trust, one tag per device: `tag:control` (the control node), `tag:runner` (anything that runs code
    we did not write: CI runners, benches, sprint workers), `tag:git` (the git hosts), `tag:infra` (managed hosts that
-   never run work), `tag:robot` (a robotgamedevelopers-only worker: git-robot, never git-mas), and the legacy
-   `tag:nova` (the owner's laptop alone). Your own devices (`autogroup:admin`) and the control node reach everything;
+   never run work), `tag:robot` (a robotgamedevelopers-only worker: git-robot, never git-mas; the role never sets
+   it), and the legacy `tag:nova` (the owner's laptop alone, kept as it is: `nova_tailscale_keep`). A device may add
+   service tags that name what it serves (`tag:git-robot`, `tag:git-mas`, `tag:monitor`, `tag:inky`:
+   `nova_tailscale_service_tags`), so the policy holds no addresses and no user. `up` and the `tailscale` role read
+   both lists from `roles/tailscale/defaults/main.yml`. The control node is found as the node the run comes from (its
+   own `tailscale status` Self.ID), never by its current tag. A replace prints one `UP TAILNET REMOVED <section>
+   <rule>` line for each rule of the live policy the file does not hold (`WOULD-REMOVE` under `--check`). A read with
+   no ETag is refused: the write is always conditional. Your own devices (`autogroup:admin`) and the control node reach everything;
    a runner reaches the bus and the store on the control node (`tcp:6379`, `tcp:5432`), git-gate and Forgejo on the git
    hosts (`tcp:22`, `tcp:443`), the inky servers, and the monitoring host's Loki; nothing on another runner, nothing on
    the managed hosts, and no sshd but the git hosts'. Each grant names the flow it serves. Its `tests` run on every
@@ -1379,8 +1385,8 @@ one. On a Mac machine, open the Tailscale app once at its console and approve it
    first joined with a minted `tag:control` key, then approved, (`tailscale up --reset --auth-key=file:/dev/stdin`, the key on stdin;
    `sudo` on Linux). A device of yours tagged this way is owned by the tag from then on, not by your account.
 3. Each machine named that is on the tailnet (the one peer whose MagicDNS label, the DNS name before its first dot,
-   is the machine's name; two such peers stop the run, naming both, and nothing is tagged) given exactly `tag:runner` the
-   same way (up makes workers only); for each that is not, a key from `POST /api/v2/tailnet/-/keys`: single use, not
+   is the machine's name; two such peers stop the run, naming both, and nothing is tagged) given exactly `tag:runner` and its service tags the
+   same way (up makes workers only; a machine in `nova_tailscale_keep` is left as it is); for each that is not, a key from `POST /api/v2/tailnet/-/keys`: single use, not
    reusable, pre-authorized, `tag:runner`, ten minutes. It is
    held in memory and reaches only that machine's play, as `NOVA_FLEET_AUTHKEY` in its environment.
 

@@ -281,6 +281,14 @@ func TestTailscaleRoleMintsSingleUseKeysAndApproves(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal(d, &defaults))
 	assert.LessOrEqual(t, defaults["nova_tailscale_key_life"], 3600, "a join key lives an hour at most")
 	assert.NotContains(t, asText(defaults["nova_tailscale_tags"]), "tag:nova")
+	assert.NotContains(t, asText(defaults["nova_tailscale_tags"]), "tag:robot", "the role never sets tag:robot")
+	// the control node is found by its own tailnet node, never by its tag or an inventory connection type
+	tags := roleTask(t, "roles/tailscale/tasks/main.yml", "the tags this machine carries")
+	ctl := asText(tags["vars"].(map[string]any)["ts_ctl"])
+	assert.Contains(t, ctl, "ts_control_id")
+	assert.NotContains(t, ctl, "tag:control")
+	assert.NotContains(t, ctl, "ansible_connection")
+	assert.Contains(t, asText(tags["ansible.builtin.set_fact"].(map[string]any)["ts_tags"]), "nova_tailscale_keep")
 	for _, tag := range []string{"tag:git", "tag:infra", "tag:runner"} {
 		assert.Contains(t, asText(defaults["nova_tailscale_tags"]), tag)
 		assert.Contains(t, string(fleetSource()), `"`+tag+`"`, "the policy owns every tag the role sets")

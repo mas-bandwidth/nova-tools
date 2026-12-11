@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tailscale/hujson"
+	"gopkg.in/yaml.v3"
 )
 
 // tsAPI is the Tailscale API v2 (tailnet "-", the API access token's own): one request in a content type
@@ -112,29 +114,56 @@ func decodePolicy(src []byte) (map[string]any, error) {
 // merges: a rule the live policy has and the file does not (the admin console's default allow-all grant, its
 // member-to-self ssh rule, its funnel nodeAttrs) is gone after a run. The file's "tests" run on every save, so a
 // policy that lets a runner move sideways is refused by the API.
-func policy(api tsAPI, check bool) (string, error) {
+//
+// It returns what the replace removes (or, under check, would remove): each rule of the live policy the file does not
+// hold, and each top-level section the file does not have, as JSON, so the receipt says what went.
+func policy(api tsAPI, check bool) (string, []string, error) {
 	want := fleetPolicy()
 	for try := 0; ; try++ {
 		_, etag, b, err := apiDo(api, "GET", "/tailnet/-/acl", "application/hujson", "", nil)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		have, err := decodePolicy(b)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
+		removed := policyRemoved(have, want)
 		switch {
 		case canon(have) == canon(want):
-			return "unchanged", nil
+			return "unchanged", nil, nil
 		case check:
-			return "would-replace", nil
+			return "would-replace", removed, nil
+		case etag == "":
+			// without an ETag the write would be unconditional, over whatever changed since the read
+			return "", nil, fmt.Errorf("GET /tailnet/-/acl: the answer has no ETag, so the replace could not be conditional (If-Match); nothing was written")
 		}
 		code, _, _, err := apiDo(api, "POST", "/tailnet/-/acl", "application/hujson", etag, fleetSource())
 		if code == 412 && try == 0 {
 			continue
 		}
-		return "replaced", err
+		return "replaced", removed, err
 	}
+}
+
+// policyRemoved is what replacing have with want takes away: each entry of a list section (grants, acls, ssh,
+// nodeAttrs, tests, ...) that want does not hold, and each other section want lacks or holds differently.
+func policyRemoved(have, want map[string]any) (out []string) {
+	for _, k := range slices.Sorted(maps.Keys(have)) {
+		hl, hok := have[k].([]any)
+		wl, _ := want[k].([]any) // ignored: a section the file lacks holds no rule
+		switch {
+		case hok:
+			for _, r := range hl {
+				if !slices.ContainsFunc(wl, func(x any) bool { return canon(x) == canon(r) }) {
+					out = append(out, k+" "+canon(r))
+				}
+			}
+		case canon(have[k]) != canon(want[k]):
+			out = append(out, k+" "+canon(have[k]))
+		}
+	}
+	return out
 }
 
 // retag sets a device's tags to exactly want (a tag it has and want lacks, such as the retired tag:nova, is dropped);
@@ -223,9 +252,31 @@ func (u *upRun) status() (st tsStatus, on bool) {
 	return st, c == 0 && json.Unmarshal([]byte(out), &st) == nil && st.BackendState == "Running"
 }
 
+// tagRules is what the tailscale role's defaults say of tags, read by up too so the two agree: the machines kept as
+// they are (never retagged or joined by up), and each machine's service tags.
+type tagRules struct {
+	Keep    []string            `yaml:"nova_tailscale_keep"`
+	Service map[string][]string `yaml:"nova_tailscale_service_tags"`
+}
+
+// roleTags reads tagRules from the embedded roles/tailscale/defaults/main.yml; a bad file panics, as it is embedded.
+func roleTags() (r tagRules) {
+	b, err := fs.ReadFile(tree, "roles/tailscale/defaults/main.yml")
+	if err == nil {
+		err = yaml.Unmarshal(b, &r)
+	}
+	if err != nil {
+		panic("roles/tailscale/defaults/main.yml: " + err.Error())
+	}
+	return r
+}
+
 // workerTags are the tags of a machine up makes: up makes fleet workers only (a managed machine is refused), and a
-// worker runs code we did not write (CI jobs, sprint workers), so it is tag:runner and nothing else.
-var workerTags = []string{"tag:runner"}
+// worker runs code we did not write (CI jobs, sprint workers), so it is tag:runner, plus its service tags (what it
+// serves, named so the policy holds no addresses). Never the retired tag:nova.
+func workerTags(r tagRules, name string) []string {
+	return slices.Sorted(slices.Values(append([]string{"tag:runner"}, r.Service[name]...)))
+}
 
 // tailnet is up's step before reach, through the API with the one API access token: the policy is the fleet's file,
 // whole; this node is on the tailnet, tagged tag:control alone; each machine named that is on the tailnet carries
@@ -237,7 +288,7 @@ func (u *upRun) tailnet() error {
 		return fmt.Errorf("TAILSCALE_API_KEY cannot be read as one line tskey-api-... (exit %d) %s; %s", c, oneLine(why), newKey)
 	}
 	api := newTailnet(key)
-	pol, err := policy(api, u.check)
+	pol, removed, err := policy(api, u.check)
 	if err != nil {
 		return err
 	}
@@ -270,7 +321,7 @@ func (u *upRun) tailnet() error {
 			control = map[bool]string{true: "would-tag", false: "tagged"}[u.check]
 		}
 	}
-	tags := workerTags
+	rules := roleTags()
 	u.keys = map[string]string{}
 	keys, retagged := 0, 0
 	for _, m := range u.machines {
@@ -280,8 +331,12 @@ func (u *upRun) tailnet() error {
 			return err
 		case self: // this control node, in the inventory: already on the tailnet, tagged above
 			continue
+		case slices.Contains(rules.Keep, m.name) && ok: // kept as it is (nova_tailscale_keep): never retagged
+			continue
+		case slices.Contains(rules.Keep, m.name):
+			return fmt.Errorf("%s is in nova_tailscale_keep (roles/tailscale/defaults/main.yml): up neither joins nor tags it; join it at its own console", m.name)
 		case ok:
-			changed, err := retag(api, p.ID, p.Tags, tags, u.check)
+			changed, err := retag(api, p.ID, p.Tags, workerTags(rules, m.name), u.check)
 			if err != nil {
 				return err
 			}
@@ -289,7 +344,7 @@ func (u *upRun) tailnet() error {
 			continue
 		}
 		if !u.check {
-			if u.keys[m.name], err = mintKey(api, tags); err != nil {
+			if u.keys[m.name], err = mintKey(api, workerTags(rules, m.name)); err != nil {
 				return err
 			}
 		}
@@ -299,6 +354,9 @@ func (u *upRun) tailnet() error {
 		u.say("UP TAILNET WOULD policy=%s control=%s keys=%d retagged=%d (check: GETs only, nothing changed)", pol, control, keys, retagged)
 	} else {
 		u.say("UP TAILNET OK policy=%s control=%s keys=%d retagged=%d", pol, control, keys, retagged)
+	}
+	for _, r := range removed {
+		u.say("UP TAILNET %s %s (in the live policy, not in tailscale-acl.hujson)", map[bool]string{true: "WOULD-REMOVE", false: "REMOVED"}[u.check], r)
 	}
 	return nil
 }

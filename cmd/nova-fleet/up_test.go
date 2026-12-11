@@ -54,6 +54,7 @@ type fakeAPI struct {
 	calls    []string
 	keys     int
 	expired  bool // every call answers 401
+	noETag   bool // the policy is read with no ETag
 }
 
 func (a *fakeAPI) call(method, path, ctype, ifMatch string, body []byte) (int, string, []byte, error) {
@@ -63,6 +64,8 @@ func (a *fakeAPI) call(method, path, ctype, ifMatch string, body []byte) (int, s
 		return 415, "", []byte(`{"message":"content type ` + ctype + `"}`), nil
 	case a.expired:
 		return 401, "", []byte(`{"message":"API token invalid"}`), nil
+	case method == "GET" && path == "/tailnet/-/acl" && a.noETag:
+		return 200, "", []byte(a.policy), nil
 	case method == "GET" && path == "/tailnet/-/acl":
 		return 200, `"e` + strconv.Itoa(a.etag) + `"`, []byte(a.policy), nil
 	case method == "POST" && path == "/tailnet/-/acl" && a.conflict > 0:

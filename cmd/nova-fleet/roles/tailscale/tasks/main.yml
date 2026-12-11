@@ -88,12 +88,29 @@
         ts_self: "{{ (ts_status.stdout | from_json).Self | default({}) if (ts_status.stdout | default('') | trim).startswith('{') else {} }}"
         ts_state: "{{ (ts_status.stdout | from_json).BackendState | default('Absent') if (ts_status.stdout | default('') | trim).startswith('{') else 'Absent' }}"
 
-    # The control node, and a machine kept as it is (nova_tailscale_keep), keep the tags they have.
-    - name: the control node and a kept machine keep their tags
+    # The control node is the node this play runs from: the same tailnet node as the control node's own local
+    # `tailscale status` (Self.ID). Never by its current tag (a tag is what this role sets), nor by an inventory
+    # connection type (a test or a one-off inventory may reach any machine over a local connection).
+    - name: the control node's own tailnet node
+      ansible.builtin.command: "{{ nova_tailscale_control_bin }} status --json"
+      register: ts_control_status
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      delegate_to: localhost
+      become: false
+      run_once: true
+
+    - name: the tags this machine carries (control node tag:control; a kept machine as it is; else by role)
       ansible.builtin.set_fact:
-        ts_tags: "{{ ts_self.Tags | default([], true) | sort }}"
-      when: >-
-        ts_state == 'Running' and ('tag:control' in (ts_self.Tags | default([], true)) or inventory_hostname in nova_tailscale_keep)
+        ts_is_control: "{{ ts_ctl | bool }}"
+        ts_tags: >-
+          {{ ['tag:control'] if (ts_ctl | bool)
+             else ((ts_self.Tags | default([], true) | sort) if (inventory_hostname in nova_tailscale_keep and ts_state == 'Running')
+             else ts_tags) }}
+      vars:
+        ts_control_id: "{{ (ts_control_status.stdout | from_json).Self.ID | default('') if (ts_control_status.stdout | default('') | trim).startswith('{') else '' }}"
+        ts_ctl: "{{ ts_control_id | length > 0 and (ts_self.ID | default('')) == ts_control_id }}"
 
     - name: what the join must do
       ansible.builtin.set_fact:
@@ -168,6 +185,14 @@
         ts_join and not ansible_check_mode and ts_api_key | length > 0 and
         (lookup('ansible.builtin.env', 'NOVA_FLEET_AUTHKEY') or lookup('ansible.builtin.env', 'TAILSCALE_AUTHKEY')) | length == 0
 
+    # no_log hides the answer (it holds the key): its status and the key's id, never the key, are the receipt
+    - name: the key was minted (its id; the key itself never printed)
+      ansible.builtin.assert:
+        that: ts_minted.status | default(0) == 200
+        fail_msg: "{{ inventory_hostname }}: POST /tailnet/-/keys answered {{ ts_minted.status | default('nothing') }} {{ ts_minted.msg | default('') | regex_replace('tskey-[^\\s\"]*', 'tskey-REDACTED') | truncate(300) }}"
+        success_msg: "TAILNET KEY {{ inventory_hostname }} minted id={{ ts_minted.json.id | default('?') }} single-use {{ nova_tailscale_key_life }}s"
+      when: ts_minted is not skipped
+
     - name: the join has its key (refused before anything runs when it has not)
       ansible.builtin.assert:
         that: ts_authkey | length > 0
@@ -227,14 +252,18 @@
         body_format: json
         body: { authorized: true }
         status_code: 200
+      register: ts_approved
+      failed_when: false
       delegate_to: localhost
       become: false
       no_log: true
       when: ts_up is not skipped and ts_api_key | length > 0
 
-    - name: the approval, reported
-      ansible.builtin.debug:
-        msg: "TAILNET APPROVED {{ inventory_hostname }} {{ (ts_joined.stdout | from_json).Self.ID }}"
+    - name: the approval, reported (its status; the request's header holds the API key)
+      ansible.builtin.assert:
+        that: ts_approved.status | default(0) == 200
+        fail_msg: "{{ inventory_hostname }}: POST /device/{{ (ts_joined.stdout | from_json).Self.ID }}/authorized answered {{ ts_approved.status | default('nothing') }}; approve it in the admin console"
+        success_msg: "TAILNET APPROVED {{ inventory_hostname }} {{ (ts_joined.stdout | from_json).Self.ID }}"
       when: ts_up is not skipped and ts_api_key | length > 0
 
     # on a machine already joined: the hostname and Tailscale SSH set in place, with no new key

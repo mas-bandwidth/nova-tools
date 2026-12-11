@@ -1,18 +1,30 @@
 ---
 # tailscale.yml's defaults (cmd/nova-fleet/README.md, "tailscale").
 
-# The tags a machine joins with, one per machine, by role: tags name trust (cmd/nova-fleet/tailscale-acl.hujson).
-#   tag:git     the git hosts (nova_tailscale_git_hosts): Forgejo and git-gate
-#   tag:infra   a managed machine (inventory group managed: a row with no roles and no runners): never runs work
-#   tag:runner  every other machine (benches, runners, services): it runs code we did not write
-# The control node is tag:control (nova-fleet up sets it) and keeps it: a node already tagged tag:control is never
-# retagged here, and neither is a machine in nova_tailscale_keep. The retired tag:nova is dropped on a retag.
-# The key must be allowed these tags (tagOwners in the policy file).
+# The tags a machine carries (cmd/nova-fleet/tailscale-acl.hujson). One trust tag, in this order:
+#   tag:control  the control node: the node this play runs from (the controller's own tailnet node, by its local
+#                `tailscale status` Self.ID), never found by its current tag
+#   kept         a machine in nova_tailscale_keep keeps the tags it has (it is never retagged)
+#   tag:git      the git hosts (nova_tailscale_git_hosts): Forgejo and git-gate
+#   tag:infra    a managed machine (inventory group managed: a row with no roles and no runners): never runs work
+#   tag:runner   every other machine (benches, runners, services): it runs code we did not write
+# There is no tag:nova fallback (the retired tag is dropped on a retag), and this role never sets tag:robot.
+# Then the machine's service tags (nova_tailscale_service_tags), which name what it serves so the policy holds no
+# addresses. The key must be allowed these tags (tagOwners in the policy file). nova-fleet up reads
+# nova_tailscale_keep and nova_tailscale_service_tags from this file too.
 nova_tailscale_git_hosts: [git-mas, git-robot]
 nova_tailscale_keep: [macbook]   # the owner's laptop: tagged tag:nova, no runners; its tags are left as they are
+nova_tailscale_service_tags:
+  git-robot: [tag:git-robot]
+  git-mas: [tag:git-mas]
+  hetzner2: [tag:monitor]        # Prometheus, Loki, the sprint dashboard
+  mini-m5: [tag:inky]            # serves inky to the sprint workers
 nova_tailscale_tags: >-
-  {{ ['tag:git'] if inventory_hostname in nova_tailscale_git_hosts
-     else (['tag:infra'] if inventory_hostname in (groups['managed'] | default([])) else ['tag:runner']) }}
+  {{ (['tag:git'] if inventory_hostname in nova_tailscale_git_hosts
+      else (['tag:infra'] if inventory_hostname in (groups['managed'] | default([])) else ['tag:runner']))
+     + (nova_tailscale_service_tags[inventory_hostname] | default([])) }}
+# The tailscale CLI on the control node (where the play runs), to find the control node's own tailnet node.
+nova_tailscale_control_bin: tailscale
 
 # A join with no key given (NOVA_FLEET_AUTHKEY, TAILSCALE_AUTHKEY) and TAILSCALE_API_KEY in the control node's
 # environment mints its own: single-use (not reusable), non-ephemeral, pre-authorized, the machine's tags, alive this

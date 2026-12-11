@@ -124,7 +124,7 @@ func TestFleetPolicyGuardsRootAndTheControlNode(t *testing.T) {
 // policy replaces the live policy with the file, whole, never merging: the default allow-all is gone after a run.
 func TestPolicyReplaces(t *testing.T) {
 	a := &fakeAPI{policy: allowAll, conflict: 1}
-	if got, err := policy(a, false); err != nil || got != "replaced" {
+	if got, _, err := policy(a, false); err != nil || got != "replaced" {
 		t.Fatalf("policy = %q %v", got, err)
 	}
 	var methods []string
@@ -143,13 +143,13 @@ func TestPolicyReplaces(t *testing.T) {
 	}
 	// a second run: one GET, nothing written
 	a.calls = nil
-	if got, err := policy(a, false); err != nil || got != "unchanged" || len(a.calls) != 1 {
+	if got, _, err := policy(a, false); err != nil || got != "unchanged" || len(a.calls) != 1 {
 		t.Errorf("second run: %q %v calls %q", got, err, a.calls)
 	}
 	// the same meaning in another layout (comments gone, standard JSON): unchanged, nothing written
 	j, _ := hujson.Standardize(slices.Clone(fleetSource()))
 	a = &fakeAPI{policy: string(j)}
-	if got, err := policy(a, false); err != nil || got != "unchanged" || len(a.calls) != 1 {
+	if got, _, err := policy(a, false); err != nil || got != "unchanged" || len(a.calls) != 1 {
 		t.Errorf("same meaning: %q %v calls %q", got, err, a.calls)
 	}
 	// the file plus one rule (the merge-era allow-all): replaced, the extra rule gone
@@ -158,20 +158,33 @@ func TestPolicyReplaces(t *testing.T) {
 		t.Fatal("no grants list to plant the allow-all in")
 	}
 	a = &fakeAPI{policy: extra}
-	if got, err := policy(a, true); err != nil || got != "would-replace" || len(a.calls) != 1 {
+	if got, _, err := policy(a, true); err != nil || got != "would-replace" || len(a.calls) != 1 {
 		t.Errorf("check: %q %v calls %q", got, err, a.calls)
 	}
-	if got, err := policy(a, false); err != nil || got != "replaced" || a.policy != string(fleetSource()) {
+	if got, _, err := policy(a, false); err != nil || got != "replaced" || a.policy != string(fleetSource()) {
 		t.Errorf("allow-all planted: %q %v\n%s", got, err, a.policy)
 	}
 	// two 412s in a row: refused, after one retry
 	a = &fakeAPI{policy: "{}", conflict: 2}
-	if _, err := policy(a, false); err == nil || !strings.Contains(err.Error(), "HTTP 412") || len(a.calls) != 4 {
+	if _, _, err := policy(a, false); err == nil || !strings.Contains(err.Error(), "HTTP 412") || len(a.calls) != 4 {
 		t.Errorf("two conflicts: %v calls %q", err, a.calls)
+	}
+	// what the replace removes is reported: the default's allow-all acl, member-to-self ssh and funnel
+	a = &fakeAPI{policy: allowAll}
+	got, removed, err := policy(a, true)
+	all := strings.Join(removed, "\n")
+	if err != nil || got != "would-replace" || !strings.Contains(all, `acls {"action":"accept","dst":["*:*"],"src":["*"]}`) ||
+		!strings.Contains(all, `"dst":["autogroup:self"]`) || !strings.Contains(all, `nodeAttrs {"attr":["funnel"]`) || len(a.calls) != 1 {
+		t.Errorf("removed: %q %v\n%s", got, err, all)
+	}
+	// no ETag on the read: refused, never an unconditional write
+	a = &fakeAPI{policy: allowAll, noETag: true}
+	if _, _, err := policy(a, false); err == nil || !strings.Contains(err.Error(), "no ETag") || len(a.calls) != 1 {
+		t.Errorf("no ETag: %v calls %q", err, a.calls)
 	}
 	// not HuJSON: refused, nothing written
 	a = &fakeAPI{policy: "{"}
-	if _, err := policy(a, false); err == nil || len(a.calls) != 1 {
+	if _, _, err := policy(a, false); err == nil || len(a.calls) != 1 {
 		t.Errorf("bad policy: %v calls %q", err, a.calls)
 	}
 }
@@ -318,5 +331,34 @@ func TestUpTailnetCheckAndRefusals(t *testing.T) {
 	f.install(t)
 	if code, _, errs = runArgs("up", "--tools", "v2.0.0", "first=1.1.1.1"); code != 1 || !strings.Contains(errs, "GET /tailnet/-/acl: HTTP 401: TAILSCALE_API_KEY was refused; an API access token expires (90 days by default): make a new one in the Tailscale admin console > Settings > Keys > Generate API access token, then: nova-secrets set TAILSCALE_API_KEY --as <seat>") {
 		t.Errorf("expired: code %d %s", code, errs)
+	}
+}
+
+// up reads the role's tag rules: a kept machine is never retagged; a worker carries tag:runner and its service tags.
+func TestUpTagRules(t *testing.T) {
+	r := roleTags()
+	if !slices.Contains(r.Keep, "macbook") {
+		t.Errorf("nova_tailscale_keep = %v, want macbook kept", r.Keep)
+	}
+	if got := workerTags(r, "hetzner2"); !slices.Equal(got, []string{"tag:monitor", "tag:runner"}) {
+		t.Errorf("hetzner2 = %v", got)
+	}
+	if got := workerTags(r, "amd-1"); !slices.Equal(got, []string{"tag:runner"}) {
+		t.Errorf("amd-1 = %v", got)
+	}
+	owners := fleetPolicy()["tagOwners"].(map[string]any)
+	for name, tags := range r.Service {
+		for _, tag := range tags {
+			if owners[tag] == nil {
+				t.Errorf("%s's service tag %s has no owner in the policy", name, tag)
+			}
+		}
+	}
+	// a kept machine on the tailnet: up leaves its tags alone
+	f := &upFake{peers: map[string]string{"macbook": "100.64.0.2"}, api: &fakeAPI{policy: allowAll}}
+	f.install(t)
+	code, out, errs := runArgs("up", "--check", "--tools", "v2.0.0", "macbook=203.0.113.7")
+	if code != 0 || !strings.Contains(out, "retagged=0") || strings.Contains(strings.Join(f.api.calls, "\n"), "/device/n-macbook/tags") {
+		t.Errorf("kept: code %d\n%s\n%s\n%v", code, out, errs, f.api.calls)
 	}
 }
