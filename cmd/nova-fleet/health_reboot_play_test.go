@@ -21,7 +21,10 @@ func TestHealthInstallsTheNightlyDrainedReboot(t *testing.T) {
 	assert.Contains(t, at, "% ([span, 1] | max)", "inside the window")
 
 	units := roleTask(t, file, "the reboot's unit and timer")
-	text := asText(units["loop"])
+	text := ""
+	for _, u := range units["loop"].([]any) {
+		text += asText(u.(map[string]any)["content"])
+	}
 	assert.Contains(t, text, "ExecStart=/usr/local/sbin/nova-reboot-drained")
 	assert.Contains(t, text, "Environment=NOVA_REBOOT_START_HOUR={{ nova_health_reboot_start_hour }}")
 	assert.Contains(t, text, "OnCalendar=*-*-* {{ health_reboot_at }}:00")
