@@ -11,7 +11,7 @@
 # the copy is atomic (a temp file, then a rename), 0640.
 - name: the health summary, assembled on the control node
   ansible.builtin.set_fact:
-    health_summary: >-
+    health_summary_lines: >-
       {%- set out = ['# nova-fleet health summary: one line per machine of this run, written by the health play'] -%}
       {%- for h in ansible_play_hosts_all | sort -%}
       {%-   set hv = hostvars[h] -%}
@@ -35,7 +35,7 @@
       {%-     endif -%}
       {%-   endif -%}
       {%- endfor -%}
-      {{ out | join('\n') ~ '\n' }}
+      {{ out }}
   run_once: true
   delegate_to: localhost
   delegate_facts: false
@@ -43,7 +43,10 @@
 - name: the health summary on the dash host (atomic, 0640; under --check too)
   ansible.builtin.copy:
     dest: "{{ nova_health_summary_path }}"
-    content: "{{ health_summary }}"
+    content: |
+      {% for line in health_summary_lines %}
+      {{ line }}
+      {% endfor %}
     mode: "0640"
   run_once: true
   delegate_to: "{{ nova_health_summary_host }}"
