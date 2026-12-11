@@ -1,0 +1,99 @@
+---
+# A runner login of its own loses its user manager (README, "The sandbox"): no lingering, user@<uid>.service stopped and
+# masked, no user unit, so no job reaches a systemd of the login's (`systemd-run --user`) outside its unit's sandbox or
+# past a reboot. Run after the units are written (unix.yml), and only once every runner unit of the login, in its file
+# and in its running process, is on github_runner_run_dir and podman's database was reset onto it: before that the
+# units and the database still use /run/user/<uid>, which the user manager keeps (amd-1, 2026-12-11: masked first, the
+# reset then failed, and the runners lost their run dir). Until then the manager stays and the run says so
+# (USER-MANAGER <machine> <login> kept: ...), a later run finishing it. Any failure while it goes puts it back (unmasked,
+# lingering, started) in the rescue, then fails the run (USER-MANAGER-RESTORED), so a machine is never left half done.
+- name: is every runner unit of the login on its per-boot run dir, file and process
+  ansible.builtin.shell: |
+    set -u
+    want=XDG_RUNTIME_DIR={{ github_runner_run_dir | quote }}
+    [ -e {{ (github_runner_home ~ '/.local/share/' ~ github_runner_podman_marker) | quote }} ] || echo "podman database not reset yet"
+    for u in $(systemctl list-units --all --no-legend --plain 'github-runner-*.service' | awk '{print $1}'); do
+      [ "$(systemctl show -p User --value "$u")" = {{ github_runner_user | quote }} ] || continue
+      systemctl show -p Environment --value "$u" | tr ' ' '\n' | grep -qxF "$want" || { echo "$u: unit not rewritten"; continue; }
+      [ "$(systemctl show -p NeedDaemonReload --value "$u")" = no ] || { echo "$u: daemon-reload owed"; continue; }
+      pid=$(systemctl show -p MainPID --value "$u")
+      [ "$pid" = 0 ] && continue
+      tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -qxF "$want" || echo "$u: running on the old run dir (restart owed)"
+    done
+    exit 0
+  args: { executable: /bin/sh }
+  become: true
+  register: github_runner_um_ready
+  changed_when: false
+  check_mode: false
+
+- name: the user manager kept for now
+  ansible.builtin.debug:
+    msg: >-
+      USER-MANAGER {{ inventory_hostname }} {{ github_runner_user }} kept: {{ github_runner_um_ready.stdout_lines | join('; ') }}
+      (a later run takes it once these are done)
+  when: github_runner_um_ready.stdout | length > 0
+
+- name: the user manager goes (lingering off, stopped, masked), put back on any failure
+  when: github_runner_um_ready.stdout | length == 0 and not ansible_check_mode
+  block:
+    - name: the login lingers no longer, and its user manager is stopped and masked
+      ansible.builtin.shell: |
+        set -eu
+        did=
+        if [ -e /var/lib/systemd/linger/{{ github_runner_user | quote }} ]; then loginctl disable-linger {{ github_runner_user | quote }}; did="$did linger-off"; fi
+        u=user@{{ github_runner_uid }}.service
+        if [ "$(systemctl is-enabled "$u" 2>/dev/null || true)" != masked ]; then
+          systemctl stop "$u" || true
+          systemctl mask "$u" >/dev/null
+          did="$did masked"
+        fi
+        echo "USER-MANAGER {{ inventory_hostname }} {{ github_runner_user }} ${did:-ok}"
+      args: { executable: /bin/sh }
+      become: true
+      register: github_runner_user_manager
+      changed_when: github_runner_user_manager.stdout is search('linger-off|masked')
+
+    - name: the login has no user manager, no lingering and no user unit
+      ansible.builtin.shell: |
+        set -u
+        [ ! -e /var/lib/systemd/linger/{{ github_runner_user | quote }} ] || echo "lingers (/var/lib/systemd/linger/{{ github_runner_user }})"
+        s=$(systemctl is-enabled user@{{ github_runner_uid }}.service 2>/dev/null || true)
+        [ "$s" = masked ] || echo "user@{{ github_runner_uid }}.service is ${s:-unknown}, not masked"
+        a=$(systemctl is-active user@{{ github_runner_uid }}.service 2>/dev/null || true)
+        [ "$a" != active ] || echo "user@{{ github_runner_uid }}.service is running"
+        d={{ github_runner_home | quote }}/.config/systemd/user
+        runuser -u {{ github_runner_user | quote }} -- sh -c 'd=$1; [ ! -d "$d" ] || find "$d" -mindepth 1 ! -type d -print' sh "$d" 2>/dev/null
+        exit 0
+      args: { executable: /bin/sh }
+      become: true
+      register: github_runner_user_units
+      changed_when: false
+
+    - name: a runner login with a user manager or a user unit fails the run
+      ansible.builtin.fail:
+        msg: >-
+          RUNNER-LOGIN-USER-UNITS {{ inventory_hostname }} {{ github_runner_user }}: {{ github_runner_user_units.stdout_lines | join('; ') }}:
+          a job could start work outside its unit's sandbox that outlives it (systemd-run --user, a unit under
+          ~/.config/systemd/user); nothing found is removed: look, delete it by hand, and run again
+      when: github_runner_user_units.stdout | length > 0
+  rescue:
+    - name: the user manager put back (unmasked, lingering, started)
+      ansible.builtin.shell: |
+        set -u
+        systemctl unmask user@{{ github_runner_uid }}.service
+        loginctl enable-linger {{ github_runner_user | quote }}
+        systemctl start user@{{ github_runner_uid }}.service
+        systemctl is-active user@{{ github_runner_uid }}.service
+      args: { executable: /bin/sh }
+      become: true
+      register: github_runner_um_restored
+      changed_when: true
+      failed_when: false
+
+    - name: the run fails, the user manager back as it was
+      ansible.builtin.fail:
+        msg: >-
+          USER-MANAGER-RESTORED {{ inventory_hostname }} {{ github_runner_user }}: taking the user manager failed
+          ({{ ansible_failed_result.msg | default(ansible_failed_result.stderr | default('')) | truncate(300) }}); it is
+          unmasked, lingering and {{ github_runner_um_restored.stdout_lines | last | default('?') }} again; fix the cause and run again

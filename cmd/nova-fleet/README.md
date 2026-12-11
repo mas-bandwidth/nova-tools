@@ -635,7 +635,14 @@ on disk under the old `TMPDIR` and its database kept that path, so every podman 
 differs" (amd-1 and hulk, 2026-12-04). A login whose podman database predates it is reset once by the play (`podman
 system reset --force` as the login, `PODMAN-RESET`: its images and containers go), marked by
 `~/.local/share/<github_runner_podman_marker>` (`nova-podman-runroot-reset-2` for a runner login of its own, whose run
-root moved); a second run changes nothing. The wall for a
+root moved); a second run changes nothing. The order keeps a machine whole: the run dir and podman's settings first;
+the reset as the login against the run root the database names (`/run/user/<uid>`, made for it as root when it is
+gone); the units rewritten and restarted; and only then, once every unit of the login runs on the new run dir (its
+file and its process) and the database is reset, the user manager goes (`tasks/user-manager-off.yml`; until then
+`USER-MANAGER <machine> <login> kept: <why>`, a later run finishing it). A failure while it goes puts it back,
+unmasked, lingering and started, and fails the run (`USER-MANAGER-RESTORED`). To undo by hand:
+`systemctl unmask user@<uid>.service; loginctl enable-linger <login>; systemctl start user@<uid>.service`, then the
+previous release's `github-runners`. The wall for a
 Mac or Windows runner is not this one:
 
 | Host type | What wraps a job | Where it can write |

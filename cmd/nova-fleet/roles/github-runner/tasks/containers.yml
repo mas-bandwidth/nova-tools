@@ -12,8 +12,10 @@
 #                  reboot every podman call failed "boot ID differs" (amd-1, hulk, 2026-12-04).
 #   its storage    <home>/.local/share/containers, made here (0700, the login's), so the unit can open it: a path a
 #                  ReadWritePaths entry names must exist when the unit starts.
-# A database made with another run root is reset once (`podman system reset --force` as the login, with the new
-# XDG_RUNTIME_DIR), and the marker <home>/.local/share/<github_runner_podman_marker> says it was; a second run changes
+# A database made with another run root is reset once (`podman system reset --force` as the login), against the run root
+# that database names (github_runner_podman_old_run_dir, made for the reset when it is gone: podman cannot make it under
+# root's /run/user, and with it gone fails "RunRoot ... is not writable" and "default OCI runtime crun not found"), and
+# the marker <home>/.local/share/<github_runner_podman_marker> says it was; a second run changes
 # nothing. A machine without podman gets the run dir and the storage directory, and no reset.
 - name: the runner login's uid (Linux)
   ansible.builtin.command:
@@ -26,9 +28,11 @@
   ansible.builtin.set_fact:
     github_runner_uid: "{{ github_runner_uid_read.stdout | trim }}"
 
-# A runner login of its own: its per-boot run dir from systemd-tmpfiles (made now too), no lingering, and its user
-# manager masked, so nothing of a job outlives the job's unit or escapes its sandbox through a systemd of the login's
-- name: a runner login of its own has no user manager (Linux)
+# A runner login of its own: its per-boot run dir from systemd-tmpfiles (made now too) and podman's settings for a login
+# with no user session. Its user manager goes only once every unit of the login has been rewritten and restarted onto
+# that run dir (user-manager-off.yml, after the units), never before: the units, and podman's database until its reset
+# below, still use /run/user/<uid>, which the user manager keeps (amd-1, 2026-12-11).
+- name: the per-boot run dir and podman's settings of a runner login of its own (Linux)
   when: github_runner_other | bool
   block:
     - name: its per-boot run dir, made at every boot by systemd-tmpfiles
@@ -65,49 +69,6 @@
         mode: "0644"
       become: true
 
-    - name: the login lingers no longer, and its user manager is stopped and masked
-      ansible.builtin.shell: |
-        set -eu
-        did=
-        if [ -e /var/lib/systemd/linger/{{ github_runner_user | quote }} ]; then loginctl disable-linger {{ github_runner_user | quote }}; did="$did linger-off"; fi
-        u=user@{{ github_runner_uid }}.service
-        if [ "$(systemctl is-enabled "$u" 2>/dev/null || true)" != masked ]; then
-          systemctl stop "$u" || true
-          systemctl mask "$u" >/dev/null
-          did="$did masked"
-        fi
-        echo "USER-MANAGER {{ github_runner_user }} ${did:-ok}"
-      args: { executable: /bin/sh }
-      become: true
-      register: github_runner_user_manager
-      changed_when: github_runner_user_manager.stdout is search('linger-off|masked')
-      when: not ansible_check_mode
-
-    - name: the login has no user manager, no lingering and no user unit (else RUNNER-LOGIN-USER-UNITS)
-      ansible.builtin.shell: |
-        set -u
-        [ ! -e /var/lib/systemd/linger/{{ github_runner_user | quote }} ] || echo "lingers (/var/lib/systemd/linger/{{ github_runner_user }})"
-        s=$(systemctl is-enabled user@{{ github_runner_uid }}.service 2>/dev/null || true)
-        [ "$s" = masked ] || echo "user@{{ github_runner_uid }}.service is ${s:-unknown}, not masked"
-        a=$(systemctl is-active user@{{ github_runner_uid }}.service 2>/dev/null || true)
-        [ "$a" != active ] || echo "user@{{ github_runner_uid }}.service is running"
-        d={{ github_runner_home | quote }}/.config/systemd/user
-        runuser -u {{ github_runner_user | quote }} -- sh -c 'd=$1; [ ! -d "$d" ] || find "$d" -mindepth 1 ! -type d -print' sh "$d" 2>/dev/null
-        exit 0
-      args: { executable: /bin/sh }
-      become: true
-      register: github_runner_user_units
-      changed_when: false
-      check_mode: false
-      when: not ansible_check_mode
-
-    - name: a runner login with a user manager or a user unit fails the run
-      ansible.builtin.fail:
-        msg: >-
-          RUNNER-LOGIN-USER-UNITS {{ inventory_hostname }} {{ github_runner_user }}: {{ github_runner_user_units.stdout_lines | join('; ') }}:
-          a job could start work outside its unit's sandbox that outlives it (systemd-run --user, a unit under
-          ~/.config/systemd/user); nothing found is removed: look, delete it by hand, and run again
-      when: not ansible_check_mode and github_runner_user_units.stdout | length > 0
 
 - name: podman's storage directory of the runner login
   ansible.builtin.file:
@@ -139,8 +100,20 @@
   ansible.builtin.debug:
     msg: >-
       PODMAN-RESET {{ inventory_hostname }} {{ github_runner_user }}: {{ 'would reset' if ansible_check_mode else 'reset' }}
-      (podman system reset --force, XDG_RUNTIME_DIR={{ github_runner_run_dir }}); its images and containers go
+      (podman system reset --force against XDG_RUNTIME_DIR={{ github_runner_podman_old_run_dir }}, then {{ github_runner_run_dir }}); its images and containers go
   when: "'podman=yes' in github_runner_podman_state.stdout and 'marker=no' in github_runner_podman_state.stdout"
+
+- name: the run root the database names, there for the reset (a runner login of its own)
+  ansible.builtin.file:
+    path: "{{ github_runner_podman_old_run_dir }}"
+    state: directory
+    owner: "{{ github_runner_user }}"
+    group: "{{ github_runner_user }}"
+    mode: "0700"
+  become: true
+  when: >-
+    not ansible_check_mode and github_runner_other | bool
+    and 'podman=yes' in github_runner_podman_state.stdout and 'marker=no' in github_runner_podman_state.stdout
 
 - name: podman system reset, as the runner login
   ansible.builtin.shell: |
@@ -161,7 +134,8 @@
   args: { executable: /bin/sh, chdir: / }
   environment:
     HOME: "{{ github_runner_home }}"
-    XDG_RUNTIME_DIR: "{{ github_runner_run_dir }}"
+    XDG_RUNTIME_DIR: "{{ github_runner_podman_old_run_dir }}"
+    PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
   become: "{{ github_runner_other }}"
   become_user: "{{ github_runner_user }}"
   vars: { ansible_pipelining: true }
