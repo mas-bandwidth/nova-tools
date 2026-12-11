@@ -925,20 +925,30 @@ from its directories and GitHub's own list; a run where any is short fails. `--c
 would need, and prints `RUNNER-PLAN <machine> windows=<n> register=<names> repair=<names> admin=<name>@<account>,... unsealed=<names> labels=<labels>`.
 
 **The folders are the runners' alone.** A runner's service runs as `NETWORK SERVICE`, which holds `SeImpersonate`, so a
-local user who could change what it runs (its `bin`, `externals` or `.env`) would run as it and from there as SYSTEM;
-and under `C:\` a folder inherits Modify for every signed-in account. So `runner-windows.ps1 seal` closes
-`C:\actions-runner` (`github_runner_wsl_base_dir`) and `.cache` in it to SYSTEM and `Administrators`, and each runner
-folder to them and that runner's own service account (`Modify`; and the `GITHUB_ActionsRunner_*` group `config.cmd`
-grants while that account is its only member): nothing inherited, owned by `Administrators`, no allow entry for
-anyone else (a deny entry is kept). It runs before register, whose `config.cmd` starts a new runner's service, and
-again before `ensure` starts the rest. The first run seals and leaves `C:\actions-runner\.nova-sealed`, which only
-an administrator can make there; every later run proves each folder's own list and the whole of each runner's `bin`
-and `externals`, changes nothing, and fails on a difference (`RUNNER-DIR-DRIFT <folder> <why>`: the fleet admin looks,
-then deletes the marker to seal anew). A runner folder made since (a higher count) is sealed when it still holds only
-what it inherits from the sealed base under `Administrators`' ownership, which only an administrator can make there.
-A folder in the base that is neither `.cache` nor a runner's (no service runs from it, and the play does not want it)
-is `RUNNER-DIR-STRAY`, never changed: move it out or delete it. Line: `SEAL <base> set|ok runners=<n> sealed=<n>`.
-Admin runners have their own sealed root (below).
+local user who could change what it runs (its `bin`, `externals`, `.env` or `run-helper.cmd`) would run as it and from
+there as SYSTEM; and under `C:\` a folder inherits Modify for every signed-in account. So `runner-windows.ps1 seal`
+closes `C:\actions-runner` (`github_runner_wsl_base_dir`) to SYSTEM and `Administrators`, `.cache` likewise and
+`retired-<date>` (an unpack moved aside) to them and `NETWORK SERVICE`, and each runner folder to them and that
+runner's own service account (`Modify`; and the `GITHUB_ActionsRunner_*` group `config.cmd` grants while that account
+is its only member): owned by `Administrators`, nothing inherited, no allow entry for anyone else (a deny entry is
+kept). The base holds nothing else: any other file or folder (a `Directory.Build.targets`, a folder no runner service
+runs from and the play does not want) is `RUNNER-DIR-STRAY`, never changed. It runs before register, whose `config.cmd`
+starts a new runner's service, and again before `ensure` starts the rest; `--check` prints `SEAL-PLAN`.
+
+The first run, where `C:\actions-runner\.nova-sealed` is missing or is not a file of SYSTEM's or `Administrators'`
+inheriting nothing (one an opener made while the base was open counts as a stray), first proves nothing was planted
+while it was open: each runner folder but `_work` (the jobs' own) holds nothing owned by, or granted of its own to,
+anyone but its accounts (`PLANTED`, nothing changed). It then seals the runner folders, then `.cache` and `retired-*`,
+then the base (so no running job loses its folder in between), and writes the marker sealed. A later run seals a
+runner folder made since (only what it inherits from the sealed base, `Administrators`' own, which only an
+administrator can make there). Every run proves the whole: the base, and each runner folder but `_work`, owner and
+every allow entry within its accounts, the folder itself inheriting nothing (`bin` and `externals` inherit from it, as
+install and the runner's own update leave them); else `RUNNER-DIR-DRIFT <path> <why>`, nothing changed (the fleet
+admin looks, then deletes the marker to seal anew). Line: `SEAL <base> set|ok runners=<n> sealed=<n>`. All the
+ordinary runners run as the one `NETWORK SERVICE`, so a job on one runner can still change another runner's folder;
+that is not drift this can see, and admin runners, which need more, have their own sealed root (below). The decisions
+(`[NovaTree]::Walk`, `Trusted`) run in CI on fake ACLs (`TestFunctionalWindowsSecurityDecisions`); the PowerShell
+around them runs only on a Windows machine, and no Windows runner takes this repository's CI.
 
 ### Windows runners run as a local administrator
 

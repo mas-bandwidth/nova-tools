@@ -23,20 +23,31 @@ func TestWindowsRunnerFoldersSealed(t *testing.T) {
 	require.Positive(t, i)
 	act := ps[i : i+strings.Index(ps[i:], "\n  'ensure' {")]
 	for _, want := range []string{
-		"$marker = Join-Path $Dir '.nova-sealed'",
+		"$first = -not [NovaTree]::Trusted($Disk.Read($marker), $Sealers)",
 		"$acl.SetAccessRuleProtection($true, $false)",
 		"'Modify', 'ContainerInherit,ObjectInherit', 'None', 'Allow'",
 		"GITHUB_ActionsRunner_*",
 		"$members.Count -eq 1 -and $members[0] -eq $sid",
+		"members unreadable",
 		"RUNNER-DIR-STRAY",
+		"PLANTED",
 		"RUNNER-DIR-DRIFT",
-		"[NovaTree]::Open($Disk, $p, [string[]]($Sealers + $t.Allow), $true)",
-		"if ($r.AccessControlType -ne 'Allow') { continue }",
+		"$c.Name -like 'retired-*'",
+		"[NovaTree]::Walk($Disk, $t.Path, $t.Allow, $skip, $true)",
+		"[NovaTree]::Walk($Disk, $t.Path, $t.Allow, $skip, $false)",
+		"$skip = [string[]]@('_work')",
 		"($sid -ne 'S-1-5-20') -and ($Openers -contains $sid)",
 	} {
 		assert.Contains(t, act, want)
 	}
-	assert.Less(t, strings.Index(act, "Set-Acl -LiteralPath $t.Path"), strings.Index(act, "RUNNER-DIR-DRIFT"), "sealed first, then proved")
+	assert.NotContains(t, act, "[NovaTree]::Open(", "bin and externals inherit: walked as children of the sealed runner folder")
+	planted := strings.Index(act, "PLANTED")
+	runnersFirst := strings.Index(act, "foreach ($t in $runners) { Seal-Folder $t.Path $t.Grant; $sealed++ }")
+	base := strings.Index(act, "Seal-Folder $Dir @()")
+	require.Positive(t, runnersFirst)
+	assert.Less(t, planted, runnersFirst, "nothing planted, then sealed")
+	assert.Less(t, runnersFirst, base, "the runner folders before the base")
+	assert.Less(t, base, strings.Index(act, "RUNNER-DIR-DRIFT"), "sealed, then proved")
 
 	tasks := roleTaskFile(t, "wsl-windows.yml")
 	for path, ensure := range map[string]string{"": "", "; plain Windows host": " (plain Windows host)"} {
