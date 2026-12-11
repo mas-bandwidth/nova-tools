@@ -42,6 +42,7 @@ class Connection(_SSHConnection):
         if not isinstance(admin, str) or not _LOGIN.match(admin):
             raise AnsibleError("nova_ssh: nova_admin_login %r is not a login name" % (admin,))
         login = self.get_option("remote_user")
+        self._nova_login = login
         target = self.become.get_option("become_user") or "root"
         if target == login:
             self.become = None  # the login itself: no sudo, as the login
@@ -50,3 +51,20 @@ class Connection(_SSHConnection):
         self.user = admin
         if target == admin:
             self.become = None  # the admin login is the target (root): no sudo
+
+    def reset(self):
+        # meta: reset_connection stops the shared connection of every login this machine is reached as, the admin
+        # login's too, so a task after it (an async_status after a tailscale restart) never waits on a dead one
+        current = self.get_option("remote_user")
+        users = [current]
+        for u in (getattr(self, "_nova_login", None), self.get_option("admin_login") or None):
+            if u and u not in users:
+                users.append(u)
+        try:
+            for u in users:
+                self.set_option("remote_user", u)
+                self.user = u
+                super().reset()
+        finally:
+            self.set_option("remote_user", current)
+            self.user = current

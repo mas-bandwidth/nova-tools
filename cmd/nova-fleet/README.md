@@ -254,7 +254,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 
 | Play | Purpose | Needs |
 |---|---|---|
-| `admin-login` | the record's login loses root: proven first that the machine's admin login (its row's `admin`) reaches root from the control node, then every sudoers rule letting the login run anything is removed and it leaves the sudo, admin and wheel groups, each file kept for the rollback (Linux machines whose row names an admin login; a runner still running as the login stops it) | `nova_admin_strip_logins` (default the row's user), `nova_admin_login_rollback`, `nova_admin_login_runners_ok` |
+| `admin-login` | the record's login loses root: proven first that the machine's admin login (its row's `admin`) reaches root from the control node, then every sudoers rule and privileged group that lets the login act as root without a password is removed, each kept for the rollback (Linux machines whose row names an admin login; a runner still running as the login stops it, WSL with interop on is left) | `nova_admin_strip_logins` (default the row's user; `<login>:nopasswd`), `nova_admin_login_rollback`, `nova_admin_login_runners_ok` |
 | `ai-logins` | one login per AI on every Linux machine: its own group, a 0700 home, its own public keys alone; `NOPASSWD` sudo only for the entries marked `sudo`, every other login in no privileged group and refused by sudo (all Linux machines; on WSL only the sudo logins) | `nova_ai_logins` (`-e @<vars file>`) |
 | `audit` | every Linux bench and runner checked against `runner-requirements.tsv`, as the login CI jobs run as; read-only, a machine with a gap fails naming it | nothing; `-l` the machines |
 | `ci-rules` | the CI rules on every GitHub Actions runner a machine runs, whoever registered it (bench, runner and services groups) | nothing; `-l` the machines |
@@ -341,30 +341,60 @@ change, made per task:
 | `become_user` another login (`ghrunner`, `postgres`, a trial user) | the admin login | `sudo -u` to it |
 | `become_user` the row's user | the row's user | runs as it, without sudo |
 
-A become method other than sudo, and a machine with no admin, are plain ssh. The control node's key must be in the
-admin login's `authorized_keys`: for root, the `sshd` play's identities (`nova_ssh_root_identities`, the post-quantum
-`ID_ROWAN` the `openssh` play proves root with). Then `admin-login` takes the login's sudo away, one machine at a time:
+A become method other than sudo, and a machine with no admin, are plain ssh. `meta: reset_connection` stops the shared
+connection of both logins. The control node's key must be in the admin login's `authorized_keys`: for root, the `sshd`
+play's identities (`nova_ssh_root_identities`).
+
+**Release order.** The `admin` column first: release nova-config with it and apply its schema (`nova-config schema`)
+before any row is given `--admin`; an older nova-config neither reads nor writes the column, so it would drop the
+connection change from the inventory, and the plays would then reach for the login's sudo again. The plays, with
+`connection_plugins/`, ship in the same release (and in nexus's staged controller once its pin names it). Then, per
+machine, `--admin` and `admin-login`.
+
+`admin-login` takes the login's root away, one machine at a time:
 
 ```
 nova-config machine set amd-3 --admin root
 nova-fleet admin-login --check --diff -- -l amd-3
 nova-fleet admin-login -- -l amd-3
-nova-fleet admin-login -- -l amd-3 -e nova_admin_login_rollback=true   # puts back what it removed
+nova-fleet admin-login -- -l amd-3 -e nova_admin_login_rollback=true   # puts back what the last change removed
 ```
 
-It proves the admin login first (a fresh ssh from the control node must answer uid 0, or `sudo -n true`), and changes
-nothing when it does not (`ADMIN-LOGIN STOP`), nor while a GitHub Actions runner still runs as the login
-(`ADMIN-LOGIN RUNNERS`: move it with `github-runners -e github_runner_user=ghrunner` first). It removes each line of
-`/etc/sudoers.d` that lets a login of `nova_admin_strip_logins` run anything (`<login> ALL=(...) [NOPASSWD:] ALL`; a
-file left with no rule goes), each file read by visudo before it lands, and takes the login out of
-`nova_admin_strip_groups` (sudo, admin, wheel); every file and group is copied first to `nova_admin_login_backup`
-(`/var/lib/nova-fleet/admin-login`, root 0700), which the rollback restores. A rule that lets the login run one
-command (`trial-users`' nova-sandbox and reset) is kept. Then `sudo -n true` as the login must fail, `sudo -l` must
-list no rule letting it run anything, and the admin login must answer again on a fresh connection. One line per
-machine: `ADMIN-LOGIN <machine> admin=<login> proof=<uid0|sudo> removed=<file:login,...> groups=<login:group,...>
-sudo-n:<login>=<yes|no> <n> unrestricted rule(s) left`. A Mac keeps its login (`LEFT`); a machine without an admin is
-`NONE`. `join` still gives a new machine's login sudo (its later steps run before the row has an admin): set the admin
-and run `admin-login` after it.
+It proves the admin login first (a fresh ssh from the control node, no agent forwarding and no shared connection,
+must answer uid 0, or `sudo -n true`) and changes nothing when it does not (`ADMIN-LOGIN STOP`). It also changes
+nothing while a GitHub Actions runner still runs as a login it strips (`ADMIN-LOGIN RUNNERS`: move it with
+`github-runners -e github_runner_user=ghrunner` first), on WSL with interop on, where `wsl.exe -u root` makes any login
+root (`ADMIN-LOGIN <machine> LEFT wsl-interop=on`), or when `/etc/sudoers` itself names the login (`ADMIN-LOGIN
+STOP`). The control node is refused.
+
+Each entry of `nova_admin_strip_logins` (default the row's user) is `<login>` or `<login>:nopasswd`:
+
+| entry | removed | kept |
+|---|---|---|
+| `<login>` | each `/etc/sudoers.d` line that lets it run anything (`<login> ALL=(...) [NOPASSWD:] ALL`); every group of `nova_admin_strip_groups` (`nova_ssh_privileged_groups` less `kvm` and `render`: root, sudo, admin, wheel, adm, docker, lxd, libvirt, disk, shadow) | a rule that runs one command (`trial-users`' nova-sandbox and reset) |
+| `<login>:nopasswd` | only the `NOPASSWD` lines of those; the groups that are root without a password (the list less sudo, admin and wheel) | sudo with the login's own password, and its sudo, admin and wheel groups |
+
+The second is for a person's login that an AI can reach (`glenn` on hulk and vision:
+`-e '{"nova_admin_strip_logins": ["nova", "glenn:nopasswd"]}'`); no AI holds the password. Each file is read by
+visudo before it lands, and a file left with no rule goes. Before any change, the files and groups as they are go to
+`nova_admin_login_backup` (`/var/lib/nova-fleet/admin-login`, root 0700): `latest/`, which the rollback restores, and
+a dated copy beside it (`<UTC time>/`), kept. Then, per login, `sudo -n true` must fail, `sudo -l` must list no rule
+its mode removes, it must be in none of its groups, and the admin login must answer again on a fresh connection. One
+line per machine: `ADMIN-LOGIN <machine> admin=<login> proof=<uid0|sudo> removed=<file:login,...> groups=<login:group,...>
+sudo-n:<login>=<yes|no> <n> rule(s) or group(s) left`. A Mac keeps its login (`LEFT`); a machine without an admin is
+`NONE`. `join` refuses a row that names an admin (its step 2 gives the new login passwordless sudo, which the steps
+after it need): join first, then set the admin and run `admin-login`.
+
+**Known gaps.** Steps that run as root still trust what the login can write:
+
+| where | what |
+|---|---|
+| `roles/runner-packages` (MemorySanitizer libc++) | `cmake --install` as root of a build directory the login owns |
+| `openssh.yml` | sshd is built as the login, then installed and run as root |
+| plays that template `nova_home` (the login's `HOME` from its facts) into a file root reads | the disk report's unit now takes the home from the passwd database; the others are not yet audited |
+
+Until each is moved to a root-owned build or path, a login that can write those directories between the steps can
+reach root through the next play run. `docs/roadmap.sexp` carries each (`admin-login-*`).
 
 ## Overriding the defaults
 

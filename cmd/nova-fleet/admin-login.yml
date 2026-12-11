@@ -1,25 +1,27 @@
-# purpose: the record's login loses root: the plays reach root through the machine's admin login (its row's admin, proven from the control node first), and every sudoers rule that lets the login run anything is removed, kept for the rollback (Linux machines with an admin login)
+# purpose: the record's login loses root: the plays reach root through the machine's admin login (its row's admin, proven from the control node first), and every sudoers rule and group that lets the login act as root without a password is removed, kept for the rollback (Linux machines with an admin login)
 #
 # admin-login.yml (cmd/nova-fleet/README.md, "The admin login"). For each Linux machine whose row names an admin login
 # (nova-config machine set <machine> --admin root), one at a time:
 #
-#   1. the proof: from the control node, a fresh ssh (no agent, no shared connection) as the admin login must answer
-#      uid 0, or sudo -n true; else ADMIN-LOGIN STOP and nothing is changed.
-#   2. the runners: a GitHub Actions runner unit that runs as a login losing sudo stops the run there (ADMIN-LOGIN
-#      RUNNERS, nothing changed): move it first (github-runners -e github_runner_user=ghrunner), or pass
-#      -e nova_admin_login_runners_ok=true.
-#   3. the grants: every line of /etc/sudoers.d that lets a login of nova_admin_strip_logins (default: the row's user)
-#      run anything as anyone ("<login> ALL=(...) [NOPASSWD:] ALL") is removed, the file read by visudo before it
-#      lands, a file left with no rule removed; the login leaves the groups of nova_admin_strip_groups (sudo, admin,
-#      wheel). Each file and the groups are copied first to nova_admin_login_backup (root 0700), once. A rule that
-#      lets the login run one command (the trial users' nova-sandbox and reset) is kept. A grant in /etc/sudoers itself
-#      stops the run (ADMIN-LOGIN STOP): this play does not edit that file.
-#   4. the check: sudo -n true as each stripped login fails, sudo -l lists no rule letting it run anything, visudo -c
-#      passes, and the admin login answers again on a fresh connection.
+#   1. the proof: from the control node, a fresh ssh (no agent forwarding, no shared connection) as the admin login must
+#      answer uid 0, or sudo -n true; else ADMIN-LOGIN STOP and nothing is changed. The control node itself is refused.
+#   2. what stops it: a GitHub Actions runner unit that runs as a login losing root (ADMIN-LOGIN RUNNERS: move it first,
+#      or pass -e nova_admin_login_runners_ok=true); WSL with interop on, where wsl.exe -u root makes any login root
+#      (ADMIN-LOGIN <machine> LEFT); a grant in /etc/sudoers itself, which this play does not edit (ADMIN-LOGIN STOP).
+#   3. the change, per entry of nova_admin_strip_logins (default: the row's user), "<login>" or "<login>:nopasswd":
+#      <login> loses every sudoers.d line that lets it run anything as anyone ("<login> ALL=(...) [NOPASSWD:] ALL") and
+#      every group of nova_admin_strip_groups (nova_ssh_privileged_groups less kvm and render: sudo, admin, wheel, root,
+#      adm, docker, lxd, libvirt, disk, shadow); <login>:nopasswd loses only the NOPASSWD ones of those lines and the
+#      groups that are root without a password (the list less sudo, admin and wheel), so a person's own password sudo
+#      stays. Each file is read by visudo before it lands; a file left with no rule goes. A rule that lets the login run
+#      one command (the trial users' nova-sandbox and reset) is kept. Before a change, the files and groups as they are
+#      go to nova_admin_login_backup (root 0700): latest/, which the rollback restores, and a dated copy beside it.
+#   4. the check: sudo -n true as each login fails, sudo -l lists no rule its mode removes, it is in none of its
+#      groups, visudo -c passes, and the admin login answers again on a fresh connection.
 #
-# -e nova_admin_login_rollback=true puts back every file and group from the backup (visudo checks each) instead.
-# A machine without an admin login is ADMIN-LOGIN <machine> NONE and left as it is; a Mac is LEFT. One line each:
-# ADMIN-LOGIN <machine> admin=<login> proof=<uid0|sudo> removed=<file:login,...|-> groups=<login:group,...|-> login-sudo=none (<logins>)
+# -e nova_admin_login_rollback=true puts back every file and group of latest/ (visudo checks each) instead. A machine
+# without an admin login is ADMIN-LOGIN <machine> NONE and left as it is; a Mac is LEFT. One line each:
+# ADMIN-LOGIN <machine> admin=<login> proof=<uid0|sudo> removed=<file:login,...|-> groups=<login:group,...|-> sudo-n:<login>=<yes|no> ...
 #
 #   nova-fleet admin-login --check --diff -- -l <machine>
 #   nova-fleet admin-login -- -l <machine>
@@ -31,11 +33,30 @@
   become: false
   vars:
     al_admin: "{{ nova_admin_login | default('') }}"
-    al_strip: "{{ nova_admin_strip_logins | default([ansible_user | default('')]) }}"
-    al_groups: "{{ nova_admin_strip_groups | default(['sudo', 'admin', 'wheel']) }}"
+    al_specs: "{{ nova_admin_strip_logins | default([ansible_user | default('')]) }}"
+    al_strip: "{{ al_specs | map('regex_replace', ':nopasswd$', '') | list }}"
+    al_nopw: "{{ al_specs | select('match', '.*:nopasswd$') | map('regex_replace', ':nopasswd$', '') | list }}"
+    al_groups: "{{ nova_admin_strip_groups | default(nova_ssh_privileged_groups | difference(['kvm', 'render'])) }}"
+    al_pw_groups: [sudo, admin, wheel]   # sudo with the login's own password: kept for a :nopasswd login
     al_backup: "{{ nova_admin_login_backup | default('/var/lib/nova-fleet/admin-login') }}"
+    al_sudoers: "{{ nova_admin_login_sudoers | default('/etc/sudoers') }}"
+    al_sudoers_dir: "{{ nova_admin_login_sudoers_dir | default('/etc/sudoers.d') }}"
+    al_wsl_probe: "{{ nova_admin_login_wsl_probe | default('/proc/sys/fs/binfmt_misc/WSLInterop') }}"
     al_rollback: "{{ nova_admin_login_rollback | default(false) | bool }}"
+    # the control node: nova-config's inventory gives it the local connection (a test of the play sets this false)
+    al_control_node: "{{ nova_admin_login_control_node | default((ansible_connection | default('ssh')) == 'local' or inventory_hostname == 'localhost') | bool }}"
+    # the proof's one command: uid 0, else passwordless sudo, as the admin login on a connection of its own
+    al_proof_argv:
+      [ssh, -a, -o, BatchMode=yes, -o, ControlPath=none, -o, ControlMaster=no, -o, ForwardAgent=no, -o, ConnectTimeout=30,
+       -p, "{{ ansible_port | default(22) | string }}", -l, "{{ al_admin }}", "{{ ansible_host | default(inventory_hostname) }}",
+       'u=$(id -u); if [ "$u" = 0 ]; then echo PROOF uid0; elif sudo -n true 2>/dev/null; then echo PROOF sudo; else echo "PROOF none uid=$u"; fi']
   tasks:
+    - name: the control node is not this play's (the person's own login and keys are there)
+      ansible.builtin.assert:
+        quiet: true
+        that: not al_control_node
+        fail_msg: "ADMIN-LOGIN REFUSED {{ inventory_hostname }}: it is the control node; leave it out (-l <machine>)"
+
     - name: the machine's facts
       ansible.builtin.setup: { gather_subset: [min] }
       ignore_unreachable: true
@@ -69,18 +90,16 @@
       ansible.builtin.assert:
         quiet: true
         that:
-          - al_strip | length > 0
-          - al_strip | select('match', '^[a-z_][a-z0-9_-]{0,31}$') | list | length == al_strip | length
+          - al_specs | length > 0
+          - al_specs | select('match', '^[a-z_][a-z0-9_-]{0,31}(:nopasswd)?$') | list | length == al_specs | length
+          - al_strip | unique | length == al_strip | length
           - al_admin not in al_strip
           - "'root' not in al_strip"
-        fail_msg: "ADMIN-LOGIN REFUSED {{ inventory_hostname }}: nova_admin_strip_logins {{ al_strip }} must be login names, without root or the admin login {{ al_admin }}"
+        fail_msg: "ADMIN-LOGIN REFUSED {{ inventory_hostname }}: nova_admin_strip_logins {{ al_specs }} must be login names, each once, optionally :nopasswd, without root or the admin login {{ al_admin }}"
 
     # 1. the proof, from the control node, before anything changes: never strip the login while the admin path is unproven
     - name: the admin login answers from the control node, as root
-      ansible.builtin.command:
-        argv: [ssh, -a, -o, BatchMode=yes, -o, ControlPath=none, -o, ControlMaster=no, -o, ForwardAgent=no, -o, ConnectTimeout=30,
-               -p, "{{ ansible_port | default(22) | string }}", -l, "{{ al_admin }}", "{{ ansible_host | default(inventory_hostname) }}",
-               'u=$(id -u); if [ "$u" = 0 ]; then echo PROOF uid0; elif sudo -n true 2>/dev/null; then echo PROOF sudo; else echo "PROOF none uid=$u"; fi']
+      ansible.builtin.command: { argv: "{{ al_proof_argv }}" }
       delegate_to: localhost
       register: al_proof
       changed_when: false
@@ -101,8 +120,10 @@
     - name: the grants, groups and runners as they are
       ansible.builtin.shell: |
         set -u
+        nopw=" {{ al_nopw | join(' ') }} "
         strip=" {{ al_strip | join(' ') }} "
-        for f in /etc/sudoers.d/*; do
+        any='^[[:space:]]*[a-z_][a-z0-9_-]*[[:space:]]+ALL[[:space:]]*=[[:space:]]*(\([^)]*\)[[:space:]]*)?(((NO)?(PASSWD|SETENV|EXEC)|NOLOG_(IN|OUT)PUT|LOG_(IN|OUT)PUT|MAIL|NOMAIL|FOLLOW|NOFOLLOW)[[:space:]]*:[[:space:]]*)*ALL[[:space:]]*$'
+        for f in {{ al_sudoers_dir | quote }}/*; do
           [ -f "$f" ] || continue
           n=0
           while IFS= read -r l || [ -n "$l" ]; do
@@ -110,22 +131,23 @@
             w=${l#"${l%%[![:space:]]*}"}; first=${w%%[[:space:]]*}
             [ -n "$first" ] || continue
             case "$strip" in *" $first "*) ;; *) continue ;; esac
-            if printf '%s\n' "$l" | grep -Eq '^[[:space:]]*[a-z_][a-z0-9_-]*[[:space:]]+ALL[[:space:]]*=[[:space:]]*(\([^)]*\)[[:space:]]*)?(((NO)?(PASSWD|SETENV|EXEC)|NOLOG_(IN|OUT)PUT|LOG_(IN|OUT)PUT|MAIL|NOMAIL|FOLLOW|NOFOLLOW)[[:space:]]*:[[:space:]]*)*ALL[[:space:]]*$'; then
-              echo "GRANT $f $n $first"
-            fi
+            printf '%s\n' "$l" | grep -Eq "$any" || continue
+            if case "$nopw" in *" $first "*) true ;; *) false ;; esac && ! printf '%s\n' "$l" | grep -q 'NOPASSWD'; then continue; fi
+            echo "GRANT $f $n $first"
           done < "$f"
         done
-        grep -En '^[[:space:]]*({{ al_strip | join('|') }})[[:space:]]' /etc/sudoers | sed 's/^/MAIN /' || true
+        grep -En '^[[:space:]]*({{ al_strip | join('|') }})[[:space:]]' {{ al_sudoers | quote }} | sed 's/^/MAIN /' || true
         for u in {{ al_strip | map('quote') | join(' ') }}; do
           id "$u" >/dev/null 2>&1 || continue
           for g in {{ al_groups | map('quote') | join(' ') }}; do
+            if case "$nopw" in *" $u "*) true ;; *) false ;; esac; then case " {{ al_pw_groups | join(' ') }} " in *" $g "*) continue ;; esac; fi
             if getent group "$g" | cut -d: -f4 | tr ',' '\n' | grep -qx "$u"; then echo "GROUP $u $g"; fi
           done
         done
         for unit in $(systemctl list-units --all --no-legend --plain 'github-runner*' 2>/dev/null | awk '{print $1}'); do
           u=$(systemctl show -p User --value "$unit"); echo "RUNNER $unit ${u:-root}"
         done
-        [ -e /proc/sys/fs/binfmt_misc/WSLInterop ] && echo "WSL interop" || true
+        if [ -e {{ al_wsl_probe | quote }} ]; then echo "WSL interop"; fi
       args: { executable: /bin/bash }
       become: true
       register: al_read
@@ -140,14 +162,25 @@
         al_runners_as: "{{ al_read.stdout_lines | select('match', '^RUNNER ') | map('split') | selectattr(2, 'in', al_strip) | map(attribute=1) | list }}"
         al_wsl: "{{ al_read.stdout_lines | select('match', '^WSL ') | list | length > 0 }}"
 
+    - name: WSL with interop on is left (wsl.exe -u root makes any login root there)
+      ansible.builtin.debug:
+        msg: >-
+          ADMIN-LOGIN {{ inventory_hostname }} LEFT wsl-interop=on: any login is root through wsl.exe, so taking sudo away
+          meets nothing; turn interop off first ([interop] enabled=false in /etc/wsl.conf, windows-runners), then run again
+      when: al_wsl and not al_rollback
+
+    - name: skipped while WSL interop is on
+      ansible.builtin.meta: end_host
+      when: al_wsl and not al_rollback
+
     - name: a grant in /etc/sudoers itself is not this play's to edit
       ansible.builtin.assert:
         quiet: true
         that: al_main | length == 0
-        fail_msg: "ADMIN-LOGIN STOP {{ inventory_hostname }}: /etc/sudoers itself names {{ al_strip | join(',') }} ({{ al_main | join('; ') }}); move the rule to /etc/sudoers.d, then run again"
+        fail_msg: "ADMIN-LOGIN STOP {{ inventory_hostname }}: {{ al_sudoers }} itself names {{ al_strip | join(',') }} ({{ al_main | join('; ') }}); move the rule to {{ al_sudoers_dir }}, then run again"
       when: not al_rollback
 
-    - name: no runner runs as a login losing sudo
+    - name: no runner runs as a login losing root
       ansible.builtin.assert:
         quiet: true
         that: al_runners_as | length == 0 or (nova_admin_login_runners_ok | default(false) | bool)
@@ -158,15 +191,24 @@
       when: not al_rollback
 
     # 3. the change (or the rollback), as root through the admin login
-    - name: the grants removed, each file and the groups kept first for the rollback
+    - name: the grants and groups removed, as they were kept first for the rollback
       ansible.builtin.shell: |
         set -eu
-        b={{ al_backup | quote }}
-        install -d -m 0700 -o root -g root "$b" "$b/sudoers.d"
+        b={{ al_backup | quote }}; stamp=$(date -u +%Y%m%dT%H%M%SZ)
+        install -d -m 0700 "$b" "$b/latest/sudoers.d" "$b/$stamp/sudoers.d"
+        chown -R root:root "$b"
+        # latest/ is what this run found, which the rollback restores; the dated copy beside it is kept
         {% for f in al_grants | map(attribute=1) | unique %}
-        f={{ f | quote }}; k="$b/sudoers.d/$(basename "$f")"
-        [ -e "$k" ] || cp -p "$f" "$k"
-        t=$(mktemp /etc/sudoers.d/.nova-admin-login.XXXXXX)
+        cp -p {{ f | quote }} "$b/latest/sudoers.d/" && cp -p {{ f | quote }} "$b/$stamp/sudoers.d/"
+        {% endfor %}
+        : > "$b/latest/groups.new"
+        {% for g in al_ingroups %}
+        echo {{ (g[1] ~ ' ' ~ g[2]) | quote }} >> "$b/latest/groups.new"
+        {% endfor %}
+        chmod 0600 "$b/latest/groups.new"; mv -f "$b/latest/groups.new" "$b/latest/groups"; cp -p "$b/latest/groups" "$b/$stamp/groups"
+        {% for f in al_grants | map(attribute=1) | unique %}
+        f={{ f | quote }}
+        t=$(mktemp {{ al_sudoers_dir | quote }}/.nova-admin-login.XXXXXX)
         awk -v drop=" {{ al_grants | selectattr(1, 'equalto', f) | map(attribute=2) | join(' ') }} " 'index(drop, " " NR " ") == 0' "$f" > "$t"
         if grep -Evq '^[[:space:]]*(#|$)' "$t"; then
           chmod 0440 "$t"; chown root:root "$t"
@@ -177,10 +219,8 @@
         fi
         {% endfor %}
         {% for g in al_ingroups %}
-        grep -qx {{ (g[1] ~ ' ' ~ g[2]) | quote }} "$b/groups" 2>/dev/null || echo {{ (g[1] ~ ' ' ~ g[2]) | quote }} >> "$b/groups"
         gpasswd -d {{ g[1] | quote }} {{ g[2] | quote }} >/dev/null && echo "UNGROUPED {{ g[1] }} {{ g[2] }}"
         {% endfor %}
-        chmod 0600 "$b/groups" 2>/dev/null || true
         visudo -cq
       args: { executable: /bin/bash }
       become: true
@@ -190,18 +230,19 @@
     - name: the rollback, from the backup
       ansible.builtin.shell: |
         set -eu
-        b={{ al_backup | quote }}
+        b={{ al_backup | quote }}/latest
         [ -d "$b" ] || { echo "NO-BACKUP $b"; exit 0; }
         for k in "$b"/sudoers.d/*; do
           [ -f "$k" ] || continue
           visudo -cqf "$k" || { echo "VISUDO-REFUSED $k"; exit 1; }
-          f="/etc/sudoers.d/$(basename "$k")"
+          f={{ al_sudoers_dir | quote }}/$(basename "$k")
           if ! cmp -s "$k" "$f"; then
             {% if not ansible_check_mode %}cp -p "$k" "$f" && chown root:root "$f" && chmod 0440 "$f"; {% endif %}echo "RESTORED $f"
           fi
         done
         if [ -f "$b/groups" ]; then
           while read -r u g; do
+            [ -n "$u" ] || continue
             if ! getent group "$g" | cut -d: -f4 | tr ',' '\n' | grep -qx "$u"; then
               {% if not ansible_check_mode %}gpasswd -a "$u" "$g" >/dev/null; {% endif %}echo "REGROUPED $u $g"
             fi
@@ -218,10 +259,16 @@
     # 4. the check
     - name: what each stripped login may do now
       ansible.builtin.shell: |
+        nopw=" {{ al_nopw | join(' ') }} "
         for u in {{ al_strip | map('quote') | join(' ') }}; do
           id "$u" >/dev/null 2>&1 || { echo "NOLOGIN $u"; continue; }
           if runuser -u "$u" -- sudo -n true >/dev/null 2>&1; then echo "SUDO-N $u yes"; else echo "SUDO-N $u no"; fi
-          sudo -n -l -U "$u" 2>&1 | grep -E '^[[:space:]]+\(' | grep -E '\)[[:space:]]*((NO)?[A-Z_]+:[[:space:]]*)*ALL[[:space:]]*$' | sed "s/^/ALL-RULE $u /" || true
+          sudo -n -l -U "$u" 2>&1 | grep -E '^[[:space:]]+\(' | grep -E '\)[[:space:]]*((NO)?[A-Z_]+:[[:space:]]*)*ALL[[:space:]]*$' |
+            { case "$nopw" in *" $u "*) grep 'NOPASSWD' ;; *) cat ;; esac; } | sed "s/^/ALL-RULE $u /" || true
+          for g in {{ al_groups | map('quote') | join(' ') }}; do
+            if case "$nopw" in *" $u "*) true ;; *) false ;; esac; then case " {{ al_pw_groups | join(' ') }} " in *" $g "*) continue ;; esac; fi
+            if getent group "$g" | cut -d: -f4 | tr ',' '\n' | grep -qx "$u"; then echo "IN-GROUP $u $g"; fi
+          done
         done
         visudo -cq && echo VISUDO ok
       args: { executable: /bin/bash }
@@ -231,10 +278,7 @@
       check_mode: false
 
     - name: the admin login answers again, on a fresh connection
-      ansible.builtin.command:
-        argv: [ssh, -a, -o, BatchMode=yes, -o, ControlPath=none, -o, ControlMaster=no, -o, ForwardAgent=no, -o, ConnectTimeout=30,
-               -p, "{{ ansible_port | default(22) | string }}", -l, "{{ al_admin }}", "{{ ansible_host | default(inventory_hostname) }}",
-               'u=$(id -u); if [ "$u" = 0 ]; then echo PROOF uid0; elif sudo -n true 2>/dev/null; then echo PROOF sudo; else echo "PROOF none uid=$u"; fi']
+      ansible.builtin.command: { argv: "{{ al_proof_argv }}" }
       delegate_to: localhost
       register: al_proof2
       changed_when: false
@@ -249,18 +293,17 @@
           {% if al_rollback %}rolled-back={{ al_back.stdout_lines | default([]) | join(',') or 'nothing' }}
           {% else %}{{ 'would-remove' if ansible_check_mode else 'removed' }}={{ al_grants | map(attribute=1) | zip(al_grants | map(attribute=3)) | map('join', ':') | join(',') or '-' }}
           groups={{ al_ingroups | map('join', ':') | map('regex_replace', '^GROUP:', '') | join(',') or '-' }}{% endif %}
-          {{ al_after.stdout_lines | select('match', '^SUDO-N ') | map('replace', 'SUDO-N ', 'sudo-n:') | join(' ') }}
-          {{ (al_after.stdout_lines | select('match', '^ALL-RULE ') | list | length) | string ~ ' unrestricted rule(s) left' }}
-          {{ 'wsl-interop=on (root through wsl.exe regardless)' if al_wsl else '' }}
+          {{ al_after.stdout_lines | select('match', '^SUDO-N ') | map('replace', 'SUDO-N ', 'sudo-n:') | map('replace', ' ', '=') | join(' ') }}
+          {{ (al_after.stdout_lines | select('match', '^(ALL-RULE|IN-GROUP) ') | list | length) | string ~ ' rule(s) or group(s) left' }}
           {{ '(check: nothing changed)' if ansible_check_mode else '' }}
 
-    - name: the login has no sudo left, and the admin login still answers
+    - name: the login has no root left, and the admin login still answers
       ansible.builtin.assert:
         quiet: true
         that:
           - al_after.stdout_lines | select('match', '^VISUDO ok$') | list | length == 1
           - al_proof2.rc == 0 and (al_proof2.stdout_lines | select('match', '^PROOF (uid0|sudo)$') | list | length == 1)
-          - al_rollback or ansible_check_mode or (al_after.stdout_lines | select('match', '^(SUDO-N [^ ]+ yes|ALL-RULE )') | list | length == 0)
+          - al_rollback or ansible_check_mode or (al_after.stdout_lines | select('match', '^(SUDO-N [^ ]+ yes|ALL-RULE |IN-GROUP )') | list | length == 0)
         fail_msg: >-
           ADMIN-LOGIN FAILED {{ inventory_hostname }}: {{ al_after.stdout_lines | join('; ') }}; admin proof {{ al_proof2.stdout | default('') }}
           {{ al_proof2.stderr | default('') }}; roll back with -e nova_admin_login_rollback=true

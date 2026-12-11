@@ -105,6 +105,7 @@
       # has none), so the fleet's login needs no sudo of its own
       become: "{{ audit_login != ansible_facts['user_id'] }}"
       become_user: "{{ audit_login }}"
+      vars: { ansible_pipelining: true }   # the module on stdin: no temporary file the runner login must be let read
       register: audit_run
       changed_when: false
       failed_when: false   # a run that could not start (sudo refused) is named by the answer count below
