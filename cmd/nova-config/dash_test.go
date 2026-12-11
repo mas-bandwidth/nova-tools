@@ -453,3 +453,22 @@ func TestServeDashRefusesAnUnreadableStore(t *testing.T) {
 	assert.Contains(t, err.Error(), "password authentication failed; run: nova-config machine list")
 	assert.Empty(t, out.String(), "nothing listened")
 }
+
+func TestServiceIndexFieldsRefuseWhatTheStoreWould(t *testing.T) {
+	t.Parallel()
+	h := fleet(t)
+	for _, c := range []struct{ flag, value, want string }{
+		{"--url", "ftp://x.example.org/", "--url: want an http or https URL"},
+		{"--url", "https://user:pw@x.example.org/", "--url: want an http or https URL"},
+		{"--aliases", "Upper.example.org", "--aliases \"Upper.example.org\": want a comma list of words matching"},
+		{"--aliases", "nodot", "--aliases \"nodot\": want a comma list of words matching"},
+		{"--description", "two\nlines", "--description: want one line"},
+	} {
+		code, _, errs := h.run(t, "service", "set", "member-b", c.flag, c.value, "--actor", "t")
+		assert.Equal(t, 2, code, c.value)
+		assert.Contains(t, errs, c.want, c.value)
+		assert.NotContains(t, errs, "pw@", "a refused url is never quoted back")
+	}
+	h.ok(t, "service", "set", "member-b", "--url", "https://x.example.org/", "--aliases", "y.example.org", "--description", "one line", "--actor", "t")
+	assert.Contains(t, h.ok(t, "service", "show", "member-b"), ` url=https://x.example.org/ aliases=y.example.org description="one line" `)
+}

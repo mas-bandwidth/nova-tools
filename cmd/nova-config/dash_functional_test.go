@@ -93,3 +93,36 @@ func TestFunctionalHeadProbe(t *testing.T) {
 	assert.Equal(t, 0, p.Head(ctx, srv.URL+"/"))
 	assert.False(t, p.Reach(ctx, "127.0.0.1:1"), "an address that is not a host is not reachable")
 }
+
+// TestFunctionalSvcURL (short: macOS caps the socket path, which holds the test name, at 103 bytes): a service's url, aliases and description go through the store's checks as the
+// tool takes them, and the dashboard reads them back from a real store.
+func TestFunctionalSvcURL(t *testing.T) {
+	t.Parallel()
+	env := map[string]string{"NOVA_PG_DSN": startPG(t)}
+	for _, args := range [][]string{
+		{"machine", "add", "edge-1", "--user", "nova", "--roles", "", "--actor", "t"},
+		{"service", "add", "board", "--machine", "edge-1", "--argv", `["/bin/board"]`, "--keepalive", "true", "--url", "https://board.example.org/", "--aliases", "b.example.org,a.example.org", "--description", "the board: who works on what", "--actor", "t"},
+	} {
+		code, _, errs := realRun(t, env, args...)
+		require.Equal(t, 0, code, errs)
+	}
+	code, out, errs := realRun(t, env, "service", "show", "board")
+	require.Equal(t, 0, code, errs)
+	assert.Contains(t, out, ` url=https://board.example.org/ aliases=a.example.org,b.example.org description="the board: who works on what" `)
+	ctx := context.Background()
+	st, err := openPG(ctx, env["NOVA_PG_DSN"], "")
+	require.NoError(t, err)
+	defer st.Close()
+	c := newDashCache(dashSource{open: func(context.Context) (Store, error) { return reuse{st}, nil }, readHealth: healthReader(""), probe: &fakeProber{}}, time.Hour)
+	c.step(ctx, time.Now())
+	require.True(t, c.loaded, c.readErr)
+	v := buildServices(c.rows["service"], nil, false, time.Now())
+	require.Len(t, v.Services, 1)
+	assert.Equal(t, []string{"https://a.example.org/", "https://b.example.org/"}, v.Services[0].Aliases)
+	assert.Equal(t, "edge-1", v.Services[0].Machine)
+}
+
+// reuse is a store whose Close leaves it open, so the test's one connection serves every read.
+type reuse struct{ Store }
+
+func (reuse) Close() {}

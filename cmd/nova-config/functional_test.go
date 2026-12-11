@@ -129,7 +129,7 @@ func TestFunctionalStore(t *testing.T) {
 	ok("service", "add", "r-m1", "--machine", "m1", "--argv", `["prog","a b"]`, "--keepalive", "true", "--actor", "a1")
 	assert.Equal(t, "CONFIG SET kind=machine name=m1 changed=none rev=unchanged\n", ok("machine", "set", "m1", "--user", "nova", "--actor", "a1"), "a no-op set")
 	assert.Equal(t, "CONFIG SET kind=service name=r-m1 rev=3 changed=enabled\nnext: nova-fleet services --check\n", ok("service", "set", "r-m1", "--enabled", "false", "--actor", "a1", "--reason", "why"))
-	assert.Equal(t, `SERVICE name=r-m1 machine=m1 argv=["prog","a b"] seat=- keys=- every=0 keepalive=true enabled=false env={} log=-`+"\nCONFIG LIST kind=service rows=1\n", ok("service", "list"))
+	assert.Equal(t, `SERVICE name=r-m1 machine=m1 argv=["prog","a b"] seat=- keys=- every=0 keepalive=true enabled=false env={} log=- url=- aliases=- description=-`+"\nCONFIG LIST kind=service rows=1\n", ok("service", "list"))
 	assert.Equal(t, "MACHINE name=m1 address=- public=- user=nova os=- arch=- cores=- roles=bench routes=- runners=0 runner_scopes=- windows_runners=- windows_admin_runners=- runner_env={} runner_deploy_keys=- note=-\nCONFIG LIST kind=machine rows=1\n", ok("machine", "list"))
 	show := ok("machine", "show", "m1")
 	assert.Regexp(t, `created=20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ updated=20\d\d-.*Z services=r-m1\n$`, show)
@@ -143,8 +143,8 @@ func TestFunctionalStore(t *testing.T) {
 	defer func() { _ = c.Close(context.Background()) }() // ignored: closing the check connection
 	var before, after, actor string
 	require.NoError(t, c.QueryRow(context.Background(), "SELECT before::text, after::text, actor FROM config.history WHERE id = 3").Scan(&before, &after, &actor))
-	assert.JSONEq(t, `{"argv":"[\"prog\",\"a b\"]","enabled":"true","env":"{}","every":"0","keepalive":"true","keys":"","log":"","machine":"m1","seat":""}`, before)
-	assert.JSONEq(t, `{"argv":"[\"prog\",\"a b\"]","enabled":"false","env":"{}","every":"0","keepalive":"true","keys":"","log":"","machine":"m1","seat":"","reason":"why"}`, after)
+	assert.JSONEq(t, `{"argv":"[\"prog\",\"a b\"]","enabled":"true","env":"{}","every":"0","keepalive":"true","keys":"","log":"","machine":"m1","seat":"","url":"","aliases":"","description":""}`, before)
+	assert.JSONEq(t, `{"argv":"[\"prog\",\"a b\"]","enabled":"false","env":"{}","every":"0","keepalive":"true","keys":"","log":"","machine":"m1","seat":"","url":"","aliases":"","description":"","reason":"why"}`, after)
 	assert.Equal(t, "a1", actor)
 	var public *string
 	require.NoError(t, c.QueryRow(context.Background(), "SELECT public FROM config.machines WHERE name = 'm1'").Scan(&public))
