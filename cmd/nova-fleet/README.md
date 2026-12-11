@@ -2219,13 +2219,17 @@ nova-secrets exec --only NOVA_PG_PASSWORD,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KE
 ```
 
 The fleet page's health column (`nova-config dash --health <file>`): with `nova_health_summary_host` and
-`nova_health_summary_path` both set, a whole run (no `--tags`; under `--check` too) ends by writing one summary,
-once, to that path on that machine, 0640, by a copy that renames a temp file into place. It holds, per machine of the
-run, only what the dash reads, built from what the run registered and never from its own output:
-`HEALTH <machine> <receipt>`, `HEALTH FAIL <machine>: <what is wrong>`, `HOUSEKEEPING <machine> <last run>`,
-`fatal: [<machine>]: UNREACHABLE!` for one the run reached nothing of, and `HEALTH FAIL <machine>: the run failed
-on it before its receipt (read the health run)`. A run in which every machine failed ends before its post tasks and
-writes none, and the page shows the old file's age.
+`nova_health_summary_path` both set, a whole run (no `--tags` and no `--limit`, so a part of the fleet never replaces
+the fleet's summary; under `--check` too) ends by writing one summary, once, to that path on that machine, 0640, by a
+copy that renames a temp file into place. Nothing a machine printed is copied: each field is re-derived from what the
+run registered to the grammar the dash reads, printable ASCII only, so one machine's text cannot make another
+machine's line: `HEALTH <machine> DISK <machine> <part=n% ...>` (or `HEALTH <machine> ok` without a disk report),
+`HEALTH FAIL <machine>: <reason>; ...` (a reason the play does not write is `another reason (read the health run)`),
+`HEALTH FAIL <machine>: the run failed on it before its receipt (read the health run)`, `HOUSEKEEPING <machine>
+<when (why): removed n (size), ended when>` (or `none`, or `unrecognised (read the health run)`), and
+`fatal: [<machine>]: UNREACHABLE!` for one the run registered nothing of. A Mac, whose run ends after its sshd check,
+is ok or fails with that reason. A run in which every machine failed ends before its post tasks and writes none, and
+the page shows the old file's age.
 
 ```
 nova-fleet health -- --check -e nova_health_summary_host=hetzner2 -e nova_health_summary_path=/home/nova/.local/state/nova/health-summary.txt

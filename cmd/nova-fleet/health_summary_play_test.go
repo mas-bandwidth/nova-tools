@@ -10,8 +10,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// health.yml ends with the summary step, untagged (a --tags run never writes a partial summary) and off unless both
-// variables are set; the step writes under --check, 0640, on the summary host, once.
+// health.yml ends with the summary step, untagged (a --tags run never writes a partial summary); the step writes only
+// with both variables set and no --limit, under --check too, 0640, on the summary host, once.
 func TestHealthPlayEndsWithTheSummaryForTheDash(t *testing.T) {
 	t.Parallel()
 	b, err := os.ReadFile("health.yml")
@@ -26,16 +26,21 @@ func TestHealthPlayEndsWithTheSummaryForTheDash(t *testing.T) {
 	last := post[len(post)-1]
 	assert.Equal(t, map[string]any{"name": "health", "tasks_from": "summary"}, last["ansible.builtin.include_role"])
 	assert.NotContains(t, last, "tags", "untagged: only a whole run writes the summary")
-	assert.Equal(t, "(nova_health_summary_host | default('') | length > 0) and (nova_health_summary_path | default('') | length > 0)", last["when"])
 
 	s, err := os.ReadFile("roles/health/tasks/summary.yml")
 	require.NoError(t, err)
-	var tasks []map[string]any
-	require.NoError(t, yaml.Unmarshal(s, &tasks))
+	var top []map[string]any
+	require.NoError(t, yaml.Unmarshal(s, &top))
+	require.Len(t, top, 1, "one block, every task under its guard")
+	assert.Equal(t, []any{
+		"nova_health_summary_host | default('') | length > 0",
+		"nova_health_summary_path | default('') | length > 0",
+		"ansible_limit is not defined",
+	}, top[0]["when"])
 	var write map[string]any
-	for _, task := range tasks {
-		if _, ok := task["ansible.builtin.copy"]; ok {
-			write = task
+	for _, task := range top[0]["block"].([]any) {
+		if m := task.(map[string]any); m["ansible.builtin.copy"] != nil {
+			write = m
 		}
 	}
 	require.NotNil(t, write, "the summary is written with copy (a temp file, then a rename)")

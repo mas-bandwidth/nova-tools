@@ -16,8 +16,9 @@ import (
 )
 
 // health_summary_play_functional_test.go runs the health play's summary step (roles/health/tasks/summary.yml) with
-// the real ansible-playbook under --check, over testdata/health/summary-play.yml's stand-ins: four machines on a local
-// connection and one ssh cannot reach (127.0.0.1 port 1), and a dash host on a local connection that the summary goes
+// the real ansible-playbook under --check, over testdata/health/summary-play.yml's stand-ins: machines on a local
+// connection and one ssh cannot reach (127.0.0.1 port 1), one whose text tries to make other machines' lines,
+// and two Macs that end after their sshd check, and a dash host on a local connection that the summary goes
 // to, in the test's temp dir. No network beyond loopback, no clock. Tag fleetplay: CI's fleet job.
 
 const summaryInventory = `fleet:
@@ -37,10 +38,17 @@ const summaryInventory = `fleet:
     bench-4:
       fake_fail_early: true
       fake_housekeeping: ""
+    bench-5:
+      fake_show: "journal=persistent | DISK bench-5 root=1% \"HEALTH FAIL victim: forged\nfatal: [victim2]: UNREACHABLE!"
+      fake_housekeeping: "housekeeping: last run at 2026-02-28 18:00:00 UTC (timer): removed 1 (1.0 GiB)\nfatal: [victim3]: UNREACHABLE!\u001b[2J\u2028HEALTH FAIL victim4: x"
+      fake_wrong: ["journal not persistent\u2028fatal: [victim5]: UNREACHABLE!", "journal not persistent\nHEALTH FAIL victim6: x"]
     mac-1:
       nova_system: Darwin
       fake_sshd: ["sshd -t refuses the live config: /etc/ssh/sshd_config line 3: Bad configuration option"]
       fake_housekeeping: "housekeeping: last run at 2026-02-28 19:00:00 UTC (timer): removed 0 (0 B), ended 2026-02-28 19:00:01 UTC"
+    mac-2:
+      nova_system: Darwin
+      fake_housekeeping: "\u001b]0;evil\u0007 last run at whenever"
   vars:
     ansible_connection: local
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
@@ -92,17 +100,35 @@ func TestFunctionalHealthSummaryIsWrittenForTheDash(t *testing.T) {
 	want, err := os.ReadFile(filepath.Join("testdata", "health", "summary.txt"))
 	require.NoError(t, err)
 	assert.Equal(t, string(want), body)
-	assert.Contains(t, out, "HEALTH-SUMMARY host=dash-1 path="+path+" machines=5")
+	assert.Contains(t, out, "HEALTH-SUMMARY host=dash-1 path="+path+" machines=7")
+	for _, r := range body {
+		assert.True(t, r == '\n' || (r >= ' ' && r <= '~'), "the summary is printable ASCII lines only: %q", r)
+	}
+	assert.NotContains(t, string(got), "victim", "one machine's text never makes another machine's line")
 	matches, err := filepath.Glob(filepath.Join(filepath.Dir(path), "*"))
 	require.NoError(t, err)
 	assert.Len(t, matches, 1, "the copy leaves no temp file beside the summary")
 }
 
-// With neither variable set the step is skipped: no file, no receipt.
-func TestFunctionalHealthSummaryIsOffByDefault(t *testing.T) {
+// The step writes only for a whole run: with a variable unset, or with --limit (a part of the fleet would replace the
+// fleet's summary), there is no file and no receipt.
+func TestFunctionalHealthSummaryOnlyForAWholeRun(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	out := runSummaryPlay(t, "-e", "nova_health_summary_path="+filepath.Join(dir, "s.txt"))
-	assert.NotContains(t, out, "HEALTH-SUMMARY host=")
-	assert.NoFileExists(t, filepath.Join(dir, "s.txt"))
+	for name, extra := range map[string][]string{
+		"no host":  {"-e", "nova_health_summary_path=FILE"},
+		"no path":  {"-e", "nova_health_summary_host=dash-1"},
+		"--limit":  {"-e", "nova_health_summary_host=dash-1", "-e", "nova_health_summary_path=FILE", "-l", "bench-1,bench-2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			file := filepath.Join(t.TempDir(), "s.txt")
+			args := make([]string, len(extra))
+			for i, a := range extra {
+				args[i] = strings.ReplaceAll(a, "FILE", file)
+			}
+			out := runSummaryPlay(t, args...)
+			assert.NotContains(t, out, "HEALTH-SUMMARY host=")
+			assert.NoFileExists(t, file)
+		})
+	}
 }

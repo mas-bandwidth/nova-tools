@@ -1,9 +1,14 @@
-HEALTH bench-1 journal=persistent panic=10 ssh_oom=0 slice_max=1000 user_memlock=1 | DISK bench-1 root=45% home=81% swap=0%
+HEALTH bench-1 DISK bench-1 root=45% home=81% swap=0%
 HOUSEKEEPING bench-1 last run at 2026-02-28 18:00:00 UTC (timer): removed 2 (3.0 GiB), ended 2026-02-28 18:00:09 UTC
 HEALTH FAIL bench-2: DISK-WARN bench-2 root=96% swap=0% over 85%: root; journal not persistent
-HEALTH bench-2 journal=volatile panic=10 ssh_oom=0 slice_max=1000 user_memlock=1 | DISK-WARN bench-2 root=96% swap=0% over 85%: root
-HOUSEKEEPING bench-2 none: no /home/nova/.nexus/server/housekeeping.status
+HEALTH bench-2 DISK bench-2 root=96% swap=0%
+HOUSEKEEPING bench-2 none
 fatal: [bench-3]: UNREACHABLE!
 HEALTH FAIL bench-4: the run failed on it before its receipt (read the health run)
-HEALTH FAIL mac-1: sshd -t refuses the live config: /etc/ssh/sshd_config line 3: Bad configuration option
+HEALTH FAIL bench-5: another reason (read the health run); another reason (read the health run)
+HEALTH bench-5 DISK bench-5 root=1%
+HOUSEKEEPING bench-5 last run at 2026-02-28 18:00:00 UTC (timer): removed 1 (1.0 GiB)
+HEALTH FAIL mac-1: sshd -t refuses the live config
 HOUSEKEEPING mac-1 last run at 2026-02-28 19:00:00 UTC (timer): removed 0 (0 B), ended 2026-02-28 19:00:01 UTC
+HEALTH mac-2 ok
+HOUSEKEEPING mac-2 unrecognised (read the health run)

@@ -1,6 +1,7 @@
 # The health play's summary step (roles/health/tasks/summary.yml) over machines standing in for what a health run
-# registers: healthy, failing, a Mac whose sshd refuses its config, one that fails before its receipt, and one the run
-# cannot reach. health_summary_play_functional_test.go runs it; health.yml wires the same include as its last post_task.
+# registers, in the role's order: sshd, the last housekeeping run, a Mac's sshd check and end_host, then on Linux the
+# receipt, what is wrong and the assert. health_summary_play_functional_test.go runs it; health.yml includes the same
+# step, untagged, as its last post_task.
 - name: stand-ins for a health run
   hosts: fleet
   gather_facts: false
@@ -12,23 +13,33 @@
       ansible.builtin.set_fact:
         health_sshd: { stdout_lines: "{{ fake_sshd | default([]) }}" }
 
+    - name: the last housekeeping run, as the role registers it
+      ansible.builtin.set_fact:
+        health_housekeeping: { stdout: "{{ fake_housekeeping }}" }
+      when: fake_housekeeping is defined
+
+    - name: sshd takes its live config (a Mac)
+      ansible.builtin.assert:
+        that: health_sshd.stdout_lines | length == 0
+        quiet: true
+      when: nova_system | default('Linux') == 'Darwin'
+
+    - name: Linux only from here
+      ansible.builtin.meta: end_host
+      when: nova_system | default('Linux') != 'Linux'
+
     - name: a machine that fails before its receipt
       ansible.builtin.fail: { msg: "a task before the receipt failed" }
       when: fake_fail_early | default(false) | bool
 
-    - name: the receipt and the last housekeeping run, as the role registers them
+    - name: the receipt and what is wrong, as the role registers them
       ansible.builtin.set_fact:
         health_show: { stdout: "{{ fake_show | default('') }}" }
-        health_housekeeping: { stdout: "{{ fake_housekeeping }}" }
-
-    - name: what is wrong (Linux)
-      ansible.builtin.set_fact:
         health_wrong: "{{ fake_wrong | default([]) }}"
-      when: nova_system | default('Linux') != 'Darwin'
 
     - name: the machine is healthy
       ansible.builtin.assert:
-        that: (health_wrong | default([]) | length == 0) and (health_sshd.stdout_lines | length == 0)
+        that: health_wrong | length == 0
         quiet: true
 
   post_tasks:
@@ -36,4 +47,3 @@
       ansible.builtin.include_role:
         name: health
         tasks_from: summary
-      when: (nova_health_summary_host | default('') | length > 0) and (nova_health_summary_path | default('') | length > 0)
