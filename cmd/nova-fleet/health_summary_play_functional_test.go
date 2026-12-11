@@ -115,9 +115,9 @@ func TestFunctionalHealthSummaryIsWrittenForTheDash(t *testing.T) {
 func TestFunctionalHealthSummaryOnlyForAWholeRun(t *testing.T) {
 	t.Parallel()
 	for name, extra := range map[string][]string{
-		"no host":  {"-e", "nova_health_summary_path=FILE"},
-		"no path":  {"-e", "nova_health_summary_host=dash-1"},
-		"--limit":  {"-e", "nova_health_summary_host=dash-1", "-e", "nova_health_summary_path=FILE", "-l", "bench-1,bench-2"},
+		"no host": {"-e", "nova_health_summary_path=FILE"},
+		"no path": {"-e", "nova_health_summary_host=dash-1"},
+		"--limit": {"-e", "nova_health_summary_host=dash-1", "-e", "nova_health_summary_path=FILE", "-l", "bench-1,bench-2"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

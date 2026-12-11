@@ -49,10 +49,10 @@
           {%-     set disk = (hv.health_show.stdout | default('') | string) | regex_search(re_disk) | default('', true) -%}
           {%-     if disk -%}
           {%-       set _ = out.append('HEALTH ' ~ h ~ ' DISK ' ~ h ~ ' ' ~ (disk | regex_replace(re_disk_head, '') | trim)) -%}
-          {%-     elif darwin or hv.health_wrong is defined -%}
+          {%-     elif not why and (darwin or hv.health_wrong is defined) -%}
           {%-       set _ = out.append('HEALTH ' ~ h ~ ' ok') -%}
           {%-     endif -%}
-          {%-     if hv.health_housekeeping is defined and hv.health_housekeeping.stdout is defined -%}
+          {%-     if (hv.health_housekeeping.stdout | default('') | string | trim) -%}
           {%-       set body = hv.health_housekeeping.stdout | string | trim | regex_replace('^housekeeping: ', '') -%}
           {%-       set head = body | regex_search(re_clean_head) | default('', true) -%}
           {%-       if body is match('none(:|$)') -%}
