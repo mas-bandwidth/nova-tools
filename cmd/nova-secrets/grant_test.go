@@ -366,3 +366,40 @@ func TestGrantSaysHowToRecoverAFailedLedgerWrite(t *testing.T) {
 	require.Equal(t, 0, f.main(f.grant("TOKEN")...), f.stderr.String())
 	assert.Equal(t, map[string]string{"NOVA_BUS_PASSWORD": "bus-sealed-one", "TOKEN": "tok-sealed-two"}, f.open("bo.grants"))
 }
+
+// revoke takes a granted name out of the seat's grants file and its ledger; the next grant does not bring it back.
+func TestRevokeTakesANameOut(t *testing.T) {
+	t.Parallel()
+	f := newFleet(t)
+	f.seed("ada", map[string]string{"NOVA_BUS_PASSWORD": "bus-sealed-one", "ADA_ONLY": "ada-sealed-two", "TOKEN": "tok-sealed-three"})
+	require.Equal(t, 0, f.main(f.first()...), f.stderr.String())
+	require.Equal(t, 0, f.main(f.grant("TOKEN")...), f.stderr.String())
+	revoke := func(names string) []string {
+		return []string{"revoke", names, "--to", "bo", "--pins", f.pins, "--store", f.store, "--as", "ada", "--key", f.key, "--sops", "sops"}
+	}
+
+	f.stdout.Reset()
+	require.Equal(t, 0, f.main(revoke("TOKEN")...), f.stderr.String())
+	assert.Equal(t, "SECRETS REVOKE OK from=ada to=bo revoked=TOKEN names=1 changed=1 committed; run: git -C "+f.store+" push; then rotate TOKEN: bo held it\n", f.stdout.String())
+	assert.Equal(t, map[string]string{"NOVA_BUS_PASSWORD": "bus-sealed-one"}, f.open("bo.grants"))
+	assert.Equal(t, []string{pubB, pubRec}, f.recipients("bo.grants.yaml"))
+	ledger, err := os.ReadFile(filepath.Join(f.pins, "bo.ledger"))
+	require.NoError(t, err)
+	assert.Regexp(t, `^NOVA_BUS_PASSWORD [0-9a-f]{64}\n#sealed [0-9a-f]{64}\n$`, string(ledger))
+	f.noLeak("bus-sealed-one", "tok-sealed-three", "ada-sealed-two")
+
+	// a later grant of another name keeps the revoked one out
+	f.stdout.Reset()
+	require.Equal(t, 0, f.main(f.grant("NOVA_BUS_PASSWORD")...), f.stderr.String())
+	assert.Equal(t, "SECRETS GRANT OK from=ada to=bo names=1 changed=0 unchanged\n", f.stdout.String())
+
+	// a name not granted, and the last name, are refused; nothing is written
+	n := len(f.gitCalls())
+	assert.Equal(t, 2, f.main(revoke("TOKEN")...))
+	assert.Contains(t, f.stderr.String(), "SECRETS REVOKE REFUSED reason=no-name: this node's ledger")
+	f.stderr.Reset()
+	assert.Equal(t, 2, f.main(revoke("NOVA_BUS_PASSWORD")...))
+	assert.Contains(t, f.stderr.String(), "SECRETS REVOKE REFUSED reason=no-name: revoking NOVA_BUS_PASSWORD leaves bo no value")
+	assert.Len(t, f.gitCalls(), n)
+	assert.Equal(t, map[string]string{"NOVA_BUS_PASSWORD": "bus-sealed-one"}, f.open("bo.grants"))
+}
