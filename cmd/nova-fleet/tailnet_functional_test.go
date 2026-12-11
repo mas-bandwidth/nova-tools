@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-// The real client against a local stand-in of the Tailscale API: every request with the API access token as Bearer auth, the policy read and written as HuJSON (its comments kept) with If-Match, a key minted.
+// The real client against a local stand-in of the Tailscale API: every request with the API access token as Bearer auth, the policy read as HuJSON and replaced, whole, with the fleet's file (If-Match), a key minted.
 func TestTailnetHTTP(t *testing.T) {
 	var log []string
 	doc, etag := "// the human's own note\n{\"acls\": [{\"action\": \"accept\", \"src\": [\"*\"], \"dst\": [\"*:*\"]}], // allow all\n}\n", `"v1"`
@@ -54,19 +54,19 @@ func TestTailnetHTTP(t *testing.T) {
 	t.Cleanup(func() { tsBase = old })
 	tsBase = srv.URL
 	api := newTailnet(fakeKey("api", "k-S"))
-	if got, _, err := policy(api, false); err != nil || got != "merged" {
+	if got, err := policy(api, false); err != nil || got != "replaced" {
 		t.Fatalf("policy = %q %v (%v)", got, err, log)
 	}
-	if got, _, err := policy(api, false); err != nil || got != "unchanged" {
+	if got, err := policy(api, false); err != nil || got != "unchanged" {
 		t.Fatalf("second policy = %q %v", got, err)
 	}
-	if !strings.HasPrefix(doc, "// the human's own note\n{\"acls\": [{\"action\": \"accept\", \"src\": [\"*\"], \"dst\": [\"*:*\"]}], // allow all\n") || !strings.Contains(doc, `"tag:control":["autogroup:admin"]`) {
+	if doc != string(fleetSource()) || strings.Contains(doc, "*:*") {
 		t.Errorf("policy written: %s", doc)
 	}
 	if k, err := mintKey(api, []string{"tag:nova"}); err != nil || k != fakeKey("auth", "k1-tag:nova") {
 		t.Errorf("mintKey = %q %v", k, err)
 	}
-	if _, _, err := policy(newTailnet(fakeKey("api", "wrong")), false); err == nil || !strings.Contains(err.Error(), "HTTP 401: TAILSCALE_API_KEY was refused") || strings.Contains(err.Error(), "wrong") {
+	if _, err := policy(newTailnet(fakeKey("api", "wrong")), false); err == nil || !strings.Contains(err.Error(), "HTTP 401: TAILSCALE_API_KEY was refused") || strings.Contains(err.Error(), "wrong") {
 		t.Errorf("a refused token: %v", err)
 	}
 }

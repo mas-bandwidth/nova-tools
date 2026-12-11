@@ -1,10 +1,23 @@
 ---
 # tailscale.yml's defaults (cmd/nova-fleet/README.md, "tailscale").
 
-# The tags a machine joins with: tag:nova, and tag:runner on a machine with the
-# runner role. The auth key (TAILSCALE_AUTHKEY) must be allowed to apply them
-# (tagOwners in cmd/nova-fleet/tailscale-acl.json).
-nova_tailscale_tags: "{{ ['tag:nova'] + (['tag:runner'] if inventory_hostname in (groups['runner'] | default([])) else []) }}"
+# The tags a machine joins with, one per machine, by role: tags name trust (cmd/nova-fleet/tailscale-acl.hujson).
+#   tag:git     the git hosts (nova_tailscale_git_hosts): Forgejo and git-gate
+#   tag:infra   a managed machine (inventory group managed: a row with no roles and no runners): never runs work
+#   tag:runner  every other machine (benches, runners, services): it runs code we did not write
+# The control node is tag:control (nova-fleet up sets it) and keeps it: a node already tagged tag:control is never
+# retagged here, and neither is a machine in nova_tailscale_keep. The retired tag:nova is dropped on a retag.
+# The key must be allowed these tags (tagOwners in the policy file).
+nova_tailscale_git_hosts: [git-mas, git-robot]
+nova_tailscale_keep: [macbook]   # the owner's laptop: tagged tag:nova, no runners; its tags are left as they are
+nova_tailscale_tags: >-
+  {{ ['tag:git'] if inventory_hostname in nova_tailscale_git_hosts
+     else (['tag:infra'] if inventory_hostname in (groups['managed'] | default([])) else ['tag:runner']) }}
+
+# A join with no key given (NOVA_FLEET_AUTHKEY, TAILSCALE_AUTHKEY) and TAILSCALE_API_KEY in the control node's
+# environment mints its own: single-use (not reusable), non-ephemeral, pre-authorized, the machine's tags, alive this
+# many seconds. Device approval is on for the tailnet: after the join the device is approved through the API.
+nova_tailscale_key_life: 600
 
 # Tailscale SSH (Linux, and a Mac running the open-source tailscaled, Homebrew's formula, as root; the macOS app does
 # not serve it): off. It lets in a source node, not a person or a key, so a CI job on one machine could log in to
