@@ -22,5 +22,7 @@ func TestMacFirewallAllowsTheServicesBeforeItGoesOn(t *testing.T) {
 	plist := asText(tasks[idx("its LaunchDaemon (at boot and hourly)")]["ansible.builtin.copy"].(map[string]any)["content"])
 	assert.Contains(t, plist, "<key>RunAtLoad</key><true/>")
 	assert.Contains(t, plist, "<key>StartInterval</key><integer>{{ nova_firewall_mac_apps_interval }}</integer>")
-	assert.Equal(t, []any{}, tailscaleDefaults(t)["nova_firewall_mac_apps"])
+	apps := asText(tailscaleDefaults(t)["nova_firewall_mac_apps"])
+	assert.Contains(t, apps, "'/opt/homebrew/opt/postgresql@' ~ (nova_pg_version | default('18')) ~ '/bin/postgres', '/opt/homebrew/opt/redis/bin/redis-server'")
+	assert.Contains(t, apps, "if inventory_hostname in (groups['services'] | default([])) else []", "the store and bus on the services machine only")
 }

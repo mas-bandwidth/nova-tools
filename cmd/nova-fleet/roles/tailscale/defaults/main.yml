@@ -85,9 +85,12 @@ nova_firewall_remove_in: []
 
 # A Mac's programs the application firewall lets in (tasks/firewall.yml, files/nova-firewall-apps), besides the program
 # of each enabled service record of the machine: absolute paths (a Homebrew opt/ symlink is followed on every run) or
-# names on nova_service_path, as ["/opt/homebrew/opt/postgresql@18/bin/postgres", "/opt/homebrew/opt/redis/bin/redis-server"].
-# They are allowed again every interval seconds (a guess: an upgrade waits at most that long), and at boot.
-nova_firewall_mac_apps: []
+# names on nova_service_path. On a machine of the services group, the Homebrew PostgreSQL (postgres.yml's version) and
+# Redis the fleet's store and bus run on; elsewhere none. They are allowed again every interval seconds (a guess: an
+# upgrade waits at most that long), and at boot.
+nova_firewall_mac_apps: >-
+  {{ ['/opt/homebrew/opt/postgresql@' ~ (nova_pg_version | default('18')) ~ '/bin/postgres', '/opt/homebrew/opt/redis/bin/redis-server']
+     if inventory_hostname in (groups['services'] | default([])) else [] }}
 nova_firewall_mac_apps_interval: 3600
 
 # The tailnet's address ranges (Tailscale's CGNAT range and its IPv6 ULA): a ufw rule from one of them on no interface

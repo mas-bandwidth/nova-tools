@@ -1500,7 +1500,7 @@ nova-secrets exec --only NOVA_PG_PASSWORD --store S --key K --as SEAT -- \
 | `nova_tailscale_record_address` | `true` | write the MagicDNS name into nova-config |
 | `nova_firewall` | `true` | ufw on Linux, the application firewall on macOS |
 | `nova_firewall_allow_udp` | `[41641]` | UDP ports open on every interface |
-| `nova_firewall_mac_apps` | `[]` | a Mac's programs let through the application firewall, besides its enabled services' |
+| `nova_firewall_mac_apps` | on a `services` machine, Homebrew's `postgresql@<nova_pg_version>` `postgres` and `redis-server` (under `/opt/homebrew/opt`); else `[]` | a Mac's programs let through the application firewall, besides its enabled services' |
 | `nova_firewall_tailnet_cidrs` | `[100.64.0.0/10, fd7a:115c:a1e0::/48]` | the tailnet's ranges: a ufw rule from one on no interface is deleted |
 | `nova_ipv6_frag_guard` | `true` | the IPv6 fragment guard on every Linux machine; `false` leaves it as it is |
 | `nova_ipv6_frag_guard_exempt` | `[lo, tailscale0]` | interfaces whose fragments the guard lets through |
