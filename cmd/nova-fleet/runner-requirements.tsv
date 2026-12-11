@@ -53,6 +53,7 @@ s390x cross compilers	amd64	runner-packages	command -v s390x-linux-gnu-gcc && co
 s390x libraries	amd64	runner-packages	export PKG_CONFIG_LIBDIR=/usr/lib/s390x-linux-gnu/pkgconfig:/usr/share/pkgconfig && pkg-config --exists libsodium libbpf libxdp && test -e /usr/lib/s390x-linux-gnu/libsodium.so && test -e /usr/lib/s390x-linux-gnu/libbpf.so && test -e /usr/lib/s390x-linux-gnu/libxdp.so
 s390x libstdc++	amd64	runner-packages	test -e /usr/lib/s390x-linux-gnu/libstdc++.so.6 && test -d /usr/include/s390x-linux-gnu
 qemu-s390x	amd64	runner-packages	(command -v qemu-s390x-static || command -v qemu-s390x) && command -v qemu-system-s390x && command -v qemu-img
+qemu-aarch64 binfmt	amd64,not-wsl	runner-packages	grep -qx enabled /proc/sys/fs/binfmt_misc/qemu-aarch64
 cloud-localds	any	runner-packages	command -v cloud-localds
 VM tier tools	amd64,vm-tier	runner-packages	command -v vng && command -v qemu-system-x86_64
 VM tier kvm	amd64,vm-tier	runner-packages,github-runners	test -w /dev/kvm

@@ -33,6 +33,16 @@
   ansible.builtin.include_tasks: debian.yml
   when: rp_os == 'debian' and rp_wanted | length > 0
 
+# systemd-binfmt registers qemu-user-binfmt's handlers at boot only; WSL's interop is a binfmt entry its restart drops
+- name: a WSL machine (its interop is a binfmt entry)
+  ansible.builtin.stat: { path: /proc/sys/fs/binfmt_misc/WSLInterop, get_checksum: false }
+  register: rp_binfmt_wsl
+  when: rp_os == 'debian'
+
+- name: qemu-user-binfmt's handlers, registered without a reboot (Debian, Ubuntu with systemd; not WSL, not arm64)
+  ansible.builtin.include_tasks: debian-binfmt.yml
+  when: rp_os == 'debian' and rp_wanted | length > 0 and ansible_facts['service_mgr'] | default('') == 'systemd' and ansible_facts['architecture'] != 'aarch64' and not rp_binfmt_wsl.stat.exists and 'microsoft' not in (ansible_facts['kernel'] | lower)
+
 - name: the login's bwrap makes user namespaces (Debian, Ubuntu)
   ansible.builtin.include_tasks: debian-bwrap.yml
   when: rp_os == 'debian'

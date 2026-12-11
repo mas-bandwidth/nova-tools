@@ -2682,7 +2682,7 @@ zlib, OpenGL), a Linux desktop window's build (Wayland, xkbcommon, libdecor and 
 loader, and `mesa-vulkan-drivers`, Lavapipe's CPU device), the runtimes (`golang-go`, `dotnet-sdk-10.0`, Mono, a Java runtime, `opam`, Python's pip and venv),
 the analysers and provers (`cppcheck`, `valgrind`, `cbmc`, `cadical`, `z3`, `gappa`, `sollya`), the store clients
 (`postgresql-client-18`, `redis-tools`, `redis-server`, `sqlite3`), containers, VMs and emulation (`podman`, `bubblewrap`, `virtme-ng`,
-`qemu-system-x86`, `qemu-user`, `qemu-system-s390x` with the s390x cross compilers, and the s390x libraries a
+`qemu-system-x86`, `qemu-user` with its binfmt handlers `qemu-user-binfmt`, `qemu-system-s390x` with the s390x cross compilers, and the s390x libraries a
 big-endian build links, `libsodium-dev:s390x`, `libbpf-dev:s390x`, `libxdp-dev:s390x` and `libstdc++6:s390x`, from the
 foreign architecture `s390x`), `bats`, `tcpdump`, GNU `time`, the archivers, the base tools CI steps call (`curl`, `git`,
 `gnupg`, `iproute2`, `openssh-client`, `python3`) and `cloud-image-utils`; the list in `group_vars/all.yml` is
@@ -2756,6 +2756,16 @@ never changes the sysctl: the restriction stays for every other program, and `un
 Each machine gets `BWRAP-USERNS host=<machine> restrict=<0|1|none> bwrap=<present|absent> profile=<loaded|none>
 loaded=<yes|would|no> runs=<yes|no|unchecked>`; `--check` prints `WOULD-LOAD-PROFILE` where it would load one.
 Rollback: `sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict`, then `sudo rm` it.
+
+**qemu-user's binfmt handlers.** `qemu-user-binfmt` puts its handlers in `/usr/lib/binfmt.d`, and the kernel learns
+them from `systemd-binfmt`, a oneshot unit that runs at boot, so a machine that got the package since its last boot
+runs no arm64 binary until it reboots. On Debian and Ubuntu with systemd (not WSL, whose Windows interop is a binfmt
+entry that `systemd-binfmt`'s stop unregisters; not an arm64 machine, which runs its own binaries), after the install,
+where `qemu-user-binfmt` is installed and `/proc/sys/fs/binfmt_misc/qemu-aarch64` is absent or not `enabled`, the play
+restarts `systemd-binfmt.service` and then fails `BINFMT FAIL` unless the entry reads `enabled`; an enabled entry
+changes nothing. Each machine gets `BINFMT host=<machine> package=<present|would|absent> entry=<enabled|disabled|absent>
+registered=<yes|would|no>`; `--check` prints `WOULD-REGISTER-BINFMT` where it would restart it. `audit` holds every
+amd64 machine but WSL to the entry (`qemu-aarch64 binfmt`).
 
 **TLC's jar.** A model check runs `java -cp <jar> tlc2.TLC` with the Java runtime of the debian list and the jar at
 `nova_runner_tla_jar`. A jar there whose sha256 is the pin is left as it is. One that differs is refused, and nothing is
