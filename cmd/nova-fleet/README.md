@@ -1114,6 +1114,12 @@ is the Windows account's equal: give it only jobs that need Windows from Linux, 
 job names, registered into a GitHub runner group restricted to that one workflow at `refs/heads/main` (`@<set>/<group>`
 in the scope; the group's workflow list is GitHub's, set with `gh api`), and nothing else.
 
+**Removing a guest** from the record (`nova-config machine remove <name>`, or `--wsl_host ''`) does not retire it: the
+next `windows-runners` on the host watches it no longer, and nothing else looks at it. Retire it by hand, after its
+runners are retired (`github-runners` with its `runner_scopes` cleared first): in an elevated PowerShell on the host
+Windows, `schtasks.exe /Delete /TN "WSL2 keepalive (<name>)" /F`, `wsl.exe --unregister <name>` (its disk goes with it)
+and `Remove-Item -LiteralPath C:\nova-wsl\<name> -Recurse -Force`.
+
 What the guest does not separate: it shares the host distro's kernel and network. A root exploit of that kernel in a
 job reaches the host distro and through it Windows; a service the host distro listens with on loopback is the guest's
 loopback too (mirrored networking adds Windows' own).
