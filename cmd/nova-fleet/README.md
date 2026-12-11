@@ -1705,6 +1705,34 @@ nova-fleet ai-logins -- -e @ai-logins.vars.yml -l <one machine>     # a canary f
 nova-fleet ai-logins -- -e @ai-logins.vars.yml
 ```
 
+### Every key on record
+
+Then every other login's keys, root's too, are read (`~/.ssh/authorized_keys` and `authorized_keys2` of each login
+`getent passwd` lists) and held to `nova_authorized_keys`, a map in the same vars file from login to the key lines it
+may hold:
+
+```
+# ai-logins.vars.yml
+nova_authorized_keys:
+  root: ["ssh-ed25519 AAAA... alice"]
+  admin: ["ssh-ed25519 AAAA... alice", "ssh-ed25519 AAAA... backup-pull"]
+```
+
+A key is compared by the key itself (options and comment aside). Kept whatever the map says: the control node's key
+in the fleet login (`nova_control_key`, roles/controlkey: the plays' way in), the runner login's loopback key
+(`from="127.0.0.1,::1"`, comment `nova-localhost@<machine>`, github-runners), and a line with a forced command. Every
+other key fails the run, after the play's writes, naming each (`AI-LOGINS UNRECORDED <machine>: <login> <file> <type>
+<comment>; ...`). With `-e nova_authorized_keys_exclusive=true` each is removed by its exact key instead
+(`ansible.posix.authorized_key`, `state: absent`; `--check` lists them as `would-remove=`), but nothing is removed from
+the fleet login while the control node's key is not in its file: that login is then reached some other way, and the
+run fails naming its keys. The receipt adds `unrecorded=<n>` and, when exclusive, `pruned=<logins>`.
+
+```
+nova-fleet ai-logins --check --diff -- -e @<vars file>                                     # names every unrecorded key
+nova-fleet ai-logins --check --diff -- -e @<vars file> -e nova_authorized_keys_exclusive=true -l <canary>
+nova-fleet ai-logins -- -e @<vars file> -e nova_authorized_keys_exclusive=true -l <canary>
+```
+
 ## ssh-names
 
 `ssh <machine>` by its tailnet name, from every machine of the fleet, over the tailnet: the name resolves everywhere,

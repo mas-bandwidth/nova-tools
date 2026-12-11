@@ -139,3 +139,36 @@ func TestAIHopsForwardOnlyIntoAnAILogin(t *testing.T) {
 		assert.Contains(t, text, want)
 	}
 }
+
+// Every other login's keys (root's included) are held to nova_authorized_keys: read after every write, the control
+// node's key in the fleet login always kept, an unrecorded key named in a failing assert, or removed by its exact key
+// with nova_authorized_keys_exclusive, but never from the fleet login while the control node's key is not in its file.
+func TestAILoginsHoldEveryLoginsKeysToTheRecord(t *testing.T) {
+	t.Parallel()
+	all, order := aiLoginsTasks(t)
+	scan := indexOf(t, order, "every key of every other login")
+	assert.Greater(t, scan, indexOf(t, order, "that line, removed by its exact key"), "after the play's own writes")
+	sh := asText(all[order[scan]]["ansible.builtin.shell"])
+	assert.Contains(t, sh, "for n in authorized_keys authorized_keys2; do")
+	assert.Contains(t, sh, "set -f")
+	assert.Contains(t, sh, "getent passwd", "every login, root too")
+
+	audit := asText(all["the keys on record, and those that are not"]["vars"].(map[string]any)["ai_logins_audit"])
+	for _, kept := range []string{"u == fleet and ctl and blob == ctl", "u == github_runner_user and comment is match('nova-localhost@') and 'from=\"127.0.0.1,::1\"' in opts", "'command=' in opts", "blob in rec", "u in own"} {
+		assert.Contains(t, audit, kept)
+	}
+
+	prune := all["an unrecorded key, removed by its exact key (nova_authorized_keys_exclusive)"]
+	assert.Equal(t, "nova_authorized_keys_exclusive | bool", asText(prune["when"]))
+	assert.Equal(t, "absent", prune["ansible.posix.authorized_key"].(map[string]any)["state"])
+	assert.Contains(t, asText(prune["loop"]), "if not ai_logins_fleet_has_control | bool", "the fleet login is left when its file lacks the control key")
+
+	check := all["every key of every login is on record"]
+	assert.Contains(t, asText(check["ansible.builtin.assert"].(map[string]any)["fail_msg"]), "AI-LOGINS UNRECORDED")
+	d := aiLoginsDefaults(t)
+	assert.Equal(t, map[string]any{}, d["nova_authorized_keys"])
+	assert.Equal(t, false, d["nova_authorized_keys_exclusive"], "nothing is removed unless asked")
+	b, err := os.ReadFile("ai-logins.yml")
+	require.NoError(t, err)
+	assert.Less(t, strings.Index(string(b), "name: controlkey"), strings.Index(string(b), "name: ai-logins }"))
+}
