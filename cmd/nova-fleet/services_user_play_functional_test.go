@@ -80,15 +80,17 @@ func TestFunctionalServicesPlayWritesAnOwnLoginUnit(t *testing.T) {
 	require.NoError(t, err, out)
 	unit := string(b)
 	for _, want := range []string{"\nUser=roadmap-robot\n", "\nWorkingDirectory=/srv/roadmap-robot\n", `Environment="HOME=/srv/roadmap-robot"`,
-		"StandardOutput=append:/srv/roadmap-robot/.local/state/nova/services/rm.log", "WantedBy=multi-user.target", "# " + system + "/nova-service-rm.service: written"} {
+		"\nStandardOutput=journal\nStandardError=journal\n", "WantedBy=multi-user.target", "# " + system + "/nova-service-rm.service: written"} {
 		assert.Contains(t, unit, want)
 	}
+	assert.NotContains(t, unit, "append:", "root opens an append: file before dropping to User=, so an own-login unit logs to the journal")
 	assert.NoFileExists(t, filepath.Join(login, "nova-service-rm.service"))
 	b, err = os.ReadFile(filepath.Join(login, "nova-service-plain.service"))
 	require.NoError(t, err, out)
 	unit = string(b)
 	assert.NotContains(t, unit, "User=")
 	assert.Contains(t, unit, "\nWorkingDirectory=/home/nova\n")
+	assert.Contains(t, unit, "StandardOutput=append:/home/nova/.local/state/nova/services/plain.log")
 	assert.Contains(t, unit, "WantedBy=default.target")
 }
 
@@ -156,4 +158,79 @@ func TestFunctionalServicesPlayRefusesOwnLoginRecords(t *testing.T) {
 	out, err := runOwnPlay(t, tasks, map[string]any{"service_darwin": false, "service_own_records": []any{rec(me.Username)}, "service_own_names": []string{"rm"}})
 	require.NoError(t, err, out)
 	assert.Contains(t, out, `HOMES={\"`+me.Username+`\": \"`+me.HomeDir+`\"}`, out)
+}
+
+// The root check, run by ansible-core over getent answers: a login whose uid is 0 is refused, naming the record; a
+// system account (uid 993, as roadmap-robot is) passes: there is no uid floor.
+func TestFunctionalServicesPlayRefusesARootLogin(t *testing.T) {
+	t.Parallel()
+	task := playTask(t, "no record runs as root (linux)")
+	for _, c := range []struct {
+		name, user, entry string
+		refused           bool
+	}{
+		{"root", "root", "root:x:0:0:root:/root:/bin/bash", true},
+		{"uid 0 under another name", "toor", "toor:x:0:0::/root:/bin/sh", true},
+		{"a system account", "roadmap-robot", "roadmap-robot:x:993:981::/srv/roadmap-robot:/usr/sbin/nologin", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			out, err := runOwnPlay(t, []map[string]any{task}, map[string]any{
+				"service_darwin": false, "service_own_records": []any{map[string]any{"name": "rm", "user": c.user}},
+				"service_own_getent": map[string]any{"results": []any{map[string]any{"item": c.user, "rc": 0, "stdout": c.entry}}},
+			})
+			if !c.refused {
+				require.NoError(t, err, out)
+				return
+			}
+			require.Error(t, err, out)
+			assert.Contains(t, strings.Join(strings.Fields(out), " "), "service rm runs as "+c.user+", whose uid is 0", out)
+		})
+	}
+}
+
+// The start task of a record that runs as a login of its own acts on the system's systemd as root, whatever scope
+// the play's other units use: its scope and become, rendered by ansible-core.
+func TestFunctionalServicesPlayStartsAnOwnLoginUnitInTheSystemScope(t *testing.T) {
+	t.Parallel()
+	task := linuxStateTask(t, servicesPlays(t))
+	systemd := task["ansible.builtin.systemd_service"].(map[string]any)
+	show := map[string]any{
+		"vars":                  map[string]any{"scope_v": systemd["scope"], "become_v": task["become"], "env_v": task["environment"]},
+		"ansible.builtin.debug": map[string]any{"msg": "SCOPE={{ scope_v }} BECOME={{ become_v }} ENV={{ env_v | to_json }}"}}
+	for _, c := range []struct {
+		name, want string
+	}{
+		{"rm", `SCOPE=system BECOME=True ENV={}`},
+		{"plain", `SCOPE=user BECOME=False ENV={\"XDG_RUNTIME_DIR\": \"/run/user/1000\"}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			out, err := runOwnPlay(t, []map[string]any{show}, map[string]any{
+				"item": map[string]any{"name": c.name}, "service_own_names": []string{"rm"}, "service_scope": "user", "service_system": false,
+				"service_runtime": map[string]string{"XDG_RUNTIME_DIR": "/run/user/1000"},
+			})
+			require.NoError(t, err, out)
+			assert.Contains(t, out, `"msg": "`+c.want+`"`, out)
+		})
+	}
+}
+
+// The unit template on its own: a unit with a user logs to the journal even when handed a log file, since systemd
+// would open that file as root.
+func TestFunctionalServiceUnitWithAUserNeverAppendsToAFile(t *testing.T) {
+	t.Parallel()
+	src, err := filepath.Abs(filepath.Join("templates", "nova-service.service.j2"))
+	require.NoError(t, err)
+	dest := filepath.Join(t.TempDir(), "unit.service")
+	out, err := runOwnPlay(t, []map[string]any{{"ansible.builtin.template": map[string]any{"src": src, "dest": dest}}}, map[string]any{
+		"l": map[string]any{"name": "rm", "keepalive": true}, "service_user": "roadmap-robot", "service_home": "/srv/rr", "service_log": "/srv/rr/x.log",
+		"service_system": false, "service_system_dir": "/etc/systemd/system", "service_dir": "/x", "nova_home": "/home/nova", "nova_service_memlock": "1G",
+		"service_env": map[string]string{}, "service_exec": []string{"/usr/bin/true"},
+	})
+	require.NoError(t, err, out)
+	b, err := os.ReadFile(dest)
+	require.NoError(t, err)
+	assert.Contains(t, string(b), "\nStandardOutput=journal\nStandardError=journal\n")
+	assert.NotContains(t, string(b), "append:")
 }

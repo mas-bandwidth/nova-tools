@@ -36,8 +36,13 @@ Environment="{{ k }}={{ v | string | replace('\\', '\\\\') | replace('"', '\\"')
 {% endfor %}
 ExecStart={% for w in service_exec %}"{{ w | replace('\\', '\\\\') | replace('"', '\\"') | replace('%', '%%') | replace('$', '$$') }}"{{ ' ' if not loop.last else '' }}{% endfor %}
 
+{% if service_user | default('') or not service_log %}
+StandardOutput=journal
+StandardError=journal
+{% else %}
 StandardOutput=append:{{ service_log | replace('%', '%%') }}
 StandardError=append:{{ service_log | replace('%', '%%') }}
+{% endif %}
 {% if l.keepalive %}
 
 [Install]

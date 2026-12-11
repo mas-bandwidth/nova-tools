@@ -118,6 +118,9 @@ func build(machines []Row, services []Row, local string) (*inventory, error) {
 			}
 		}
 		il := invService{Name: l.Name, Seat: l.F["seat"], User: l.F["user"], Keys: []string{}, Env: map[string]unsafeText{}, Log: unsafeText(cmp.Or(l.F["log"], serviceLogDir+"/"+l.Name+".log"))}
+		if il.User != "" {
+			il.Log = "" // a service with its own user logs to the journal
+		}
 		_ = json.Unmarshal([]byte(l.F["argv"]), &il.Argv) // ignored: checked above
 		_ = json.Unmarshal([]byte(l.F["env"]), &il.Env)   // ignored: likewise
 		if l.F["keys"] != "" {

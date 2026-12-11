@@ -285,6 +285,9 @@ func (f field) canonical(raw string) (string, error) {
 		if raw != "" && !gitUser.MatchString(raw) {
 			return "", fmt.Errorf("--%s %q: want a login name: a lowercase letter or _, then up to 31 of a-z, 0-9, _ and -", f.name, raw)
 		}
+		if raw == "root" {
+			return "", fmt.Errorf("--%s root: want an unprivileged login; a service never runs as root", f.name)
+		}
 	case "url": // never quoted back: a refused one may carry a password or a key
 		if u, err := url.Parse(raw); raw != "" && (err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" ||
 			u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(raw, " \t")) {
@@ -779,6 +782,9 @@ func checkService(r Row) error {
 		p = append(p, fmt.Sprintf("service %s has --every %s and --keepalive true; a service runs every n seconds or is kept alive, so set one: --every 0 or --keepalive false", r.Name, r.F["every"]))
 	} else if r.F["every"] == "0" && r.F["keepalive"] != "true" {
 		p = append(p, fmt.Sprintf("service %s has neither --every nor --keepalive; want --every <seconds> or --keepalive true", r.Name))
+	}
+	if r.F["user"] != "" && r.F["log"] != "" {
+		p = append(p, fmt.Sprintf("service %s runs as --user %s and names --log %s; a service with its own user logs to the journal (journalctl -u nova-service-%s), never a file: drop --log or --user", r.Name, r.F["user"], r.F["log"], r.Name))
 	}
 	if r.F["user"] != "" && r.F["keys"] != "" {
 		p = append(p, fmt.Sprintf("service %s runs as --user %s and names secrets (--keys %s); the seat's key belongs to the fleet's login, so a service with its own user takes no keys: drop --keys or --user", r.Name, r.F["user"], r.F["keys"]))

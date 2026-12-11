@@ -30,10 +30,12 @@
 #
 # A unit runs as the machine's login, unless its record names another login in
 # `user` (linux only): that unit is a system unit with User=<user>, its HOME and
-# working directory that login's home, and its log's ~ that home. The login must
-# exist on the machine, the record names no keys (the seat's key is the machine
-# login's), and a darwin machine takes no such record: each is refused, naming
-# the record, before anything is written.
+# working directory that login's home, and its output in the journal, never a
+# file (systemd opens a file as root, and a file in the login's reach could be a
+# link to anywhere). The login must exist on the machine and not be root (uid 0),
+# the record names no keys (the seat's key is the machine login's), and a darwin
+# machine takes no such record: each is refused, naming the record, before
+# anything is written. Nothing is made in the login's home.
 #
 # Otherwise a unit runs as the machine's login. On darwin it is a LaunchAgent in the
 # login's GUI domain when the login has one, else a LaunchDaemon dropped to the
@@ -267,6 +269,20 @@
         service_own_missing: "{{ service_own_getent.results | default([]) | rejectattr('skipped', 'defined') | rejectattr('rc', 'equalto', 0) | map(attribute='item') | list }}"
       when: not service_darwin
 
+    - name: no record runs as root (linux)
+      ansible.builtin.assert:
+        that: service_own_root | length == 0
+        fail_msg: >-
+          {{ inventory_hostname }}: service
+          {{ service_own_records | selectattr('user', 'in', service_own_root) | map(attribute='name') | join(', ') }} runs as
+          {{ service_own_root | join(', ') }}, whose uid is 0; a service runs as an unprivileged login; nothing was written
+        quiet: true
+      vars:
+        service_own_root: >-
+          {{ service_own_getent.results | default([]) | rejectattr('skipped', 'defined') | selectattr('rc', 'equalto', 0)
+             | selectattr('stdout', 'match', '^[^:]*:[^:]*:0:') | map(attribute='item') | list }}
+      when: not service_darwin
+
     - name: the home of each login a record runs as (linux)
       ansible.builtin.set_fact:
         service_own_home: >-
@@ -312,7 +328,7 @@
     # private to the login.
     - name: whether the directory of each record's log exists
       ansible.builtin.stat: { path: "{{ item }}" }
-      loop: "{{ service_records | rejectattr('name', 'in', service_own_names | default([])) | map(attribute='log') | map('regex_replace', '^~/', nova_home ~ '/') | map('dirname') | unique | list }}"
+      loop: "{{ service_records | rejectattr('name', 'in', service_own_names | default([])) | rejectattr('log', 'equalto', '') | map(attribute='log') | map('regex_replace', '^~/', nova_home ~ '/') | map('dirname') | unique | list }}"
       register: service_log_dirs
 
     - name: the directory of each record's log, where it is missing
@@ -320,30 +336,6 @@
       loop: "{{ service_log_dirs.results }}"
       loop_control: { label: "{{ item.item }}" }
       when: not item.stat.exists
-
-    # The log of a record that runs as a login of its own is that login's: ~ is its home, and a missing directory is
-    # made by root, the login's alone; one that exists keeps its owner and mode.
-    - name: whether the directory of each own-login record's log exists (linux)
-      ansible.builtin.stat: { path: "{{ item.dir }}" }
-      loop: "{{ service_own_logs }}"
-      loop_control: { label: "{{ item.dir }}" }
-      register: service_own_log_stat
-      become: true
-      vars:
-        service_own_logs: >-
-          {%- set out = [] -%}
-          {%- for r in service_own_records -%}
-          {%- set _ = out.append({'dir': r.log | regex_replace('^~/', service_own_home[r.user] ~ '/') | dirname, 'user': r.user}) -%}
-          {%- endfor -%}
-          {{ out | unique }}
-      when: not service_darwin
-
-    - name: the directory of each own-login record's log, where it is missing (linux)
-      ansible.builtin.file: { path: "{{ item.item.dir }}", state: directory, mode: "0700", owner: "{{ item.item.user }}" }
-      loop: "{{ service_own_log_stat.results | default([]) | rejectattr('skipped', 'defined') | list }}"
-      loop_control: { label: "{{ item.item.dir }}" }
-      become: true
-      when: not service_darwin and not item.stat.exists
 
     # launchd does not search the unit's PATH for a program: a bare argv[0] that
     # is not one of nova_tools_names is resolved here, with the PATH the unit
