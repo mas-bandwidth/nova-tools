@@ -151,7 +151,10 @@
 
 # pf refuses the runner login's own connections to ssh on any tailnet address, its own machine's among them. The rules
 # go in an anchor below com.apple/, which macOS's /etc/pf.conf evaluates (anchor "com.apple/*"), so that file is left as
-# macOS ships it; a LaunchDaemon loads them, and enables pf with a reference of its own (pfctl -E), at every boot.
+# macOS ships it. tailscaled dials for any process that can open its socket, as root, past pf: the socket is made
+# root's and the admin group's (the fleet login keeps its CLI). One LaunchDaemon, the guard, does both at boot and at
+# each start of tailscaled (it watches the socket's path): pf enabled with a reference of its own (pfctl -E) and the
+# rules loaded, the socket closed. One daemon, so the console sees one new background item.
 - name: the packet filter's rules for the runner login
   ansible.builtin.copy:
     dest: /etc/pf.anchors/nova-runner-login
@@ -166,89 +169,49 @@
   register: github_runner_pf_rules
   when: not (ansible_check_mode and 'ABSENT' in github_runner_existing.stdout)
 
-- name: launchd loads them at boot
+- name: the guard's directory, root's
+  ansible.builtin.file: { path: "{{ nova_shared_dir }}/libexec", state: directory, owner: root, group: wheel, mode: "0755" }
+  become: true
+
+- name: the guard, root's
   ansible.builtin.copy:
-    dest: /Library/LaunchDaemons/com.nova.runner-login-pf.plist
+    dest: "{{ nova_shared_dir }}/libexec/nova-runner-login-guard.sh"
     content: |
-      <?xml version="1.0" encoding="UTF-8"?>
-      <!-- managed by Ansible (fleet/github-runners.yml): pf on, with the runner login's rules in their anchor -->
-      <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-      <plist version="1.0">
-      <dict>
-        <key>Label</key>
-        <string>com.nova.runner-login-pf</string>
-        <key>ProgramArguments</key>
-        <array>
-          <string>/bin/sh</string>
-          <string>-c</string>
-          <string>/sbin/pfctl -E; exec /sbin/pfctl -a {{ github_runner_macos_pf_anchor }} -f /etc/pf.anchors/nova-runner-login</string>
-        </array>
-        <key>RunAtLoad</key>
-        <true/>
-      </dict>
-      </plist>
+      #!/bin/sh
+      # managed by Ansible (fleet/github-runners.yml), run by launchd (com.nova.runner-login-guard) at boot and whenever
+      # tailscaled makes its socket again: the socket root's and {{ github_runner_macos_tailscaled_group }}'s, 0660 (a link in its
+      # place is never followed), then pf enabled with the runner login's rules loaded in their anchor.
+      s={{ github_runner_macos_tailscaled_socket | quote }}
+      g={{ github_runner_macos_tailscaled_group | quote }}
+      a={{ github_runner_macos_pf_anchor | quote }}
+      if [ -S "$s" ] && [ ! -L "$s" ] && [ "$(stat -f '%Su:%Sg %Lp' "$s")" != "root:$g 660" ]; then
+        chown "root:$g" "$s" && chmod 0660 "$s"
+      fi
+      /sbin/pfctl -s info 2>/dev/null | grep -q '^Status: Enabled' || /sbin/pfctl -E
+      if [ "$(/sbin/pfctl -a "$a" -s rules 2>/dev/null | grep -c -E 'port (= )?(22|ssh)')" != 2 ]; then
+        /sbin/pfctl -a "$a" -f /etc/pf.anchors/nova-runner-login
+      fi
     owner: root
     group: wheel
-    mode: "0644"
+    mode: "0755"
   become: true
-  register: github_runner_pf_daemon
+  register: github_runner_guard_script
 
-- name: pf, as it is now (a read)
-  ansible.builtin.shell: |
-    /sbin/pfctl -s info 2>/dev/null | sed -n 's/^Status: \([A-Za-z]*\).*/STATUS \1/p'
-    /sbin/pfctl -s rules 2>/dev/null | grep -q '^anchor "com.apple/\*"' && echo MAIN-ANCHOR
-    echo "RULES $(/sbin/pfctl -a {{ github_runner_macos_pf_anchor | quote }} -s rules 2>/dev/null | grep -c -E 'port (= )?(22|ssh)')"
-  args: { executable: /bin/sh }
-  become: true
-  register: github_runner_pf_now
-  changed_when: false
-  check_mode: false
-
-- name: pf evaluates the anchor (macOS's own /etc/pf.conf)
-  ansible.builtin.assert:
-    quiet: true
-    that: "'MAIN-ANCHOR' in github_runner_pf_now.stdout_lines"
-    fail_msg: >-
-      RUNNER-LOGIN-PF {{ inventory_hostname }}: pf's main rules have no anchor "com.apple/*" (/etc/pf.conf is not the one
-      macOS ships?), so the runner login's rules would never be read; run: sudo pfctl -s rules (on {{ inventory_hostname }})
-
-- name: pf enabled and the rules loaded, now
-  ansible.builtin.shell: |
-    set -eu
-    l=system/com.nova.runner-login-pf
-    if launchctl print "$l" >/dev/null 2>&1; then launchctl bootout "$l" || true; fi
-    launchctl bootstrap system /Library/LaunchDaemons/com.nova.runner-login-pf.plist
-    for n in $(seq 1 50); do
-      [ "$(/sbin/pfctl -a {{ github_runner_macos_pf_anchor | quote }} -s rules 2>/dev/null | grep -c -E 'port (= )?(22|ssh)')" = 2 ] && break
-      sleep 0.2
-    done
-    echo LOADED
-  args: { executable: /bin/sh }
-  become: true
-  register: github_runner_pf_load
-  changed_when: "'LOADED' in github_runner_pf_load.stdout"
-  when: >-
-    not ansible_check_mode and (github_runner_pf_rules is changed or github_runner_pf_daemon is changed
-    or 'STATUS Enabled' not in github_runner_pf_now.stdout_lines or 'RULES 2' not in github_runner_pf_now.stdout_lines)
-
-# tailscaled dials for any process that can open its socket, as root, past pf: the socket is made root's and the admin
-# group's (the fleet login keeps its CLI), now and at each start of tailscaled, by a LaunchDaemon watching the path.
-- name: tailscaled's socket, closed to the runner login at every start
+- name: launchd runs the guard at boot and at each start of tailscaled
   ansible.builtin.copy:
-    dest: /Library/LaunchDaemons/com.nova.runner-login-tailscaled-socket.plist
+    dest: /Library/LaunchDaemons/com.nova.runner-login-guard.plist
     content: |
       <?xml version="1.0" encoding="UTF-8"?>
-      <!-- managed by Ansible (fleet/github-runners.yml): tailscaled's socket is root's and {{ github_runner_macos_tailscaled_group }}'s, 0660 -->
+      <!-- managed by Ansible (fleet/github-runners.yml): the runner login's pf rules and tailscaled's socket -->
       <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
       <plist version="1.0">
       <dict>
         <key>Label</key>
-        <string>com.nova.runner-login-tailscaled-socket</string>
+        <string>com.nova.runner-login-guard</string>
         <key>ProgramArguments</key>
         <array>
           <string>/bin/sh</string>
-          <string>-c</string>
-          <string>s={{ github_runner_macos_tailscaled_socket }}; [ -S "$s" ] &amp;&amp; [ ! -L "$s" ] || exit 0; [ "$(stat -f '%Su:%Sg %Lp' "$s")" = "root:{{ github_runner_macos_tailscaled_group }} 660" ] &amp;&amp; exit 0; chown root:{{ github_runner_macos_tailscaled_group }} "$s" &amp;&amp; chmod 0660 "$s"</string>
+          <string>{{ nova_shared_dir }}/libexec/nova-runner-login-guard.sh</string>
         </array>
         <key>WatchPaths</key>
         <array>
@@ -262,23 +225,60 @@
     group: wheel
     mode: "0644"
   become: true
-  register: github_runner_ts_daemon
+  register: github_runner_guard_daemon
 
-- name: the socket's watcher is loaded
+- name: pf and the socket, as they are now (a read)
   ansible.builtin.shell: |
-    set -eu
-    l=system/com.nova.runner-login-tailscaled-socket
-    if launchctl print "$l" >/dev/null 2>&1; then
-      [ {{ (github_runner_ts_daemon is changed) | string | quote }} = True ] || exit 0
-      launchctl bootout "$l" || true
-    fi
-    launchctl bootstrap system /Library/LaunchDaemons/com.nova.runner-login-tailscaled-socket.plist
-    echo LOADED
+    /sbin/pfctl -s info 2>/dev/null | sed -n 's/^Status: \([A-Za-z]*\).*/STATUS \1/p'
+    /sbin/pfctl -s rules 2>/dev/null | grep -q '^anchor "com.apple/\*"' && echo MAIN-ANCHOR
+    echo "RULES $(/sbin/pfctl -a {{ github_runner_macos_pf_anchor | quote }} -s rules 2>/dev/null | grep -c -E 'port (= )?(22|ssh)')"
+    s={{ github_runner_macos_tailscaled_socket | quote }}
+    [ -S "$s" ] && echo "SOCKET $(stat -f '%Su:%Sg %Lp' "$s")"
+    launchctl print system/com.nova.runner-login-guard >/dev/null 2>&1 && echo GUARD-LOADED
+    exit 0
   args: { executable: /bin/sh }
   become: true
-  register: github_runner_ts_load
-  changed_when: "'LOADED' in github_runner_ts_load.stdout"
-  when: not ansible_check_mode
+  register: github_runner_guard_now
+  changed_when: false
+  check_mode: false
+
+- name: pf evaluates the anchor (macOS's own /etc/pf.conf)
+  ansible.builtin.assert:
+    quiet: true
+    that: "'MAIN-ANCHOR' in github_runner_guard_now.stdout_lines"
+    fail_msg: >-
+      RUNNER-LOGIN-PF {{ inventory_hostname }}: pf's main rules have no anchor "com.apple/*" (/etc/pf.conf is not the one
+      macOS ships?), so the runner login's rules would never be read; run: sudo pfctl -s rules (on {{ inventory_hostname }})
+
+# Loaded once (a changed daemon file is loaded again), and run now when anything it keeps is not as it keeps it.
+- name: the guard is loaded and has run
+  ansible.builtin.shell: |
+    set -eu
+    l=system/com.nova.runner-login-guard
+    if [ {{ github_runner_guard_reload | string | quote }} = True ] && launchctl print "$l" >/dev/null 2>&1; then
+      launchctl bootout "$l" || true
+    fi
+    if launchctl print "$l" >/dev/null 2>&1; then
+      launchctl kickstart "$l"
+    else
+      launchctl bootstrap system /Library/LaunchDaemons/com.nova.runner-login-guard.plist
+    fi
+    for n in $(seq 1 50); do
+      [ "$(/sbin/pfctl -a {{ github_runner_macos_pf_anchor | quote }} -s rules 2>/dev/null | grep -c -E 'port (= )?(22|ssh)')" = 2 ] && break
+      sleep 0.2
+    done
+    echo RAN
+  args: { executable: /bin/sh }
+  become: true
+  register: github_runner_guard_run
+  changed_when: "'RAN' in github_runner_guard_run.stdout"
+  vars:
+    github_runner_guard_reload: "{{ github_runner_guard_daemon is changed }}"
+  when: >-
+    not ansible_check_mode and (github_runner_pf_rules is changed or github_runner_guard_script is changed
+    or github_runner_guard_daemon is changed or 'GUARD-LOADED' not in github_runner_guard_now.stdout_lines
+    or 'STATUS Enabled' not in github_runner_guard_now.stdout_lines or 'RULES 2' not in github_runner_guard_now.stdout_lines
+    or (github_runner_guard_now.stdout_lines | select('match', '^SOCKET ') | reject('equalto', 'SOCKET root:' ~ github_runner_macos_tailscaled_group ~ ' 660') | list | length > 0))
 
 # sudo's own answer for the login, read as root in the C locale: any rule that names it (a group, a drop-in, ALL) fails
 # the run.

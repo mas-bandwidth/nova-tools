@@ -4,8 +4,9 @@
 # Run as root; every check of what the runner login reaches is made as that login (sudo -n -u), never inferred from
 # modes. Nothing is changed. One line per finding:
 #   OPEN <path>       the runner login can read or enter it: the fleet login's home, its ~/.ssh, ~/.config,
-#                     ~/.config/nova-secrets (seat keys) and ~/.nexus, every other home under /Users (the AIs'), and
-#                     each mounted volume's root under /Volumes but those accepted
+#                     ~/.config/nova-secrets (seat keys) and ~/.nexus, every other home under /Users (the AIs'), each
+#                     tried as the login; and each mounted volume's root under /Volumes but those accepted, read from
+#                     its owner, group and mode
 #   NOOWNERS <mount>  a writable volume mounted with ownership ignored: every login owns every file there
 #   HOMEMODE <mode>   the runner login's home is not its own at 0700
 #   WRITABLE <path>   a path outside its home and the shared scratch places (scratch-list, space-separated) that it owns
@@ -37,7 +38,15 @@ for v in /Volumes/*; do
   [ -d "$v" ] && [ ! -L "$v" ] || continue
   mount | grep -F " on $v (" | grep -q nobrowse && continue
   case " $* " in *" $v "*) continue ;; esac
-  if as test -r "$v" || as test -x "$v"; then echo "OPEN $v"; fi
+  # read from the mount point's owner, group and mode as root, never by the login opening it: a launchd job of a
+  # login reaching an external volume can put a privacy prompt on the console (health-watch, 2026-12-04)
+  o=$(stat -f '%u %g %Lp' "$v") || continue
+  vu=${o%% *}; rest=${o#* }; vg=${rest%% *}; vm=${rest#* }
+  open=''
+  [ "$vu" = "$(id -u "$user")" ] && open=1
+  [ $((0$vm & 05)) -ne 0 ] && open=1
+  for g in $(id -G "$user"); do [ "$g" = "$vg" ] && [ $((0$vm & 050)) -ne 0 ] && open=1; done
+  if [ -n "$open" ]; then echo "OPEN $v"; fi
 done
 # mount(8): "<dev> on <dir> (<fs>, <opts>...)"; a read-only one (an Apple disk image, a simulator runtime) changes nothing
 mount | awk '/noowners/ && !/read-only/ { sub(/^.* on /, ""); sub(/ \([^(]*$/, ""); print "NOOWNERS " $0 }'

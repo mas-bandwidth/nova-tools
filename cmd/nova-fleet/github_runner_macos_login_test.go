@@ -176,16 +176,25 @@ func TestMacRunnerLoginReachesNoTailnetSSH(t *testing.T) {
 		assert.Contains(t, rules, want)
 	}
 	assert.True(t, strings.HasPrefix(asText(runnerDefaults(t)["github_runner_macos_pf_anchor"]), "com.apple/"), "macOS's /etc/pf.conf evaluates anchor \"com.apple/*\"; the file is not edited")
-	boot := asText(runnerTask(t, tasks, "launchd loads them at boot")["ansible.builtin.copy"].(map[string]any)["content"])
-	assert.Contains(t, boot, "/sbin/pfctl -E; exec /sbin/pfctl -a {{ github_runner_macos_pf_anchor }} -f /etc/pf.anchors/nova-runner-login")
-	assert.Contains(t, boot, "<key>RunAtLoad</key>")
 	main := asText(runnerTask(t, tasks, "pf evaluates the anchor (macOS's own /etc/pf.conf)")["ansible.builtin.assert"].(map[string]any)["fail_msg"])
 	assert.Contains(t, main, "RUNNER-LOGIN-PF")
 
-	sock := asText(runnerTask(t, tasks, "tailscaled's socket, closed to the runner login at every start")["ansible.builtin.copy"].(map[string]any)["content"])
-	assert.Contains(t, sock, "<key>WatchPaths</key>")
-	assert.Contains(t, sock, `chown root:{{ github_runner_macos_tailscaled_group }} "$s" &amp;&amp; chmod 0660 "$s"`)
-	assert.Contains(t, sock, `[ ! -L "$s" ]`, "a link in the socket's place is never followed")
+	// one guard, root's, run by launchd at boot and whenever tailscaled makes its socket again
+	guard := runnerTask(t, tasks, "the guard, root's")["ansible.builtin.copy"].(map[string]any)
+	assert.Equal(t, "root", asText(guard["owner"]))
+	gs := asText(guard["content"])
+	for _, want := range []string{
+		`if [ -S "$s" ] && [ ! -L "$s" ] && [ "$(stat -f '%Su:%Sg %Lp' "$s")" != "root:$g 660" ]; then`,
+		`chown "root:$g" "$s" && chmod 0660 "$s"`,
+		`/sbin/pfctl -s info 2>/dev/null | grep -q '^Status: Enabled' || /sbin/pfctl -E`,
+		`/sbin/pfctl -a "$a" -f /etc/pf.anchors/nova-runner-login`,
+	} {
+		assert.Contains(t, gs, want)
+	}
+	daemon := asText(runnerTask(t, tasks, "launchd runs the guard at boot and at each start of tailscaled")["ansible.builtin.copy"].(map[string]any)["content"])
+	assert.Contains(t, daemon, "<key>WatchPaths</key>\n  <array>\n    <string>{{ github_runner_macos_tailscaled_socket }}</string>")
+	assert.Contains(t, daemon, "<key>RunAtLoad</key>")
+	assert.Less(t, taskIndex(tasks, "pf evaluates the anchor"), taskIndex(tasks, "the guard is loaded and has run"))
 	assert.Equal(t, "admin", runnerDefaults(t)["github_runner_macos_tailscaled_group"], "the fleet login, an admin, keeps its CLI")
 
 	net := asText(runnerTask(t, tasks, "the runner login reaches no ssh on the tailnet and not tailscaled (as that login)")["ansible.builtin.shell"])
@@ -210,7 +219,8 @@ func TestMacRunnerLoginReadsNothingOfTheFleetLogins(t *testing.T) {
 		`for p in "$lh" "$lh/.ssh" "$lh/.config" "$lh/.config/nova-secrets" "$lh/.nexus"; do`,
 		`if as test -r "$p" || as test -x "$p"; then echo "OPEN $p"; fi`,
 		`if as test -r "$h" || as test -x "$h"; then echo "OPEN $h"; fi`,
-		`if as test -r "$v" || as test -x "$v"; then echo "OPEN $v"; fi`,
+		`o=$(stat -f '%u %g %Lp' "$v") || continue`,
+		`if [ -n "$open" ]; then echo "OPEN $v"; fi`,
 		`print "NOOWNERS " $0`,
 		`echo "HOMEMODE`,
 		`-o -perm -0002`,
