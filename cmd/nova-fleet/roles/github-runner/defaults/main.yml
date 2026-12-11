@@ -391,3 +391,10 @@ github_runner_deny_vsock: "{{ 'microsoft' in (ansible_facts['kernel'] | lower) }
 # The run root podman's database names before its one reset onto github_runner_run_dir (tasks/containers.yml): the
 # login's /run/user/<uid>, the run dir every runner had before a runner login of its own lost its user manager
 github_runner_podman_old_run_dir: "/run/user/{{ github_runner_uid | default('') }}"
+# The environment podman runs in as a runner login of its own, the units' (user-manager-off.yml): its home, the per-boot
+# run dir, root's settings for a login with no user session, and a plain PATH
+github_runner_um_podman_env:
+  HOME: "{{ github_runner_home }}"
+  XDG_RUNTIME_DIR: "{{ github_runner_run_dir }}"
+  CONTAINERS_CONF_OVERRIDE: "{{ github_runner_podman_conf }}"
+  PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

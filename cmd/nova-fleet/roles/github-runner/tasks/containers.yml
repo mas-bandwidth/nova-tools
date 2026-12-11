@@ -12,10 +12,9 @@
 #                  reboot every podman call failed "boot ID differs" (amd-1, hulk, 2026-12-04).
 #   its storage    <home>/.local/share/containers, made here (0700, the login's), so the unit can open it: a path a
 #                  ReadWritePaths entry names must exist when the unit starts.
-# A database made with another run root is reset once (`podman system reset --force` as the login), against the run root
-# that database names (github_runner_podman_old_run_dir, made for the reset when it is gone: podman cannot make it under
-# root's /run/user, and with it gone fails "RunRoot ... is not writable" and "default OCI runtime crun not found"), and
-# the marker <home>/.local/share/<github_runner_podman_marker> says it was; a second run changes
+# The fleet login's database, made with another run root, is reset once here (`podman system reset --force` as the
+# login); a runner login of its own's is reset in user-manager-off.yml, after its units run on the new run dir and
+# before its user manager goes (a runner not yet restarted would make it again on the old run root). The marker <home>/.local/share/<github_runner_podman_marker> says it was; a second run changes
 # nothing. A machine without podman gets the run dir and the storage directory, and no reset.
 - name: the runner login's uid (Linux)
   ansible.builtin.command:
@@ -100,20 +99,8 @@
   ansible.builtin.debug:
     msg: >-
       PODMAN-RESET {{ inventory_hostname }} {{ github_runner_user }}: {{ 'would reset' if ansible_check_mode else 'reset' }}
-      (podman system reset --force against XDG_RUNTIME_DIR={{ github_runner_podman_old_run_dir }}, then {{ github_runner_run_dir }}); its images and containers go
-  when: "'podman=yes' in github_runner_podman_state.stdout and 'marker=no' in github_runner_podman_state.stdout"
-
-- name: the run root the database names, there for the reset (a runner login of its own)
-  ansible.builtin.file:
-    path: "{{ github_runner_podman_old_run_dir }}"
-    state: directory
-    owner: "{{ github_runner_user }}"
-    group: "{{ github_runner_user }}"
-    mode: "0700"
-  become: true
-  when: >-
-    not ansible_check_mode and github_runner_other | bool
-    and 'podman=yes' in github_runner_podman_state.stdout and 'marker=no' in github_runner_podman_state.stdout
+      (podman system reset --force, XDG_RUNTIME_DIR={{ github_runner_run_dir }}); its images and containers go
+  when: "not github_runner_other | bool and 'podman=yes' in github_runner_podman_state.stdout and 'marker=no' in github_runner_podman_state.stdout"
 
 - name: podman system reset, as the runner login
   ansible.builtin.shell: |
@@ -134,13 +121,14 @@
   args: { executable: /bin/sh, chdir: / }
   environment:
     HOME: "{{ github_runner_home }}"
-    XDG_RUNTIME_DIR: "{{ github_runner_podman_old_run_dir }}"
+    XDG_RUNTIME_DIR: "{{ github_runner_run_dir }}"
     PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
   become: "{{ github_runner_other }}"
   become_user: "{{ github_runner_user }}"
   vars: { ansible_pipelining: true }
   when: >-
     not ansible_check_mode
+    and not github_runner_other | bool
     and 'podman=yes' in github_runner_podman_state.stdout and 'marker=no' in github_runner_podman_state.stdout
 
 - name: the marker, where podman is absent (nothing to reset)
@@ -152,4 +140,4 @@
   become: "{{ github_runner_other }}"
   become_user: "{{ github_runner_user }}"
   vars: { ansible_pipelining: true }
-  when: "'podman=no' in github_runner_podman_state.stdout and 'marker=no' in github_runner_podman_state.stdout"
+  when: "not github_runner_other | bool and 'podman=no' in github_runner_podman_state.stdout and 'marker=no' in github_runner_podman_state.stdout"
