@@ -1445,7 +1445,14 @@ one. On a Mac machine, open the Tailscale app once at its console and approve it
    proto udp from 10.0.0.0/24"]}'`. A rule already added stays until it is named in `nova_firewall_remove_in` (the words after `ufw allow`, as `ufw show
    added` lists it without its comment), which deletes it where it is there. It is turned on only when the run itself comes in on the tailnet (or is local),
    so it cannot cut its own connection; otherwise it stops with `FIREWALL HELD` and says why. macOS: the application
-   firewall on (sudo: the login needs passwordless sudo, set at the console).
+   firewall on (sudo: the login needs passwordless sudo, set at the console). Before the firewall, on every Linux
+   machine (a WSL one, and one with `nova_firewall` false, too), the IPv6 fragment guard
+   (`roles/tailscale/tasks/frag-guard.yml`): the nftables table `ip6 nova_frag_guard` drops every IPv6 packet with a
+   fragment header at prerouting priority -450, before conntrack's defrag (-400) reassembles it (CVE-2026-139281;
+   ufw's policy hooks in after defrag and cannot stand in for it), but on `nova_ipv6_frag_guard_exempt` (`lo`,
+   `tailscale0`). The file (`/etc/nova/ipv6-frag-guard.nft`, checked by `nft -c` before it is installed) is loaded at
+   boot before the network by `nova-ipv6-frag-guard.service`, and the kernel's table is read back:
+   `FRAG-GUARD <machine> set|as declared|WOULD-SET exempt=lo,tailscale0`, or `FRAG-GUARD FAIL` with the restart to run.
 
 `redis` and `postgres` listen on the machine's tailnet address only, read from `tailscale ip -4`.
 
@@ -1468,6 +1475,8 @@ nova-secrets exec --only NOVA_PG_PASSWORD --store S --key K --as SEAT -- \
 | `nova_tailscale_record_address` | `true` | write the MagicDNS name into nova-config |
 | `nova_firewall` | `true` | ufw on Linux, the application firewall on macOS |
 | `nova_firewall_allow_udp` | `[41641]` | UDP ports open on every interface |
+| `nova_ipv6_frag_guard` | `true` | the IPv6 fragment guard on every Linux machine; `false` leaves it as it is |
+| `nova_ipv6_frag_guard_exempt` | `[lo, tailscale0]` | interfaces whose fragments the guard lets through |
 | `nova_firewall_allow_in` | `[]` | more ufw allow rules (the words after `ufw allow`); anything but letters, digits, spaces and `. / : _ -` stops the play with `FIREWALL STOP` |
 | `nova_firewall_remove_in` | `[]` | ufw allow rules to delete where present, checked as `nova_firewall_allow_in` and never in it |
 | `nova_tailscale_apt_url` | `https://pkgs.tailscale.com/stable` | |

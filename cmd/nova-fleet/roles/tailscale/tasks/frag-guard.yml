@@ -1,0 +1,103 @@
+---
+# The IPv6 fragment guard (cmd/nova-fleet/README.md, "tailscale"; firewall.yml includes it on every Linux machine, a
+# WSL one too): an nftables table that drops every IPv6 packet carrying a fragment header in prerouting at priority
+# -450, before conntrack's defrag (-400) reassembles it, so the kernel's IPv6 reassembly (CVE-2026-139281) is never
+# reached from the network. ufw's own policy hooks in after defrag and cannot stand in for it. The loopback and the
+# tailnet interface are exempt (nova_ipv6_frag_guard_exempt): the tailnet carries WireGuard, whose packets the guard
+# sees whole. A oneshot unit loads the file at boot before the network comes up; the file deletes and re-adds the
+# table in one transaction, so a reload never leaves the machine without it.
+- name: nftables
+  ansible.builtin.apt: { name: nftables, state: present }
+  become: true
+  register: fg_pkg
+
+- name: the guard's directory
+  ansible.builtin.file: { path: "{{ nova_ipv6_frag_guard_file | dirname }}", state: directory, owner: root, group: root, mode: "0755" }
+  become: true
+
+- name: the guard's table
+  ansible.builtin.copy:
+    dest: "{{ nova_ipv6_frag_guard_file }}"
+    content: |
+      # managed by nova-fleet (tailscale.yml, roles/tailscale/tasks/frag-guard.yml). Edits are overwritten.
+      # CVE-2026-139281: drop IPv6 fragments before conntrack defrag reassembles them; loopback and the tailnet exempt.
+      table ip6 nova_frag_guard
+      delete table ip6 nova_frag_guard
+      table ip6 nova_frag_guard {
+        chain pre {
+          type filter hook prerouting priority -450; policy accept;
+          iifname { {{ nova_ipv6_frag_guard_exempt | map('to_json') | join(', ') }} } accept
+          exthdr frag exists counter drop
+        }
+      }
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/sbin/nft -c -f %s
+  become: true
+  register: fg_file
+  when: not (ansible_check_mode and fg_pkg is changed)
+
+- name: the unit that loads it at boot, before the network
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/nova-ipv6-frag-guard.service
+    content: |
+      # managed by nova-fleet (tailscale.yml, roles/tailscale/tasks/frag-guard.yml). Edits are overwritten.
+      [Unit]
+      Description=CVE-2026-139281 mitigation: drop IPv6 fragments before conntrack defrag
+      DefaultDependencies=no
+      Before=network-pre.target
+      Wants=network-pre.target
+      After=nftables.service
+      PartOf=nftables.service
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/sbin/nft -f {{ nova_ipv6_frag_guard_file }}
+      ExecReload=/usr/sbin/nft -f {{ nova_ipv6_frag_guard_file }}
+      ExecStop=-/usr/sbin/nft delete table ip6 nova_frag_guard
+
+      [Install]
+      WantedBy=multi-user.target
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  register: fg_unit
+
+- name: the unit, enabled, and the table loaded now
+  ansible.builtin.systemd_service:
+    name: nova-ipv6-frag-guard.service
+    enabled: true
+    state: "{{ 'restarted' if (fg_file is changed or fg_unit is changed) else 'started' }}"
+    daemon_reload: "{{ fg_unit is changed }}"
+  become: true
+  when: not (ansible_check_mode and (fg_pkg is changed or fg_unit is changed))
+
+- name: the table the kernel has
+  ansible.builtin.command: /usr/sbin/nft list table ip6 nova_frag_guard
+  become: true
+  register: fg_live
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: the kernel drops fragments before defrag (read back)
+  ansible.builtin.assert:
+    that:
+      - fg_live.rc == 0
+      - "'hook prerouting priority -450' in fg_live.stdout"
+      - "'exthdr frag exists' in fg_live.stdout and 'drop' in fg_live.stdout"
+    fail_msg: >-
+      FRAG-GUARD FAIL {{ inventory_hostname }}: the kernel has no ip6 nova_frag_guard table dropping fragments at prerouting
+      -450 ({{ (fg_live.stderr | default('') | trim) or 'nft listed another table' }}); run: sudo systemctl restart nova-ipv6-frag-guard.service
+    quiet: true
+  when: not ansible_check_mode
+
+- name: the guard's receipt
+  ansible.builtin.debug:
+    msg: >-
+      FRAG-GUARD {{ inventory_hostname }}
+      {{ ('WOULD-SET' if ansible_check_mode else 'set') if (fg_pkg is changed or fg_file is changed or fg_unit is changed or fg_live.rc != 0) else 'as declared' }}
+      exempt={{ nova_ipv6_frag_guard_exempt | join(',') }}{{ ' (check: nothing changed)' if ansible_check_mode else '' }}
