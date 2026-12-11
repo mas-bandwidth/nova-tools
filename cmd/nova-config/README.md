@@ -3,7 +3,8 @@
 nova-config keeps your machines, the programs they run, the friends (the AIs
 that work on the fleet), and the model providers and models the fleet can call
 as rows in a PostgreSQL database, with a history row for every change. It prints the machines and programs as an Ansible inventory
-that plays can use, and Go programs read the same rows through its library.
+that plays can use, Go programs read the same rows through its library, and
+[`dash`](#dashboard) serves read-only web pages of the fleet and its services.
 
 ## Install
 
@@ -92,6 +93,7 @@ or with `--every` above 0, is refused. Fetch on an event (a push) or once per jo
 | `enabled`, `env` | Default true; JSON object of string values, default `{}`. |
 | `log` | Absolute path or `~/...`; empty uses `~/.local/state/nova/services/<name>.log` in the inventory. |
 | `seat`, `keys` | For example a nova-secrets seat and secret names (never values) to hand the program. `keys` needs `seat`. Config only records them. |
+| `url`, `aliases`, `description` | Where people reach it (an `http` or `https` URL), the other host names that serve the same page (a comma list), and one line saying what it is; each default empty. The [dashboard](#dashboard)'s index lists every service with a `url`. Nothing runs them. |
 
 ```sh
 nova-config service add hello --machine bench-a --argv '["/usr/bin/printf","hello\n"]' --every 60 --env '{"LANG":"C"}' --actor ops
@@ -101,7 +103,7 @@ nova-config service show hello
 ```text
 CONFIG ADD kind=service name=hello rev=3
 next: nova-fleet services --check
-SERVICE name=hello machine=bench-a argv=["/usr/bin/printf","hello\n"] seat=- keys=- every=60 keepalive=false enabled=true env={"LANG":"C"} log=- created=2026-11-05T23:51:58Z updated=2026-11-05T23:51:58Z
+SERVICE name=hello machine=bench-a argv=["/usr/bin/printf","hello\n"] seat=- keys=- every=60 keepalive=false enabled=true env={"LANG":"C"} log=- url=- aliases=- description=- created=2026-11-05T23:51:58Z updated=2026-11-05T23:51:58Z
 ```
 
 Config starts nothing; the rows are data for your own tooling. `--json` on
@@ -311,6 +313,49 @@ nova-secrets name of the account's password; a store holding an admin runner lab
 Ansible reads them as data and never as a template. The local host (the first label of the hostname,
 lower-cased) gets `ansible_connection: local`. As an Ansible script, use
 a file containing `exec nova-config inventory "$@"`.
+
+## Dashboard
+
+`dash` serves two read-only web pages over the rows, in the style of the
+nova-sprint dashboard, until a listener fails. It writes nothing.
+
+```sh
+nova-config dash --listen 127.0.0.1:8091 --index-listen 127.0.0.1:8092 --health ~/.local/state/nova/health-last.txt --month-ceiling 1000
+```
+
+```text
+CONFIG DASH OK fleet=http://127.0.0.1:8091/ index=http://127.0.0.1:8092/ every=10s
+```
+
+- The fleet page, at `--listen`: one row per machine with its OS and
+  architecture, cores, roles, its runners counted by owner or repository, whether
+  its ssh port answers, and its line in the last health run (ok, fail with what is
+  wrong, or unreachable; the disk report; the last housekeeping run). Then the
+  rented boxes, each with its price, when it was rented, its `return_by` and the
+  time left (overdue in red), and what it has cost this month; the month's total
+  counts the boxes returned this month from the history, and `--month-ceiling`
+  (US dollars) is the line it is shown against. Then the managed hosts (no role,
+  no runner: the inventory's `managed` group) with the services each serves.
+- The index page, at `--index-listen`: every service with a `url`, its
+  description, its url and aliases as links, its machine, and up or down from a
+  HEAD of the url (any answer below 500 is up; a redirect is not followed).
+
+A page shows only the fields named here. A note, an argv, an environment, a seat,
+keys, deploy keys, a provider id or spot request, an address, a user and a rented
+box's purpose never reach a page. `--health` names a file holding the output of
+the last `nova-fleet health` run, as whoever runs it saves it; without it the
+health column is empty.
+
+The pages ask for their data once a second, and a request is answered from the
+copy the server last made: no request reaches the store, the disk or the network.
+The server reads the store and the health file at most every `--every` (default
+10s, at least 2s) and probes (a TCP connect to each machine's port 22, a HEAD of
+each url, 8 at a time, 4 seconds each) at most once a minute, and only while a
+page was asked for in the last minute; with nobody looking it reads nothing. A
+read that fails keeps the last rows and says so in a chip. `/healthz` answers 503
+when the data is older than five minutes while a page is open. The server speaks
+plain HTTP, answers only GET and HEAD, and has no login: put it behind a proxy
+that adds TLS and limits who reaches it.
 
 ## Refusals
 

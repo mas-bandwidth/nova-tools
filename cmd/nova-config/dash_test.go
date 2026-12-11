@@ -92,12 +92,11 @@ fatal: [bench-3]: UNREACHABLE! => {"changed": false, "msg": "Failed to connect t
 
 // fakeProber answers from fixed tables and counts its calls.
 type fakeProber struct {
-	mu     sync.Mutex
-	up     map[string]bool
-	codes  map[string]int
-	reach  int
-	heads  int
-	broken bool
+	mu    sync.Mutex
+	up    map[string]bool
+	codes map[string]int
+	reach int
+	heads int
 }
 
 func (p *fakeProber) Reach(_ context.Context, address string) bool {
@@ -153,7 +152,11 @@ func monthHistory(st *fake) []HistoryEntry {
 func TestFleetViewIsTheGolden(t *testing.T) {
 	t.Parallel()
 	st := dashFleet(t)
-	rows := func(k string) []Row { r, err := st.List(context.Background(), kinds[k]); require.NoError(t, err); return r }
+	rows := func(k string) []Row {
+		r, err := st.List(context.Background(), kinds[k])
+		require.NoError(t, err)
+		return r
+	}
 	health := parseHealth(dashHealthText, t0.Add(-25*time.Minute))
 	v := buildFleet(rows("machine"), rows("service"), rows("rented"), monthHistory(st), true, health, map[string]bool{"bench-1": true, "edge-1": true}, true, 100000, t0)
 	golden(t, "fleet.json", v)
@@ -222,8 +225,8 @@ func TestMonthSpendIgnoresOtherMonthsAndKinds(t *testing.T) {
 	t.Parallel()
 	before := map[string]string{"price": "1", "rented_at": "2026-01-01T00:00:00Z"}
 	hist := []HistoryEntry{
-		{At: "2026-02-27T00:00:00Z", Kind: "rented", Op: "remove", Before: before}, // last month
-		{At: "2026-03-01T00:01:00Z", Kind: "rented", Op: "set", Before: before},    // not a return
+		{At: "2026-02-27T00:00:00Z", Kind: "rented", Op: "remove", Before: before},  // last month
+		{At: "2026-03-01T00:01:00Z", Kind: "rented", Op: "set", Before: before},     // not a return
 		{At: "2026-03-01T00:01:00Z", Kind: "machine", Op: "remove", Before: before}, // not a box
 		{At: "not a time", Kind: "rented", Op: "remove", Before: before},
 	}

@@ -33,19 +33,19 @@ import (
 var dashFiles embed.FS
 
 const (
-	dashIdle       = time.Minute       // the loop reads nothing once nobody has asked for the data this long
-	dashProbeEvery = time.Minute       // reachability and HEAD checks, at most this often
-	dashProbeWait  = 4 * time.Second   // one probe's limit
-	dashProbes     = 8                 // probes at once
-	dashMaxRows    = 2000              // the most rows of one kind a page shows
-	dashHistoryMax = 5000              // the most rented history rows the month's spend reads
-	dashHealthMax  = 8 << 20           // the most bytes of the health file read
-	dashReadWait   = 10 * time.Second  // one store read's limit
-	dashStale      = 5 * time.Minute   // /healthz answers 503 when the data is older than this
-	dashEveryMin   = 2 * time.Second   // the least --every
-	dashEveryDef   = 10 * time.Second  // the default --every
-	dashHeaderWait = 5 * time.Second   // a client's request headers' limit
-	dashWriteWait  = 15 * time.Second  // one response's limit
+	dashIdle       = time.Minute      // the loop reads nothing once nobody has asked for the data this long
+	dashProbeEvery = time.Minute      // reachability and HEAD checks, at most this often
+	dashProbeWait  = 4 * time.Second  // one probe's limit
+	dashProbes     = 8                // probes at once
+	dashMaxRows    = 2000             // the most rows of one kind a page shows
+	dashHistoryMax = 5000             // the most rented history rows the month's spend reads
+	dashHealthMax  = 8 << 20          // the most bytes of the health file read
+	dashReadWait   = 10 * time.Second // one store read's limit
+	dashStale      = 5 * time.Minute  // /healthz answers 503 when the data is older than this
+	dashEveryMin   = 2 * time.Second  // the least --every
+	dashEveryDef   = 10 * time.Second // the default --every
+	dashHeaderWait = 5 * time.Second  // a client's request headers' limit
+	dashWriteWait  = 15 * time.Second // one response's limit
 )
 
 const dashHint = "takes --listen <addr> and/or --index-listen <addr>, [--health <file>] [--month-ceiling <usd>] [--every <duration>]"
