@@ -440,3 +440,8 @@
   vars:
     ai_users_macos_changes: "{{ ai_users_macos_apply.stdout_lines | select('match', '^CHANGE ') | list }}"
     ai_users_macos_created: "{{ ai_users_macos_changes | select('match', '^CHANGE /Users/[a-z0-9]+ created$') | map('split') | map(attribute=1) | map('basename') | list }}"
+
+# The Mac's shared bench user (tasks/bench-user.yml): only when its keys are given, so a run without them leaves it be.
+- name: the shared bench user
+  ansible.builtin.include_tasks: bench-user.yml
+  when: ai_users_macos_bench_keys | default([]) | length > 0

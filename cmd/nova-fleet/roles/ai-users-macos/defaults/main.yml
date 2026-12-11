@@ -37,3 +37,12 @@ nexus_person: "{{ ansible_user }}"
 nexus_runtime_root: "/Users/Shared/nexus-{{ nexus_person }}"
 # The AIs the server may start: every AI user here (the role has no notion of which run a harness on which machine).
 nexus_ai_users: "{{ ai_users_macos_users | map(attribute='name') | list }}"
+# The Mac's shared, non-admin bench user (tasks/bench-user.yml), as nova is on a Linux bench: what an AI's nexus_ssh
+# lands as on a Mac where it has no user of its own. Made only when ai_users_macos_bench_keys names one or more public
+# key lines (-e '{"ai_users_macos_bench_keys": ["ssh-ed25519 ... rowan@..."]}'); its authorized_keys is exactly those.
+# Its own group of its uid and the shared group nova-bench with the login; never nexus-ai, admin or sudo.
+ai_users_macos_bench_user: { name: nova, uid: 458 }
+ai_users_macos_bench_group: nova-bench
+ai_users_macos_bench_gid: 457
+ai_users_macos_bench_keys: []
+ai_users_macos_bench_pub_pattern: '^(ssh-ed25519|ssh-mldsa44-ed25519(@openssh[.]com)?) [A-Za-z0-9+/]+={0,2}( [ -~]*)?$'

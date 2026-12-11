@@ -1,0 +1,106 @@
+---
+# The Mac's shared bench user (tasks/main.yml includes this only when ai_users_macos_bench_keys names a key): the
+# non-admin login an AI's nexus_ssh reaches when it has no user of its own on the Mac, as nova is on a Linux bench.
+# Made by ai-users.sh as each AI is (hidden, Password *, no AuthenticationAuthority, its own group, home its own 0700,
+# in com.apple.access_ssh), but in its own shared group ai_users_macos_bench_group with the login, never in nexus-ai:
+# it gets nothing of Nexus's. No admin, no sudo (the read refuses a bench user in admin). Its authorized_keys holds
+# exactly ai_users_macos_bench_keys, public key lines only.
+
+- name: the bench user is the play's own shape
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - ai_users_macos_bench_user.name is match('^[a-z][a-z0-9]{0,15}$')
+      - ai_users_macos_bench_user.name not in ['root', 'rowan', ansible_user]
+      - ai_users_macos_bench_user.name not in (ai_users_macos_users | map(attribute='name') | list)
+      - (ai_users_macos_bench_user.uid | int) > 400 and (ai_users_macos_bench_user.uid | int) < 500
+      - (ai_users_macos_bench_user.uid | int) not in (ai_users_macos_users | map(attribute='uid') | map('int') | list)
+      - (ai_users_macos_bench_user.uid | int) != (ai_users_macos_gid | int)
+      - ai_users_macos_bench_group is match('^[a-z][a-z0-9-]{0,31}$')
+      - ai_users_macos_bench_group not in [ai_users_macos_group, ai_users_macos_bench_user.name, 'admin', 'wheel', 'staff']
+      - (ai_users_macos_bench_gid | int) > 400 and (ai_users_macos_bench_gid | int) < 500
+      - (ai_users_macos_bench_gid | int) not in (ai_users_macos_users | map(attribute='uid') | map('int') | list) + [ai_users_macos_gid | int, ai_users_macos_bench_user.uid | int]
+      - ai_users_macos_bench_keys | length > 0
+      - ai_users_macos_bench_keys | map('trim') | reject('match', ai_users_macos_bench_pub_pattern) | list | length == 0
+    fail_msg: >-
+      AI-USERS-MACOS-BENCH-SHAPE host={{ inventory_hostname }}: bench user {{ ai_users_macos_bench_user }} group
+      {{ ai_users_macos_bench_group }} gid {{ ai_users_macos_bench_gid }} (want a lower-case name that is no AI, not
+      rowan, root or the login; uid and gid 401..499, distinct from every AI's and nexus-ai's) and
+      ai_users_macos_bench_keys one or more ssh-ed25519 or ssh-mldsa44-ed25519 public key lines; nothing was written
+
+- name: the bench user's arguments of ai-users.sh
+  ansible.builtin.set_fact:
+    ai_users_macos_bench_args: >-
+      {{ ai_users_macos_bench_group | quote }} {{ ai_users_macos_bench_gid | int }} {{ ansible_user | quote }}
+      {{ ai_users_macos_shell | quote }} {{ ai_users_macos_bench_user.name }}:{{ ai_users_macos_bench_user.uid | int }}
+
+- name: who holds the bench user's name and ids (a read)
+  ansible.builtin.script: { cmd: "ai-users.sh read {{ ai_users_macos_bench_args }}", executable: /bin/sh }
+  register: ai_users_macos_bench_read
+  changed_when: false
+  check_mode: false
+
+- name: no name or id of the bench user is held by anything else, and it is no admin
+  ansible.builtin.assert:
+    quiet: true
+    that: ai_users_macos_bench_read.stdout_lines | map('trim') | select('match', '^(CLASH|ADMIN|NOLOGIN) ') | list | length == 0
+    fail_msg: >-
+      AI-USERS-MACOS-BENCH-CLASH host={{ inventory_hostname }}:
+      {{ ai_users_macos_bench_read.stdout_lines | map('trim') | select('match', '^(CLASH|ADMIN|NOLOGIN) ') | join('; ') }};
+      nothing was written for the bench user
+
+- name: the bench user, its group, its home and its shared group
+  ansible.builtin.script: { cmd: "ai-users.sh {{ 'plan' if ansible_check_mode else 'apply' }} {{ ai_users_macos_bench_args }}", executable: /bin/sh }
+  become: true
+  register: ai_users_macos_bench_apply
+  changed_when: ai_users_macos_bench_apply.stdout_lines | select('match', '^CHANGE ') | list | length > 0
+  check_mode: false
+
+- name: the bench user's .ssh, its own, 0700
+  ansible.builtin.file:
+    path: "/Users/{{ ai_users_macos_bench_user.name }}/.ssh"
+    state: directory
+    owner: "{{ ai_users_macos_bench_user.uid }}"
+    group: "{{ ai_users_macos_bench_user.uid }}"
+    mode: "0700"
+  become: true
+  when: not ansible_check_mode or ai_users_macos_bench_apply.stdout_lines | select('match', '^CHANGE /Users/' ~ ai_users_macos_bench_user.name ~ ' made$') | list | length == 0
+
+- name: the bench user's authorized_keys, the given keys only, 0600
+  ansible.builtin.copy:
+    content: "{{ ai_users_macos_bench_keys | map('trim') | join('\n') }}\n"
+    dest: "/Users/{{ ai_users_macos_bench_user.name }}/.ssh/authorized_keys"
+    owner: "{{ ai_users_macos_bench_user.uid }}"
+    group: "{{ ai_users_macos_bench_user.uid }}"
+    mode: "0600"
+  become: true
+  register: ai_users_macos_bench_authorized
+  when: not ansible_check_mode or ai_users_macos_bench_apply.stdout_lines | select('match', '^CHANGE /Users/' ~ ai_users_macos_bench_user.name ~ ' made$') | list | length == 0
+
+- name: the bench user is in no admin group and has no sudo (a read)
+  ansible.builtin.command:
+    argv: [/bin/sh, -c, 'dseditgroup -o checkmember -m "$1" admin >/dev/null 2>&1 && echo ADMIN; sudo -n -l -U "$1" 2>/dev/null | grep -q "may run" && echo SUDO; true', sh, "{{ ai_users_macos_bench_user.name }}"]
+    expand_argument_vars: false
+  become: true
+  register: ai_users_macos_bench_priv
+  changed_when: false
+  check_mode: false
+  when: not ansible_check_mode
+
+- name: the bench user holds no privilege
+  ansible.builtin.assert:
+    quiet: true
+    that: ai_users_macos_bench_priv.stdout | trim == ''
+    fail_msg: >-
+      AI-USERS-MACOS-BENCH-PRIVILEGE host={{ inventory_hostname }}: {{ ai_users_macos_bench_user.name }} is
+      {{ ai_users_macos_bench_priv.stdout_lines | join(' and ') }}; remove it with dseditgroup -o edit -d
+      {{ ai_users_macos_bench_user.name }} admin and its sudoers rule
+  when: not ansible_check_mode
+
+- name: the bench user's receipt
+  ansible.builtin.debug:
+    msg: >-
+      AI-USERS-MACOS-BENCH host={{ inventory_hostname }} user={{ ai_users_macos_bench_user.name }}
+      uid={{ ai_users_macos_bench_user.uid }} {{ ai_users_macos_bench_group }}={{ ai_users_macos_bench_gid }}
+      changes={{ ai_users_macos_bench_apply.stdout_lines | select('match', '^CHANGE ') | list | length }}
+      authorized_keys={{ ai_users_macos_bench_keys | length }}{{ ' (check: nothing changed)' if ansible_check_mode else '' }}
