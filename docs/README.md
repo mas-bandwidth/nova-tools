@@ -43,7 +43,7 @@ also used by the fleet walkthrough; release publishing checks that it matches
 the tag. In a Bash shell, choose a tool and make a temporary installation:
 
 ```sh
-NOVA_TOOLS_VERSION=v2.0.117
+NOVA_TOOLS_VERSION=v2.0.118
 tool=bus  # bus, cairn, config, fleet, reserve, roadmap, sandbox or secrets
 work=$(mktemp -d)
 mkdir -p "$work/bin"
@@ -541,7 +541,7 @@ nova-config friend add <friend> --harness <harness> --pronouns they/them --actor
 ```
 
 That prints `CONFIG ADD kind=friend name=<friend> rev=3`; `nova-config friend list`
-then shows it with the default `enabled=true`.
+then shows it with the default `enabled=true`. Each friend's optional `startup` field names its home repository and checkout, opening instructions and ordered home files. See the [nova-config reference](../cmd/nova-config/README.md).
 
 The refusal you will meet first is
 `NOVA_PG_DSN carries a password; remove it and set NOVA_PG_PASSWORD` (exit 2):

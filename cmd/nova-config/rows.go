@@ -6,9 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -51,6 +53,14 @@ type kind struct {
 type Row = config.Row
 
 var (
+	githubRepository = regexp.MustCompile(`^https://github[.]com/[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+$`)
+	// an ssh remote's parts, in the grammar of the session launcher's git host list: a host as known_hosts spells it,
+	// the login git's ssh uses there, a port with no leading zero, and <owner>/<repo>
+	gitHost     = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,252}$`)
+	gitUser     = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+	gitPort     = regexp.MustCompile(`^[1-9][0-9]{0,4}$`)
+	gitOwner    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+	gitName     = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 	roleWord    = regexp.MustCompile(`^(bench|runner|services)$`)
 	envName     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -106,6 +116,7 @@ var kinds = map[string]*kind{
 			{name: "pronouns", typ: "text", null: true},
 			{name: "note", typ: "text", cut: true, free: true},
 			{name: "enabled", typ: "bool", def: "true"},
+			{name: "startup", typ: "startup", def: "{}", free: true, hint: "<json-object>"},
 		},
 		extra: []field{
 			{name: "width", typ: "int"},
@@ -195,6 +206,45 @@ func (f field) canonical(raw string) (string, error) {
 			}
 		}
 		return strings.Join(words, ","), nil
+	case "startup":
+		var s config.FriendStartup
+		dec := json.NewDecoder(strings.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if !strings.HasPrefix(raw, "{") || !json.Valid([]byte(raw)) || dec.Decode(&s) != nil {
+			return "", fmt.Errorf("--startup: want a JSON object with repository, home, prefix and files")
+		}
+		if strings.TrimSpace(raw[1:len(raw)-1]) == "" {
+			return "{}", nil
+		}
+		if err := startupRepository(s.Repository); s.Repository != "" && err != nil {
+			return "", err
+		}
+		if s.Repository == "" || !filepath.IsAbs(s.Home) || strings.ContainsRune(s.Home, 0) || strings.TrimSpace(s.Prefix) == "" || strings.ContainsRune(s.Prefix, 0) || len(s.Files) == 0 {
+			return "", fmt.Errorf("--startup: give a repository URL, absolute checkout, opening prefix and ordered files")
+		}
+		if s.BusOwner != "" && (s.BusOwner != "nexus-server" || s.BusListener == "") {
+			return "", fmt.Errorf("--startup: bus_owner must be nexus-server with a bus_listener endpoint, or omitted")
+		}
+		if s.BusListener != "" {
+			port, err := strconv.Atoi(strings.TrimPrefix(s.BusListener, "127.0.0.1:"))
+			if err != nil || port < 1 || port > 65535 || s.BusListener != "127.0.0.1:"+strconv.Itoa(port) {
+				return "", fmt.Errorf("--startup: bus_listener requires a loopback Redis endpoint such as 127.0.0.1:6379")
+			}
+		}
+		if s.GitHubSSHAlias != "" && (!namePattern.MatchString(s.GitHubSSHAlias) || !githubRepository.MatchString(s.Repository)) {
+			return "", fmt.Errorf("--startup: github_ssh_alias requires a host alias and a GitHub repository URL")
+		}
+		for _, dir := range slices.Concat(s.WritableDirs, s.ReadableDirs) {
+			if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == "/" || strings.ContainsAny(dir, "\x00\r\n*?[]") {
+				return "", fmt.Errorf("--startup: workspace grants require clean absolute directory paths below the root")
+			}
+		}
+		for _, file := range s.Files {
+			if !fs.ValidPath(file) || file == "." || strings.ContainsAny(file, "\\\x00") {
+				return "", fmt.Errorf("--startup: each file must be a relative path below home")
+			}
+		}
+		return marshal(s), nil
 	case "argv":
 		var words []string
 		dec := json.NewDecoder(strings.NewReader(raw))
@@ -274,6 +324,65 @@ func canonicalEnv(f field, raw string) (string, error) {
 		}
 	}
 	return marshal(m), nil
+}
+
+// startupRepository refuses a friend's home repository that is not https://github.com/<owner>/<repo> or an ssh remote
+// (<user>@<host>:<owner>/<repo>[.git] or ssh://[<user>@]<host>[:<port>]/<owner>/<repo>[.git]), naming the rule it
+// broke. It checks the spelling only: which hosts a session may reach is the launcher's closed list, read where it
+// grants the host. A refused value is never quoted back, since it may carry a password; a host is, once it is one.
+func startupRepository(repo string) error {
+	refuse := func(rule string) error { return fmt.Errorf("--startup: repository: %s", rule) }
+	const forms = "want https://github.com/<owner>/<repo> or an ssh remote: git@<host>:<owner>/<repo>.git or ssh://git@<host>[:<port>]/<owner>/<repo>.git"
+	if len(repo) > 1024 || strings.ContainsFunc(repo, func(r rune) bool { return r <= ' ' || r == '\\' || r == 0x7f }) {
+		return refuse("no blank, control character or backslash, and at most 1024 bytes; " + forms)
+	}
+	var authority, path string
+	scheme, rest, isURL := strings.Cut(repo, "://")
+	switch {
+	case isURL && scheme == "https":
+		if githubRepository.MatchString(repo) {
+			return nil
+		}
+		host, _, _ := strings.Cut(rest, "/")
+		if host != "github.com" && gitHost.MatchString(host) && !strings.Contains(host, "..") {
+			return refuse("https is for github.com only; reach " + host + " by ssh: git@" + host + ":<owner>/<repo>.git")
+		}
+		return refuse("want https://github.com/<owner>/<repo>")
+	case isURL && scheme == "ssh":
+		var slash bool
+		if authority, path, slash = strings.Cut(rest, "/"); !slash {
+			return refuse("path must be <owner>/<repo> or <owner>/<repo>.git")
+		}
+	case isURL:
+		return refuse("https is the one web scheme, for https://github.com/<owner>/<repo>; reach any other host by ssh: git@<host>:<owner>/<repo>.git or ssh://git@<host>[:<port>]/<owner>/<repo>.git")
+	default:
+		var colon bool
+		if authority, path, colon = strings.Cut(repo, ":"); !colon {
+			return refuse(forms)
+		}
+	}
+	host := authority
+	if user, at, ok := strings.Cut(authority, "@"); ok {
+		if !gitUser.MatchString(user) {
+			return refuse("user must be a login name (a lower-case letter or '_', then at most 31 lower-case letters, digits, '_' and '-')")
+		}
+		host = at
+	}
+	if h, port, ok := strings.Cut(host, ":"); ok {
+		if n, err := strconv.Atoi(port); !gitPort.MatchString(port) || err != nil || n > 65535 {
+			return refuse("port must be a whole number from 1 to 65535")
+		}
+		host = h
+	}
+	if !gitHost.MatchString(host) || strings.Contains(host, "..") {
+		return refuse("host must be lower-case letters, digits, '.' and '-', starting with a letter or digit")
+	}
+	path = strings.TrimSuffix(strings.TrimSuffix(path, "/"), ".git")
+	owner, name, ok := strings.Cut(path, "/")
+	if !ok || !gitOwner.MatchString(owner) || !gitName.MatchString(name) || name == "." || strings.Contains(name, "..") || len(path) > 512 {
+		return refuse("path must be <owner>/<repo> or <owner>/<repo>.git")
+	}
+	return nil
 }
 
 // scopeTarget is where a runner registers (a repository or an organization on github.com); scopeLabel one label;
@@ -589,6 +698,12 @@ func (k *kind) merge(cur Row, raw map[string]string) (Row, error) {
 			if c, err := f.canonical(v); err != nil {
 				problems = append(problems, err.Error())
 			} else {
+				// jsonb reorders keys and spaces. Keep the database spelling for a no-op set.
+				if f.typ == "startup" {
+					if old, err := f.canonical(cur.F[f.name]); err == nil && old == c {
+						continue
+					}
+				}
 				next.F[f.name] = c
 			}
 		}

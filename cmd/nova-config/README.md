@@ -149,6 +149,29 @@ CONFIG ADD kind=friend name=<friend> rev=4
 FRIEND name=<friend> harness=<harness> model=<model> pronouns=she/her note=- enabled=true created=2026-11-07T01:55:27Z updated=2026-11-07T01:55:27Z
 ```
 
+A friend's optional `--startup` object specifies its home repository (`repository`), absolute checkout path
+(`home`), opening instructions (`prefix`) and ordered list of relative document paths (`files`). For example,
+`--startup '{"repository":"git@git.example.net:team/reviewer.git","home":"/srv/reviewer","prefix":"Read the standing instructions.","files":["README.md"]}'`.
+Use `--startup '{}'` to clear it. The registry stores the references. Session launchers read the documents at startup.
+
+The repository is `https://github.com/<owner>/<repo>` or an ssh remote: `<user>@<host>:<owner>/<repo>.git` or
+`ssh://<user>@<host>[:<port>]/<owner>/<repo>.git`, the user, the port and `.git` optional. The host is lower-case
+letters, digits, `.` and `-`; https is for github.com only. Anything else is refused with the rule it broke. nova-config
+checks the spelling only: which git hosts a session may reach is the launcher's own closed list, checked where it grants
+the host.
+
+The other fields grant access, and each is optional:
+
+- `writable_dirs`: additional absolute workspace directories. An omitted or empty array grants only the working
+  directory for project writes. Configure shared build or sprint directories on each friend that uses them.
+- `readable_dirs`: read-only workshop directories.
+- `github_ssh_alias`: Git fetch and push for the friend's repository through the named SSH host identity; the
+  repository must be its `https://github.com/<owner>/<repo>` form. The host retains the private key.
+- `bus_listener`: a loopback Redis endpoint (`127.0.0.1:<port>`) for the friend's own nexus message-bus listener on
+  macOS. `bus_owner`, set to `nexus-server` alongside it, says the server owns delivery to the friend's inbox.
+- `no_sandbox`: `true` runs a trusted Claude friend's commands as the Nexus host login. Omitted or false keeps the
+  sandbox.
+
 ## Providers
 
 A provider is a model API endpoint the fleet can call, named with lower-case letters, digits and dashes. Same verbs as
