@@ -27,6 +27,7 @@
 
 - name: the release installed, and the newest the source has
   ansible.builtin.command:
+    expand_argument_vars: false   # a $ in argv is the program's own, never the module's environment
     argv:
       - sh
       - -c
@@ -70,6 +71,7 @@
 # brew runs in its own process group, which the deadline TERMs, then KILLs, so no orphan stays on the machine.
 - name: the new formula (macOS; the running daemon keeps the old binary until its restart below)
   ansible.builtin.command:
+    expand_argument_vars: false   # a $ in argv is the program's own, never the module's environment
     argv:
       - perl
       - -e
@@ -97,6 +99,7 @@
 
 - name: the upgrade, detached (tailscaled restarts under this run's connection)
   ansible.builtin.command:
+    expand_argument_vars: false   # a $ in argv is the program's own, never the module's environment
     argv:
       - sh
       - -c

@@ -32,6 +32,7 @@
 
 - name: Windows's Tailscale updated, detached (its service restarts under this run's connection)
   ansible.builtin.command:
+    expand_argument_vars: false   # a $ in argv is the program's own, never the module's environment
     argv:
       - sh
       - -c
