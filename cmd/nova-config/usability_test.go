@@ -115,7 +115,7 @@ func TestHistory(t *testing.T) {
 	out := h.ok(t, "history", "service")
 	assert.Equal(t, "HISTORY at=2026-01-02T00:00:04Z actor=a1 kind=service name=member-b op=set rev=4\n  enabled: true -> false\n  reason: \"rest it\"\n"+
 		"HISTORY at=2026-01-02T00:00:03Z actor=t kind=service name=member-b op=add rev=3\n"+
-		"  machine: \"bench-b\"\n  argv: [\"/usr/bin/env\",\"A=b\",\"prog\"]\n  seat: \"s-b\"\n  keys: \"A_KEY,B_KEY\"\n  every: 0\n  keepalive: true\n  enabled: true\n  env: {}\n  log: \"\"\n"+
+		"  machine: \"bench-b\"\n  argv: [\"/usr/bin/env\",\"A=b\",\"prog\"]\n  seat: \"s-b\"\n  keys: \"A_KEY,B_KEY\"\n  every: 0\n  keepalive: true\n  enabled: true\n  env: {}\n  log: \"\"\n  url: \"\"\n  aliases: \"\"\n  description: \"\"\n"+
 		"CONFIG HISTORY rows=2\n", out)
 	out = h.ok(t, "history")
 	assert.True(t, strings.HasPrefix(out, "HISTORY at=2026-01-02T00:00:05Z actor=a2 kind=machine name=bench-a op=remove rev=5\n  address: \"\"\n  public: \"\"\n  user: \"nova\"\n"), out)
