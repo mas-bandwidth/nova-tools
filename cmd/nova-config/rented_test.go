@@ -66,7 +66,7 @@ func TestRentedBoxesAreInNoTableAnOlderReleaseReads(t *testing.T) {
 	for _, f := range kinds["machine"].fields {
 		machine = append(machine, f.name)
 	}
-	assert.Equal(t, "address public user os arch cores roles routes runners runner_scopes windows_runners windows_admin_runners runner_env runner_deploy_keys note", strings.Join(machine, " "), "v2.0.61's machine columns and routes")
+	assert.Equal(t, "address public user os arch cores roles routes runners runner_scopes windows_runners windows_admin_runners runner_env runner_deploy_keys wsl_host note", strings.Join(machine, " "), "v2.0.61's machine columns and routes")
 	assert.False(t, slices.ContainsFunc(kinds["machine"].fields, func(f field) bool { return f.name == "provider" }))
 }
 

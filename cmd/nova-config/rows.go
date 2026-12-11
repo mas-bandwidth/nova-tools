@@ -94,6 +94,7 @@ var kinds = map[string]*kind{
 			{name: "windows_admin_runners", typ: "admins"},
 			{name: "runner_env", typ: "env", def: "{}"},
 			{name: "runner_deploy_keys", typ: "deploykeys"},
+			{name: "wsl_host", typ: "wslhost"},
 			{name: "note", typ: "text", cut: true, free: true},
 		}},
 	"service": {name: "service", table: "services", check: checkService,
@@ -276,6 +277,8 @@ func (f field) canonical(raw string) (string, error) {
 		return canonicalAdmins(f, raw)
 	case "deploykeys":
 		return canonicalDeployKeys(f, raw)
+	case "wslhost":
+		return canonicalWslHost(f, raw)
 	case "word":
 		if raw == "" && f.def != "" || raw != "" && !f.word.MatchString(raw) { // the value is quoted back unless empty
 			return "", fmt.Errorf("--%s%s: want one of %s", f.name, strings.TrimSuffix(fmt.Sprintf(" %q", raw), ` ""`), strings.Trim(f.word.String(), "^()$"))
@@ -612,6 +615,38 @@ func canonicalDeployKeys(f field, raw string) (string, error) {
 	return strings.Join(parts, ","), nil
 }
 
+// wslGuest is one machine whose wsl_host names another: a WSL2 distro on that machine's Windows, kept with interop off.
+// Its json is the inventory's nova_wsl_guests entry on the host: the distro's name on Windows is the machine's name,
+// User the login its sshd lets in, Port the port that sshd listens on (WSL2 distros share one network).
+type wslGuest struct {
+	Name string `json:"name"`
+	User string `json:"user"`
+	Port int    `json:"port"`
+}
+
+// parseWslHost reads `<machine>:<port>`: the machine whose WSL2 distro (interop on) manages this distro's Windows, and
+// the port this distro's sshd listens on, never 22 (the host distro's). Empty is none.
+func parseWslHost(raw string) (host string, port int, err error) {
+	if raw == "" {
+		return "", 0, nil
+	}
+	host, p, ok := strings.Cut(raw, ":")
+	port, perr := strconv.Atoi(p)
+	if !ok || !namePattern.MatchString(host) || perr != nil || strconv.Itoa(port) != p || port < 1 || port > 65535 || port == 22 {
+		return "", 0, fmt.Errorf("want <machine>:<port>, the machine whose WSL2 distro manages this distro's Windows and the port this distro's sshd listens on (1-65535, not 22: WSL2 distros share one network, and 22 is the host distro's)")
+	}
+	return host, port, nil
+}
+
+// canonicalWslHost is a wsl_host value as it is stored.
+func canonicalWslHost(f field, raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if _, _, err := parseWslHost(raw); err != nil {
+		return "", fmt.Errorf("--%s %q: %v", f.name, raw, err)
+	}
+	return raw, nil
+}
+
 // dnsLabel is one lower-case label of a DNS name (RFC 1123).
 var dnsLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
@@ -782,13 +817,22 @@ func checkService(r Row) error {
 }
 
 // checkMachine refuses an admin runner whose account is the machine's login, or whose label another runner of the
-// machine carries (adminClashes). A field that does not parse is left to its own refusal.
+// machine carries (adminClashes); and a WSL guest (wsl_host) that names itself or has Windows runners, which are set
+// through the interop a guest has off. A field that does not parse is left to its own refusal.
 func checkMachine(r Row) error {
+	var p []string
+	if host, _, err := parseWslHost(r.F["wsl_host"]); err == nil && host != "" {
+		if host == r.Name {
+			p = append(p, fmt.Sprintf("machine %s: wsl_host names the machine itself; name the machine whose WSL2 distro manages its Windows", r.Name))
+		}
+		if r.F["windows_runners"] != "" || r.F["windows_admin_runners"] != "" {
+			p = append(p, fmt.Sprintf("machine %s: a WSL guest (wsl_host %s) has interop off, so it sets no Windows runners; give them to %s", r.Name, host, host))
+		}
+	}
 	admins, err := parseAdmins(r.F["windows_admin_runners"])
 	if err != nil {
-		return nil
+		return joined(p)
 	}
-	var p []string
 	for _, a := range admins {
 		if strings.EqualFold(a.Account, r.F["user"]) {
 			p = append(p, fmt.Sprintf("machine %s: admin runner account %s is the machine's user; give the runner its own account", r.Name, a.Account))

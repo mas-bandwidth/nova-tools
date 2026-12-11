@@ -263,9 +263,12 @@ type Machine struct {
 	// RunnerDeployKeys is the read-only deploy keys its runner login fetches private repositories with (the
 	// github-runners play): <url>=<SECRET>, comma-separated, SECRET the name in the machine's seat holding the key
 	RunnerDeployKeys string `json:"runner_deploy_keys"`
-	Note             string `json:"note"`
-	Created          string `json:"created"`
-	Updated          string `json:"updated"`
+	// WslHost makes the machine a WSL2 distro on another machine's Windows, kept with interop off: <machine>:<port>, the
+	// machine whose WSL2 distro manages that Windows and the port this distro's sshd listens on; "" for none
+	WslHost string `json:"wsl_host"`
+	Note    string `json:"note"`
+	Created string `json:"created"`
+	Updated string `json:"updated"`
 }
 
 // Friend is an AI that works on the fleet, named by its bus name.
