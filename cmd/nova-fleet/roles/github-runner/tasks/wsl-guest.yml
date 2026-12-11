@@ -87,6 +87,30 @@
   failed_when: github_runner_guest_setup.rc != 0 or github_runner_guest_setup.stdout is not search('^GUEST-SETUP ', multiline=True)
   when: not ansible_check_mode
 
+# The guest's host key, read inside it through this distro's interop (as a provider's console shows a new machine's),
+# pinned in the control node's known_hosts at [address]:port, so the first play over the guest's own sshd checks it
+# against a key that proves which machine it is (the hostkey role's ssh-keyscan proves only that it stays the same).
+- name: each guest's ed25519 host key, read inside it
+  ansible.builtin.command:
+    argv: ["{{ github_runner_wsl_exe }}", -d, "{{ item.name }}", -u, root, --exec, /bin/cat, /etc/ssh/ssh_host_ed25519_key.pub]
+  loop: "{{ nova_wsl_guests }}"
+  loop_control: { label: "{{ item.name }}" }
+  register: github_runner_guest_hostkey
+  changed_when: false
+  failed_when: github_runner_guest_hostkey.rc != 0 or github_runner_guest_hostkey.stdout is not match('^ssh-ed25519 AAAA[A-Za-z0-9+/=]+')
+  when: not ansible_check_mode
+
+- name: each guest's host key pinned in the control node's known_hosts, at [address]:port
+  ansible.builtin.known_hosts:
+    path: "{{ lookup('ansible.builtin.env', 'HOME') }}/.ssh/known_hosts"
+    name: "[{{ ansible_host }}]:{{ item.item.port }}"
+    key: "[{{ ansible_host }}]:{{ item.item.port }} {{ item.stdout.split()[:2] | join(' ') }}"
+  loop: "{{ github_runner_guest_hostkey.results | default([]) }}"
+  loop_control: { label: "{{ item.item.name | default('-') }}" }
+  delegate_to: localhost
+  become: false
+  when: not ansible_check_mode
+
 - name: a guest whose settings changed stops, to come back on them (its keepalive starts it)
   ansible.builtin.command: { argv: ["{{ github_runner_wsl_exe }}", --terminate, "{{ item.item.name }}"] }
   loop: "{{ github_runner_guest_setup.results | default([]) }}"

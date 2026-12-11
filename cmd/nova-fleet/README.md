@@ -1085,6 +1085,9 @@ grant). The guest's name is its distro's name on Windows.
    `[automount] enabled=false`; the login with a locked password, `NOPASSWD` sudo (as `join` sets) and the host login's
    authorized keys; `openssh-server` listening on the port (`/etc/ssh/sshd_config.d/10-nova-wsl-guest.conf`,
    `ssh.service` rather than `ssh.socket`);
+   its ed25519 host key, read inside it the same way (as a provider's console shows a new machine's), is pinned in the
+   control node's `~/.ssh/known_hosts` at `[<address>]:<port>`, so the first play over its own `sshd` checks a key that
+   proves which machine it is;
 3. stopped (`wsl.exe --terminate`) when either changed, so it starts again on them.
 
 Lines: `GUEST <host> <name> ok|imported dir=<dir>` and `GUEST-SETUP <host> <name> wslconf=ok|set user=ok|made keys=<n>
