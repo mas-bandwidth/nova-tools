@@ -34,7 +34,10 @@ CREATE INDEX IF NOT EXISTS history_kind_name ON config.history (kind, name, id);
 -- list of names ('' is none). runner_deploy_keys is the read-only deploy keys
 -- its runner login fetches private repositories with, <url>=<SECRET>
 -- comma-separated, the url https://github.com/<owner>/<repo>.git and SECRET
--- the name in the machine's seat that holds the key ('' is none).
+-- the name in the machine's seat that holds the key ('' is none). admin is
+-- the login the fleet's plays log in as for a step that needs root (root, or
+-- a login with sudo that only the control node's key reaches), so user needs
+-- no sudo ('' is none: the plays log in as user for everything).
 CREATE TABLE IF NOT EXISTS config.machines (
     name       text PRIMARY KEY CONSTRAINT machines_name_pattern CHECK (name ~ '^[a-z0-9][a-z0-9-]*$'),
     "user"     text NOT NULL,
@@ -54,7 +57,8 @@ CREATE TABLE IF NOT EXISTS config.machines (
     windows_admin_runners text NOT NULL DEFAULT '',
     runner_env text NOT NULL DEFAULT '{}' CHECK (runner_env LIKE '{%}'),
     routes     text NOT NULL DEFAULT '' CHECK (routes ~ '^([a-z0-9][a-z0-9-]*(,[a-z0-9][a-z0-9-]*)*)?$'),
-    runner_deploy_keys text NOT NULL DEFAULT ''
+    runner_deploy_keys text NOT NULL DEFAULT '',
+    "admin"    text NOT NULL DEFAULT '' CHECK ("admin" ~ '^([a-z_][a-z0-9_-]{0,31})?$')
 );
 -- A machines table made before the runner_env column gets it here; on one that has it this does nothing.
 ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS runner_env text NOT NULL DEFAULT '{}' CHECK (runner_env LIKE '{%}');
@@ -66,6 +70,8 @@ ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS windows_admin_runners text 
 ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS routes text NOT NULL DEFAULT '' CHECK (routes ~ '^([a-z0-9][a-z0-9-]*(,[a-z0-9][a-z0-9-]*)*)?$');
 -- A machines table made before the runner_deploy_keys column gets it here ('': none); on one that has it this does nothing.
 ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS runner_deploy_keys text NOT NULL DEFAULT '';
+-- A machines table made before the admin column gets it here ('': the plays log in as the user, as every machine did); on one that has it this does nothing.
+ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS "admin" text NOT NULL DEFAULT '' CHECK ("admin" ~ '^([a-z_][a-z0-9_-]{0,31})?$');
 
 -- A service: a program one machine keeps running; with every n seconds it runs
 -- every n seconds instead of staying up. url is where people reach it (an http or

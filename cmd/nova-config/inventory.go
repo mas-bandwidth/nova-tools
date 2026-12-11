@@ -148,6 +148,11 @@ func build(machines []Row, services []Row, local string) (*inventory, error) {
 				hv[k] = val
 			}
 		}
+		// an admin login: a step that becomes root logs in as it (nova-fleet's nova_ssh connection), so the user needs no sudo
+		if v["admin"] != "" && v["os"] != "darwin" && v["os"] != "windows" {
+			hv["nova_admin_login"] = v["admin"]
+			hv["ansible_connection"] = "nova_ssh"
+		}
 		for _, f := range [][2]string{{"runner_scopes", "nova_runner_scopes"}, {"windows_runners", "nova_windows_runners"}} {
 			if v[f[0]] != "" {
 				ws, err := parseScopes(v[f[0]])

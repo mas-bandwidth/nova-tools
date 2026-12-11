@@ -95,13 +95,17 @@
     - name: every requirement for this architecture, checked as the login
       ansible.builtin.command:
         argv: >-
-          {{ ([] if audit_login == ansible_facts['user_id'] else ['sudo', '-n', '-u', audit_login])
-             + ['/usr/bin/env', '-i', 'PATH=' ~ audit_path, 'HOME=' ~ audit_home, 'USER=' ~ audit_login, 'LANG=C.UTF-8', 'bash', '-s'] }}
+          {{ ['/usr/bin/env', '-i', 'PATH=' ~ audit_path, 'HOME=' ~ audit_home, 'USER=' ~ audit_login, 'LANG=C.UTF-8', 'bash', '-s'] }}
         stdin: |
           cd "$HOME" || cd /
           {% for r in audit_here %}
           if timeout 120 bash -c {{ r.check | quote }} >/dev/null 2>&1 </dev/null; then echo "OK {{ loop.index0 }}"; else echo "MISSING {{ loop.index0 }}"; fi
           {% endfor %}
+      # as the runner login through become (sudo -u from the admin login, or from the fleet's login where the machine
+      # has none), so the fleet's login needs no sudo of its own
+      become: "{{ audit_login != ansible_facts['user_id'] }}"
+      become_user: "{{ audit_login }}"
+      vars: { ansible_pipelining: true }   # the module on stdin: no temporary file the runner login must be let read
       register: audit_run
       changed_when: false
       failed_when: false   # a run that could not start (sudo refused) is named by the answer count below
@@ -254,6 +258,8 @@
           done < <(systemctl list-units --type=service --all --plain --no-legend 'github-runner-*' 2>/dev/null | awk '$2 == "loaded" {print $1}')
           [ -n "$any" ] || echo "ENV none"
           true
+      # as root (through the admin login where the machine has one), which drops to each runner login itself
+      become: "{{ ansible_facts['system'] == 'Linux' }}"
       register: audit_job_run
       changed_when: false
       check_mode: false

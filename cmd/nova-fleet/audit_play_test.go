@@ -157,7 +157,10 @@ func TestAuditPlayOnlyReads(t *testing.T) {
 				assert.Contains(t, text, "/proc/$p/limits")
 				continue
 			}
-			assert.Contains(t, text, "sudo', '-n', '-u', audit_login", "the checks run as the runner login")
+			// as the runner login, through become (sudo -u from the machine's admin login, or from the fleet login where
+			// the machine has none), never as root
+			assert.Equal(t, "{{ audit_login }}", task["become_user"], "the checks run as the runner login")
+			assert.Equal(t, "{{ audit_login != ansible_facts['user_id'] }}", task["become"], "and as the fleet login itself without become")
 			assert.Contains(t, text, "timeout 120 bash -c", "each check is bounded")
 		}
 		if module == "ansible.builtin.fail" && strings.Contains(taskText(t, task), "FLEET-AUDIT FAILED host=") {

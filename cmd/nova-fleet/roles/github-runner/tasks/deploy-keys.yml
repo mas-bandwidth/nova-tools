@@ -150,10 +150,13 @@
 # The value leaves the seat only through this pipe: nova-secrets exec hands it to printf in its environment, base64 -d
 # turns it back into the key, and a shell run as the runner login writes it beside the key file, checks it is a private
 # key ssh can read, and replaces the file only when it differs. no_log keeps the whole result out of the output; the
-# receipt prints the shell's own lines, which never carry the value.
+# receipt prints the shell's own lines, which never carry the value. With a runner login of its own, the pipe runs as root
+# (through the machine's admin login where it has one, so the fleet's login needs no sudo): the seat is read as the
+# fleet's login and the key written as the runner login, each by sudo -u from root.
 - name: each deploy key, from this machine's seat
   ansible.builtin.shell: >-
     set -o pipefail;
+    {{ ('sudo -n -u ' ~ (ansible_facts['user_id'] | quote) ~ ' --') if github_runner_user != ansible_facts['user_id'] else '' }}
     {{ github_runner_win_secrets_exec }} {{ item.secret | quote }} -- sh -c 'printf "%s" "${{ item.secret }}"' </dev/null | base64 -d |
     {{ ('sudo -n -u ' ~ (github_runner_user | quote) ~ ' --') if github_runner_user != ansible_facts['user_id'] else '' }}
     sh -c 'cd / && umask 077 && k=$1 || exit 1; cat > "$k.new" || exit 1;
@@ -161,6 +164,7 @@
     if cmp -s "$k.new" "$k"; then rm -f "$k.new"; echo "DEPLOY-KEY-SAME $2"; else mv -f "$k.new" "$k" && echo "DEPLOY-KEY-SET $2"; fi'
     sh {{ item.key | quote }} {{ item.alias | quote }}
   args: { executable: /bin/bash }
+  become: "{{ github_runner_user != ansible_facts['user_id'] }}"
   loop: "{{ github_runner_deploy }}"
   loop_control: { label: "{{ item.alias }}" }
   no_log: true

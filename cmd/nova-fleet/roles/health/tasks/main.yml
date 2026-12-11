@@ -344,6 +344,13 @@
   become: true
   when: nova_health_disk_report | bool
 
+# the home a root unit names comes from the passwd database, not from the login's own environment (a value the login
+# controls never reaches a line root runs)
+- name: the login's home, from the passwd database
+  ansible.builtin.getent: { database: passwd, key: "{{ ansible_facts['user_id'] }}" }
+  check_mode: false
+  when: nova_health_disk_report | bool
+
 - name: the report's unit and timer
   ansible.builtin.copy:
     dest: "/etc/systemd/system/nova-disk-report.{{ item.ext }}"
@@ -360,7 +367,7 @@
         Nice=19
         Environment=DISK_WARN_PCT={{ nova_health_disk_warn_pct }}
         Environment=DISK_CRIT_PCT={{ nova_health_disk_crit_pct }}
-        ExecStart=/usr/local/sbin/nova-disk-report {{ nova_home }}
+        ExecStart=/usr/local/sbin/nova-disk-report {{ ansible_facts['getent_passwd'][ansible_facts['user_id']][4] | quote }}
     - ext: timer
       content: |
         # managed by Ansible (fleet/health.yml)
