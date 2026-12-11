@@ -67,7 +67,7 @@ var docRefusals = map[string]refusalCase{
 	`nova-roadmap: REFUSED: <what is wrong>`:                                                   {tool: "roadmap", why: "the shape every refusal shares, not one refusal"},
 	`nova-roadmap: REFUSED: <file> is there already; example never writes over data`:           {tool: "roadmap", argv: []string{"example", "--out", "@tmp/d.sexp"}, files: []string{"d.sexp"}},
 	`reading <file>: open <file>: no such file or directory`:                                   {tool: "roadmap", argv: []string{"render", "--file", "@tmp/none.sexp"}},
-	`"<verb>" is no verb; the verbs are example, render, check, version and help`:              {tool: "roadmap", argv: []string{"nope"}},
+	`"<verb>" is no verb; the verbs are example, render, check, serve, version and help`:       {tool: "roadmap", argv: []string{"nope"}},
 	`done task "<id>" has no :evidence; name the test or commit that proves it`:                {tool: "roadmap", why: needsData},
 	`task "<id>" has state :<state>; want :unknown, :todo, :doing or :done`:                    {tool: "roadmap", why: needsData},
 	`area "<id>" carries :text; prose lives in ROADMAP.md, written by hand, never in the data`: {tool: "roadmap", why: needsData},
