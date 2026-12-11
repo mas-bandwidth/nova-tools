@@ -2235,7 +2235,8 @@ and Python and test them: on macOS `postgresql@18` (the functional tier), `cmake
 Debian and Ubuntu the compilers, assemblers and build systems (`build-essential`, `clang-18`, `lld`, `cmake`,
 `ninja-build`, `ccache`, `nasm`), the libraries the tests link (libsodium, libbpf, libxdp, liburing, libcurl, MPFR,
 zlib, OpenGL), a Linux desktop window's build (Wayland, xkbcommon, libdecor and fontconfig's headers, and
-`fonts-dejavu-core` for its headless screenshots' text), the runtimes (`golang-go`, `dotnet-sdk-10.0`, Mono, a Java runtime, `opam`, Python's pip and venv),
+`fonts-dejavu-core` for its headless screenshots' text), headless Vulkan for a render build's offscreen tests (`libvulkan1`, the
+loader, and `mesa-vulkan-drivers`, Lavapipe's CPU device), the runtimes (`golang-go`, `dotnet-sdk-10.0`, Mono, a Java runtime, `opam`, Python's pip and venv),
 the analysers and provers (`cppcheck`, `valgrind`, `cbmc`, `cadical`, `z3`, `gappa`, `sollya`), the store clients
 (`postgresql-client-18`, `redis-tools`, `redis-server`, `sqlite3`), containers, VMs and emulation (`podman`, `bubblewrap`, `virtme-ng`,
 `qemu-system-x86`, `qemu-user`, `qemu-system-s390x` with the s390x cross compilers, and the s390x libraries a

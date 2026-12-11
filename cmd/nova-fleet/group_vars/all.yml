@@ -156,6 +156,10 @@ nova_runner_packages:
     - libdecor-0-dev
     - libfontconfig-dev
     - fonts-dejavu-core
+    # headless Vulkan for a render build's offscreen tests: the loader (libvulkan.so.1, which Prax's Vulkan backend
+    # loads at run time) and Mesa's Lavapipe, the CPU device a runner without a GPU renders on
+    - libvulkan1
+    - mesa-vulkan-drivers
     # the same libraries built for s390x, for the big-endian build (nova_runner_foreign_architectures)
     - "libsodium-dev:s390x"
     - "libbpf-dev:s390x"
