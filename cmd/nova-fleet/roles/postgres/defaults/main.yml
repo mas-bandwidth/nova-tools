@@ -22,6 +22,8 @@ nova_pg_listen: []
 nova_pg_port: 5432
 nova_pg_db: nova
 nova_pg_allow_cidr: 100.64.0.0/10
+# The tailnet's IPv6 range, let in the same way where the role writes pg_hba itself on macOS (tasks/darwin.yml); "" none.
+nova_pg_allow_cidr6: "fd7a:115c:a1e0::/48"
 nova_pg_shared_buffers: 1GB
 nova_pg_syslog_ident: nova-pg
 

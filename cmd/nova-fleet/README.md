@@ -2072,8 +2072,9 @@ database nova` and rolls back. Upgrading a store made by v1 to the v2 tables is 
 `/opt/homebrew/var/postgresql@<version>`). Over the socket every connection is `peer` through the map `nova`: an OS
 login is the role of its own name, and the cluster's owner (a superuser already) may be any role. On loopback a password
 (`scram-sha-256`), but for the roles `nova_pg_loopback_trust` names (default `nova_read`, the read role, which has no
-password a reader on the store's machine could be given) on `nova_pg_db`; from `nova_pg_allow_cidr` a password for
-`nova_pg_db`; everything else rejected. So no local user can reach a role it is not, and no role with a password is
+password a reader on the store's machine could be given) on `nova_pg_db`; from `nova_pg_allow_cidr` and
+`nova_pg_allow_cidr6` (`fd7a:115c:a1e0::/48`, the tailnet's IPv6 range) a password for `nova_pg_db`; everything else
+rejected. So no local user can reach a role it is not, and no role with a password is
 reached without it. The server parses the new files (`pg_hba_file_rules`, `pg_ident_file_mappings`) before `pg_ctl
 reload`; after it the owner must log in over the socket, loopback must refuse the owner with no password, each
 `nova_pg_loopback_trust` role must get in, and each role of `nova_pg_loopback_proof` (default `nova_config` with
@@ -2081,7 +2082,7 @@ reload`; after it the owner must log in over the socket, loopback must refuse th
 control node's environment holds under that name (in `PGPASSWORD`, never an argument). A name missing from the
 environment stops the run before anything is written (`PG STOP`); a failed parse or proof puts back the files that
 were there and reloads (`PG ROLLED-BACK <machine>: <why>`). One line: `PG <machine> access set|WOULD-SET|as declared
-local=peer loopback=scram-sha-256 loopback-trust=<roles> tailnet=<cidr>`.
+local=peer loopback=scram-sha-256 loopback-trust=<roles> tailnet=<cidrs>`.
 
 ```
 nova-secrets exec --only NOVA_PG_PASSWORD,NOVA_SPRINT_PG_PASSWORD -- nova-fleet postgres --check --diff -- -l <mac>

@@ -118,4 +118,4 @@
       PG {{ inventory_hostname }} access {{ (('WOULD-SET' if ansible_check_mode else 'set') ~ ':'
         ~ (' pg_hba.conf' if pgd_hba is changed else '') ~ (' pg_ident.conf' if pgd_ident is changed else ''))
         if (pgd_hba is changed or pgd_ident is changed) else 'as declared' }}
-      local=peer loopback=scram-sha-256 loopback-trust={{ nova_pg_loopback_trust | join(',') or '-' }} tailnet={{ nova_pg_allow_cidr }}{{ ' (check: nothing changed)' if ansible_check_mode else '' }}
+      local=peer loopback=scram-sha-256 loopback-trust={{ nova_pg_loopback_trust | join(',') or '-' }} tailnet={{ ([nova_pg_allow_cidr] + ([nova_pg_allow_cidr6] if nova_pg_allow_cidr6 | default('') | length > 0 else [])) | join(',') }}{{ ' (check: nothing changed)' if ansible_check_mode else '' }}

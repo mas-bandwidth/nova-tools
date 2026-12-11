@@ -44,6 +44,7 @@ func TestPostgresOnMacOSTrustsNoLocalConnection(t *testing.T) {
 	assert.Contains(t, rules, "local all all peer map=nova")
 	assert.Contains(t, rules, "host all all 127.0.0.1/32 scram-sha-256")
 	assert.Contains(t, rules, "host all all ::1/128 scram-sha-256")
+	assert.Contains(t, hba, "[nova_pg_allow_cidr] + ([nova_pg_allow_cidr6]", "the tailnet's IPv6 range beside its IPv4 one")
 	for _, r := range rules {
 		if strings.HasSuffix(r, " trust") {
 			assert.Contains(t, r, "{{ r }}", "the only trust is a role nova_pg_loopback_trust names: %s", r)
@@ -64,6 +65,7 @@ func TestPostgresOnMacOSTrustsNoLocalConnection(t *testing.T) {
 	d := map[string]any{}
 	require.NoError(t, yaml.Unmarshal(b, &d))
 	assert.Equal(t, []any{"nova_read"}, d["nova_pg_loopback_trust"])
+	assert.Equal(t, "fd7a:115c:a1e0::/48", d["nova_pg_allow_cidr6"])
 }
 
 func TestPostgresOnMacOSParsesBeforeReloadAndPutsBackOnFailure(t *testing.T) {
