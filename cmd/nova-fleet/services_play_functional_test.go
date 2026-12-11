@@ -173,7 +173,7 @@ func TestFunctionalServicesPlayLogDirectoryKeepsAnExistingMode(t *testing.T) {
 		"hosts": "localhost", "connection": "local", "gather_facts": false,
 		"vars": map[string]any{
 			"nova_home":       home,
-			"service_records": []map[string]any{{"log": "~/a.log"}, {"log": filepath.Join(missing, "b.log")}},
+			"service_records": []map[string]any{{"name": "a", "log": "~/a.log"}, {"name": "b", "log": filepath.Join(missing, "b.log")}},
 		},
 		"tasks": logDirTasks(t),
 	}}

@@ -94,6 +94,7 @@ or with `--every` above 0, is refused. Fetch on an event (a push) or once per jo
 | `log` | Absolute path or `~/...`; empty uses `~/.local/state/nova/services/<name>.log` in the inventory. |
 | `seat`, `keys` | For example a nova-secrets seat and secret names (never values) to hand the program. `keys` needs `seat`. Config only records them. |
 | `url`, `aliases`, `description` | Where people reach it (an `http` or `https` URL), the other host names that serve the same page (a comma list), and one line saying what it is; each default empty. The [dashboard](#dashboard)'s index lists every service with a `url`. Nothing runs them. |
+| `user` | The login the service runs as on its machine: a login name (a lowercase letter or `_`, then up to 31 of `a-z`, `0-9`, `_`, `-`), default empty for the fleet's own login. A service with a `user` names no `keys` (the seat's key is the fleet login's); the services play runs it as a Linux system unit with `User=`. |
 
 ```sh
 nova-config service add hello --machine bench-a --argv '["/usr/bin/printf","hello\n"]' --every 60 --env '{"LANG":"C"}' --actor ops
@@ -103,7 +104,7 @@ nova-config service show hello
 ```text
 CONFIG ADD kind=service name=hello rev=3
 next: nova-fleet services --check
-SERVICE name=hello machine=bench-a argv=["/usr/bin/printf","hello\n"] seat=- keys=- every=60 keepalive=false enabled=true env={"LANG":"C"} log=- url=- aliases=- description=- created=2026-11-05T23:51:58Z updated=2026-11-05T23:51:58Z
+SERVICE name=hello machine=bench-a argv=["/usr/bin/printf","hello\n"] seat=- keys=- every=60 keepalive=false enabled=true env={"LANG":"C"} log=- url=- aliases=- description=- user=- created=2026-11-05T23:51:58Z updated=2026-11-05T23:51:58Z
 ```
 
 Config starts nothing; the rows are data for your own tooling. `--json` on

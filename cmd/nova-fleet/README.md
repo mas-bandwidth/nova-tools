@@ -431,6 +431,11 @@ nova-fleet services -- -e nova_service_restart=reader
 - A Linux unit sets `LimitMEMLOCK=` `nova_service_memlock` (`1G`): the kernel charges io_uring's locked pages to the
   login across all its processes, and systemd's 8 MiB default refuses concurrent rings. A user unit is held to its user
   manager's limit, which the health play sets to the same size.
+- A row with a `user` (a login other than the machine's) runs as that login: a system unit in `/etc/systemd/system`
+  with `User=<user>`, its `HOME` and working directory that login's home, and `~` in its `log` that home (a missing
+  log directory is made that login's, 0700). The login must exist on the machine, the row names no `keys`, and a macOS
+  machine takes no such row: each is refused, naming the row, before anything is written. A row that changes its
+  `user` has its old unit retired from the other place.
 - A row with `keys` is wrapped in `nova-secrets exec --store <store> --as <seat> --key <key_dir>/<seat>.key --sops
   <sops> --only <keys> --`, so values reach the command and never the unit file.
 - Rows without `every` are kept alive; `enabled` defaults to true; `enabled false` writes the unit and does not load it.
