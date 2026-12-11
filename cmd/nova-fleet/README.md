@@ -2199,7 +2199,9 @@ leaves it out.
 
 Then the first steps of a CI job, once for each login an active `github-runner-*` unit runs as, with the environment
 a job of that runner starts from: its main process's (`/proc/<MainPID>/environ`, read as that login) with the runner's
-`.env` on top. In a throwaway directory under its `TMPDIR`, removed after: rustup's toolchain install as
+`.env` on top, in the unit's own mount namespace when it has one (a sandboxed runner's binds and write set: its
+`TMPDIR` is a bind of the runner's job temp over a mount point of root's; joined with `sudo -n nsenter`, then `setpriv`
+to the login). In a throwaway directory under its `TMPDIR`, removed after: rustup's toolchain install as
 the write it needs (a temporary file in `rustup show home`'s `tmp`, the directories it writes writable), a `go build`
 of an empty module, a CMake configure and build through `ccache` where it is on PATH, and every cache directory the
 environment names (`CCACHE_DIR`, `CARGO_HOME` or `~/.cargo`, `GOCACHE`, `NUGET_PACKAGES`, `HEX_HOME`, `MIX_HOME`,

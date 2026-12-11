@@ -133,6 +133,12 @@ func TestAuditPlayOnlyReads(t *testing.T) {
 				assert.Contains(t, text, "the unit has no User=", "never as root")
 				assert.Contains(t, text, "sudo -n -u \"$login\"", "as that unit's login")
 				assert.Contains(t, text, "env -i", "and nothing of the audit's own")
+				// a sandboxed unit's TMPDIR is a bind of the runner's job temp, private to the unit's mount namespace; on
+				// the host it is a mount point of root's, so a probe outside the namespace fails where every job writes
+				ns := strings.Index(text, `run=(sudo -n nsenter -t "$pid" -m -- setpriv --reuid="$login" --regid="$(id -g "$login")" --init-groups)`)
+				assert.GreaterOrEqual(t, ns, 0, "the probe runs in the unit's mount namespace, as its login")
+				assert.Contains(t, text, `readlink "/proc/$pid/ns/mnt"`, "when the unit has a mount namespace of its own")
+				assert.Greater(t, ns, strings.Index(text, "$wd/.env"), "the environment is read first, as the login on the host")
 				assert.Contains(t, text, `printf '%s\0' "${kv[@]}" | "${run[@]}" /usr/bin/env -i`,
 					"the runner's environment reaches the probe on stdin")
 				for _, l := range strings.Split(text, "\n") {
