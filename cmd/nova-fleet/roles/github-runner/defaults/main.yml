@@ -186,6 +186,10 @@ github_runner_deregister: true
 # checked every github_runner_idle_delay seconds, this many times (an hour), then the run fails and the runner is left
 # running. A job is never cancelled by a run.
 github_runner_idle_retries: 240
+# Root's own record of a runner's labels taken off on GitHub while it was made idle (wait-idle.yml, idle-restore.yml),
+# one file per runner name in <dir>/labels-off, 0700: outside every runner login's home, so no job can write it or
+# point it elsewhere.
+github_runner_state_dir: "{{ '/var/db/nova-runner' if ansible_facts['system'] == 'Darwin' else '/var/lib/nova-fleet/runner' }}"
 github_runner_idle_delay: 15
 
 # Runner directories (basenames, e.g. mas-bandwidth-2) held this run: a runner busy with a job nothing can resume

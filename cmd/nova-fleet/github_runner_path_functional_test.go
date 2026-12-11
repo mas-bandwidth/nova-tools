@@ -209,7 +209,7 @@ func TestRunnerDaemonOfAMacRunnerLoginRenders(t *testing.T) {
 	assert.NotContains(t, plist, home, "nothing of the fleet login's home")
 
 	// the fleet login's runners keep their own home and the record's rustup home
-	_, plist, home = renderRunnerUnits(t, "-e", `{"github_runner_env": {"RUSTUP_HOME": "/r"}}`)
+	_, plist, _ = renderRunnerUnits(t, "-e", `{"github_runner_env": {"RUSTUP_HOME": "/r"}}`)
 	assert.Contains(t, plist, "<key>RUSTUP_HOME</key>\n    <string>/r</string>\n")
 	assert.NotContains(t, plist, ".rust-homes")
 }

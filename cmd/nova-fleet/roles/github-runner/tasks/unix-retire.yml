@@ -29,9 +29,14 @@
   ansible.builtin.set_fact:
     github_runner_retire_from: "{{ github_runner_retire_from_daemon if ansible_facts['system'] == 'Darwin' else github_runner_retire_from_unit }}"
 
+# Its name on GitHub is the play's: <machine>[-<set>]-<i> for a runner of a scope, or a record stray's as record-retire.yml
+# read it (github_runner_retire_gh_name, checked to be one of this machine's names).
 - name: the job it is running ends first
   ansible.builtin.include_tasks: wait-idle.yml
-  vars: { github_runner_idle_dir: "{{ github_runner_retire_from.stdout | default('') | trim or github_runner_dir }}" }
+  vars:
+    github_runner_idle_dir: "{{ github_runner_retire_from.stdout | default('') | trim or github_runner_dir }}"
+    github_runner_idle_name: "{{ github_runner_retire_gh_name | default(github_runner_name_stem ~ '-' ~ runner_index) }}"
+    github_runner_idle_keep: false
 
 - name: stop and remove the service
   ansible.builtin.shell: |

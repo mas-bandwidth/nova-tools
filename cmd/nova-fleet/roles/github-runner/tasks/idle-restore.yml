@@ -1,21 +1,33 @@
 ---
-# The labels wait-idle.yml took off this runner on GitHub (kept in <dir>/.nova-labels-off) are put back once its
-# restart is done; a run that stopped in between left the file, and the next run puts them back here. Nothing to do
-# when the file is absent. --check reads it and says so.
+# The labels wait-idle.yml took off this runner on GitHub (kept in root's github_runner_state_dir/labels-off/<name>) are
+# put back once its restart is done; a run that stopped in between left the file, and the next run puts them back
+# here. Nothing to do when the file is absent. --check reads it and says so. The runner is found on GitHub by its name
+# under the scope's API path, as in wait-idle.yml: nothing in the runner's directory is read.
 - name: labels kept while it was made idle ({{ github_runner_dir | basename }})
-  ansible.builtin.slurp: { src: "{{ github_runner_dir }}/.nova-labels-off" }
-  become: "{{ github_runner_other | default(true) }}"
+  ansible.builtin.slurp: { src: "{{ github_runner_state_dir }}/labels-off/{{ github_runner_name }}" }
+  become: "{{ github_runner_state_become | default(true) }}"
   register: github_runner_off_file
   failed_when: false
   check_mode: false
+  when: github_runner_name is match('^[A-Za-z0-9._-]+$')
 
-- name: the runner's registration, for its labels
-  ansible.builtin.slurp: { src: "{{ github_runner_dir }}/.runner" }
-  become: "{{ github_runner_other | default(true) }}"
-  register: github_runner_off_reg
-  failed_when: false
-  check_mode: false
-  when: github_runner_off_file.content is defined
+- name: the runner's id on GitHub, by its name, for its labels
+  ansible.builtin.command:
+    argv:
+      - "{{ github_runner_gh }}"
+      - api
+      - "{{ github_runner_off_api }}?name={{ github_runner_name | urlencode }}"
+      - -q
+      - "[.runners[] | select(.name == {{ github_runner_name | to_json }}) | .id] | first // empty"
+  delegate_to: localhost
+  become: false
+  register: github_runner_off_lookup
+  changed_when: false
+  vars:
+    github_runner_off_api: "{{ ('orgs' if github_runner_scope == 'org' else 'repos') ~ '/' ~ github_runner_path ~ '/actions/runners' }}"
+  when: >-
+    not ansible_check_mode and github_runner_off_file.content is defined
+    and github_runner_path is match('^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)?$')
 
 - name: its labels, back on GitHub
   ansible.builtin.shell: |
@@ -32,18 +44,18 @@
   delegate_to: localhost
   become: false
   vars:
-    github_runner_off_id: "{{ (github_runner_off_reg.content | b64decode | regex_search('\"agentId\"[ ]*:[ ]*([0-9]+)', '\\1') or ['']) | first }}"
-    github_runner_off_api: >-
-      {%- set u = ((github_runner_off_reg.content | b64decode | regex_search('"gitHubUrl"[ ]*:[ ]*"(https://[^"]+)"', '\\1') or ['']) | first) -%}
-      {%- set p = u | regex_replace('^https://[^/]+/', '') | regex_replace('/$', '') -%}
-      {{ ('repos/' if '/' in p else 'orgs/') ~ p ~ '/actions/runners' }}
+    github_runner_off_id: "{{ github_runner_off_lookup.stdout | default('') | trim }}"
+    github_runner_off_api: "{{ ('orgs' if github_runner_scope == 'org' else 'repos') ~ '/' ~ github_runner_path ~ '/actions/runners' }}"
   register: github_runner_off_put
   changed_when: "'SET' in github_runner_off_put.stdout"
-  when: not ansible_check_mode and github_runner_off_file.content is defined and github_runner_off_reg.content is defined
+  when: >-
+    not ansible_check_mode and github_runner_off_file.content is defined
+    and (github_runner_off_lookup.stdout | default('') | trim) is match('^[0-9]+$')
+    and (github_runner_off_file.content | b64decode | trim) is match('^[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*$')
 
 - name: the kept labels are put back, so the file goes
-  ansible.builtin.file: { path: "{{ github_runner_dir }}/.nova-labels-off", state: absent }
-  become: "{{ github_runner_other | default(true) }}"
+  ansible.builtin.file: { path: "{{ github_runner_state_dir }}/labels-off/{{ github_runner_name }}", state: absent }
+  become: "{{ github_runner_state_become | default(true) }}"
   when: not ansible_check_mode and github_runner_off_put is changed
 
 - name: the kept labels, planned
