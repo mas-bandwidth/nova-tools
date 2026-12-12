@@ -64,7 +64,8 @@ LimitMEMLOCK=infinity
 ProtectProc=invisible
 {% if github_runner_private_pids | bool %}
 # a PID namespace of this runner's own (github_runner_private_pids): run.sh is its pid 1, and a job sees, signals and
-# reads the environ of no process outside this runner, its login's other runners' included
+# reads the environ of no process outside this runner, its login's other runners' included (a runner login of its own
+# on systemd 257 or later only: tasks/main.yml refuses the flag elsewhere)
 PrivatePIDs=yes
 {% endif %}
 {% if github_runner_deny_vsock | bool %}

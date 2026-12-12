@@ -389,7 +389,8 @@ github_runner_podman_marker: "{{ 'nova-podman-runroot-reset-2' if github_runner_
 # A PID namespace of the runner's own (runner.service.j2 PrivatePIDs=yes): a job's /proc and kill(2) reach only its own
 # runner's processes, so two runners of one login no longer read each other's environ (C3, design 1.4). Off until the
 # bench trial (FLEET-CHANGE 2026-12-12 C3) says it is harmless; it needs every runner unit of a login on the host to
-# carry it (a unit without it still reads one with it), and podman on the cgroupfs manager (github_runner_podman_conf).
+# carry it (a unit without it still reads one with it), and podman on the cgroupfs manager (github_runner_podman_conf,
+# which only a runner login of its own gets); refused for the fleet login and below systemd 257 (tasks/main.yml).
 github_runner_private_pids: false
 # No AF_VSOCK socket in a job (runner.service.j2): on WSL2, where every distro reaches the Windows host's vsock services
 github_runner_deny_vsock: "{{ 'microsoft' in (ansible_facts['kernel'] | lower) }}"
