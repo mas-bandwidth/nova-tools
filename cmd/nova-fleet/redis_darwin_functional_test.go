@@ -111,7 +111,14 @@ func TestFunctionalRedisACLCheckedByAScratchServer(t *testing.T) {
 			if c.check {
 				extra = []string{"--check"}
 			}
-			out, err := runTasksLocally(t, tasks, map[string]any{
+			tmp := t.TempDir()
+			withTmp := make([]map[string]any, 0, len(tasks))
+			for _, task := range tasks {
+				m := maps.Clone(task)
+				m["environment"] = map[string]any{"TMPDIR": tmp}
+				withTmp = append(withTmp, m)
+			}
+			out, err := runTasksLocally(t, withTmp, map[string]any{
 				"nova_redis_dir": dir, "nova_redis_owner": me.Username, "nova_redis_group": group.Name,
 				"redis_acl_default": "off ~* &* +@all", "nova_redis_server": server, "nova_redis_cli": cli,
 				"nova_redis_users": []any{
@@ -124,6 +131,8 @@ func TestFunctionalRedisACLCheckedByAScratchServer(t *testing.T) {
 			for _, e := range entries {
 				assert.NotRegexp(t, `^users\.acl\.`, e.Name(), "no temp file left")
 			}
+			left, _ := filepath.Glob(filepath.Join(tmp, "nova-redis-*"))
+			assert.Empty(t, left, "the scratch check removes its dir, after a crash too")
 			got, _ := os.ReadFile(filepath.Join(dir, "users.acl"))
 			if c.fails {
 				require.Error(t, err, out)

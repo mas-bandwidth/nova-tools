@@ -45,9 +45,12 @@
   ansible.builtin.set_fact:
     redis_acl_check_fn: |
       redis_acl_check() (
-        # a subshell: on any exit it stops the scratch server, waits for it, and removes its dir; a signal exits
+        # a subshell: on any exit it stops the scratch server, waits for it, and removes its dir; a signal exits. errexit
+        # is off in here (every failure is handled by name), as it also governs the EXIT trap: a caller's set -e would
+        # end the trap at a kill of a server already gone, before its dir is removed
+        set +e
         f=$1; pid=; t=
-        trap 'kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rm -rf "$t"' EXIT
+        trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; rm -rf "$t"' EXIT
         trap 'exit 1' INT TERM HUP
         [ -x {{ nova_redis_server | quote }} ] || { echo "REDIS ACL CHECK FAILED: no {{ nova_redis_server }} to check users.acl with; nothing was touched" >&2; exit 1; }
         t=$(mktemp -d "${TMPDIR:-/tmp}/nova-redis-aclcheck.XXXXXX") || exit 1
@@ -75,6 +78,7 @@
         want=$(sed -n 's/^user \([^ ]*\) .*/\1/p' "$f" | sort | tr '\n' ' ')
         got=$(printf '%s\n' "$out" | sed -n 's/^user \([^ ]*\) .*/\1/p' | sort | tr '\n' ' ')
         [ "$want" = "$got" ] || { echo "REDIS ACL CHECK FAILED: the scratch server holds users ${got}but the file names ${want}; nothing was touched" >&2; exit 1; }
+        exit 0
       )
 
 # redis_acl_out (macOS, darwin.yml: users.acl.next) is where a changed file goes; by default users.acl itself.
