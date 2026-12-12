@@ -7,6 +7,7 @@
   (:id "future" :type :roadmap :title "Future work"
    :rows (
      ("reserve-slots-are-cores" "nova-reserve slots bound CPU, so N one-slot jobs cannot saturate a bench")
+     ("sprint-worker-root-sandbox" "Before the --net-allow relay (#6696) is installed: the nova-sprint worker runs the root-owned /opt/nova/bin/nova-sandbox (profiled by sandbox-apparmor), not the login-owned ~/.local/bin copy on PATH, which can never be profiled and would refuse every proxied harness run (exit 125)")
      ("admin-login-msan-build" "Known gap (PR #6659 review): runner-packages installs the MemorySanitizer libc++ with cmake --install as root from a build directory the fleet login owns; build and install it in a root-owned directory, so a login without sudo cannot reach root through the next run")
      ("admin-login-openssh-build" "Known gap (PR #6659 review): openssh.yml builds sshd as the fleet login and installs and runs it as root; build it in a root-owned directory (or as a build login of its own), so a login without sudo cannot reach root through the next run")
      ("admin-login-nova-home-audit" "Known gap (PR #6659 review): audit every place a root-run file or unit templates nova_home (the login's HOME from its facts); take the home from the passwd database, as the health play's disk report now does")
@@ -70,6 +71,7 @@
    :columns (("done" "done"))
    :cells (
      ("reserve-slots-are-cores" "done" "t-reserve-slots-are-cores")
+     ("sprint-worker-root-sandbox" "done" "t-sprint-worker-root-sandbox")
      ("admin-login-msan-build" "done" "t-admin-login-msan-build")
      ("admin-login-openssh-build" "done" "t-admin-login-openssh-build")
      ("admin-login-nova-home-audit" "done" "t-admin-login-nova-home-audit")
@@ -133,6 +135,8 @@
   (:id "t-admin-login-msan-build" :type :task :title "Known gap: the MemorySanitizer libc++ installed as root from a login-owned build directory" :state :todo)
   (:id "t-admin-login-openssh-build" :type :task :title "Known gap: sshd built as the fleet login, installed and run as root" :state :todo)
   (:id "t-admin-login-nova-home-audit" :type :task :title "Known gap: root-run files and units that template nova_home from the login's facts" :state :todo)
+  (:id "t-sprint-worker-root-sandbox" :type :task :title "The nova-sprint worker runs root's profiled /opt/nova/bin/nova-sandbox before the relay is installed" :state :todo
+   :note "Gates #6696's install: the worker today calls nova-sandbox from PATH (~/.local/bin, login-owned), which the relay refuses --net-allow from on a restricting kernel; point its SandboxBin at /opt/nova/bin/nova-sandbox and run sandbox-apparmor (with its ptrace_scope guard decided) first. Done after #6696's review.")
   (:id "t-reserve-slots-are-cores" :type :task :title "nova-reserve slots bound CPU, so N one-slot jobs cannot saturate a bench" :state :todo)
   (:id "t-fleet-placement" :type :task :title "Place one heavy job on the quietest bench fleet-wide" :state :todo)
   (:id "t-race-detector-tiers" :type :task :title "race-detector-tiers — PR #6301, branch quality/race: unit and functional tiers under -race" :state :todo)
