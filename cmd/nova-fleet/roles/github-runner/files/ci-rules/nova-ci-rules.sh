@@ -200,7 +200,9 @@ inside() {
 # git_paths: every path a git process (git, git-*) is working on, one a line: its working directory, its open files and
 # the GIT_* directories in its environment, so `git -C DIR`, GIT_DIR and a lock file held open are all seen. Linux reads
 # /proc; elsewhere pgrep and lsof. Fails when any git process cannot be read whole (another login's, or one that ended
-# mid-read), or no listing is there: what cannot be seen is never taken for idle.
+# mid-read), or no listing is there: what cannot be seen is never taken for idle. Inside a Linux runner unit /proc lists
+# no other login's process at all (ProtectProc=invisible, runner.service.j2), so only the runner login's own git
+# processes are seen there: another login's git in this workspace (root's) is not, and no longer blocks the listing.
 git_paths() {
 	if [ -d /proc/self/fd ]; then
 		for p in /proc/[0-9]*; do

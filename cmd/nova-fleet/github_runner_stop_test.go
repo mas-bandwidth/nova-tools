@@ -2,6 +2,8 @@ package main
 
 import (
 	"os"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -64,6 +66,34 @@ func TestRunnerDaemonRunsWithoutBackgroundLimits(t *testing.T) {
 	for _, limit := range []string{"<key>Nice</key>", "LowPriorityIO", "HardResourceLimits", "SoftResourceLimits"} {
 		assert.NotContains(t, string(b), limit)
 	}
+}
+
+// a template line opening or closing a Jinja condition, whitespace control or indentation allowed
+var (
+	templateIf    = regexp.MustCompile(`^\s*\{%-?\s*if\s`)
+	templateEndif = regexp.MustCompile(`^\s*\{%-?\s*endif\b`)
+)
+
+// Every Linux runner unit hides other logins' processes from its jobs (hidepid=invisible on the unit's own /proc),
+// whatever its sandbox setting: never inside a conditional block, and never a weaker value.
+func TestRunnerServiceHidesOtherLoginsProcesses(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile(runnerStopService)
+	require.NoError(t, err)
+	s := string(b)
+	assert.Equal(t, 1, strings.Count(s, "\nProtectProc="), "one ProtectProc line")
+	require.Contains(t, s, "\nProtectProc=invisible\n")
+	at := strings.Index(s, "\nProtectProc=invisible\n")
+	depth := 0
+	for _, l := range strings.Split(s[:at], "\n") {
+		switch {
+		case templateIf.MatchString(l):
+			depth++
+		case templateEndif.MatchString(l):
+			depth--
+		}
+	}
+	assert.Equal(t, 0, depth, "ProtectProc is on every runner unit, never under a condition")
 }
 
 // On Linux, a runner unit carries high CPU and I/O weights and negative nice inside /system.slice, so CI wins
