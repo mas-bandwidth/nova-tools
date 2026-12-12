@@ -1,0 +1,166 @@
+---
+# See cmd/nova-fleet/sandbox-apparmor.yml. The profile (templates/nova-sandbox.j2) allows userns to one root-owned
+# path and stacks a walled profile that denies it onto everything that binary runs.
+- name: does this kernel restrict user namespaces with AppArmor
+  ansible.builtin.slurp: { src: /proc/sys/kernel/apparmor_restrict_unprivileged_userns }
+  register: nsa_sysctl
+  failed_when: false
+
+- name: nothing to do where it does not
+  ansible.builtin.debug:
+    msg: "SANDBOX-APPARMOR host={{ inventory_hostname }} restrict=none: this kernel has no AppArmor user namespace restriction, nothing written"
+  when: nsa_sysctl.content is not defined
+
+- name: the profiles
+  when: nsa_sysctl.content is defined
+  block:
+    - name: each path is absolute and plain, since it goes inside a quoted profile attachment
+      ansible.builtin.assert:
+        that: item is match('^/[A-Za-z0-9._/-]+$') and '/../' not in item and '/./' not in item and not item.endswith('/')
+        fail_msg: "SANDBOX-APPARMOR FAIL {{ inventory_hostname }}: path {{ item | to_json }} is not an absolute plain path (letters, digits, . _ - /)"
+        quiet: true
+      loop: "{{ nova_sandbox_apparmor_paths }}"
+
+    - name: /etc/apparmor.d is root's own folder, not a link and not writable by anyone else
+      ansible.builtin.stat: { path: /etc/apparmor.d, follow: false }
+      register: nsa_dir
+
+    - name: refuse otherwise
+      ansible.builtin.assert:
+        that:
+          - nsa_dir.stat.exists and nsa_dir.stat.isdir and not nsa_dir.stat.islnk
+          - nsa_dir.stat.uid == 0 and not nsa_dir.stat.wgrp and not nsa_dir.stat.woth
+        fail_msg: "SANDBOX-APPARMOR FAIL {{ inventory_hostname }}: /etc/apparmor.d is not a folder of root's that no one else can write"
+        quiet: true
+
+    - name: a root-owned copy's destination is plain and absolute too
+      ansible.builtin.assert:
+        that: item.dest is match('^/[A-Za-z0-9._/-]+$') and '/../' not in item.dest and item.src is string
+        fail_msg: "SANDBOX-APPARMOR FAIL {{ inventory_hostname }}: copy {{ item | to_json }} needs src (a file on the control node) and dest (an absolute plain path)"
+        quiet: true
+      loop: "{{ nova_sandbox_apparmor_copies }}"
+
+    - name: each copy's folder, root's, 0755
+      ansible.builtin.file: { path: "{{ item.dest | dirname }}", state: directory, owner: root, group: root, mode: "0755" }
+      become: true
+      loop: "{{ nova_sandbox_apparmor_copies }}"
+      loop_control: { label: "{{ item.dest | dirname }}" }
+
+    - name: each copy, root's, 0755, from the control node
+      ansible.builtin.copy: { src: "{{ item.src }}", dest: "{{ item.dest }}", owner: root, group: root, mode: "0755" }
+      become: true
+      loop: "{{ nova_sandbox_apparmor_copies }}"
+      loop_control: { label: "{{ item.dest }}" }
+
+    - name: each binary path
+      ansible.builtin.stat: { path: "{{ item }}", follow: false, get_checksum: false }
+      register: nsa_bins
+      loop: "{{ (nova_sandbox_apparmor_paths + (nova_sandbox_apparmor_copies | map(attribute='dest') | list)) | unique }}"
+
+    - name: the present ones, and every directory above each
+      ansible.builtin.set_fact:
+        nsa_present: "{{ nsa_bins.results | selectattr('stat.exists') | map(attribute='item') | list }}"
+        nsa_absent: "{{ nsa_bins.results | rejectattr('stat.exists') | map(attribute='item') | list }}"
+
+    - name: every path in each chain (/, /opt, /opt/nova, ... the binary)
+      ansible.builtin.stat: { path: "{{ item }}", follow: false, get_checksum: false }
+      register: nsa_links
+      loop: >-
+        {%- set out = ['/'] -%}
+        {%- for p in nsa_present -%}
+          {%- set parts = p.split('/')[1:] -%}
+          {%- for i in range(1, parts | length + 1) -%}
+            {%- set _ = out.append('/' ~ (parts[:i] | join('/'))) -%}
+          {%- endfor -%}
+        {%- endfor -%}
+        {{ out | unique | list }}
+
+    - name: refuse a path anyone but root could change (owner, group or other write, a link, a binary not a plain file)
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists and not item.stat.islnk
+          - item.stat.uid == 0 and not item.stat.wgrp and not item.stat.woth
+          - item.stat.isdir or (item.stat.isreg and item.item in nsa_present)
+        fail_msg: >-
+          SANDBOX-APPARMOR FAIL {{ inventory_hostname }}: {{ item.item }} is not root's alone (uid {{ item.stat.uid | default('-') }},
+          mode {{ item.stat.mode | default('-') }}{{ ', a link' if item.stat.islnk | default(false) else '' }}): a binary anyone
+          else could replace would hand them a user namespace; install a root-owned copy and name that path
+        quiet: true
+      loop: "{{ nsa_links.results }}"
+      loop_control: { label: "{{ item.item }}" }
+
+    - name: each present path and its profile name (sha256 of the path, 16 hex)
+      ansible.builtin.set_fact:
+        nsa_profiles: "{{ nsa_profiles | default([]) + [{'path': item, 'name': 'nova-sandbox-' ~ (item | hash('sha256') | truncate(16, True, ''))}] }}"
+      loop: "{{ nsa_present }}"
+
+    - name: one profile file per binary
+      ansible.builtin.template:
+        src: nova-sandbox.j2
+        dest: "/etc/apparmor.d/{{ item.name }}"
+        owner: root
+        group: root
+        mode: "0644"
+      become: true
+      register: nsa_files
+      loop: "{{ nsa_profiles | default([]) }}"
+      loop_control: { label: "{{ item.name }} {{ item.path }}" }
+      vars:
+        nsa_name: "{{ item.name }}"
+        nsa_path: "{{ item.path }}"
+
+    - name: load each written profile into the kernel
+      ansible.builtin.command: { argv: [/usr/sbin/apparmor_parser, -r, "/etc/apparmor.d/{{ item.item.name }}"] }
+      become: true
+      loop: "{{ nsa_files.results }}"
+      loop_control: { label: "{{ item.item.name }}" }
+      when: not ansible_check_mode and item is changed
+      changed_when: true
+
+    - name: profiles this play wrote before for a path no longer named
+      ansible.builtin.find:
+        paths: /etc/apparmor.d
+        patterns: "nova-sandbox-*"
+        contains: "^# nova-fleet sandbox-apparmor:"
+        file_type: file
+      register: nsa_old
+
+    - name: unload and remove each
+      ansible.builtin.shell: |
+        set -e
+        /usr/sbin/apparmor_parser -R "{{ item.path }}" || true
+        /usr/bin/rm -f -- "{{ item.path }}"
+      become: true
+      loop: "{{ nsa_old.files | rejectattr('path', 'in', (nsa_profiles | default([]) | map(attribute='name') | map('regex_replace', '^', '/etc/apparmor.d/') | list)) | list }}"
+      loop_control: { label: "{{ item.path }}" }
+      register: nsa_pruned
+      when: not ansible_check_mode
+      changed_when: true
+
+    - name: every profile, and its walled stack, is loaded in the kernel
+      ansible.builtin.command: { argv: [grep, -qF, "{{ item.0.name }}{{ item.1 }} (", /sys/kernel/security/apparmor/profiles] }
+      become: true
+      loop: "{{ (nsa_profiles | default([])) | product(['', '-walled']) | list }}"
+      loop_control: { label: "{{ item.0.name }}{{ item.1 }}" }
+      when: not ansible_check_mode
+      changed_when: false
+
+    - name: the restriction itself is as it was
+      ansible.builtin.slurp: { src: /proc/sys/kernel/apparmor_restrict_unprivileged_userns }
+      register: nsa_after
+
+    - name: an unprivileged program still gets no user namespace (the fleet login, no profile)
+      ansible.builtin.command: { argv: [unshare, -Urn, "true"] }
+      register: nsa_unshare
+      changed_when: false
+      failed_when: nsa_unshare.rc == 0 and (nsa_after.content | b64decode | trim) == '1'
+
+    - name: the receipt
+      ansible.builtin.debug:
+        msg: >-
+          SANDBOX-APPARMOR host={{ inventory_hostname }} restrict={{ nsa_after.content | b64decode | trim }}
+          profiles={{ nsa_files.results | length }} absent={{ nsa_absent | length }}
+          changed={{ nsa_files.results | selectattr('changed') | list | length }}
+          pruned={{ (nsa_pruned.results | default([])) | selectattr('changed', 'defined') | selectattr('changed') | list | length }}
+          unprivileged_unshare={{ 'refused' if nsa_unshare.rc != 0 else 'allowed' }}
+          {{ '(check: nothing changed)' if ansible_check_mode else '' }}

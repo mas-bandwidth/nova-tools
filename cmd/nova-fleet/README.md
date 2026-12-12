@@ -269,6 +269,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `push-guard` | each seat login's git pre-push hook, so a push sending a commit an AI made under a guarded person's address is refused (`commit-guard`); the repository's own hooks still run (bench, runner and services groups, but `nova_push_guard_skip`) | `nova_push_guard_people`, `nova_push_guard_markers` (`-e @<vars file>`); `nova-fleet` with `commit-guard` on each machine (`install`) |
 | `redis` | the Redis nova-bus talks to, on each machine of the services group | `nova_seal_*` to seal its password |
 | `runner-packages` | the packages a CI runner's tests need, from `nova_runner_packages` (a CI toolchain by default), on each machine of the bench and runner groups (a sprint card's gate needs what a CI job needs); packages only, nothing started. `join` runs it for a bench or runner | nothing; `-l` the machines |
+| `sandbox-apparmor` | an AppArmor profile for each root-owned nova-sandbox (`/opt/nova/bin`, `/opt/nova/trial/bin`, and any root-owned copy it installs) that allows that binary a user namespace, for its `--net-allow` relay, and stacks a walled profile denying one onto everything it runs; every directory above the binary must be root's and writable by no one else (bench and runner groups) | nothing; `-l` the machines |
 | `sdk-toolchain` | the pinned language toolchains in each bench and runner login's `~/sdk` (Go, Node, Dart, Erlang/Elixir, Java, .NET 10 and 8, linters, fuzzers, provers), Rust through a pinned rustup; as the login, only what is missing. `join` runs it for a bench or runner | nothing; `-l` the machines |
 | `trial-assets` | what schema's benchmark trial walls read on each bench: `~/schema-referee` (the private schema-referee repository at a commit, copied out from the control node, mode 0700) and, in the login's SDK, an offline Go module cache and a coursier cache (exactly its lock's artifacts, each by SHA-256) for schema (bench group) | `nova_schema_referee_ref` and `nova_schema_ref` (each a 40-hex commit; no default) unless `nova_trial_parts=coursier`; `gh` on the control node logged in with read access to both repositories; `sdk-toolchain` run first |
 | `seat` | each machine's seat in the secrets store (all machines but plain Windows and managed ones) | `nova_seal_store` |
@@ -3112,6 +3113,45 @@ nova-fleet nexus-bwrap-apparmor -- -l amd-1,amd-2,amd-3
 **Rollback.** For each file the run wrote (`nova-fleet nexus-bwrap-apparmor --check` lists the names; the files are the
 ones in `/etc/apparmor.d` whose first line says "nexus: lets nexus's own bubblewrap"): `sudo apparmor_parser -R
 /etc/apparmor.d/nexus-bwrap-<hash>`, then `sudo rm` it. The restriction then holds for that bwrap again.
+
+## sandbox-apparmor
+
+nova-sandbox's `--net-allow` runs the command in a user and network namespace of its own, lo alone, and relays each named
+loopback pair to the same address and port outside (cmd/nova-sandbox/README.md). Ubuntu 24.04 and later restrict
+unprivileged user namespaces with AppArmor (`kernel.apparmor_restrict_unprivileged_userns = 1`): the namespace is made,
+but nothing in it may set lo up, so nova-sandbox refuses `--net-allow` (exit 125) rather than open the port on every
+address. This play, as the fleet login, attaches a profile to each named nova-sandbox path:
+`/etc/apparmor.d/nova-sandbox-<first 16 hex of sha256 of the path>`, holding two profiles. The binary's own allows
+`userns`, keeps itself on its own re-exec (`ix`), and stacks the second, `<name>-walled`, onto everything else it runs;
+the walled one denies `userns`, so the command a wall runs never makes a namespace of its own (and nova-sandbox's seccomp
+filter refuses unshare, clone into a namespace and setns under `--net-allow` too). Nothing else changes for the binary
+or its command.
+
+A profile is only as safe as its path: anyone who could replace the binary would get the namespace. So each path and
+every directory above it must exist, not be a link, be owned by root and be writable by neither group nor other, or the
+play refuses that machine (`SANDBOX-APPARMOR FAIL <machine>: <path> is not root's alone ...`). A login-owned copy
+(`~/.local/bin/nova-sandbox`) is never profiled: a consumer that needs `--net-allow` on such a machine runs the
+root-owned `/opt/nova/bin/nova-sandbox`. For a program built under a login's home, `nova_sandbox_apparmor_copies`
+installs a root-owned copy from the control node and profiles that. It never changes the sysctl; after loading, it
+reads the sysctl back and proves an unprivileged `unshare -Urn true` is still refused. A profile it wrote before, for a
+path no longer named, is unloaded and removed (only files whose first line is this play's marker). `/etc/apparmor.d`
+must be root's and writable by no one else. A kernel with no such sysctl (WSL2) is reported `restrict=none` and left
+alone.
+
+```
+nova-fleet sandbox-apparmor --check --diff -- -l bench-1
+nova-fleet sandbox-apparmor -- -l bench-1
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `nova_sandbox_apparmor_paths` | `/opt/nova/bin/nova-sandbox`, `/opt/nova/trial/bin/nova-sandbox` | the root-owned binaries to profile; one with no file is reported absent |
+| `nova_sandbox_apparmor_copies` | `[]` | `{src, dest}` pairs: a file on the control node installed root's 0755 at `dest` (its folder made root's 0755), then profiled |
+
+**Check.** `SANDBOX-APPARMOR host=<machine> restrict=<0|1> profiles=<n> absent=<n> changed=<n> pruned=<n>
+unprivileged_unshare=refused`, one line per machine (`(check: nothing changed)` under `--check`).
+**Rollback.** `sudo apparmor_parser -R /etc/apparmor.d/nova-sandbox-<hash>`, then `sudo rm` it, for each file whose
+first line is `# nova-fleet sandbox-apparmor:`; nova-sandbox then refuses `--net-allow` there again.
 
 ## push-guard
 

@@ -26,6 +26,7 @@ func TestPlaysTargetTheirGroups(t *testing.T) {
 		"admin-login":          {"all:!windows"},
 		"ci-rules":             {workers},
 		"nexus-bwrap-apparmor": {"runner"},
+		"sandbox-apparmor":     {"bench:runner"},
 		"github-runners":       {"runner"},
 		"audit":                {toolchain},
 		"runner-packages":      {toolchain},
