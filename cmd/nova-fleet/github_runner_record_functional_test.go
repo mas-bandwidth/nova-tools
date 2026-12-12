@@ -267,3 +267,18 @@ func TestFunctionalScopeNamesASet(t *testing.T) {
 		assert.Contains(t, out, want, set)
 	}
 }
+
+// The runner group as gh reads it ("<id>|<restricted>|<workflow> <workflow>") parses into its three fields: the id
+// alone (group-members.yml puts it in a URL), restricted, and the sorted workflows.
+func TestFunctionalRunnerGroupReadParsesItsFields(t *testing.T) {
+	t.Parallel()
+	tasks := append(taskRange(t, "roles/github-runner/tasks/group-check.yml", "the group as GitHub has it", "the scope's runner group is one it may be in"),
+		map[string]any{"name": "print", "ansible.builtin.debug": map[string]any{"msg": "GROUP id=[{{ github_runner_group_have.id }}] restricted={{ github_runner_group_have.restricted }} workflows={{ github_runner_group_have.workflows | join(',') }} found={{ github_runner_group_have.found }}"}})
+	read := map[string]any{"stdout": "4|true|o/r/.github/workflows/y.yml@refs/heads/v2 o/r/.github/workflows/x.yml@refs/heads/main"}
+	out, err := runTasksLocally(t, tasks, map[string]any{"github_runner_group_read": read}, nil)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "GROUP id=[4] restricted=True workflows=o/r/.github/workflows/x.yml@refs/heads/main,o/r/.github/workflows/y.yml@refs/heads/v2 found=True")
+	out, err = runTasksLocally(t, tasks, map[string]any{"github_runner_group_read": map[string]any{"stdout": "7|false|"}}, nil)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "GROUP id=[7] restricted=False workflows= found=True")
+}
