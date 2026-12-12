@@ -1,0 +1,10 @@
+---
+# A drop the bus read found (bus.yml) fails the run, once, on the control node: health.yml's last task, so the summary
+# is written first. Its line is the HEALTH FAIL that health-watch pages on.
+- name: the bus fails the run while a hook dropped an entry unread
+  ansible.builtin.fail:
+    msg: "HEALTH FAIL {{ nova_health_bus_host }}: bus entries dropped: {{ health_bus_count }} in the last {{ nova_health_bus_dropped_window }} (run: nova-bus dropped)"
+  when: health_bus_count | default(-1) | int > 0
+  delegate_to: localhost
+  run_once: true
+  tags: [housekeeping, bus]

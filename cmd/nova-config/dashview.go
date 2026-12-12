@@ -421,6 +421,7 @@ func parseHealth(text string, at time.Time) healthFile {
 var (
 	failDisk   = regexp.MustCompile(`^DISK-(?:WARN|CRIT) [a-z0-9-]+ (?:[a-z]+=[0-9?]+% ?)+(?:(?:over|at or over) [0-9]+%: [a-z]+(?:, ?[a-z]+)*)?$`)
 	failPanic  = regexp.MustCompile(`^kernel\.panic is not [0-9]+$`)
+	failBus    = regexp.MustCompile(`^bus entries dropped: [0-9]+ in the last [0-9a-z]+ \(run: nova-bus dropped\)$`)
 	failFixed  = []string{"journal not persistent", "ssh sessions not killable (OOMScoreAdjust is not 0)", "the user slice has no MemoryMax"}
 	failOpener = regexp.MustCompile(`^(sshd -t refuses the live config|the crypto drop-in is set aside as /etc/ssh/00-nova-crypto\.conf\.(?:disabled|invalid))`)
 	// a housekeeping status line: when it ran and why, then what it removed and when it ended, each optional
@@ -433,7 +434,7 @@ var (
 // opening when the rest is a program's own text, and "another reason (read the health run)" otherwise.
 func healthReason(r string) string {
 	r = strings.TrimSpace(r)
-	if failDisk.MatchString(r) || failPanic.MatchString(r) || slices.Contains(failFixed, r) {
+	if failDisk.MatchString(r) || failPanic.MatchString(r) || failBus.MatchString(r) || slices.Contains(failFixed, r) {
 		return r
 	}
 	if m := failOpener.FindStringSubmatch(r); m != nil {

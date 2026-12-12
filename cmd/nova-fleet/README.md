@@ -2522,6 +2522,16 @@ admin's, by name. The whole fleet's housekeeping and cost in one place, changing
 nova-secrets exec --only NOVA_PG_PASSWORD,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- nova-fleet health -- --check --tags housekeeping
 ```
 
+The bus, also once on the control node and read only (`roles/health/tasks/bus.yml`, tags `housekeeping` and `bus`):
+`nova-bus dropped --since <nova_health_bus_dropped_window>` (2h) with the environment's `NOVA_BUS_REDIS`,
+`NOVA_BUS_USER` and `NOVA_BUS_PASSWORD`, which lists the entries nova-bus hooks dropped unread (cmd/nova-bus/README.md,
+"Delivery": an entry the Nexus server refuses, which once deafened its inbox for good). A `BUS-DROPPED name=<inbox>
+id=<id> <bad>` line for each, re-derived to that shape, and `BUS dropped=<n> window=<w>`; without `NOVA_BUS_REDIS`, or
+a read that fails, `BUS dropped=?` with the reason, and nothing fails. Any drop names a reason on the summary below,
+`HEALTH FAIL <nova_health_bus_host>: bus entries dropped: <n> in the last <w> (run: nova-bus dropped)`
+(`nova_health_bus_host` is the `services` group's first machine, the bus's Redis), and then fails the run with that
+line as its last task (`bus_page.yml`), so health-watch pages on it while the drop is in the window.
+
 The fleet page's health column (`nova-config dash --health <file>`): with `nova_health_summary_host` and
 `nova_health_summary_path` both set, a whole run (no `--tags` and no `--limit`, so a part of the fleet never replaces
 the fleet's summary; under `--check` too) ends by writing one summary, once, to that path on that machine, 0640, by a

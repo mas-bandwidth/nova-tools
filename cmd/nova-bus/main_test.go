@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +46,8 @@ type fake struct {
 	strict    bool // Hooked answers from groups
 	gone      int  // reads after which stdout's reader is gone (0: never)
 	reads     int
+	drops     []Msg // bus:dropped:log, ids on the fake clock
+	failDrop  error // Drop's answer when set
 }
 
 // outGone is the fake's poll of stdout: its reader is gone after gone reads.
@@ -249,6 +252,33 @@ func (f *fake) Ack(ctx context.Context, stream, id string) (int64, error) {
 	return 0, nil
 }
 
+// Drop records the entry on the fake clock's millisecond, as XADD * does.
+func (f *fake) Drop(ctx context.Context, fields map[string]string) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	f.log = append(f.log, "drop "+fields["id"])
+	if f.failDrop != nil {
+		return f.failDrop
+	}
+	f.drops = append(f.drops, Msg{ID: fmt.Sprintf("%d-%d", f.clock.UnixMilli(), len(f.drops)), Fields: fields})
+	return nil
+}
+
+func (f *fake) Dropped(_ context.Context, since time.Time) ([]Msg, error) {
+	if f.isDown() {
+		return nil, errors.New("dial tcp 127.0.0.1:1: connect: connection refused")
+	}
+	var out []Msg
+	for _, m := range f.drops {
+		ms, _, _ := strings.Cut(m.ID, "-")
+		if n, _ := strconv.ParseInt(ms, 10, 64); n >= since.UnixMilli() { // ignored: the fake writes digits
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
 const testAddr = "127.0.0.1:1"
 
 var testEnv = map[string]string{"NOVA_BUS_REDIS": testAddr}
@@ -400,7 +430,7 @@ func TestRefusals(t *testing.T) {
 		{"send with three arguments", testEnv, []string{"send", "--as", "a", "--to", "beta", "s", "b", "c"}, "not 3 arguments"},
 		{"send without --to", testEnv, []string{"send", "--as", "a", "s", "b"}, "missing --to <name>;"},
 		{"empty name", testEnv, []string{"send", "--as", "a", "--to", "a,,b", "s", "b"}, "empty name"},
-		{"unknown verb", testEnv, []string{"peek"}, "nova-bus: unknown verb \"peek\"; verbs: send, hook, who, pending, show, help; run: nova-bus help\n"},
+		{"unknown verb", testEnv, []string{"peek"}, "nova-bus: unknown verb \"peek\"; verbs: send, hook, who, pending, dropped, show, help; run: nova-bus help\n"},
 		{"delete is not a verb", testEnv, []string{"delete", "--as", "beta"}, "unknown verb \"delete\""},
 		{"help for an unknown verb", testEnv, []string{"help", "delete"}, "unknown verb \"delete\""},
 		{"unknown flag", testEnv, []string{"hook", "--as", "beta", "--nope"}, "nova-bus hook: unknown flag --nope; run: nova-bus hook -h\n"},
@@ -467,7 +497,7 @@ func TestHelp(t *testing.T) {
 			assert.Contains(t, out, "  nova-bus "+v, args)
 		}
 	}
-	for _, v := range []string{"send", "hook", "who", "pending", "show"} {
+	for _, v := range []string{"send", "hook", "who", "pending", "dropped", "show"} {
 		for _, args := range [][]string{{v, "-h"}, {v, "--help"}, {"help", v}} {
 			code, out, errOut := call(t, newFake(), nil, "", args...)
 			assert.Equal(t, 0, code, args)
@@ -978,7 +1008,150 @@ func TestMalformedEntryIsSaidAndAckedNotDelivered(t *testing.T) {
 	out, _ := runHookOnce(t, f, "beta")
 	assert.Equal(t, "HOOK BAD id=1-0 missing=from,subject\nHOOK BAD id=2-0 missing=subject\n3-0\talpha\t-\treal\tz\n", out)
 	assert.Empty(t, f.pending["bus:beta"], "acked away")
-	assert.Equal(t, []string{"print HOOK BAD id=1-0 missing=from,subject\n", "ack 1-0", "print HOOK BAD id=2-0 missing=subject\n", "ack 2-0", "print 3-0", "ack 3-0"}, f.log)
+	assert.Equal(t, []string{"print HOOK BAD id=1-0 missing=from,subject\n", "drop 1-0", "ack 1-0", "print HOOK BAD id=2-0 missing=subject\n", "drop 2-0", "ack 2-0", "print 3-0", "ack 3-0"}, f.log)
+}
+
+// poisoned plants one entry with fields, as anyone holding the bus login can
+// XADD it, then a message send writes.
+func poisoned(t *testing.T, fields map[string]string) *fake {
+	t.Helper()
+	f := newFake()
+	f.entries["bus:beta"] = append(f.entries["bus:beta"], Msg{ID: "1-0", Fields: fields})
+	send(t, f, "DEAL", "take c1")
+	return f
+}
+
+// An entry whose field the Nexus server refuses (red before: the exec wake
+// failed on it, the hook ended unacked, and each restart read it first
+// again) is dropped as HOOK BAD, logged, recorded and acked, and the good
+// message behind it is delivered by the same hook, which runs on. One case
+// per field the hook forwards that the server can refuse.
+func TestPoisonedEntryIsDroppedAndTheNextDelivered(t *testing.T) {
+	t.Parallel()
+	big := strings.Repeat("x", maxEnvelopeLine+1)
+	for _, tc := range []struct {
+		name   string
+		fields map[string]string
+		bad    string
+	}{
+		{"re not an id", map[string]string{"from": "rowan", "subject": "hi", "body": "x", "re": "not-an-id"}, "invalid=re"},
+		{"re half an id", map[string]string{"from": "rowan", "subject": "hi", "body": "x", "re": "12-"}, "invalid=re"},
+		{"re over 64 bytes", map[string]string{"from": "rowan", "subject": "hi", "body": "x", "re": strings.Repeat("1", 64) + "-0"}, "invalid=re"},
+		{"re with a tab", map[string]string{"from": "rowan", "subject": "hi", "body": "x", "re": "1-0\t"}, "invalid=re"},
+		{"from with a space", map[string]string{"from": "row an", "subject": "hi", "body": "x"}, "invalid=from"},
+		{"from with a backslash", map[string]string{"from": `a\b`, "subject": "hi", "body": "x"}, "invalid=from"},
+		{"from with a newline", map[string]string{"from": "a\nb", "subject": "hi", "body": "x"}, "invalid=from"},
+		{"from over 1 MiB", map[string]string{"from": big, "subject": "hi", "body": "x"}, "invalid=from"},
+		{"subject over 1 MiB", map[string]string{"from": "rowan", "subject": big, "body": "x"}, "invalid=subject"},
+		{"a body from sprint over 64 KiB", map[string]string{"from": "sprint", "subject": "DEAL", "body": strings.Repeat("y", maxSprintBody+1)}, "invalid=body"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := poisoned(t, tc.fields)
+			// the command stands in for the Nexus server's bus-deliver: it
+			// takes the good line, and refuses any other, exit 1
+			good := "2-0\talpha\t-\tDEAL\ttake c1\n"
+			var exec []string
+			w := execWake{"deliver", sys{shell: func(_ context.Context, _ []string, stdin, _ string, _ io.Writer) (int, error) {
+				exec = append(exec, stdin)
+				if stdin != good {
+					return 1, nil
+				}
+				return 0, nil
+			}}, nil}
+			ctx, cancel := context.WithCancel(context.Background())
+			f.idle = cancel
+			var out, errOut bytes.Buffer
+			code := runHook(ctx, f, "beta", testAddr, f, &out, &errOut, w, "again", nil, owner{machine: "m1", pid: 7})
+			assert.Equal(t, 0, code, "the hook ran on until stopped: %s", errOut.String())
+			assert.Equal(t, "HOOK BAD id=1-0 "+tc.bad+"\nHOOK EXEC OK id=2-0\n", out.String())
+			assert.Equal(t, []string{good}, exec, "only the good message reached the command")
+			assert.Contains(t, errOut.String(), "nova-bus hook: dropped 1-0 from bus:beta unread: ")
+			assert.Empty(t, f.pending["bus:beta"], "both acked")
+			require.Len(t, f.drops, 1)
+			assert.Equal(t, "beta", f.drops[0].Fields["name"])
+			assert.Equal(t, "1-0", f.drops[0].Fields["id"])
+			assert.Equal(t, tc.bad, f.drops[0].Fields["bad"])
+			assert.Equal(t, "m1", f.drops[0].Fields["host"])
+			assert.LessOrEqual(t, len(f.drops[0].Fields["from"]), 2*maxIDBytes)
+			// a restart finds nothing of it: no replay
+			out.Reset()
+			o, err := runHookOnce(t, f, "beta")
+			assert.True(t, err == nil || errors.Is(err, context.Canceled), "%v", err)
+			assert.Empty(t, o, "nothing replayed")
+		})
+	}
+}
+
+// Every honest field shape passes the rule: re empty, - or an id; a sender
+// with '/'; a sprint body at the bound; a subject at 1 MiB.
+func TestEnvelopeRuleTakesHonestMail(t *testing.T) {
+	t.Parallel()
+	for _, c := range [][4]string{
+		{"rowan", "", "s", "b"}, {"rowan", "-", "s", "b"}, {"rowan", "1730800000000-0", "s", "b"},
+		{"nexus/rowan", "", "s", "b"}, {"sprint", "", "DEAL", strings.Repeat("y", maxSprintBody)},
+		{"rowan", "", strings.Repeat("s", maxEnvelopeLine), strings.Repeat("b", maxSprintBody+1)},
+		{"rowan", strings.Repeat("1", 62) + "-0", "s", "b"},
+	} {
+		field, why := envelopeProblem(c[0], c[1], c[2], c[3])
+		assert.Empty(t, field, "%.40q: %s", c, why)
+	}
+}
+
+// A record that cannot be written (a login that may not write it, say) is
+// said, and the entry is acked anyway: the record never holds the inbox.
+func TestDropRecordFailureStillAcks(t *testing.T) {
+	t.Parallel()
+	f := poisoned(t, map[string]string{"from": "rowan", "subject": "hi", "body": "x", "re": "nope"})
+	f.failDrop = errors.New("NOPERM this user has no permissions to access the 'bus:dropped:log' key")
+	ctx, cancel := context.WithCancel(context.Background())
+	f.idle = cancel
+	var out, errOut bytes.Buffer
+	code := runHook(ctx, f, "beta", testAddr, f, &out, &errOut, nil, "again", nil, owner{})
+	assert.Equal(t, 0, code)
+	assert.Equal(t, "HOOK BAD id=1-0 invalid=re\n2-0\talpha\t-\tDEAL\ttake c1\n", out.String())
+	assert.Contains(t, errOut.String(), "nova-bus hook: could not record the drop of 1-0 for the health report: NOPERM")
+	assert.Empty(t, f.pending["bus:beta"])
+}
+
+// send refuses what a hook would drop, by the same rule.
+func TestSendRefusesWhatAHookWouldDrop(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	hookedIn(t, f, "sprint")
+	code, _, errOut := call(t, f, testEnv, strings.Repeat("y", maxSprintBody+1), "send", "--as", "sprint", "--to", "beta", "--new", "DEAL", "-")
+	assert.Equal(t, 2, code)
+	assert.Contains(t, errOut, "a body from sprint is over 65536 bytes, which a hook would drop unread")
+	code, _, errOut = call(t, f, testEnv, "", "send", "--as", "sprint", "--to", "beta", "--new", strings.Repeat("s", maxEnvelopeLine+1), "b")
+	assert.Equal(t, 2, code)
+	assert.Contains(t, errOut, "the subject is over")
+	code, _, errOut = call(t, f, testEnv, "", "send", "--as", "a", "--to", "beta", "--re", strings.Repeat("1", 64)+"-0", "s", "b")
+	assert.Equal(t, 2, code)
+	assert.Contains(t, errOut, "is not a message id")
+	assert.Empty(t, f.entries)
+}
+
+// dropped lists the records since --since, escaped, oldest first.
+func TestDroppedListsRecentRecords(t *testing.T) {
+	t.Parallel()
+	f := newFake()
+	f.drops = []Msg{
+		{ID: fmt.Sprintf("%d-0", t0.Add(-25*time.Hour).UnixMilli()), Fields: map[string]string{"name": "old", "id": "1-0", "bad": "invalid=re", "why": "w", "host": "h"}},
+		{ID: fmt.Sprintf("%d-0", t0.Add(-time.Hour).UnixMilli()), Fields: map[string]string{"name": "nexus/rowan", "id": "2-0", "bad": "invalid=re", "why": "re\tbad", "host": "h"}},
+	}
+	code, out, errOut := call(t, f, testEnv, "", "dropped")
+	assert.Equal(t, 0, code, errOut)
+	assert.Equal(t, fmt.Sprintf("DROPPED OK count=1 since=2026-11-04T12:00:00Z\n%d-0\tnexus/rowan\t2-0\tinvalid=re\th\tre\\tbad\n", t0.Add(-time.Hour).UnixMilli()), out)
+	code, out, _ = call(t, f, testEnv, "", "dropped", "--since", "26h")
+	assert.Equal(t, 0, code)
+	assert.True(t, strings.HasPrefix(out, "DROPPED OK count=2 "), out)
+	code, _, errOut = call(t, f, testEnv, "", "dropped", "--since", "0s")
+	assert.Equal(t, 2, code)
+	assert.Contains(t, errOut, "not a positive duration")
+	f.down = 1
+	code, _, errOut = call(t, f, testEnv, "", "dropped")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, errOut, "nova-bus dropped: cannot reach redis")
 }
 
 // refusing answers every Claim with err; after stop Claims it ends the

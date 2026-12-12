@@ -182,3 +182,27 @@ func (r redisStore) Presence(ctx context.Context) (map[string]string, error) {
 	}
 	return out, iter.Err()
 }
+
+// droppedKey is the stream of entries hooks dropped unread. It is under bus:,
+// where the bus user writes, and holds a ':' after it, so it is no inbox (a
+// name holds none). maxDropped bounds it: the health report reads hours.
+const (
+	droppedKey = "bus:dropped:log"
+	maxDropped = 1000
+)
+
+func (r redisStore) Drop(ctx context.Context, fields map[string]string) error {
+	values := make(map[string]any, len(fields))
+	for k, v := range fields {
+		values[k] = v
+	}
+	return r.c.XAdd(ctx, &redis.XAddArgs{Stream: droppedKey, MaxLen: maxDropped, Approx: true, Values: values}).Err()
+}
+
+func (r redisStore) Dropped(ctx context.Context, since time.Time) ([]Msg, error) {
+	xs, err := r.c.XRangeN(ctx, droppedKey, fmt.Sprintf("%d-0", since.UnixMilli()), "+", maxDropped*2).Result()
+	if err != nil {
+		return nil, err
+	}
+	return toMsgs(xs), nil
+}

@@ -288,6 +288,8 @@ func TestHealthLinesAreReadToTheirGrammar(t *testing.T) {
 		{"the crypto drop-in is set aside as /etc/ssh/00-nova-crypto.conf.disabled (run: nova-fleet sshd -- -l b)", "the crypto drop-in is set aside as /etc/ssh/00-nova-crypto.conf.disabled"},
 		{"DISK-WARN bench-2 root=96% " + secret, "another reason (read the health run)"},
 		{"journal not persistent " + secret, "another reason (read the health run)"},
+		{"bus entries dropped: 2 in the last 2h (run: nova-bus dropped)", "bus entries dropped: 2 in the last 2h (run: nova-bus dropped)"},
+		{"bus entries dropped: 2 in the last 2h (run: nova-bus dropped) " + secret, "another reason (read the health run)"},
 	} {
 		assert.Equal(t, c.want, healthReason(c.in), "reason %q", c.in)
 	}

@@ -115,8 +115,11 @@ var verbUsage = map[string]string{
       it took a dead hook's name, HOOK WAIT while waiting, HOOK OK name=<name>
       waiting=<n> once claimed, then the line next: <the send line>. On stdout, where the
       Monitor sees it: HOOK RECONNECTED name=<name> waiting=<n> once a lost
-      connection is back, and HOOK BAD id=<id> missing=<fields> for an entry
-      send did not write (acked, never delivered as mail).
+      connection is back, and HOOK BAD id=<id> missing=<fields> or
+      invalid=<field> for an entry send did not write or the Nexus server
+      refuses (an re not a message id, say): logged on stderr, recorded for
+      the dropped verb, and acked, never delivered as mail, so it never holds
+      back the mail behind it.
 `,
 	"who": `  nova-bus who
       Print WHO OK present=<n>, then each name whose hook is running, how long
@@ -127,6 +130,13 @@ var verbUsage = map[string]string{
       Print PENDING OK waiting=<n>, the messages for <name> no hook has handled;
       with --list, then id<TAB>from<TAB>subject for each, oldest first. Nothing
       is consumed. It also runs once a hook for <name> has ended.
+`,
+	"dropped": `  nova-bus dropped [--since <duration>]
+      Print DROPPED OK count=<n> since=<time>, then each entry a hook dropped
+      unread in the last --since (24h by default), oldest first:
+      record<TAB>name<TAB>id<TAB>bad<TAB>host<TAB>why. A hook drops an entry
+      send would not have written, one the Nexus server refuses (HOOK BAD), so
+      that it never holds the inbox; the health play reads this.
 `,
 	"show": `  nova-bus show agents | codex-agents | codex-wake --as <name> --codex-thread <id>
       Print the lines for your harness's standing instructions file (AGENTS.md,
@@ -143,7 +153,7 @@ var verbUsage = map[string]string{
 `,
 }
 
-var verbOrder = []string{"send", "hook", "who", "pending", "show", "help"}
+var verbOrder = []string{"send", "hook", "who", "pending", "dropped", "show", "help"}
 
 const usageFooter = `
 A name is letters, digits, '.', '_' and '-'; --to also takes nexus/<name>, a
@@ -164,7 +174,7 @@ func usage() string {
 
 // verbs maps each verb to the flags it takes.
 var verbs = map[string][]string{"send": {"as", "nexus-server", "to", "re", "new"}, "hook": append([]string{"as", "nexus-server", "harness", "service", "exec", "codex-thread", "resolve"}, slices.Sorted(maps.Keys(flagWants))...),
-	"who": {}, "pending": {"as", "nexus-server", "list"}, "show": {"as", "nexus-server", "codex-thread"}}
+	"who": {}, "pending": {"as", "nexus-server", "list"}, "dropped": {"since"}, "show": {"as", "nexus-server", "codex-thread"}}
 
 // Group is the consumer group, and consumer, every hook reads its inbox with.
 const group = "hook"
@@ -220,6 +230,11 @@ type Store interface {
 	Release(ctx context.Context, name, value string) error
 	// Presence returns every present name and its value ("" if unreadable).
 	Presence(ctx context.Context) (map[string]string, error)
+	// Drop records an entry a hook dropped unread, for the health report
+	// (nova-bus dropped); Dropped returns the records since a time, oldest
+	// first.
+	Drop(ctx context.Context, fields map[string]string) error
+	Dropped(ctx context.Context, since time.Time) ([]Msg, error)
 }
 
 // Clock is time as nova-bus sees it; the tests pass a fake.
@@ -289,6 +304,7 @@ func run(ctx context.Context, args []string, env func(string) string, stdin io.R
 	codexThread := fs.String("codex-thread", "", "")
 	resolve := fs.String("resolve", "", "")
 	nexusServer := fs.Bool("nexus-server", false, "")
+	since := fs.Duration("since", 24*time.Hour, "")
 	hflags := map[string]*string{}
 	for f := range flagWants {
 		hflags[f] = fs.String(f, "", "")
@@ -313,7 +329,7 @@ func run(ctx context.Context, args []string, env func(string) string, stdin io.R
 	}
 	var missing []string
 	codexShowing := verb == "show" && fs.NArg() == 1 && fs.Arg(0) == "codex-wake"
-	if (verb != "who" && verb != "show" || codexShowing) && strings.TrimSpace(*as) == "" {
+	if (verb != "who" && verb != "show" && verb != "dropped" || codexShowing) && strings.TrimSpace(*as) == "" {
 		missing = append(missing, "--as <name>")
 	}
 	if verb == "send" && *to == "" {
@@ -348,7 +364,7 @@ func run(ctx context.Context, args []string, env func(string) string, stdin io.R
 	if verb == "send" {
 		bad = slices.DeleteFunc(slices.Clone(names), validRecipient)
 	}
-	if (verb != "who" && verb != "show" || *as != "") && !validName(*as) && !nexusName(*as) {
+	if (verb != "who" && verb != "show" && verb != "dropped" || *as != "") && !validName(*as) && !nexusName(*as) {
 		bad = append([]string{*as}, bad...)
 	}
 	switch {
@@ -508,6 +524,11 @@ func run(ctx context.Context, args []string, env func(string) string, stdin io.R
 		return who(ctx, store, addr, clk.Now(), stdout, stderr)
 	case "pending":
 		return pending(ctx, store, *as, addr, *list, stdout, stderr)
+	case "dropped":
+		if *since <= 0 {
+			return misuse(stderr, verb, "--since %s is not a positive duration", *since)
+		}
+		return dropped(ctx, store, addr, clk.Now().Add(-*since), stdout, stderr)
 	}
 	body := fs.Arg(1)
 	if body == "-" {
@@ -519,6 +540,9 @@ func run(ctx context.Context, args []string, env func(string) string, stdin io.R
 	}
 	if strings.Contains(body, "\x00") {
 		return misuse(stderr, verb, "the body holds a NUL byte, and a body is text: encode binary data (base64, say) and send that")
+	}
+	if _, why := envelopeProblem(*as, *re, fs.Arg(0), body); why != "" {
+		return misuse(stderr, verb, "%s, which a hook would drop unread", why)
 	}
 	msg := map[string]string{"from": *as, "to": strings.Join(names, ","), "subject": fs.Arg(0), "body": body, "re": *re}
 	for _, name := range names {
@@ -545,11 +569,47 @@ func validName(n string) bool {
 	return n != "" && strings.Trim(n, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") == ""
 }
 
-// idShape is a stream id as hook prints it: <ms>-<seq>.
+// idShape is a stream id as hook prints it: <ms>-<seq>, at most maxIDBytes
+// long (a Redis id is at most 41).
 func idShape(id string) bool {
 	ms, seq, ok := strings.Cut(id, "-")
 	digits := func(s string) bool { return s != "" && strings.Trim(s, "0123456789") == "" }
-	return ok && digits(ms) && digits(seq)
+	return ok && len(id) <= maxIDBytes && digits(ms) && digits(seq)
+}
+
+// The bounds the Nexus server's bus frame holds an envelope to (nexus
+// src/server/bus_frame.cpp kLimits, src/sync/bus_peer.h busEnvelopeSender,
+// src/server/bus_inbox.cpp): an id or re of at most 64 bytes, a sender and a
+// subject of at most a driver line (1 MiB), and a body from the sprint of at
+// most 64 KiB.
+const (
+	maxIDBytes       = 64
+	maxEnvelopeLine  = 1 << 20
+	sprintSender     = "sprint"
+	maxSprintBody    = 64 << 10
+	envelopeSenderOK = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-/"
+)
+
+// envelopeProblem names the field of a message that the Nexus server refuses,
+// and why ("" when none): the one rule send writes by and hook reads by. The
+// server refuses such a message every time it is offered, so a hook that
+// offered it would end on it, and every restart would read it first again.
+// re is "" or "-" for none, else a stream id; from and subject are checked
+// for presence by missingFields, not here.
+func envelopeProblem(from, re, subject, body string) (field, why string) {
+	switch {
+	case strings.Trim(from, envelopeSenderOK) != "":
+		return "from", "the sender holds a character other than letters, digits, '.', '_', '-' and '/'"
+	case len(from) > maxEnvelopeLine:
+		return "from", fmt.Sprintf("the sender is over %d bytes", maxEnvelopeLine)
+	case re != "" && re != "-" && !idShape(re):
+		return "re", fmt.Sprintf("re is not a message id of at most %d bytes", maxIDBytes)
+	case len(subject) > maxEnvelopeLine:
+		return "subject", fmt.Sprintf("the subject is over %d bytes", maxEnvelopeLine)
+	case from == sprintSender && len(body) > maxSprintBody:
+		return "body", fmt.Sprintf("a body from %s is over %d bytes", sprintSender, maxSprintBody)
+	}
+	return "", ""
 }
 
 // describe names a Redis error, saying an unreachable or lost server plainly.
@@ -585,6 +645,27 @@ func describe(err error, addr string) string {
 // login missing, wrong or short of permission, or an address not Redis.
 func permanent(err error) bool {
 	return slices.ContainsFunc([]string{"NOAUTH", "unauthenticated", "WRONGPASS", "NOPERM", "Protocol error", "parse"}, func(w string) bool { return strings.Contains(err.Error(), w) })
+}
+
+// badEntry says why an inbox entry is not mail, as HOOK BAD prints it
+// (missing=<fields> or invalid=<field>) and in words; "" when it is mail.
+func badEntry(m Msg) (bad, why string) {
+	if missing := missingFields(m); missing != "" {
+		return "missing=" + missing, "it has no " + strings.ReplaceAll(missing, ",", " or ")
+	}
+	f := m.Fields
+	if field, why := envelopeProblem(f["from"], f["re"], f["subject"], f["body"]); field != "" {
+		return "invalid=" + field, why
+	}
+	return "", ""
+}
+
+// clip is s cut to at most n bytes, for a record that names what was dropped.
+func clip(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
 }
 
 // missingFields names the fields an inbox entry must carry to be a message
@@ -768,11 +849,20 @@ func hook(ctx context.Context, store Store, name, value string, clk Clock, out, 
 			if err := refresh(); err != nil {
 				return err
 			}
-			// An entry send did not write (no from or subject) is not mail:
-			// said where the Monitor sees it, then acked, so it never blocks.
-			if missing := missingFields(m); missing != "" {
-				if _, err := fmt.Fprintf(out, "HOOK BAD id=%s missing=%s\n", m.ID, missing); err != nil {
+			// An entry send did not write (no from or subject, or a field the
+			// Nexus server refuses) is not mail: said where the Monitor sees
+			// it, logged, recorded for the health report, then acked, so it
+			// never blocks what is behind it (tla/Bus.tla Drop).
+			if bad, why := badEntry(m); bad != "" {
+				if _, err := fmt.Fprintf(out, "HOOK BAD id=%s %s\n", m.ID, bad); err != nil {
 					return writeError{err}
+				}
+				fmt.Fprintf(stderr, "nova-bus hook: dropped %s from %s unread: %s\n", m.ID, stream, why)
+				rec, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+				err := store.Drop(rec, map[string]string{"name": name, "id": m.ID, "bad": bad, "why": why, "from": clip(m.Fields["from"], maxIDBytes*2), "host": own.machine})
+				cancel()
+				if err != nil { // the ack still follows: a record never holds the inbox
+					fmt.Fprintf(stderr, "nova-bus hook: could not record the drop of %s for the health report: %s\n", m.ID, escaper.Replace(err.Error()))
 				}
 			} else {
 				// --exec beside a harness: the command first, then a refresh, so
@@ -890,6 +980,24 @@ func pending(ctx context.Context, store Store, name, addr string, list bool, std
 	fmt.Fprintf(stdout, "PENDING OK waiting=%d\n", n)
 	for _, m := range msgs {
 		fmt.Fprintf(stdout, "%s\t%s\t%s\n", m.ID, escaper.Replace(m.Fields["from"]), escaper.Replace(m.Fields["subject"]))
+	}
+	return 0
+}
+
+// dropped prints DROPPED OK count=<n> since=<time>, then each record of an
+// entry a hook dropped since then: record, name, id, bad, host and why.
+func dropped(ctx context.Context, store Store, addr string, since time.Time, stdout, stderr io.Writer) int {
+	recs, err := store.Dropped(ctx, since)
+	if err != nil {
+		return fail(stderr, "dropped", "%s", describe(err, addr))
+	}
+	fmt.Fprintf(stdout, "DROPPED OK count=%d since=%s\n", len(recs), since.UTC().Format(time.RFC3339))
+	for _, r := range recs {
+		parts := []string{r.ID}
+		for _, k := range []string{"name", "id", "bad", "host", "why"} {
+			parts = append(parts, escaper.Replace(r.Fields[k]))
+		}
+		fmt.Fprintln(stdout, strings.Join(parts, "\t"))
 	}
 	return 0
 }
