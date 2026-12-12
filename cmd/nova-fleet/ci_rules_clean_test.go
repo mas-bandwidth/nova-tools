@@ -95,7 +95,7 @@ func TestCIRulesCompletedEmptiesTheWorkspace(t *testing.T) {
 		outside := t.TempDir()
 		writeTree(t, filepath.Join(ws, ".git", "HEAD"), filepath.Join(ws, "src", "a.c"), filepath.Join(ws, "build", "o", "a.o"),
 			filepath.Join(work, "nexus", "v2-build", "keep.o"), filepath.Join(work, "_actions", "checkout", "action.yml"),
-			filepath.Join(temp, "job.sh"), filepath.Join(outside, "precious"))
+			filepath.Join(temp, "job.sh"), filepath.Join(temp, "_runner_file_commands", "add_path_1"), filepath.Join(outside, "precious"))
 		require.NoError(t, os.Symlink(outside, filepath.Join(ws, "out")))
 		require.NoError(t, os.Symlink(filepath.Join(outside, "precious"), filepath.Join(ws, "src", "link")))
 		sealed := filepath.Join(ws, "build", "o")
@@ -115,7 +115,8 @@ func TestCIRulesCompletedEmptiesTheWorkspace(t *testing.T) {
 		require.NoError(t, err)
 		if on {
 			assert.Empty(t, left, "the workspace is emptied")
-			assert.Empty(t, tleft, "the temp directory is emptied")
+			require.Len(t, tleft, 1, "the temp directory is emptied but for the runner's own")
+			assert.Equal(t, "_runner_file_commands", tleft[0].Name())
 			assert.Contains(t, out, "CI rule: emptied the job's workspace "+ws)
 			assert.DirExists(t, ws, "the workspace itself stays")
 		} else {
@@ -181,7 +182,7 @@ func TestCIRulesBuildSlotsAreShared(t *testing.T) {
 	out, err := exec.Command("go", "build", "-o", rsv, "../nova-reserve").CombinedOutput()
 	require.NoError(t, err, string(out))
 	pool := filepath.Join(t.TempDir(), "builds")
-	settings := map[string]string{"build-slots": "1", "build-repos": "o/cpp"}
+	settings := map[string]string{"build-slots": "1", "build-repos": "o/cpp", "build-dir": pool}
 	hooksA, _ := ciRunner(t, settings)
 	hooksB, _ := ciRunner(t, settings)
 	workers := map[int]*exec.Cmd{}
@@ -194,7 +195,7 @@ func TestCIRulesBuildSlotsAreShared(t *testing.T) {
 	}
 	env := func(w int, repo string) []string {
 		return []string{"GITHUB_EVENT_NAME=schedule", "GITHUB_REF=refs/heads/main", "NOVA_CI_CHAIN_JOB_STARTED=",
-			"NOVA_CI_CHAIN_JOB_COMPLETED=", "NOVA_CI_RESERVE=" + rsv, "NOVA_CI_BUILD_DIR=" + pool, "GITHUB_REPOSITORY=" + repo,
+			"NOVA_CI_CHAIN_JOB_COMPLETED=", "NOVA_CI_RESERVE=" + rsv, "NOVA_CI_WORKER_MATCH=sleep", "GITHUB_REPOSITORY=" + repo,
 			"GITHUB_JOB=build", "NOVA_CI_WORKER_PID=" + strconv.Itoa(w), "NOVA_CI_JOBS_LOG=" + filepath.Join(t.TempDir(), "log")}
 	}
 	wa, wb := worker(), worker()
@@ -203,6 +204,7 @@ func TestCIRulesBuildSlotsAreShared(t *testing.T) {
 	require.Equal(t, 0, code, outA)
 	assert.Contains(t, outA, "CI rule: holds a build slot")
 	assert.FileExists(t, filepath.Join(hooksA, "state", "build-slot.hold"))
+	assert.FileExists(t, filepath.Join(hooksA, "state", "build-slot.reserve"))
 
 	// B waits for A's slot
 	argv := sh.argv(filepath.Join(hooksB, "nova-ci-rules.sh"), "started")
@@ -226,6 +228,10 @@ func TestCIRulesBuildSlotsAreShared(t *testing.T) {
 
 	code, outA = ciRun(t, sh, hooksA, "", env(wa, "o/cpp"), "completed")
 	require.Equal(t, 0, code, outA)
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(filepath.Join(hooksA, "state", "build-slot.hold"))
+		return os.IsNotExist(err)
+	}, 10*time.Second, 200*time.Millisecond, "the holder removes its pid file as it ends")
 	select {
 	case err := <-done:
 		require.NoError(t, err, bout.String())
@@ -255,4 +261,40 @@ func TestCIRulesBuildSlotWithoutReserve(t *testing.T) {
 		"NOVA_CI_JOBS_LOG=" + filepath.Join(t.TempDir(), "log")}, "started")
 	assert.Equal(t, 0, code, out)
 	assert.Contains(t, out, "::warning::CI rule: no nova-reserve on PATH")
+}
+
+// apply writes the settings into the hooks directory from its environment, normalised, and refuses what is not sound.
+func TestCIRulesApplyWritesTheSettings(t *testing.T) {
+	sh := ciShells(t)[0]
+	src := ciCopy(t, "")
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	runner := filepath.Join(root, "o-r-1")
+	require.NoError(t, os.MkdirAll(filepath.Join(runner, "bin"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(runner, ".env"), []byte("LANG=C\n"), 0o644))
+	good := []string{"NOVA_CI_CLEAN_WORKSPACE=TRUE", "NOVA_CI_BUILD_SLOTS=02", "NOVA_CI_BUILD_REPOS=o/a o/b*", "NOVA_CI_BUILD_DIR=/var/lib/nova-ci-builds"}
+	code, out := ciRun(t, sh, src, "", good, "apply", "120", "main", runner)
+	require.Equal(t, 0, code, out)
+	for f, want := range map[string]string{"clean-workspace": "on", "build-slots": "2", "build-repos": "o/a o/b*", "build-dir": "/var/lib/nova-ci-builds"} {
+		b, err := os.ReadFile(filepath.Join(runner, ".nova-ci-rules", f))
+		require.NoError(t, err)
+		assert.Equal(t, want+"\n", string(b), f)
+	}
+	for _, bad := range [][]string{
+		{"NOVA_CI_CLEAN_WORKSPACE=maybe"}, {"NOVA_CI_BUILD_SLOTS=1025"}, {"NOVA_CI_BUILD_SLOTS=-1"}, {"NOVA_CI_BUILD_SLOTS=2x"},
+		{"NOVA_CI_BUILD_REPOS=o/a;rm"}, {"NOVA_CI_BUILD_DIR=rel/dir"}, {"NOVA_CI_BUILD_DIR=/var/lib/../tmp"},
+	} {
+		code, _ := ciRun(t, sh, src, "", bad, "apply", "120", "main", runner)
+		assert.Equal(t, 2, code, "apply with %v", bad)
+	}
+}
+
+// A sandboxed Linux unit opens the machine's one build-slot pool when slots are on, and not otherwise: /var/tmp is
+// each runner's own there, so a pool under it would be one per runner.
+func TestRunnerUnitOpensTheBuildSlotPool(t *testing.T) {
+	off, _, _ := renderRunnerUnits(t)
+	assert.NotContains(t, off, "nova-ci-builds")
+	on, _, _ := renderRunnerUnits(t, "-e", `{"github_runner_env": {"NOVA_CI_BUILD_SLOTS": "2"}}`)
+	assert.Contains(t, on, "ReadWritePaths=/var/lib/nova-ci-builds\n")
+	assert.Contains(t, on, "BindPaths=/runners/o-r-1/_work/_var-tmp:/var/tmp", "the pool is not under the bound /var/tmp")
 }

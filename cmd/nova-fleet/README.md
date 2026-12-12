@@ -1418,8 +1418,11 @@ runners holds a checkout and its build trees per runner and repository (mini-m5 
 job-completed hook, after any chained hook, empties `GITHUB_WORKSPACE` and `RUNNER_TEMP`, keeping the directories
 themselves. It empties only this runner's own: the workspace must be `<runner>/_work/<repo>/<path>` (two or more
 levels down, its first part not one of the runner's `_` directories) and the temp directory `<runner>/_work/_temp`,
-each reached with no symlink anywhere in its path. A read-only tree is opened first, as above. `rm -rf` removes a
-symlink and never what it names. The hook prints `CI rule: emptied the job's workspace <dir> (<n> MiB)`. A workspace
+each reached with no symlink anywhere in its path. The removal runs inside the directory, entered once and checked to
+be that physical path, and names entries relative to it. A read-only tree is opened first, as above. `rm -rf` removes a
+symlink and never what it names. The runner's own `_runner_file_commands` in the temp directory stays. A runner
+configured with a work folder other than `_work` (`config.sh --work`) is not supported: its jobs are left as they are,
+with a warning. The hook prints `CI rule: emptied the job's workspace <dir> (<n> MiB)`. A workspace
 it may not empty, or one it cannot empty, is a `::warning::` line; neither changes the job's result. What a workflow
 keeps beside its workspace on purpose (an incremental build directory in `_work/<repo>/`) and the runner's `_actions`
 and `_tool` are never touched. The next job's checkout fetches again.
@@ -1428,14 +1431,16 @@ and `_tool` are never touched. The next job's checkout fetches again.
 from the machine record's `runner_env` keys `NOVA_CI_BUILD_SLOTS` (0, unset, is no cap) and `NOVA_CI_BUILD_REPOS`
 (owner/repo globs, blank separated), so they follow the machine whatever its runner login). A job of a repository that matches a glob takes one of
 the machine's build slots at its job-started hook, after the chained hook and before the time limit is armed (so the
-wait is not job time), and holds it until the job-completed hook or until its `Runner.Worker` is gone. At most that
+wait is not this rule's job time, though it counts toward a workflow's own `timeout-minutes`), and holds it until the job-completed hook or until its `Runner.Worker` is gone. At most that
 many such jobs run at once, across every runner and login on the machine. The slots are nova-reserve's, in
-`/var/tmp/nova-ci-builds` (`NOVA_CI_BUILD_DIR`), held by a process (`nova-reserve ... -- nova-ci-rules.sh hold
-<worker>`), so the OS frees a slot when its holder ends, however it ends. A job that waits prints `CI rule: waiting
+`github_runner_ci_build_dir` (default `/var/lib/nova-ci-builds`; root's, mode 1777, made by the play, and a
+`ReadWritePaths` entry of a sandboxed Linux unit; never under `/var/tmp`, which such a unit binds to each runner's own).
+A process holds each slot (`nova-reserve ... -- nova-ci-rules.sh hold <worker>`), so the OS frees it when the holder
+ends, however it ends. The completed hook ends nova-reserve, which passes the signal on and frees the lock. A job that waits prints `CI rule: waiting
 for one of the <n> build slots on <host>`, then `CI rule: holds a build slot after <s>s: <slot>`. Another runner's
 job (a Forgejo job, which has no hooks) shares the slots by running its build under `nova-reserve --dir
-/var/tmp/nova-ci-builds --slots <n> -- <build>`. No nova-reserve on PATH, no `Runner.Worker` above the hook, or a
-refusal (a pool whose stored capacity differs: run `nova-reserve --dir /var/tmp/nova-ci-builds set --slots <n>` while
+/var/lib/nova-ci-builds --slots <n> -- <build>`. No nova-reserve on PATH, no `Runner.Worker` above the hook, or a
+refusal (a pool whose stored capacity differs: run `nova-reserve --dir /var/lib/nova-ci-builds set --slots <n>` while
 no job holds a slot) is a `::warning::`, and the job runs without a slot. Nothing here fails a job.
 
 Two limits of the listing. On macOS `lsof` shows a git's working directory and open files but not its environment, so
@@ -1454,7 +1459,7 @@ run in parallel, is the rule repositories follow; no hook checks it.
 
 **How.** The runner's own job hooks (GitHub's "Running scripts before or after a job"): `ACTIONS_RUNNER_HOOK_JOB_STARTED`
 and `ACTIONS_RUNNER_HOOK_JOB_COMPLETED` in the runner's `.env`, pointing at `job-started` and `job-completed` (`.sh`, or
-`.ps1` on Windows) in `<runner dir>/.nova-ci-rules/`, beside `nova-ci-rules.sh` (`.ps1`), `limit` (the seconds), `push-branches` (the globs, blank separated), and, for the `.sh` hooks, `clean-workspace` (`on` or `off`), `build-slots` and `build-repos`, which `apply` writes from `NOVA_CI_CLEAN_WORKSPACE`, `NOVA_CI_BUILD_SLOTS` and `NOVA_CI_BUILD_REPOS` (the play sets them from the role's variables). A change to these files needs no runner restart: the hooks read them at each job. The
+`.ps1` on Windows) in `<runner dir>/.nova-ci-rules/`, beside `nova-ci-rules.sh` (`.ps1`), `limit` (the seconds), `push-branches` (the globs, blank separated), and, for the `.sh` hooks, `clean-workspace` (`on` or `off`), `build-slots`, `build-repos` and `build-dir`, which `apply` writes from `NOVA_CI_CLEAN_WORKSPACE`, `NOVA_CI_BUILD_SLOTS`, `NOVA_CI_BUILD_REPOS` and `NOVA_CI_BUILD_DIR` (the play sets them from the role's variables). A change to these files needs no runner restart: the hooks read them at each job. The
 started hook arms a watchdog, a detached process that the completed hook stops; a job that ends in time leaves
 nothing behind. A hook the `.env` held before is kept as `NOVA_CI_CHAIN_JOB_STARTED` / `_COMPLETED` and run from ours, in its
 own process by its extension (after the push check, before the watchdog is armed, so waiting for a lock is not job

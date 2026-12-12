@@ -217,15 +217,18 @@ github_runner_ci_push_branches: [main, v2, sprint/*]
 # purpose (an incremental build directory in _work/<repo>/) is left; the next job's checkout fetches again. Per machine
 # from its record's runner_env (NOVA_CI_CLEAN_WORKSPACE=on), so it follows the machine whatever its runner login; off
 # when unset.
-github_runner_ci_clean_workspace: "{{ (github_runner_env['NOVA_CI_CLEAN_WORKSPACE'] | default('off')) == 'on' }}"
+github_runner_ci_clean_workspace: "{{ (github_runner_env['NOVA_CI_CLEAN_WORKSPACE'] | default('off') | string | lower) in ['on', 'true', 'yes', '1'] }}"
 # At most this many jobs of the repositories in github_runner_ci_build_repos (owner/repo globs, blank separated) run at
-# once on the machine, across all its runners and logins: each takes a nova-reserve slot in /var/tmp/nova-ci-builds at
+# once on the machine, across all its runners and logins: each takes a nova-reserve slot in github_runner_ci_build_dir at
 # its started hook (waiting there, before the time limit is armed) and frees it when it ends. 0 is no cap. Per machine
 # from its record's runner_env (NOVA_CI_BUILD_SLOTS, NOVA_CI_BUILD_REPOS). A Forgejo job joins the same slots by
-# running its build under nova-reserve --dir /var/tmp/nova-ci-builds --slots N --. A changed count is set while no job
-# holds a slot: nova-reserve --dir /var/tmp/nova-ci-builds set --slots N.
-github_runner_ci_build_slots: "{{ github_runner_env['NOVA_CI_BUILD_SLOTS'] | default(0) | int }}"
-github_runner_ci_build_repos: "{{ (github_runner_env['NOVA_CI_BUILD_REPOS'] | default('')).split() }}"
+# running its build under nova-reserve --dir <github_runner_ci_build_dir> --slots N --. A changed count is set while no
+# job holds a slot: nova-reserve --dir <github_runner_ci_build_dir> set --slots N.
+github_runner_ci_build_slots: "{{ github_runner_env['NOVA_CI_BUILD_SLOTS'] | default(0) | int | string }}"
+github_runner_ci_build_repos: "{{ (github_runner_env['NOVA_CI_BUILD_REPOS'] | default('') | string).split() }}"
+# The slots' pool, one per machine: root's, mode 1777, made by the play when slots are on, and opened in a sandboxed
+# Linux unit (ReadWritePaths). Never under /var/tmp or /tmp, which a sandboxed unit binds to each runner's own.
+github_runner_ci_build_dir: /var/lib/nova-ci-builds
 
 # Read-only deploy keys the runner login fetches private repositories with (tasks/deploy-keys.yml; cmd/nova-fleet/README.md,
 # "Deploy keys"): a list of {url: <the https clone URL a workflow or .gitmodules names, ending .git>, secret: <the name in
