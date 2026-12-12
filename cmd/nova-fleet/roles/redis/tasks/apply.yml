@@ -16,10 +16,12 @@
   changed_when: false
   check_mode: false
 
-- name: ACL LOAD (the server keeps running and every key)
+- name: ACL LOAD (the server keeps running and every key), after users.acl passes the scratch-server check
   ansible.builtin.shell: |
+    {{ redis_acl_check_fn }}
+    redis_acl_check {{ nova_redis_dir }}/users.acl || exit 1
     r=$({{ redis_cli }} ACL LOAD 2>&1)
-    [ "$r" = OK ] || { echo "ACL LOAD refused: $r (the server keeps the ACL it had; fix users.acl and run again)" >&2; exit 1; }
+    [ "$r" = OK ] || { echo "ACL LOAD refused: $(printf '%s' "$r" | sed -E 's/#[0-9a-f]{64}/#REDACTED/g') (the server keeps the ACL it had; fix users.acl and run again)" >&2; exit 1; }
     {{ redis_acl_applied }}
     {{ redis_cli }} ACL USERS | grep -c .
   args: { executable: /bin/bash }
@@ -32,16 +34,25 @@
       {{ ('loaded ' ~ redis_acl_load.stdout ~ ' users') if (redis_acl_load is not skipped and redis_acl_load.stdout is defined)
          else (('WOULD-LOAD' if ansible_check_mode else 'at-restart') if (redis_acl_pending or redis_acl is changed) else 'same') }}
     redis_restart_why: >-
-      {{ (['config'] if (redis_conf is changed and redis_started is not changed) else [])
-         + (['unit'] if (redis_unit_written is changed and redis_started is not changed) else [])
+      {{ (['config'] if ((redis_conf | default({})) is changed and (redis_started | default({})) is not changed) else [])
+         + (['unit'] if ((redis_unit_written | default({})) is changed and (redis_started | default({})) is not changed) else [])
          + (['acl: the running server predates the admin user'] if (redis_acl_pending and redis_probe.stdout == 'no-admin') else []) }}
+
+# on macOS another supervisor runs the server and darwin.yml never includes this file; should a run reach it there
+# (--start-at-task), no restart is requested
+- name: on macOS the server is never restarted
+  ansible.builtin.fail:
+    msg: >-
+      REDIS STOP {{ inventory_hostname }}: {{ redis_restart_why | join('; ') }}; on macOS redis.yml never restarts the
+      server. users.acl is written; load it by hand (ACL LOAD as a user that may) or restart it through its supervisor
+  when: ansible_facts['system'] == 'Darwin' and redis_restart_why | length > 0
 
 # a fresh machine under --check has no unit for a handler to reach; its first start is the start
 - name: request a restart (the handler checkpoints first and refuses to restart when the checkpoint fails)
   ansible.builtin.debug: { msg: "restart requested: {{ redis_restart_why | join('; ') }}" }
   changed_when: true
   notify: restart nova-redis
-  when: redis_restart_why | length > 0 and redis_probe.stdout != 'down' and not ansible_check_mode
+  when: redis_restart_why | length > 0 and redis_probe.stdout != 'down' and not ansible_check_mode and ansible_facts['system'] != 'Darwin'
 
 - name: the restart a run would make (--check; the receipt says would-restart=)
   ansible.builtin.set_fact: { redis_would_restart: true }

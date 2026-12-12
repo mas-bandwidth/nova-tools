@@ -82,7 +82,7 @@ func TestRunnerServiceFilesSetTmpdir(t *testing.T) {
 	assert.Equal(t, "root", mfile["owner"], "the mount point is root's: no job can replace it")
 	assert.Less(t, taskIndex(tasks, "the mount point of the runners' job temp"), taskIndex(tasks, "each wanted runner"), "made before any unit starts")
 	assert.Equal(t, "directory", file["state"])
-	assert.NotContains(t, file, "mode", "the runner makes _work/_temp itself (0755): the play does not fight it")
+	assert.Equal(t, "0755", file["mode"], "the runner's own mode, set again: /srv/runner-tmp in the sandbox is searchable by others, so a 0700 left by hand is undone")
 	assert.Equal(t, "{{ github_runner_user }}", file["owner"])
 	assert.Equal(t, "{{ github_runner_other }}", task["become"], "the login's own runners': made as the login; a runner login of its own: as root, owned by it")
 	assert.Less(t, taskIndex(per, "this runner's job temp (Linux)"), taskIndex(per, "the unit (Linux)"), "made before its unit starts")

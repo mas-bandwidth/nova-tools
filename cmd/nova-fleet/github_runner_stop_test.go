@@ -96,6 +96,25 @@ func TestRunnerServiceHidesOtherLoginsProcesses(t *testing.T) {
 	assert.Equal(t, 0, depth, "ProtectProc is on every runner unit, never under a condition")
 }
 
+// PrivatePIDs (a PID namespace per runner) is opt-in by github_runner_private_pids, off by default, until the bench
+// trial of FLEET-CHANGE 2026-12-12 C3 says it is harmless.
+func TestRunnerServicePrivatePIDsIsOptIn(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile(runnerStopService)
+	require.NoError(t, err)
+	s := string(b)
+	assert.Equal(t, 1, strings.Count(s, "\nPrivatePIDs="), "one PrivatePIDs line")
+	assert.Contains(t, s, "{% if github_runner_private_pids | bool %}\n# a PID namespace")
+	assert.Contains(t, s, "\nPrivatePIDs=yes\n{% endif %}\n")
+	d, err := os.ReadFile("roles/github-runner/defaults/main.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(d), "\ngithub_runner_private_pids: false\n")
+	m, err := os.ReadFile("roles/github-runner/tasks/main.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(m), "- name: PrivatePIDs only for a runner login of its own, on systemd 257 or later")
+	assert.Contains(t, string(m), "      - github_runner_other | bool\n      - (github_runner_systemd_version.stdout_lines[0].split()[1] | int) >= 257\n")
+}
+
 // On Linux, a runner unit carries high CPU and I/O weights and negative nice inside /system.slice, so CI wins
 // immediately under contention against background units.
 func TestRunnerServiceCarriesHighPriorityWeights(t *testing.T) {
