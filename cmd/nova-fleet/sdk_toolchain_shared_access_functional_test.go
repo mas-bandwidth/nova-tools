@@ -177,3 +177,57 @@ func TestFunctionalSDKSharedRemovesDanglingBinLinks(t *testing.T) {
 	require.NoError(t, err, "a live link stays")
 	assert.Empty(t, runScript(t, linkScript(t, task, sdk, false)))
 }
+
+// The runner login's check (github-runner's login tasks), run as this test's login on temp trees.
+func TestFunctionalRunnerLoginSDKCheck(t *testing.T) {
+	t.Parallel()
+	for _, file := range []string{"unix-login.yml", "macos-login.yml"} {
+		sh := asText(runnerTask(t, roleTaskFile(t, file), "the runner login can run each command in the shared SDK, as that login")["ansible.builtin.shell"])
+		runRunnerSDKCheck(t, file, sh)
+	}
+}
+
+// runRunnerSDKCheck runs the check's script, as this test's login, on temp trees: an open bin passes, a closed one,
+// an empty one, a dangling link and a command this login cannot execute are each named.
+func runRunnerSDKCheck(t *testing.T, file, sh string) {
+	t.Helper()
+	run := func(bin string) []string {
+		out, err := exec.Command("/bin/sh", "-c", strings.ReplaceAll(sh, "{{ (nova_shared_dir ~ '/sdk/bin') | quote }}", "'"+bin+"'")).CombinedOutput()
+		require.NoError(t, err, "%s: %s", file, out)
+		return strings.Split(strings.TrimSpace(string(out)), "\n")
+	}
+	tmp := t.TempDir()
+	tool := filepath.Join(tmp, "go1.26.12", "go")
+	require.NoError(t, os.MkdirAll(filepath.Dir(tool), 0o755))
+	require.NoError(t, os.WriteFile(tool, []byte("#!/bin/sh\n"), 0o755))
+
+	open := filepath.Join(tmp, "open")
+	require.NoError(t, os.Mkdir(open, 0o755))
+	require.NoError(t, os.Symlink(tool, filepath.Join(open, "go")))
+	assert.Equal(t, []string{"CHECKED 1"}, run(open), "%s: an open bin passes", file)
+
+	empty := filepath.Join(tmp, "empty")
+	require.NoError(t, os.Mkdir(empty, 0o755))
+	assert.Equal(t, []string{"EMPTY " + empty, "CHECKED 0"}, run(empty), "%s: nothing to check is not a pass", file)
+
+	dangling := filepath.Join(tmp, "dangling")
+	require.NoError(t, os.Mkdir(dangling, 0o755))
+	require.NoError(t, os.Symlink(filepath.Join(tmp, "gone", "go"), filepath.Join(dangling, "go")))
+	assert.Equal(t, []string{"DANGLING " + filepath.Join(dangling, "go") + " -> " + filepath.Join(tmp, "gone", "go") + " (gone, or closed to this login)", "CHECKED 1"}, run(dangling), file)
+
+	plain := filepath.Join(tmp, "plain")
+	require.NoError(t, os.Mkdir(plain, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(plain, "noexec"), []byte("x"), 0o644))
+	assert.Equal(t, []string{"CLOSED " + filepath.Join(plain, "noexec"), "CHECKED 1"}, run(plain), "%s: a plain file is named once, without an arrow", file)
+
+	if os.Geteuid() == 0 {
+		return // root reads and enters a closed directory; the rest needs an ordinary login
+	}
+	closed := filepath.Join(tmp, "closed")
+	require.NoError(t, os.Mkdir(closed, 0o755))
+	require.NoError(t, os.Symlink(tool, filepath.Join(closed, "go")))
+	require.NoError(t, os.Chmod(closed, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o755) })
+	assert.Equal(t, []string{"CLOSED " + closed}, run(closed), "%s: a bin this login cannot enter fails, not CHECKED 0", file)
+}
+
