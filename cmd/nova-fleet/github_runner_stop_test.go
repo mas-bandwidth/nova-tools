@@ -111,8 +111,8 @@ func TestRunnerServicePrivatePIDsIsOptIn(t *testing.T) {
 	assert.Contains(t, string(d), "\ngithub_runner_private_pids: false\n")
 	m, err := os.ReadFile("roles/github-runner/tasks/main.yml")
 	require.NoError(t, err)
-	assert.Contains(t, string(m), "- name: PrivatePIDs only for a runner login of its own, on systemd 257 or later")
-	assert.Contains(t, string(m), "      - github_runner_other | bool\n      - (github_runner_systemd_version.stdout_lines[0].split()[1] | int) >= 257\n")
+	assert.Contains(t, string(m), "- name: PrivatePIDs only for a runner login of its own, in the sandbox, on systemd 257 or later")
+	assert.Contains(t, string(m), "      - github_runner_other | bool\n      - github_runner_sandbox | bool\n      - (github_runner_systemd_version.stdout_lines[0].split()[1] | int) >= 257\n")
 }
 
 // On Linux, a runner unit carries high CPU and I/O weights and negative nice inside /system.slice, so CI wins
