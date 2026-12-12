@@ -83,6 +83,7 @@ case "$*" in
 	exit 0 ;;
 *"-Action install"*) printf 'INSTALL %s account=%s path=%s workflow=%s tools=%s\n' "$(arg -Dir "$@")" "$(arg -Account "$@")" "$(arg -PathList "$@")" "$(arg -Workflow "$@")" "$(arg -ToolDirs "$@")" >>"$log"; printf 'OK\r\n'; exit 0 ;;
 *"-Action ensure"*) printf 'OK\r\n'; exit 0 ;;
+*"-Action seal"*) printf 'SEAL %s %s\n' "$(arg -Dir "$@")" "$(arg -Names "$@")" >>"$log"; printf 'SEAL %s ok runners=1 sealed=0\r\n' "$(arg -Dir "$@")"; exit 0 ;;
 *" apply "*) printf 'CI-RULES x hooks=ok restart=no\r\n'; exit 0 ;;
 esac
 printf 'UNKNOWN %s\n' "$*"; exit 9

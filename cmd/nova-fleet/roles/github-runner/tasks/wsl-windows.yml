@@ -122,6 +122,8 @@
 - name: the admin runners among them
   ansible.builtin.set_fact:
     github_runner_win_admin: "{{ github_runner_win_want | selectattr('account') | list }}"
+    # the ordinary runners' folder names in github_runner_wsl_base_dir, for runner-windows.ps1 seal
+    github_runner_win_plain_dirs: "{{ github_runner_win_want | rejectattr('account') | map(attribute='dir') | map('win_basename') | join(';') }}"
 
 - name: the Windows runners as the machine has them
   ansible.builtin.include_tasks: wsl-windows-state.yml
@@ -274,6 +276,40 @@
   changed_when: github_runner_win_installed_native.stdout is search('DOWNLOADED|EXTRACTED|ENV-CHANGED')
   when: not ansible_check_mode and github_runner_win_native | bool
 
+- name: the plan (the ordinary runners' folders)
+  ansible.builtin.debug:
+    msg: >-
+      SEAL-PLAN {{ inventory_hostname }} {{ github_runner_wsl_base_dir }} runners={{ github_runner_win_plain_dirs or '-' }}: sealed to SYSTEM,
+      Administrators and each runner's service account on the first run, proved on every later one (check: nothing changed)
+  when: ansible_check_mode and github_runner_win_plain_dirs | length > 0
+
+# The ordinary runners' folders closed to every local account but SYSTEM, Administrators and each runner's own service
+# account (runner-windows.ps1 seal): their services run as NETWORK SERVICE, which holds SeImpersonate, so a local user who
+# could change a runner's bin would run as it and then as SYSTEM. Before register (whose config.cmd starts a new runner's
+# service) and again before ensure starts the rest; the first run seals, every later one proves it and fails on drift.
+- name: the ordinary runners' folders sealed (before register)
+  ansible.builtin.shell: >-
+    {{ github_runner_win_stage_check }} &&
+    "{{ github_runner_wsl_powershell }}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {{ github_runner_wsl_script | quote }}
+    -Action seal -Dir {{ github_runner_wsl_base_dir | quote }} -Names {{ github_runner_win_plain_dirs | quote }} </dev/null
+  args: { executable: /bin/sh }
+  register: github_runner_win_seal
+  changed_when: github_runner_win_seal.stdout is search('^SEAL \S+ set', multiline=True)
+  when: not ansible_check_mode and not github_runner_win_native | bool and github_runner_win_plain_dirs | length > 0
+
+- name: the stage, proved (plain Windows host; before the seal, before register)
+  ansible.windows.win_command: { argv: "{{ github_runner_win_stage_check_argv }}" }
+  changed_when: false
+  when: not ansible_check_mode and github_runner_win_native | bool and github_runner_win_plain_dirs | length > 0
+
+- name: the ordinary runners' folders sealed (before register; plain Windows host)
+  ansible.windows.win_command:
+    argv: ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "{{ github_runner_wsl_script }}", '-Action', 'seal',
+           '-Dir', "{{ github_runner_wsl_base_dir }}", '-Names', "{{ github_runner_win_plain_dirs }}"]
+  register: github_runner_win_seal_native
+  changed_when: github_runner_win_seal_native.stdout is search('^SEAL \S+ set', multiline=True)
+  when: not ansible_check_mode and github_runner_win_native | bool and github_runner_win_plain_dirs | length > 0
+
 - name: register, one target at a time (each target's own token)
   ansible.builtin.include_tasks: wsl-windows-register.yml
   loop: "{{ github_runner_win_need | map(attribute='url') | unique | list }}"
@@ -325,6 +361,29 @@
       GITHUB-RUNNERS {{ inventory_hostname }}: an admin runner's service could not be set to its account, or its directory
       is not protected; its receipt is above
   when: not ansible_check_mode
+
+- name: the ordinary runners' folders sealed (before the services start)
+  ansible.builtin.shell: >-
+    {{ github_runner_win_stage_check }} &&
+    "{{ github_runner_wsl_powershell }}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {{ github_runner_wsl_script | quote }}
+    -Action seal -Dir {{ github_runner_wsl_base_dir | quote }} -Names {{ github_runner_win_plain_dirs | quote }} </dev/null
+  args: { executable: /bin/sh }
+  register: github_runner_win_seal_again
+  changed_when: github_runner_win_seal_again.stdout is search('^SEAL \S+ set', multiline=True)
+  when: not ansible_check_mode and not github_runner_win_native | bool and github_runner_win_plain_dirs | length > 0
+
+- name: the stage, proved (plain Windows host; before the seal, before the services start)
+  ansible.windows.win_command: { argv: "{{ github_runner_win_stage_check_argv }}" }
+  changed_when: false
+  when: not ansible_check_mode and github_runner_win_native | bool and github_runner_win_plain_dirs | length > 0
+
+- name: the ordinary runners' folders sealed (before the services start; plain Windows host)
+  ansible.windows.win_command:
+    argv: ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "{{ github_runner_wsl_script }}", '-Action', 'seal',
+           '-Dir', "{{ github_runner_wsl_base_dir }}", '-Names', "{{ github_runner_win_plain_dirs }}"]
+  register: github_runner_win_seal_native_again
+  changed_when: github_runner_win_seal_native_again.stdout is search('^SEAL \S+ set', multiline=True)
+  when: not ansible_check_mode and github_runner_win_native | bool and github_runner_win_plain_dirs | length > 0
 
 - name: each wanted runner's service starts at boot and is running
   ansible.builtin.shell: >-

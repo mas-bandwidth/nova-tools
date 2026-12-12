@@ -276,8 +276,75 @@ static class Program {
     Want("Planted unreadable", NovaCiAdmin.Planted(new string[] { "C:\\x" }, new string[] { "" }, new bool[] { false }), "C:\\x owner=unreadable");
   }
 
+  // an ordinary runner's folder sealed by runner-windows.ps1 seal: the base and the runner folder protected; bin and
+  // externals as install extracted them (inheriting); a job's _work with whatever a job leaves
+  static FakeTree Ordinary() {
+    FakeTree t = Drive();
+    t.Facts["C:\\actions-runner"] = Folder(Adm, true, Ace(Sys, 0x1f01ff, false, false, true), Ace(Adm, 0x1f01ff, false, false, true));
+    t.Facts["C:\\actions-runner\\.nova-sealed"] = FileFacts(Adm, Ace(Sys, 0x1f01ff, false, false, false), Ace(Adm, 0x1f01ff, false, false, false));
+    t.Facts["C:\\actions-runner\\.nova-sealed"].Protected = true;
+    t.Facts["C:\\actions-runner\\o-r-1"] = Folder(Adm, true, Ace(Sys, 0x1f01ff, false, false, true), Ace(Adm, 0x1f01ff, false, false, true), Ace(NS, 0x1301bf, false, false, true));
+    t.Facts["C:\\actions-runner\\o-r-1\\.env"] = FileFacts(Adm, Ace(NS, 0x1301bf, true, false, false));
+    t.Facts["C:\\actions-runner\\o-r-1\\bin"] = Folder(Adm, false, Ace(NS, 0x1301bf, true, false, true));
+    t.Facts["C:\\actions-runner\\o-r-1\\bin\\Runner.Worker.exe"] = FileFacts(NS, Ace(NS, 0x1301bf, true, false, false));
+    t.Facts["C:\\actions-runner\\o-r-1\\externals"] = Folder(Adm, false, Ace(Adm, 0x1f01ff, true, false, true));
+    t.Facts["C:\\actions-runner\\o-r-1\\_work"] = Folder(NS, false, Ace(NS, 0x1301bf, true, false, true));
+    t.Facts["C:\\actions-runner\\o-r-1\\_work\\x.txt"] = FileFacts(AU, Ace(Users, 0x2, false, false, false));
+    return t;
+  }
+
+  static void Seals() {
+    string[] runner = { Sys, Adm, NS };
+    string dir = "C:\\actions-runner\\o-r-1";
+    string[] skip = { "_work" };
+    Want("Walk sealed runner, bin and externals inheriting", NovaTree.Walk(Ordinary(), dir, runner, skip, false), null);
+    Want("Open would call inheriting bin drift (why seal walks it as a child)", NovaTree.Open(Ordinary(), dir + "\\bin", runner, true), "inherited=yes");
+    Want("Walk leaves the jobs' _work", NovaTree.Walk(Ordinary(), dir, runner, skip, false), null);
+    Want("Walk without the skip reads _work", NovaTree.Walk(Ordinary(), dir, runner, new string[0], false), "_work\\x.txt owner=" + AU);
+    FakeTree t = Ordinary();
+    t.Facts[dir + "\\bin\\Runner.Worker.exe"].Aces = new NovaAce[] { Ace(Users, 0x2, false, false, false) };
+    Want("Walk finds a grant to Users in bin", NovaTree.Walk(t, dir, runner, skip, false), "Runner.Worker.exe ace=" + Users);
+    t = Ordinary();
+    t.Facts[dir + "\\.env"].Owner = AU;
+    Want("Walk finds a top-level file an opener owns", NovaTree.Walk(t, dir, runner, skip, false), ".env owner=" + AU);
+    t = Ordinary();
+    NovaAce deny = Ace(Users, 0x2, false, false, true);
+    deny.Allow = false;
+    t.Facts[dir].Aces = new NovaAce[] { t.Facts[dir].Aces[0], t.Facts[dir].Aces[1], t.Facts[dir].Aces[2], deny };
+    Want("Walk keeps a deny entry", NovaTree.Walk(t, dir, runner, skip, false), null);
+    t = Ordinary();
+    t.Facts[dir].Protected = false;
+    Want("Walk sealed top inherits", NovaTree.Walk(t, dir, runner, skip, false), "inherited=yes");
+    // before the first seal: what it inherits goes with the seal, what it holds of its own does not
+    t = Ordinary();
+    t.Facts[dir].Protected = false;
+    t.Facts[dir].Aces = new NovaAce[] { Ace(AU, 0x1301bf, true, false, true), Ace(NS, 0x1f01ff, false, false, true) };
+    t.Facts[dir + "\\bin"].Aces = new NovaAce[] { Ace(AU, 0x1301bf, true, false, true) };
+    Want("Walk before: inherited openers go with the seal", NovaTree.Walk(t, dir, runner, skip, true), null);
+    t.Facts[dir + "\\bin\\Runner.Worker.exe"].Aces = new NovaAce[] { Ace(AU, 0x1301bf, false, false, false) };
+    Want("Walk before: a grant of its own is planted", NovaTree.Walk(t, dir, runner, skip, true), "Runner.Worker.exe ace=" + AU);
+    t = Ordinary();
+    t.Facts[dir + "\\run-helper.cmd"] = FileFacts(Users);
+    Want("Walk before: a file another account made is planted", NovaTree.Walk(t, dir, runner, skip, true), "run-helper.cmd owner=" + Users);
+    t = Ordinary();
+    t.Facts["C:\\actions-runner\\Directory.Build.targets"] = FileFacts(AU);
+    Want("Walk the base finds a planted file", NovaTree.Walk(t, "C:\\actions-runner", new string[] { Sys, Adm }, new string[] { "o-r-1" }, false), "Directory.Build.targets owner=" + AU);
+    Want("Walk the base with its runner folders left to their own walk", NovaTree.Walk(Ordinary(), "C:\\actions-runner", new string[] { Sys, Adm }, new string[] { "o-r-1" }, false), null);
+
+    // the marker: only one an administrator made counts
+    Want("Trusted marker", NovaTree.Trusted(Ordinary().Read("C:\\actions-runner\\.nova-sealed"), new string[] { Sys, Adm }) ? null : "untrusted", null);
+    t = Ordinary();
+    t.Facts["C:\\actions-runner\\.nova-sealed"].Owner = AU;
+    Want("Marker an opener made", NovaTree.Trusted(t.Read("C:\\actions-runner\\.nova-sealed"), new string[] { Sys, Adm }) ? "trusted" : null, null);
+    t = Ordinary();
+    t.Facts["C:\\actions-runner\\.nova-sealed"].Protected = false;
+    Want("Marker inheriting", NovaTree.Trusted(t.Read("C:\\actions-runner\\.nova-sealed"), new string[] { Sys, Adm }) ? "trusted" : null, null);
+    Want("Marker missing", NovaTree.Trusted(Ordinary().Read("C:\\actions-runner\\nope"), new string[] { Sys, Adm }) ? "trusted" : null, null);
+  }
+
   static int Main(string[] args) {
     Trees();
+    Seals();
     Paths();
     Aboves();
     Zips(args[0]);

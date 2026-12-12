@@ -635,14 +635,24 @@ on disk under the old `TMPDIR` and its database kept that path, so every podman 
 differs" (amd-1 and hulk, 2026-12-04). A login whose podman database predates it is reset once by the play (`podman
 system reset --force` as the login, `PODMAN-RESET`: its images and containers go), marked by
 `~/.local/share/<github_runner_podman_marker>` (`nova-podman-runroot-reset-2` for a runner login of its own, whose run
-root moved); a second run changes nothing. The wall for a
+root moved); a second run changes nothing. The order keeps a machine whole: the run dir and podman's settings first; the
+units rewritten and restarted; then, only once every unit of the login (unit files) runs on the new run dir in its file
+and its process (`tasks/user-manager-off.yml`; until then `USER-MANAGER <machine> <login> kept: <why>`, a later run
+finishing it), podman's database reset as the login against the run root it names (`/run/user/<uid>`, which the
+user manager still keeps; made as root when gone, and removed after), whenever it was never reset or names another
+run root; podman, as the login in the units' environment, must name `<run dir>/containers` (else `PODMAN-RUNROOT`,
+the manager kept); then the manager goes. A failure of that last step alone puts it back, unmasked, lingering and
+started, and fails the run (`USER-MANAGER-RESTORED`, with each command's result); a user unit found afterwards fails
+the run with the manager left masked (`RUNNER-LOGIN-USER-UNITS`). To undo by hand: `systemctl unmask
+user@<uid>.service; loginctl enable-linger <login>; systemctl start user@<uid>.service`, then the previous release's
+`github-runners`. The wall for a
 Mac or Windows runner is not this one:
 
 | Host type | What wraps a job | Where it can write |
 |---|---|---|
 | Linux runner (amd-1, amd-2, amd-3, hetzner1, hetzner2, hulk, intel, vision, and a WSL guest distro's runners) | the runner's systemd unit: `ProtectSystem=strict`, `BindPaths=` of private `_work/_tmp` and `_work/_var-tmp` over `/tmp` and `/var/tmp`, `ReadWritePaths=` | its own runner directory (with `_work/_temp` as `TMPDIR`), the caches and tool homes listed above; nothing else |
 | mini-m5, macbook, studio (macOS) | none: a LaunchDaemon dropped to the runner login, `sandbox-exec` is not in its `ProgramArguments`; only a command run through `nova-sandbox` has a wall (Seatbelt, writes only the `--write` dirs) | the runner login's whole home and the system's temp (`/var/folders`, which macOS cleans; `/tmp` there is on disk, not memory); with a runner login of its own nothing outside them, which the play proves ("The runner login") |
-| captain's Windows runners (WSL machine, Windows side) | none (Windows services run as the login; `windows-runners` play) | the login's whole profile and `C:\` as the login may |
+| captain's Windows runners (WSL machine, Windows side) | none (Windows services run as `NETWORK SERVICE`; `windows-runners` play); their folders are closed to every other local account ("The folders are the runners' alone") | what `NETWORK SERVICE` may write: its runner folder, and `C:\` and `C:\ProgramData` as any account may |
 | a command run through `nova-sandbox` (any host) | Landlock and seccomp on Linux, Seatbelt on macOS | only its `--write` dirs; `TMPDIR` is `.nova-sandbox-tmp` under the first, and `/tmp` is not granted |
 
 A macOS daemon starts with `/opt/homebrew/bin` on its PATH, before the
@@ -913,6 +923,32 @@ directory's own `retired-<yyyymmdd>\`, its service is removed, and it registers 
 cannot read GitHub's list for a target refuses, rather than take a whole runner for a half one. Each machine prints `GITHUB-RUNNERS host=<machine> windows=<n> registered=<n> online=<n>`
 from its directories and GitHub's own list; a run where any is short fails. `--check` reads both, asks for the tokens it
 would need, and prints `RUNNER-PLAN <machine> windows=<n> register=<names> repair=<names> admin=<name>@<account>,... unsealed=<names> labels=<labels>`.
+
+**The folders are the runners' alone.** A runner's service runs as `NETWORK SERVICE`, which holds `SeImpersonate`, so a
+local user who could change what it runs (its `bin`, `externals`, `.env` or `run-helper.cmd`) would run as it and from
+there as SYSTEM; and under `C:\` a folder inherits Modify for every signed-in account. So `runner-windows.ps1 seal`
+closes `C:\actions-runner` (`github_runner_wsl_base_dir`) to SYSTEM and `Administrators`, `.cache` likewise and
+`retired-<date>` (an unpack moved aside) to them and `NETWORK SERVICE`, and each runner folder to them and that
+runner's own service account (`Modify`; and the `GITHUB_ActionsRunner_*` group `config.cmd` grants while that account
+is its only member): owned by `Administrators`, nothing inherited, no allow entry for anyone else (a deny entry is
+kept). The base holds nothing else: any other file or folder (a `Directory.Build.targets`, a folder no runner service
+runs from and the play does not want) is `RUNNER-DIR-STRAY`, never changed. It runs before register, whose `config.cmd`
+starts a new runner's service, and again before `ensure` starts the rest; `--check` prints `SEAL-PLAN`.
+
+The first run, where `C:\actions-runner\.nova-sealed` is missing or is not a file of SYSTEM's or `Administrators'`
+inheriting nothing (one an opener made while the base was open counts as a stray), first proves nothing was planted
+while it was open: each runner folder but `_work` (the jobs' own) holds nothing owned by, or granted of its own to,
+anyone but its accounts (`PLANTED`, nothing changed). It then seals the runner folders, then `.cache` and `retired-*`,
+then the base (so no running job loses its folder in between), and writes the marker sealed. A later run seals a
+runner folder made since (only what it inherits from the sealed base, `Administrators`' own, which only an
+administrator can make there). Every run proves the whole: the base, and each runner folder but `_work`, owner and
+every allow entry within its accounts, the folder itself inheriting nothing (`bin` and `externals` inherit from it, as
+install and the runner's own update leave them); else `RUNNER-DIR-DRIFT <path> <why>`, nothing changed (the fleet
+admin looks, then deletes the marker to seal anew). Line: `SEAL <base> set|ok runners=<n> sealed=<n>`. All the
+ordinary runners run as the one `NETWORK SERVICE`, so a job on one runner can still change another runner's folder;
+that is not drift this can see, and admin runners, which need more, have their own sealed root (below). The decisions
+(`[NovaTree]::Walk`, `Trusted`) run in CI on fake ACLs (`TestFunctionalWindowsSecurityDecisions`); the PowerShell
+around them runs only on a Windows machine, and no Windows runner takes this repository's CI.
 
 ### Windows runners run as a local administrator
 
@@ -2213,6 +2249,18 @@ at most a second), `maxmemory` with no eviction.
   `NOVA_BUS_PASSWORD` (from the machine's file to `nova-secrets set`'s stdin on the control node; never argv, a log or
   a file in the clear). A seat that holds the name already is left as it is. Push the store after.
 
+On macOS (`tasks/darwin.yml`) the role adopts a server another supervisor already runs from
+`<nova_redis_dir>/nova-redis.conf` (whose `aclfile` must be `<nova_redis_dir>/users.acl`, and which `INFO server`
+must name as its `config_file`), and owns its passwords and `users.acl` only. The config, the data and the supervisor
+are left as they are; nothing on macOS restarts, saves or reconfigures the server, and the handlers do not run there.
+`users.acl` is rendered as `users.acl.next`; the server's ACL (its user names and each user's password hashes) is
+compared with it, and it with `users.acl`. All equal: no `ACL LOAD`; `users.acl.applied` is seeded if missing. Any
+difference, or a server that does not answer the admin user, stops the run naming users only and removes
+`users.acl.next`, unless `-e nova_redis_darwin_change=true`: then `users.acl.next` becomes `users.acl` and is loaded
+with `ACL LOAD`, the server's clients counted before and after. No seal on macOS. The receipt is `REDIS <machine> ...
+acl=<same; applied=already|seeded; no ACL LOAD | loaded n users> clients-before=connected=<n>;users=<user>:<n>,...
+restarted=no seal=not-run proof=names-match,<user>-hashes-match,<user>-login-ok,...`.
+
 A client then runs with `NOVA_BUS_REDIS=<machine's tailnet name>:6379`, `NOVA_BUS_USER=bus` and `NOVA_BUS_PASSWORD`
 from its seat; as a service row: `--env '{"NOVA_BUS_REDIS":"<host>:6379","NOVA_BUS_USER":"bus"}' --keys
 NOVA_BUS_PASSWORD --seat <seat>`.
@@ -2227,10 +2275,12 @@ nova-fleet redis -- -e nova_seal_store=$HOME/secrets -e nova_seal_seat=<seat> \
 |---|---|---|
 | `nova_redis_port` | `6379` | the distribution's own `redis-server` unit listens on 127.0.0.1 and is left as it is |
 | `nova_redis_bind` | the tailnet address | a list replaces it |
-| `nova_redis_dir` | `/var/lib/nova-redis` | data, passwords, `users.acl` |
+| `nova_redis_dir` | `/var/lib/nova-redis` | data, passwords, `users.acl`; on macOS the adopted server's directory |
 | `nova_redis_unit` | `nova-redis` | |
 | `nova_redis_maxmemory` | `2gb` | |
 | `nova_redis_users` | bus, viewer, admin | `{name, rules}` each |
+| `nova_redis_darwin_change` | `false` | macOS: `true` lets a rendered ACL that differs from the server's be loaded |
+| `nova_redis_brew_prefix`, `nova_redis_cli` | `/opt/homebrew`, its `bin/redis-cli` on macOS (`redis-cli` elsewhere) | |
 | `nova_redis_seal_user`, `nova_redis_seal_name` | `bus`, `NOVA_BUS_PASSWORD` | |
 | `nova_seal_store`, `nova_seal_seat`, `nova_seal_key` | none | all three, or no seal |
 
