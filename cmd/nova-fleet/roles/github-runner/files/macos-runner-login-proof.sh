@@ -4,6 +4,9 @@
 # Run as root; every check of what the runner login reaches is made as that login (sudo -n -u) or read from owners,
 # modes and ACLs as root. Nothing is changed. From the environment:
 #   PROOF_VOLUMES_OPEN  newline-separated volumes under /Volumes the runner login may read; each one's tree is scanned
+#   PROOF_WRITABLE_OK   newline-separated <owner>:<exact path> entries the runner login may write though outside its
+#                       home and the scratch places: stock macOS places every local login may write, each judged harmless,
+#                       left out only while that owner owns the path
 #   PROOF_LISTEN_OK     newline-separated "<login> <command> <port>" listeners proven authenticated, each field a glob
 #                       (a space in a command name is written _)
 # One line per finding:
@@ -104,7 +107,16 @@ printf '%s\n' "$roots" | while IFS= read -r root; do
        -o \( -acl -exec test -w {} \; \) \) -print 2>/dev/null || rr=$?
   echo "RC $rr"
 done >"$found"
-grep -v '^RC ' "$found" | sed -e "s|^$data/|/|" -e 's/^/WRITABLE /'
+# BEGIN writable_ok: a path named in PROOF_WRITABLE_OK (exact, no glob: github_runner_macos_writable_ok, each judged
+# stock and harmless) is left out; every other one is named (github_runner_macos_guard_functional_test.go runs this)
+grep -v '^RC ' "$found" | sed -e "s|^$data/|/|" | while IFS= read -r p; do
+  # an entry is <owner>:<path>: the path left out only while the owner it was judged with owns it (a job that replaced
+  # a file in a 0777 directory owns the new one, so it is named)
+  o=$(ls -ld "$p" 2>/dev/null | awk '{ print $3 }')
+  case "$nl${PROOF_WRITABLE_OK:-}$nl" in *"$nl$o:$p$nl"*) continue ;; esac
+  printf 'WRITABLE %s\n' "$p"
+done
+# END writable_ok
 for c in $(sed -n 's/^RC //p' "$found"); do [ "$c" -le 1 ] || r=$c; done
 
 # On a volume the runner login may read: no file it can read is named as a key, a token or a credential.

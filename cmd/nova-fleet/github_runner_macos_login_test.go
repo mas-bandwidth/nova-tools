@@ -187,7 +187,8 @@ func TestMacRunnerLoginReachesNoTailnetSSH(t *testing.T) {
 		`if [ -S "$s" ] && [ ! -L "$s" ] && [ "$(stat -f '%Su:%Sg %Lp' "$s")" != "root:$g 660" ]; then`,
 		`chown "root:$g" "$s" && chmod 0660 "$s"`,
 		`/sbin/pfctl -s info 2>/dev/null | grep -q '^Status: Enabled' || /sbin/pfctl -E`,
-		`/sbin/pfctl -a "$a" -f /etc/pf.anchors/nova-runner-login`,
+		`if /sbin/pfctl -a "$a" -f "$gen.new"; then`,
+		`cat /etc/pf.anchors/nova-runner-login`,
 	} {
 		assert.Contains(t, gs, want)
 	}
