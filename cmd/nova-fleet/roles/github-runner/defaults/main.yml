@@ -381,6 +381,122 @@ github_runner_macos_volumes_open: []
 # on loopback, a wildcard or an address of the machine. sshd (launchd's socket on 22) asks every client for a key.
 # Anything else fails the run (RUNNER-LOGIN-REACHES ... LISTEN) until it is closed or named in host_vars.
 github_runner_macos_listen_ok: ["root launchd 22"]
+# Listeners of other logins the runner login may not reach, named so the proof accepts them: the guard's pf rules
+# (github_runner_macos_pf_anchor) refuse the runner login every port another login listens on at any address of this
+# machine (but those in github_runner_macos_listen_ok), and the run proves each refusal as that login. A host_vars list,
+# each entry "<login> <command> <port>" as above, judged by hand (who listens, and that it is walled).
+github_runner_macos_listen_walled: []
+# Resolvers the runner login may ask (port 53, TCP and UDP) though they are on the tailnet or the LAN: Tailscale's
+# MagicDNS; the guard adds each nameserver /etc/resolv.conf names at the time.
+github_runner_macos_dns: [100.100.100.100, "fd7a:115c:a1e0::53"]
+# Addresses the runner login may not reach at all (TCP and UDP), but for the resolvers above: the LAN (RFC 1918),
+# link-local, the tailnet's CGNAT and ULA ranges. The Internet stays open (GitHub, module proxies, toolchains).
+github_runner_macos_blocked_nets: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10, "fc00::/7", "fe80::/10"]
+# Places outside its home and the scratch places the runner login may write, each "<owner>:<exact path>" (no glob)
+# judged stock and harmless, left out of the proof only while that owner owns it: macOS makes them writable by every local login, and none holds anything of the fleet login's or the
+# fleet's. Measured on mini-m5 (macOS 27, 2026-12-12) by the proof as the runner login; a new one fails the run until
+# it is judged and named here.
+# trustd's per-login analytics, where the runner login's own processes keep counters (its own files, Apple's format):
+# <dir>/<its GeneratedUID> and these files in it, named for the proof from the login's GeneratedUID at each run.
+github_runner_macos_sfanalytics_dir: /private/var/protected/sfanalytics
+github_runner_macos_sfanalytics_files: [trust_analytics.db, trust_analytics.db-shm, trust_analytics.db-wal, networking_analytics.db, networking_analytics.db-shm, networking_analytics.db-wal, ckks_analytics.db, ckks_analytics.db-shm, ckks_analytics.db-wal, localkeychain.db, localkeychain.db-shm, localkeychain.db-wal]
+github_runner_macos_writable_ok:
+  # MobileAsset's lock directories (root:wheel 0777 as macOS makes them): the lock points every process takes while it reads an Apple asset; they hold only zero-byte .locker files
+  - "root:/System/Library/AssetsV2/locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.if.planner"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.if.planner/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.linguisticdata"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.linguisticdata/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.devicecheck"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.devicecheck/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.MobileAsset.UAF.FOVI"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.MobileAsset.UAF.FOVI/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.modelcatalog"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.modelcatalog/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.MobileAsset.UAF.FM.Visual"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.MobileAsset.UAF.FM.Visual/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.siri.tts"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.siri.tts/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.if.planner.overrides"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.if.planner.overrides/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.MobileAsset.UAF.FM.Overrides"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.MobileAsset.UAF.FM.Overrides/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.speech.automaticspeechrecognition"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.speech.automaticspeechrecognition/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.siri.understanding"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.siri.understanding/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.MobileAsset.UAF.Photos.SpatialPhotosRelive"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.MobileAsset.UAF.Photos.SpatialPhotosRelive/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.siri.understanding.nl.overrides"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.siri.understanding.nl.overrides/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.TKModelMessages"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.TKModelMessages/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.search.queryparser.overrides"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.search.queryparser.overrides/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.summarizationkit"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.summarizationkit/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.siri.dialog"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.siri.dialog/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.MobileAsset.UAF.Translation.MMAssets"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.MobileAsset.UAF.Translation.MMAssets/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.search.queryparser"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.search.queryparser/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.siri.asr.hammer"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.siri.asr.hammer/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.siri.findmy"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.siri.findmy/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.MobileAsset.UAF.Handwriting.Synthesis"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.MobileAsset.UAF.Handwriting.Synthesis/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.sequoia.asset"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.sequoia.asset/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.parsec.sba"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.parsec.sba/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.MobileAsset.UAF.Shortcuts.Generator"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.MobileAsset.UAF.Shortcuts.Generator/shared_locks"
+  # MobileAsset's download staging (root:wheel 0777, not sticky, stock): Apple's own downloads (12G of a macOS update on mini-m5, 2026-12-12); a job could delete or rename one (it is fetched again; macOS checks an update's signature), never forge it
+  - "root:/System/Library/AssetsV2/downloadDir"
+  # the system volume's template of the data volume: on / (mounted sealed, read-only, mini-m5 2026-12-12), so writable by mode and by no process
+  - "_coreaudiod:/System/Library/Templates/Data/Library/Preferences/Audio/Data"
+  - "_appstore:/System/Library/Templates/Data/Library/AppStore"
+  - "root:/System/Library/Templates/Data/Library/Caches"
+  - "root:/System/Library/Templates/Data/private/var/OOPJit"
+  - "root:/System/Library/Templates/Data/private/var/db/DiagnosticsReporter"
+  - "root:/System/Library/Templates/Data/private/var/db/PanicReporter"
+  - "root:/System/Library/Templates/Data/private/var/db/AppleIntelligencePlatform"
+  - "root:/System/Library/Templates/Data/private/var/db/mds"
+  - "root:/System/Library/Templates/Data/private/var/protected/trustd/private"
+  - "root:/System/Library/Templates/Data/private/var/tmp"
+  - "root:/System/Library/Templates/Data/private/tmp"
+  - "root:/System/Library/Templates/Data/Users/Shared"
+  # trustd's analytics store (root:wheel 0777 and _trustd 0666 files, stock): certificate-trust and networking counters every login writes
+  - "root:/private/var/protected/sfanalytics"
+  - "_trustd:/private/var/protected/sfanalytics/FFFFEEEE-DDDD-CCCC-BBBB-AAAA0000011A/trust_analytics.db-shm"
+  - "_trustd:/private/var/protected/sfanalytics/FFFFEEEE-DDDD-CCCC-BBBB-AAAA0000011A/trust_analytics.db-wal"
+  - "_trustd:/private/var/protected/sfanalytics/FFFFEEEE-DDDD-CCCC-BBBB-AAAA0000011A/networking_analytics.db-shm"
+  - "_trustd:/private/var/protected/sfanalytics/FFFFEEEE-DDDD-CCCC-BBBB-AAAA0000011A/networking_analytics.db-wal"
+  - "_trustd:/private/var/protected/sfanalytics/FFFFEEEE-DDDD-CCCC-BBBB-AAAA0000011A/networking_analytics.db"
+  - "_trustd:/private/var/protected/sfanalytics/FFFFEEEE-DDDD-CCCC-BBBB-AAAA0000011A/trust_analytics.db"
+  # trustd's asset state (stock 0777/0666): the trust store's asset bookkeeping, no keys
+  - "_trustd:/private/var/protected/trustd/AutoAsset.plist"
+  - "root:/private/var/protected/trustd/private"
+  # stock world-writable system databases and report drops (DiagnosticsReporter, PanicReporter, AppleIntelligencePlatform, UpdateMetrics/Events, mds 1777, spindump's UUIDToBinaryLocations 0666): crash, metrics and index bookkeeping
+  - "root:/private/var/db/DiagnosticsReporter"
+  - "root:/private/var/db/PanicReporter"
+  - "root:/private/var/db/AppleIntelligencePlatform"
+  - "_softwareupdate:/private/var/db/UpdateMetrics/Events"
+  - "root:/private/var/db/mds"
+  - "root:/private/var/db/spindump/UUIDToBinaryLocations"
+  # out-of-process JIT scratch (root:admin 0777, stock)
+  - "root:/private/var/OOPJit"
+  # the shared caches directory (root:admin 1777, sticky, stock): each entry its maker's
+  - "root:/Library/Caches"
+  # App Store's shared directory (_appstore:staff 0777, stock)
+  - "_appstore:/Library/AppStore"
+  # coreaudiod's shared data (_coreaudiod 0777, stock)
+  - "_coreaudiod:/Library/Preferences/Audio/Data"
+  # the managed-preferences tools' log (root:admin 0662, stock): a log any login appends to
+  - "root:/Library/Logs/MCXTools.log"
 # tailscaled's LocalAPI dials for any process that opens its socket (`tailscale nc <peer> 22`), past the packet filter
 # below, and Homebrew's tailscaled makes it 0666 at every start: the play makes it root's and this group's, 0660, now
 # and at every start (a LaunchDaemon watching the path), so the fleet login (an admin) keeps its CLI.
@@ -424,3 +540,10 @@ github_runner_um_podman_env:
   XDG_RUNTIME_DIR: "{{ github_runner_run_dir }}"
   CONTAINERS_CONF_OVERRIDE: "{{ github_runner_podman_conf }}"
   PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# A become task on macOS starts where the ssh login is (the fleet login's home, 0750), which a runner login cannot
+# read: Python, run on stdin (pipelining), takes the cwd as sys.path[0] and failed before the module started (getcwd:
+# Permission denied; mini-m5, 2026-12-12). On Darwin the become command changes to / first (root's, so nothing a job
+# writes is imported from it). Not sudo -i: that would run the runner login's login shell, which sources the dot files
+# its jobs may write, and re-escape the command (a newline in an environment value). Linux: sudo, as Ansible's default.
+ansible_become_exe: "{{ 'cd / && sudo' if (ansible_facts['system'] | default('')) == 'Darwin' else 'sudo' }}"

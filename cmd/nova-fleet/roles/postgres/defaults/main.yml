@@ -67,3 +67,7 @@ nova_pg_roles:
 # Load `nova-config schema` (from the control node's nova-config) into the
 # database: on the first run, and again whenever its SQL changes.
 nova_pg_schema: true
+
+# As github-runner's (roles/github-runner/defaults/main.yml): on a Mac a task that becomes another login (pgd_owner,
+# when it is not the fleet login) starts in / rather than the ssh login's home, which that login may not read.
+ansible_become_exe: "{{ 'cd / && sudo' if (ansible_facts['system'] | default('')) == 'Darwin' else 'sudo' }}"

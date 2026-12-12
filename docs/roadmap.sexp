@@ -51,6 +51,8 @@
      ("casefold-scratch-cleanup" "nova-fleet: a cleanup rule for the case-folding scratch (/srv/casefold/scratch): directories a job left behind (a killed test skips its own cleanup) are removed by age, as the health play's disk clean does for a runner's TMPDIR, so the 1G image cannot fill")
      ("fleet-hostnames-prompt" "nova-fleet tailscale: every Linux machine's hostname, /etc/hosts and cloud-init match its record name, and every machine gets the fleet's shell prompt (closed PR #6365, branch feature/hostnames)")
      ("runner-git-probe" "nova-fleet github-runners: an opt-in probe finds runner workspace clones (shallow, promisor tree:0) that make git abort in actions/checkout's fetch (closed draft PR #6421, branch fleet/runner-workspace-git-probe)")
+     ("runner-login-unix-sockets" "Known gap (C1, PR #6700): a macOS runner login's wall is pf, so it covers TCP and UDP only; Unix-domain sockets of other logins that any login may connect to (a Homebrew Postgres's /tmp/.s.PGSQL.<port>, a shared /tmp or /private/var/run socket) are reachable by its jobs. The proof should list every socket file another login owns that the runner login may connect to (connect(2) as the login), and each be closed (0700 directory or 0600 socket) or proven to authenticate")
+     ("runner-login-wall-squat-udp" "Known residual (C1, PR #6700): the runner login is kept from posing as another login's TCP server only for ports that login has listened on since boot; a UDP port, or a TCP port first used after the login bound it, is not covered, and a connection the login opened before the guard's next run (60 s) is kept by pf's state until it closes")
      ("runner-memory-max" "nova-fleet github-runner: each Linux runner unit gets a MemoryMax bound, so a runaway job is killed inside its own runner (closed draft PR #6407, branch fleet/runner-memory-max)")
      ("functional-tier-same-everywhere" "nova-tools CI: the functional tier runs the same tests on every runner; nova-fleet's play tests that skip without ansible-playbook move to the fleet job (tag fleetplay), where a missing tool fails them")
      ("fleet-intel-runner-units" "github-runners play on intel: its runner units predate the play making the tool caches, so ~/.cache/staticcheck is missing and read-only and nova-tools lint fails on intel-1/intel-2 (2026-12-04); run after intel's planted-violations nightly and the rocketnet session's plays there")
@@ -115,6 +117,8 @@
      ("casefold-scratch-cleanup" "done" "t-casefold-scratch-cleanup")
      ("fleet-hostnames-prompt" "done" "t-fleet-hostnames-prompt")
      ("runner-git-probe" "done" "t-runner-git-probe")
+     ("runner-login-unix-sockets" "done" "t-runner-login-unix-sockets")
+     ("runner-login-wall-squat-udp" "done" "t-runner-login-wall-squat-udp")
      ("runner-memory-max" "done" "t-runner-memory-max")
      ("functional-tier-same-everywhere" "done" "t-functional-tier-same-everywhere")
      ("fleet-intel-runner-units" "done" "t-fleet-intel-runner-units")
@@ -181,6 +185,8 @@
   (:id "t-reboot-window-idle-only" :type :task :title "The automatic-reboot window fires only when the host is idle (no nova-reserve holder, no runner job), and the temporary hold files are removed when it lands as a play" :state :todo
    :note "Hand-set 2026-11-05 in /etc/apt/apt.conf.d/52nova-reboot-window (one host per 15 minutes, in no play). Hold files /etc/apt/apt.conf.d/53nova-no-auto-reboot-hold were put on 2026-11-13 on amd-1, amd-2, amd-3, hulk, hetzner1, hetzner2, intel and space after hulk rebooted itself mid-work at 09:00 UTC.")
   (:id "t-rented-return-by-enforced" :type :task :state :todo :title "A rented machine past its return_by is returned automatically or raises an alarm nobody has to look for (the owner, 2026-11-22)")
+  (:id "t-runner-login-unix-sockets" :type :task :title "A macOS runner login's proof lists other logins' Unix-domain sockets it may connect to (a Homebrew Postgres's /tmp/.s.PGSQL.<port> among them); each is closed or proven to authenticate" :state :todo)
+  (:id "t-runner-login-wall-squat-udp" :type :task :title "A macOS runner login cannot take a UDP port, or a TCP port first used after it bound it, posing as another login's server; connections opened inside the guard's interval are cut when the guard blocks their port" :state :todo)
   (:id "t-casefold-teardown" :type :task :title "nova-fleet github-runners: a host whose github_runner_casefold_dir is turned off ('' in host_vars) has its case-folding scratch taken down: the fstab line removed, the loop mount unmounted once no job holds it, and the image deleted; today turning it off leaves all three in place" :state :todo)
   (:id "t-casefold-scratch-cleanup" :type :task :title "nova-fleet: a cleanup rule for the case-folding scratch (/srv/casefold/scratch): directories a job left behind (a killed test skips its own cleanup) are removed by age, as the health play's disk clean does for a runner's TMPDIR, so the 1G image cannot fill" :state :todo)
   (:id "t-fleet-hostnames-prompt" :type :task :title "nova-fleet tailscale sets hostname, /etc/hosts, cloud-init preserve_hostname, WSL hostname and a fleet shell prompt to match the machine name" :state :todo
