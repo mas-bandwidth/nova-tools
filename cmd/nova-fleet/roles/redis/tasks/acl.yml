@@ -36,6 +36,47 @@
     fail_msg: "{{ inventory_hostname }}: a password file could not be made; the redacted cause is above"
     quiet: true
 
+# A users.acl is checked before it is moved into place, loaded or started from: a scratch redis-server (the same binary
+# as the server's, nova_redis_server) is started on a unix socket in a temp dir with only that file, no port and no
+# persistence; it must answer the admin user's ACL LIST with the file's user names. Some servers crash on a malformed
+# file (Redis 8.12: an unmatched '(' in ACLLoadFromFile, at ACL LOAD and at startup), so the running one never sees a
+# file the scratch one could not load. Its log is printed with hashes redacted.
+- name: the scratch-server check every users.acl passes first
+  ansible.builtin.set_fact:
+    redis_acl_check_fn: |
+      redis_acl_check() {
+        local f=$1 t pid rc out why want got
+        [ -x {{ nova_redis_server | quote }} ] || { echo "REDIS ACL CHECK FAILED: no {{ nova_redis_server }} to check users.acl with; nothing was touched" >&2; return 1; }
+        t=$(mktemp -d /tmp/nova-redis-aclcheck.XXXXXX) || return 1
+        ( umask 077; cp "$f" "$t/users.acl" )
+        {{ nova_redis_server | quote }} --port 0 --unixsocket "$t/s" --unixsocketperm 700 --dir "$t" --aclfile "$t/users.acl" \
+          --save '' --appendonly no --daemonize no --logfile "$t/log" >/dev/null 2>&1 &
+        pid=$!
+        out=
+        for _ in $(seq 1 100); do
+          kill -0 "$pid" 2>/dev/null || break
+          if out=$(REDISCLI_AUTH="$(tr -d '\n' < {{ (nova_redis_dir ~ '/admin.pass') | quote }})" {{ nova_redis_cli | quote }} --no-auth-warning --user admin -s "$t/s" ACL LIST 2>/dev/null) && [ -n "$out" ]; then break; fi
+          out=
+          sleep 0.1
+        done
+        if [ -z "$out" ]; then
+          if kill -0 "$pid" 2>/dev/null; then
+            kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true; why="did not answer the admin user in 10 s"
+          else
+            rc=0; wait "$pid" 2>/dev/null || rc=$?
+            why="exited rc=$rc"; [ "$rc" -gt 128 ] && why="$why (signal $((rc - 128)))"
+          fi
+          echo "REDIS ACL CHECK FAILED: a scratch redis-server given this users.acl $why; the running server and its users.acl were not touched. Its log: $(tail -5 "$t/log" 2>/dev/null | sed -E 's/[0-9a-f]{64}/REDACTED/g' | tr '\n' ' ')" >&2
+          rm -rf "$t"; return 1
+        fi
+        kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true
+        rm -rf "$t"
+        want=$(sed -n 's/^user \([^ ]*\) .*/\1/p' "$f" | sort | tr '\n' ' ')
+        got=$(printf '%s\n' "$out" | sed -n 's/^user \([^ ]*\) .*/\1/p' | sort | tr '\n' ' ')
+        [ "$want" = "$got" ] || { echo "REDIS ACL CHECK FAILED: the scratch server holds users ${got}but the file names ${want}; nothing was touched" >&2; return 1; }
+      }
+
+# redis_acl_out (macOS, darwin.yml: users.acl.next) is where a changed file goes; by default users.acl itself.
 - name: users.acl from the hashes of those passwords (written beside the live file, moved in only when it differs)
   ansible.builtin.shell: |
     set -eu
@@ -54,16 +95,25 @@
     {% endif %}
     {% endfor %}
     if cmp -s <(gen) "$d/users.acl"; then echo same; exit 0; fi
-    {% if not ansible_check_mode %}
+    {{ redis_acl_check_fn }}
+    {% if ansible_check_mode %}
+    # --check: the would-be file is checked in a temp dir (before the server is installed there is nothing to check with)
+    if [ -x {{ nova_redis_server | quote }} ]; then
+      c=$(mktemp -d /tmp/nova-redis-aclgen.XXXXXX); ( umask 077; gen > "$c/users.acl" )
+      redis_acl_check "$c/users.acl" || { rm -rf "$c"; exit 1; }
+      rm -rf "$c"
+    fi
+    {% else %}
     umask 077; t=$(mktemp "$d/users.acl.XXXXXX")
     gen > "$t"
-    chown {{ nova_redis_owner }}:{{ nova_redis_group }} "$t"; mv "$t" "$d/users.acl"
+    redis_acl_check "$t" || { rm -f "$t"; exit 1; }
+    chown {{ nova_redis_owner }}:{{ nova_redis_group }} "$t"; mv "$t" "$d/{{ redis_acl_out | default('users.acl') }}"
     {% endif %}
     echo changed
   args: { executable: /bin/bash }
   register: redis_acl
   changed_when: "'changed' in redis_acl.stdout"
-  check_mode: false   # under --check it only compares (nothing is written) and says whether a run would change the file
+  check_mode: false   # under --check it compares and checks a would-be file in a temp dir (nothing is written)
 
 - name: users.acl is pending until the running server has loaded it
   ansible.builtin.shell: "cmp -s {{ nova_redis_dir }}/users.acl {{ nova_redis_dir }}/users.acl.applied && echo applied || echo pending"
@@ -80,5 +130,5 @@
       cp {{ nova_redis_dir }}/users.acl {{ nova_redis_dir }}/users.acl.applied &&
       chown {{ nova_redis_owner }}:{{ nova_redis_group }} {{ nova_redis_dir }}/users.acl.applied
     redis_cli: >-
-      REDISCLI_AUTH="$(tr -d '\n' < {{ nova_redis_dir }}/admin.pass)" redis-cli --no-auth-warning --user admin
+      REDISCLI_AUTH="$(tr -d '\n' < {{ nova_redis_dir }}/admin.pass)" {{ nova_redis_cli }} --no-auth-warning --user admin
       -h {{ redis_bind[0] }} -p {{ nova_redis_port }}

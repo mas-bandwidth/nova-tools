@@ -1,6 +1,15 @@
 ---
 # The redis role (cmd/nova-fleet/redis.yml): one Redis on a Debian or Ubuntu machine, ACL users with a password each, an ACL
-# change applied live with ACL LOAD, a restart only for the config or the unit and only after a checkpoint.
+# change applied live with ACL LOAD, a restart only for the config or the unit and only after a checkpoint. On macOS
+# only an existing server's passwords and users.acl (darwin.yml): loaded only for a meant change, never restarted.
+- name: an existing server on macOS, its users.acl only
+  ansible.builtin.include_tasks: darwin.yml
+  when: ansible_facts['system'] == 'Darwin'
+
+- name: nothing else of the role applies on macOS
+  ansible.builtin.meta: end_host
+  when: ansible_facts['system'] == 'Darwin'
+
 - name: a Debian-family machine
   ansible.builtin.assert:
     that: ansible_facts['os_family'] == 'Debian'
