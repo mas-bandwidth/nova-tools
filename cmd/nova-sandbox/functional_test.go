@@ -90,13 +90,15 @@ func relayRefused(t *testing.T) bool {
 }
 
 // relayNotRun, on a host that refuses --net-allow, proves that refusal (exit 125 for want
-// of a usable user namespace, reason net_unenforceable, the command never ran, and the
-// AppArmor restriction named where it is on) and then skips what, the part of the test
-// that needs the relay. Elsewhere it returns and the caller goes on.
-func relayNotRun(t *testing.T, job, what string) {
+// of a usable user namespace, reason net_unenforceable, the command never ran, the
+// AppArmor restriction named where it is on) and logs "NOT RUN: <what>", which CI
+// reports; it is never a skip, and the caller returns. With NOVA_SANDBOX_REQUIRE_RELAY=1,
+// set on a leg that must run the relay, a refused relay fails the test instead. Where the
+// relay works it returns false and the caller goes on.
+func relayNotRun(t *testing.T, job, what string) bool {
 	t.Helper()
 	if !relayRefused(t) {
-		return
+		return false
 	}
 	marker := filepath.Join(job, "relay-not-run-marker")
 	code, _, stderr := sandbox(t, job, "--write", job, "--net-deny", "--net-allow", "127.0.0.1:1", "--", "/bin/sh", "-c", "touch "+marker)
@@ -110,7 +112,19 @@ func relayNotRun(t *testing.T, job, what string) {
 	}
 	_, err := os.Stat(marker)
 	assert.True(t, os.IsNotExist(err), "the command never started")
-	t.Skipf("%s: --net-allow is refused on this host (no usable user namespace for the relay); the refusal itself was checked", what)
+	notRun(t, what)
+	return true
+}
+
+// notRun logs "NOT RUN: <what>" for a part the refused relay kept from running, or fails
+// the test under NOVA_SANDBOX_REQUIRE_RELAY=1.
+func notRun(t *testing.T, what string) {
+	t.Helper()
+	if os.Getenv("NOVA_SANDBOX_REQUIRE_RELAY") == "1" {
+		t.Errorf("%s: --net-allow is refused on this host, and NOVA_SANDBOX_REQUIRE_RELAY=1 says this leg must run the relay", what)
+		return
+	}
+	t.Logf("NOT RUN: %s: --net-allow is refused on this host (no usable user namespace for the relay)", what)
 }
 
 // sandbox runs nova-sandbox with args from dir; returns exit code, stdout, stderr.
@@ -190,7 +204,7 @@ func TestCheckAndProbe(t *testing.T) {
 	}
 	for _, step := range allowMode {
 		if relayRefused(t) { // every --net-allow step is the wall's refusal, said as such
-			t.Logf("not run here: probe step %s: --net-allow is refused on this host", strings.Fields(step)[0])
+			notRun(t, "probe step "+strings.Fields(step)[0])
 			step = step[:strings.LastIndex(step, "got=")] + "got=wall_refused note=--net-allow is not enforceable"
 			assert.Contains(t, out, "name="+step)
 			continue
@@ -530,7 +544,9 @@ func TestNetDenyRefusesAConnect(t *testing.T) {
 		t.Skip("--net-deny is not enforceable on this machine: " + stderr)
 	}
 	assert.Equal(t, 1, code, "the kernel refused the connect")
-	relayNotRun(t, job, "the --net-allow connect")
+	if relayNotRun(t, job, "the --net-allow connect") {
+		return
+	}
 	code, _, stderr = sandbox(t, job, args("--net-deny", "--net-allow", l.Addr().String())...)
 	assert.Equal(t, 0, code, "--net-allow opens the named loopback port back up: "+stderr)
 }
@@ -565,7 +581,9 @@ func TestNetDenyClosesUDP(t *testing.T) {
 	code, _, stderr = sandbox(t, job, args("--net-deny")...)
 	assert.Equal(t, 1, code, "socket(AF_INET, SOCK_DGRAM) is refused: "+stderr)
 	assert.False(t, got(500*time.Millisecond))
-	relayNotRun(t, job, "UDP under --net-allow")
+	if relayNotRun(t, job, "UDP under --net-allow") {
+		return
+	}
 	code, _, stderr = sandbox(t, job, args("--net-deny", "--net-allow", addr)...)
 	assert.Equal(t, 1, code, "--net-allow reopens TCP only, even on the datagram's own port: "+stderr)
 	assert.False(t, got(500*time.Millisecond))
@@ -603,7 +621,9 @@ for name, f, t, p in kinds:
 		assert.Contains(t, closed, k+" eperm\n", "--net-deny: "+closed)
 	}
 	assert.NotContains(t, closed, "netlink eperm", "netlink stays open: "+closed)
-	relayNotRun(t, job, "the socket kinds under --net-allow")
+	if relayNotRun(t, job, "the socket kinds under --net-allow") {
+		return
+	}
 	allow := run("--net-deny", "--net-allow", "127.0.0.1:1")
 	assert.Contains(t, allow, "tcp ok\n")
 	assert.Contains(t, allow, "tcp6 ok\n")
@@ -728,7 +748,9 @@ print("sent")`, port)
 	case <-time.After(3 * time.Second):
 		t.Fatal("the control's connection never arrived")
 	}
-	relayNotRun(t, job, "Fast Open and listen under --net-allow")
+	if relayNotRun(t, job, "Fast Open and listen under --net-allow") {
+		return
+	}
 	code, out, stderr = sandbox(t, job, append(allow, "--", "python3", "-c", tfo)...)
 	assert.NotEqual(t, 0, code, out)
 	assert.Contains(t, stderr, "PermissionError", "sendto with MSG_FASTOPEN is refused")

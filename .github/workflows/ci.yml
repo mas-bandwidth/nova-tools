@@ -107,6 +107,16 @@ jobs:
           NOVA_CONTRACT_STRICT: "1" # a missing dependency fails the fault contract rows instead of skipping them
         # -count=1: these tests run redis-server, postgres and sops, which the test cache cannot see
         run: go test -count=1 -p 4 -tags functional,slow ./...
+      # nova-sandbox's --net-allow relay needs a user namespace this runner may refuse (Ubuntu's AppArmor
+      # restriction, and no profile for a CI build's binary). There each relay test proves the refusal and logs
+      # NOT RUN, which is not a skip; this step names each one. No runner for this repository can run the relay
+      # today; a leg that can sets NOVA_SANDBOX_REQUIRE_RELAY=1, which makes a refused relay fail.
+      - name: sandbox relay, what was not run here
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          go test -count=1 -tags functional -run 'NetAllow|NetDeny|CheckAndProbe|MinimalWallsRefuseSysV' -v ./cmd/nova-sandbox >"$RUNNER_TEMP/relay.log" 2>&1 || { tail -50 "$RUNNER_TEMP/relay.log"; exit 1; }
+          grep -o 'NOT RUN: .*' "$RUNNER_TEMP/relay.log" | sort -u | sed 's/^NOT RUN: /::warning title=Not run here::/' || echo "the relay ran: nothing was left out"
 
   functional-macos:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository

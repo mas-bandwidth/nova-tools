@@ -166,7 +166,7 @@ func TestFunctionalMinimalWallsRefuseSysVAndMqueue(t *testing.T) {
 	want := "shmget=EPERM msgget=EPERM semget=EPERM mq_open=EPERM mq_existing=EPERM"
 	extras := [][]string{{}, {"--net-deny"}}
 	if relayRefused(t) { // functional_test.go's relayNotRun proves that refusal
-		t.Log("not run here: the minimal wall under --net-allow: --net-allow is refused on this host")
+		notRun(t, "the minimal wall under --net-allow")
 	} else {
 		extras = append(extras, []string{"--net-deny", "--net-allow", "localhost:1"})
 	}

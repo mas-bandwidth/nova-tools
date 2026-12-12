@@ -110,7 +110,9 @@ func ownListener(t *testing.T, port int) (*counted, string) {
 func TestFunctionalNetAllowReachesOnlyTheNamedPair(t *testing.T) {
 	t.Parallel()
 	job, _ := scratch(t)
-	relayNotRun(t, job, "the named pair against real listeners")
+	if relayNotRun(t, job, "the named pair against real listeners") {
+		return
+	}
 	self := bin(t)
 	port, a4, a6 := loopbackPair(t)
 	_, b4, b6 := loopbackPair(t)

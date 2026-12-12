@@ -319,7 +319,19 @@ func walk(t *testing.T, w relayWalk) []string {
 	if w.noFilter {
 		want = append(want, relayAddr{false, 9})
 	}
-	_, err := readRelay(recv, want, check)
+	got, err := readRelay(recv, want, check)
+	// What readRelay returns is what the record says the parent holds: the listeners served
+	// on success, or the ones the caller closes on an error. A difference is the code and
+	// the trace parting ways, whatever the model would accept.
+	var returned []string
+	for _, l := range got {
+		n := traceName(l.addr)
+		if r.bad[l.fd] {
+			n = "bad"
+		}
+		returned = append(returned, n)
+	}
+	require.Equal(t, setOf(r.s.relayed), setOf(returned), "readRelay returned other listeners than the trace records as relayed")
 	switch {
 	case eof:
 		r.s.parent, r.s.relayed = "refused", nil

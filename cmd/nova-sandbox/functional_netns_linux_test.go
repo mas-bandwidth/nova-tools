@@ -7,7 +7,7 @@ package main
 // (a kernel without Ubuntu's AppArmor restriction, such as WSL2's, or an Ubuntu host with
 // nova-fleet's sandbox-apparmor profile on the binary), the relay and every probe of it
 // run; where it refuses one, relayNotRun proves the refusal (exit 125, the command never
-// starts) and skips the test.
+// starts) and logs NOT RUN, which is not a skip.
 
 import (
 	"bytes"
@@ -78,7 +78,9 @@ func relayRun(t *testing.T, job, allow string, argv ...string) (int, string, str
 func TestFunctionalNetAllowRelay(t *testing.T) {
 	t.Parallel()
 	job, _ := scratch(t)
-	relayNotRun(t, job, "the relay")
+	if relayNotRun(t, job, "the relay") {
+		return
+	}
 	self := bin(t)
 	srv := echoServer(t, "tcp4", "127.0.0.1:0")
 	_, p, _ := net.SplitHostPort(srv.addr)
@@ -219,7 +221,9 @@ func probeLines(out string) map[string]string {
 func TestFunctionalNetAllowRelayProbes(t *testing.T) {
 	t.Parallel()
 	job, _ := scratch(t)
-	relayNotRun(t, job, "the probes of the relay")
+	if relayNotRun(t, job, "the probes of the relay") {
+		return
+	}
 	srv := echoServer(t, "tcp4", "127.0.0.1:0")
 	_, p, _ := net.SplitHostPort(srv.addr)
 	port, _ := strconv.Atoi(p)
@@ -300,7 +304,9 @@ func i386Exit() []byte {
 func TestFunctionalNetAllowRelayKillsOtherArchitectures(t *testing.T) {
 	t.Parallel()
 	job, _ := scratch(t)
-	relayNotRun(t, job, "the other architectures under the relay")
+	if relayNotRun(t, job, "the other architectures under the relay") {
+		return
+	}
 	if runtime.GOARCH != "amd64" {
 		t.Skip("i386 and x32 are x86_64's; this is " + runtime.GOARCH)
 	}
@@ -339,7 +345,9 @@ func procStat(pid int) (fds, rssKiB int) {
 func TestFunctionalNetAllowRelayStaysBounded(t *testing.T) {
 	t.Parallel()
 	job, _ := scratch(t)
-	relayNotRun(t, job, "the relay's bound")
+	if relayNotRun(t, job, "the relay's bound") {
+		return
+	}
 	srv := echoServer(t, "tcp4", "127.0.0.1:0")
 	script := `
 import socket, sys, time
@@ -399,7 +407,9 @@ sample:
 func TestFunctionalNetAllowRelayAsRoot(t *testing.T) {
 	t.Parallel()
 	job, _ := scratch(t)
-	relayNotRun(t, job, "the relay as root")
+	if relayNotRun(t, job, "the relay as root") {
+		return
+	}
 	if os.Geteuid() != 0 {
 		t.Skip("runs as root; this test runs as uid " + strconv.Itoa(os.Geteuid()))
 	}
