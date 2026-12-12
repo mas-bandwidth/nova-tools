@@ -40,6 +40,10 @@
       set -euo pipefail
       home={{ sdk_dotnet_home | quote }}
       stage=$(mktemp -d {{ (sdk_dir ~ '/.stage-dotnet-XXXXXX') | quote }}); trap 'rm -rf "$stage"' EXIT
+      # mktemp's directory is 0700, and cp -p below copies the mode of "$stage/." onto the dotnet directory itself: made
+      # 0755 first, so the dotnet directory stays readable by other logins (a shared SDK's runner login; mini-m5,
+      # 2026-12-12: dotnet-10.0.403 left drwx------)
+      chmod 0755 "$stage"
       tar -xzf {{ (sdk_dir ~ '/dl/' ~ (item[sdk_platform].url | basename)) | quote }} -C "$stage"
       rm -f "$stage/dotnet" "$stage/LICENSE.txt" "$stage/ThirdPartyNotices.txt"
       cp -Rp "$stage/." "$home/"

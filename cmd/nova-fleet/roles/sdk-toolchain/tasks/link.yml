@@ -21,6 +21,19 @@
   changed_when: sdk_shared_others_write.stdout | length > 0
   when: not ansible_check_mode
 
+# And nothing in it closed to them: an installer that leaves a directory 0700 or a file 0600 (a mktemp stage moved or
+# copied into place) is opened, as the step above closes what others may write. The same paths as the check below,
+# which then proves it.
+- name: nothing in the shared SDK is closed to other logins
+  ansible.builtin.shell: |
+    set -eu
+    d={{ (nova_shared_dir ~ '/sdk') | quote }}
+    find "$d" -xdev -path "$d/dotnet-home/.nuget" -prune -o ! -type l \( ! -perm -o+r -o \( -type d ! -perm -o+x \) \) -print -exec chmod o+rX {} +
+  args: { executable: /bin/sh }
+  register: sdk_shared_others_read
+  changed_when: sdk_shared_others_read.stdout | length > 0
+  when: not ansible_check_mode
+
 # dotnet-home/.nuget is not read: it is NuGet's user config (mode 0600 by design), which main.yml removes before this
 # runs, and which a runner whose DOTNET_CLI_HOME still names the shared SDK's dotnet-home writes again until its unit
 # names its own CLI home. No other login reads it, and under --check it was never removed.
