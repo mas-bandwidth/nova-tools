@@ -152,6 +152,7 @@
     - name: an unprivileged program still gets no user namespace (the fleet login, no profile)
       ansible.builtin.command: { argv: [unshare, -Urn, "true"] }
       register: nsa_unshare
+      check_mode: false   # it changes nothing, so --check asks it too
       changed_when: false
       failed_when: nsa_unshare.rc == 0 and (nsa_after.content | b64decode | trim) == '1'
 
