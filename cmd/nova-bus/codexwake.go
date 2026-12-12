@@ -63,9 +63,9 @@ type codexWake struct {
 	lanes                                 map[string]string // every other stream's woken mark, by lane (laneOf)
 	sentAt                                int64             // the rollout's size when that wake was queued
 	waiting                               []codexMsg        // saved, not yet named in a wake
-	tries, limit                          int    // definite failures of the waiting wake, and how many it gets
-	checked                               int64  // the rollout's size when unknown faults were last looked for
-	recovered                             bool   // recover has run, under the name's claim
+	tries, limit                          int               // definite failures of the waiting wake, and how many it gets
+	checked                               int64             // the rollout's size when unknown faults were last looked for
+	recovered                             bool              // recover has run, under the name's claim
 }
 
 var (
@@ -90,8 +90,8 @@ type codexRecord struct {
 // stream other than the hook's own).
 type codexFault struct {
 	lane, last, first, result, start, err string
-	attempts                        int
-	size                            int64
+	attempts                              int
+	size                                  int64
 }
 
 func codexDir(s sys, name, thread string) string {
