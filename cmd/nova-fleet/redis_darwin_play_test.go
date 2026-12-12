@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -156,4 +157,13 @@ func TestRedisScratchCheckCleansUpAndPrecedesAStart(t *testing.T) {
 	require.GreaterOrEqual(t, check, 0)
 	assert.Less(t, check, taskIndex(tasks, "enabled and running"))
 	assert.Contains(t, asText(tasks[check]["ansible.builtin.shell"]), "redis_acl_check {{ nova_redis_dir }}/users.acl")
+}
+
+// The scratch check's temp dirs follow TMPDIR: a CI runner's wall may have no /tmp (it sets TMPDIR instead).
+func TestRedisScratchDirsFollowTMPDIR(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile("roles/redis/tasks/acl.yml")
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), "mktemp -d /tmp/", "a hard-coded /tmp fails where only TMPDIR exists")
+	assert.Contains(t, string(b), `mktemp -d "${TMPDIR:-/tmp}/nova-redis-aclcheck.XXXXXX"`)
 }

@@ -50,7 +50,7 @@
         trap 'kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rm -rf "$t"' EXIT
         trap 'exit 1' INT TERM HUP
         [ -x {{ nova_redis_server | quote }} ] || { echo "REDIS ACL CHECK FAILED: no {{ nova_redis_server }} to check users.acl with; nothing was touched" >&2; exit 1; }
-        t=$(mktemp -d /tmp/nova-redis-aclcheck.XXXXXX) || exit 1
+        t=$(mktemp -d "${TMPDIR:-/tmp}/nova-redis-aclcheck.XXXXXX") || exit 1
         ( umask 077; cp "$f" "$t/users.acl" )
         {{ nova_redis_server | quote }} --port 0 --unixsocket "$t/s" --unixsocketperm 700 --dir "$t" --aclfile "$t/users.acl" \
           --save '' --appendonly no --daemonize no --logfile "$t/log" >/dev/null 2>&1 &
@@ -100,7 +100,7 @@
     {% if ansible_check_mode %}
     # --check: the would-be file is checked in a temp dir (before the server is installed there is nothing to check with)
     if [ -x {{ nova_redis_server | quote }} ]; then
-      c=$(mktemp -d /tmp/nova-redis-aclgen.XXXXXX); trap 'rm -rf "$c"' EXIT; trap 'exit 1' INT TERM HUP
+      c=$(mktemp -d "${TMPDIR:-/tmp}/nova-redis-aclgen.XXXXXX"); trap 'rm -rf "$c"' EXIT; trap 'exit 1' INT TERM HUP
       ( umask 077; gen > "$c/users.acl" )
       redis_acl_check "$c/users.acl" || exit 1
     fi
