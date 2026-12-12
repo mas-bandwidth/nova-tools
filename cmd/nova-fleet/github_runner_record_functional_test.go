@@ -285,3 +285,35 @@ func TestFunctionalRunnerGroupReadParsesItsFields(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "GROUP id=[7] restricted=False workflows= found=True")
 }
+
+// A held runner (github_runner_hold, by directory basename) is not waited for online: the filter drops exactly the held
+// runners of this slug (another slug's, a -01 and a -1x are not this slug's runner 1); the receipt counts online over
+// every wanted runner and says how many are held; the assert passes with a held runner offline and fails with an
+// unheld one offline.
+func TestFunctionalRunnerHoldLeavesOnlyTheHeldOnesOffline(t *testing.T) {
+	t.Parallel()
+	const file = "roles/github-runner/tasks/scope.yml"
+	tasks := taskRange(t, file, "the wanted runners that must come online", "the runners as GitHub lists them")
+	tasks = append(tasks, map[string]any{"name": "print", "ansible.builtin.debug": map[string]any{"msg": "ONLINE-WANT={{ github_runner_want_online | join(',') }}"}})
+	tasks = append(tasks, taskRange(t, file, "the runners' receipt", "")...)
+	vars := func(listed []string) map[string]any {
+		return map[string]any{
+			"github_runner_want":      []any{1, 2, 3},
+			"github_runner_slug":      "o-r",
+			"github_runner_hold":      []any{"o-r-2", "x-y-1", "o-r-01", "o-r-1x"},
+			"github_runner_name_stem": "h",
+			"github_runner_verify":    true,
+			"github_runner_scope":     "repo",
+			"github_runner_path":      "o/r",
+			"github_runner_gh":        "gh",
+			"github_runner_listed":    map[string]any{"rc": 0, "stdout_lines": listed},
+		}
+	}
+	out, err := runTasksLocally(t, tasks, vars([]string{"h-1 online", "h-2 offline", "h-3 online"}), nil)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "ONLINE-WANT=1,3")
+	assert.Contains(t, out, "RUNNERS localhost want=3 held=1 online=2 listed=h-1,h-2,h-3")
+	out, err = runTasksLocally(t, tasks, vars([]string{"h-1 offline", "h-2 online", "h-3 online"}), nil)
+	require.Error(t, err, out)
+	assert.Contains(t, out, "are not all online in GitHub")
+}
