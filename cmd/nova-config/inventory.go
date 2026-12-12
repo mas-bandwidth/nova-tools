@@ -192,6 +192,10 @@ func build(machines []Row, services []Row, local string) (*inventory, error) {
 			}
 			hv["nova_runner_deploy_keys"] = ks
 		}
+		// the health play's swap threshold (roles/health, nova_health_swap_warn_pct); unset keeps the disk's
+		if n, err := strconv.Atoi(v["swap_warn_pct"]); err == nil {
+			hv["nova_health_swap_warn_pct"] = n
+		}
 		if host, port, _ := parseWslHost(v["wsl_host"]); host != "" { // checked by wslGuests
 			hv["ansible_port"], hv["nova_wsl_host"] = port, host
 		}

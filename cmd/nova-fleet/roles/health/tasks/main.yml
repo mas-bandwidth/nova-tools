@@ -367,6 +367,7 @@
         Nice=19
         Environment=DISK_WARN_PCT={{ nova_health_disk_warn_pct }}
         Environment=DISK_CRIT_PCT={{ nova_health_disk_crit_pct }}
+        Environment=DISK_SWAP_WARN_PCT={{ nova_health_swap_warn_pct | int }}
         ExecStart=/usr/local/sbin/nova-disk-report {{ ansible_facts['getent_passwd'][ansible_facts['user_id']][4] | quote }}
     - ext: timer
       content: |
@@ -660,7 +661,7 @@
     s=$(systemctl show -p OOMScoreAdjust --value {{ nova_health_ssh_unit }}.service 2>/dev/null || echo ?)
     m=$(systemctl show -p MemoryMax --value user-{{ ansible_facts['user_uid'] }}.slice 2>/dev/null || echo ?)
     l=$(prlimit --pid "$(systemctl show -p MainPID --value user@{{ ansible_facts['user_uid'] }}.service)" --memlock --raw --noheadings --output HARD 2>/dev/null || echo ?)
-    d=$(DISK_NO_LOG=1 DISK_WARN_PCT={{ nova_health_disk_warn_pct }} DISK_CRIT_PCT={{ nova_health_disk_crit_pct }} bash -s {{ nova_home }} < /usr/local/sbin/nova-disk-report 2>/dev/null || df -P / | awk 'NR==2{print "DISK root=" $5}')
+    d=$(DISK_NO_LOG=1 DISK_WARN_PCT={{ nova_health_disk_warn_pct }} DISK_SWAP_WARN_PCT={{ nova_health_swap_warn_pct | int }} DISK_CRIT_PCT={{ nova_health_disk_crit_pct }} bash -s {{ nova_home }} < /usr/local/sbin/nova-disk-report 2>/dev/null || df -P / | awk 'NR==2{print "DISK root=" $5}')
     echo "journal=$j panic=$p ssh_oom=${s:-unset} slice_max=$m user_memlock=$l | $d"
   args: { executable: /bin/bash }
   become: true

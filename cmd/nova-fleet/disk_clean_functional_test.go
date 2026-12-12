@@ -440,6 +440,40 @@ func TestFunctionalDiskReportSaysCritAtNinetyFive(t *testing.T) {
 	}
 }
 
+// Swap has its own threshold (DISK_SWAP_WARN_PCT, the disk's when unset): a full swap warns under the disk's line,
+// not under a swap line of 100 (never), and the line names the swap's limit when it differs.
+func TestFunctionalDiskReportSwapHasItsOwnThreshold(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skip("nova-disk-report runs df and reads a meminfo: Linux only")
+	}
+	meminfo := filepath.Join(t.TempDir(), "meminfo")
+	if err := os.WriteFile(meminfo, []byte("MemTotal: 1000 kB\nSwapTotal: 8000 kB\nSwapFree: 0 kB\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run := func(env ...string) string {
+		cmd := exec.Command("bash", "roles/health/files/nova-disk-report", t.TempDir())
+		cmd.Env = append(os.Environ(), append([]string{"DISK_NO_LOG=1", "DISK_MEMINFO=" + meminfo, "DISK_WARN_PCT=100", "DISK_CRIT_PCT=101"}, env...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("nova-disk-report: %v: %s", err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	// the disk's threshold under the full swap, the swap's unset: swap warns
+	if out := run("DISK_WARN_PCT=85"); !strings.HasPrefix(out, "DISK-WARN ") || !strings.HasSuffix(out, " swap=100% over 85%: swap") {
+		t.Errorf("the disk's threshold, no swap threshold: %s", out)
+	}
+	// the swap's own 100: never warns on swap
+	if out := run("DISK_WARN_PCT=99", "DISK_SWAP_WARN_PCT=100"); !strings.HasPrefix(out, "DISK ") {
+		t.Errorf("swap threshold 100: %s", out)
+	}
+	// the swap's own line under it, the disk's over the disk: warns on swap, naming the swap's limit
+	if out := run("DISK_SWAP_WARN_PCT=50"); !strings.HasPrefix(out, "DISK-WARN ") || !strings.HasSuffix(out, " over 100% (swap 50%): swap") {
+		t.Errorf("swap threshold 50: %s", out)
+	}
+}
+
 // A Go test's temp dir on a tmpfs goes by its age alone, even holding a git fixture or a lock (those kept every functional
 // test's origin.git for ever and filled amd-2's and amd-3's tmpfs /tmp, 2026-12-03); a changed-within-the-age one, a name
 // that is not a test's, and a process-held one stay; off unless DISK_CLEAN_TEST_AGE_MIN is set. /dev/shm is a tmpfs.

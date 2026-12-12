@@ -40,7 +40,10 @@ CREATE INDEX IF NOT EXISTS history_kind_name ON config.history (kind, name, id);
 -- no sudo ('' is none: the plays log in as user for everything). wsl_host makes
 -- the machine a WSL2 distro on another machine's Windows, kept with interop
 -- off: <machine>:<port>, the machine whose WSL2 distro manages that Windows
--- and the port this distro's sshd listens on ('' is none).
+-- and the port this distro's sshd listens on ('' is none). swap_warn_pct is
+-- the percent of swap used over which the health play's disk report warns
+-- (NULL: the disk's threshold; 100: never), for a machine whose small swap
+-- sits full of cold pages while plenty of memory is free.
 CREATE TABLE IF NOT EXISTS config.machines (
     name       text PRIMARY KEY CONSTRAINT machines_name_pattern CHECK (name ~ '^[a-z0-9][a-z0-9-]*$'),
     "user"     text NOT NULL,
@@ -62,7 +65,8 @@ CREATE TABLE IF NOT EXISTS config.machines (
     routes     text NOT NULL DEFAULT '' CHECK (routes ~ '^([a-z0-9][a-z0-9-]*(,[a-z0-9][a-z0-9-]*)*)?$'),
     runner_deploy_keys text NOT NULL DEFAULT '',
     "admin"    text NOT NULL DEFAULT '' CHECK ("admin" ~ '^([a-z_][a-z0-9_-]{0,31})?$'),
-    wsl_host   text NOT NULL DEFAULT ''
+    wsl_host   text NOT NULL DEFAULT '',
+    swap_warn_pct integer CHECK (swap_warn_pct BETWEEN 0 AND 100)
 );
 -- A machines table made before the runner_env column gets it here; on one that has it this does nothing.
 ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS runner_env text NOT NULL DEFAULT '{}' CHECK (runner_env LIKE '{%}');
@@ -78,6 +82,8 @@ ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS runner_deploy_keys text NOT
 ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS "admin" text NOT NULL DEFAULT '' CHECK ("admin" ~ '^([a-z_][a-z0-9_-]{0,31})?$');
 -- A machines table made before the wsl_host column gets it here ('': none); on one that has it this does nothing.
 ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS wsl_host text NOT NULL DEFAULT '';
+-- A machines table made before the swap_warn_pct column gets it here (NULL: the disk's threshold); on one that has it this does nothing.
+ALTER TABLE config.machines ADD COLUMN IF NOT EXISTS swap_warn_pct integer CHECK (swap_warn_pct BETWEEN 0 AND 100);
 -- A machines table made before the roles git and infra checks roles against bench, runner and services only (the same
 -- name, machines_roles_check): its check is replaced by the one above; on one that has it this does nothing.
 DO $$

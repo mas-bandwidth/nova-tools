@@ -11,7 +11,7 @@ import (
 
 func TestColumns(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, []string{"address", "public", "user", "os", "arch", "cores", "roles", "routes", "runners", "runner_scopes", "windows_runners", "windows_admin_runners", "runner_env", "runner_deploy_keys", "admin", "wsl_host", "note"}, Columns[Machine]())
+	assert.Equal(t, []string{"address", "public", "user", "os", "arch", "cores", "roles", "routes", "runners", "runner_scopes", "windows_runners", "windows_admin_runners", "runner_env", "runner_deploy_keys", "admin", "wsl_host", "swap_warn_pct", "note"}, Columns[Machine]())
 	assert.Equal(t, []string{"harness", "model", "pronouns", "note", "enabled", "startup"}, Columns[Friend]())
 	assert.Equal(t, []string{"machine", "argv", "seat", "keys", "every", "keepalive", "enabled", "env", "log", "url", "aliases", "description", "user"}, Columns[Service]())
 	assert.Equal(t, []string{"url", "api", "key", "models_url", "balance_url", "concurrency", "note", "enabled"}, Columns[Provider]())

@@ -96,6 +96,7 @@ var kinds = map[string]*kind{
 			{name: "runner_deploy_keys", typ: "deploykeys"},
 			{name: "admin", typ: "word", word: gitUser},
 			{name: "wsl_host", typ: "wslhost"},
+			{name: "swap_warn_pct", typ: "int", null: true},
 			{name: "note", typ: "text", cut: true, free: true},
 		}},
 	"service": {name: "service", table: "services", check: checkService,
@@ -846,6 +847,9 @@ func checkMachine(r Row) error {
 		if r.F["windows_runners"] != "" || r.F["windows_admin_runners"] != "" {
 			p = append(p, fmt.Sprintf("machine %s: a WSL guest (wsl_host %s) has interop off, so it sets no Windows runners; give them to %s", r.Name, host, host))
 		}
+	}
+	if n, err := strconv.Atoi(r.F["swap_warn_pct"]); err == nil && n > 100 {
+		p = append(p, fmt.Sprintf("machine %s: swap_warn_pct %d is over 100; 100 never warns on swap, default the disk's threshold", r.Name, n))
 	}
 	admins, err := parseAdmins(r.F["windows_admin_runners"])
 	if err != nil {

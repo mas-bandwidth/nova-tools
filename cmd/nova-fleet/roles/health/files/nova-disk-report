@@ -1,10 +1,14 @@
 #!/bin/bash
 # nova-disk-report [home]: one DISK line for this machine (fleet/health.yml): the use of / and of the home filesystem
 # (when it is another one) and of swap, in percent. Over DISK_WARN_PCT (80) on any of them the line is DISK-WARN at
-# journal priority warning, naming each one over; else DISK at notice. Also printed on stdout.
+# journal priority warning, naming each one over; else DISK at notice. Also printed on stdout. Swap has its own line,
+# DISK_SWAP_WARN_PCT (DISK_WARN_PCT when unset; 100 never warns): a small swap full of cold pages beside plenty of free
+# memory is normal on a build machine (five fleet machines, 2026-12-12: 4-8 GB swap at 99-100%, 16-106 GB
+# available), so a machine where it is says so in its own threshold, and DISK-CRIT never comes from swap.
 set -u
 HOMEDIR=${1:-$HOME}
 WARN=${DISK_WARN_PCT:-80}
+SWAP_WARN=${DISK_SWAP_WARN_PCT:-$WARN}
 MEMINFO=${DISK_MEMINFO:-/proc/meminfo}
 use() { df -P "$1" 2>/dev/null | awk 'NR == 2 {sub("%", "", $5); print $5 " " $6}'; }
 read -r root_pct root_mnt <<< "$(use /)"
@@ -18,10 +22,12 @@ if [ -n "${home_mnt:-}" ] && [ "$home_mnt" != "${root_mnt:-}" ]; then
   [ "$home_pct" -gt "$WARN" ] && over="$over home"
 fi
 line="$line swap=${swap_pct}%"
-[ "$swap_pct" -gt "$WARN" ] && over="$over swap"
+[ "$swap_pct" -gt "$SWAP_WARN" ] && over="$over swap"
 host=$(hostname -s)
+limit="${WARN}%"
+[ "$SWAP_WARN" = "$WARN" ] || limit="$limit (swap ${SWAP_WARN}%)"
 if [ -n "$over" ]; then
-  msg="DISK-WARN $host $line over ${WARN}%:$over"; pri=warning
+  msg="DISK-WARN $host $line over ${limit}:$over"; pri=warning
   # 95% and over is a machine whose next build dies (space, 2026-12-03: 71% to 100% in under 6 hours, nothing said): DISK-CRIT
   # at journal priority crit, which every priority filter (journalctl -p err, a log shipper's alert rule) shows
   CRIT=${DISK_CRIT_PCT:-95}

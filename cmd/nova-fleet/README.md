@@ -2464,8 +2464,9 @@ cache trim and the reserve capacity below.
   drop-ins, a `nova-pg-dump.timer` with no `nova-pg-dump.service`, the hand `~/.config/systemd/user/service.d/90-nova-memlock.conf`,
   v1's `actions.runner.mas-bandwidth-nova-sprint.*` units and an unregistered `~/actions-runner-nova-sprint-*`.
 - `nova-disk-report` every hour from `nova-disk-report.timer`: one line in the journal for /, the home filesystem
-  and swap, `DISK-WARN` at priority warning over `nova_health_disk_warn_pct`, `DISK-CRIT` at priority crit at or over
-  `nova_health_disk_crit_pct` (95). `nova-fleet health` fails by name on either.
+  and swap, `DISK-WARN` at priority warning over `nova_health_disk_warn_pct` (swap: over `nova_health_swap_warn_pct`, the
+  disk's unless the machine's registry row sets `swap_warn_pct`; 100 never warns), `DISK-CRIT` at priority crit at or over
+  `nova_health_disk_crit_pct` (95) for / and home only. `nova-fleet health` fails by name on either.
 - `nova-disk-clean` every hour from `nova-disk-clean.timer`, as the login: a top-level entry it owns in
   `nova_health_disk_clean_dirs` (`/tmp`) or a runner's `TMPDIR` goes whole once nothing under it changed (ctime, which an unpack cannot set back) for
   `nova_health_disk_clean_age_min`, it holds no socket, FIFO, `.git`, quarantine, pid or lock file, and no process of
@@ -2561,7 +2562,8 @@ tail /Library/Logs/nova-files-watch.log            # a Mac: who held the files
 | `nova_health_log_maxsize`, `nova_health_log_trim`, `nova_health_log_files` | `1G`, 4 GiB, syslog and kern.log | `0` trim is off |
 | `nova_health_user_memory_max_pct` | `85` | `0` is no limit |
 | `nova_health_slice_priority`, `nova_health_system_slice_weight`, `nova_health_user_slice_weight` | `true`, `10000`, `1` | cross-slice priority on `bench` and `runner` hosts |
-| `nova_health_disk_report`, `nova_health_disk_warn_pct`, `nova_health_disk_on_calendar` | `true`, `80`, every 6 hours | |
+| `nova_health_disk_report`, `nova_health_disk_warn_pct`, `nova_health_disk_on_calendar` | `true`, `85`, hourly | |
+| `nova_health_swap_warn_pct` | `nova_health_disk_warn_pct` | swap's own DISK-WARN line; per machine from its registry row (`nova-config machine set <m> --swap_warn_pct 100`); `100` never warns |
 | `nova_health_disk_clean`, `nova_health_disk_clean_dirs`, `nova_health_disk_clean_caches` | `true`, `/tmp`, `~/.cache/go-build` | |
 | `nova_health_disk_clean_age_min`, `nova_health_disk_clean_pressed_min`, `nova_health_disk_clean_on_calendar` | `2880`, `360`, hourly | minutes |
 | `nova_health_files_watch`, `nova_health_files_watch_interval`, `nova_health_files_watch_max`, `nova_health_files_watch_top` | `true`, `10`, `50000`, `10` | a Mac; seconds, open files, processes |

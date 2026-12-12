@@ -269,9 +269,12 @@ type Machine struct {
 	// WslHost makes the machine a WSL2 distro on another machine's Windows, kept with interop off: <machine>:<port>, the
 	// machine whose WSL2 distro manages that Windows and the port this distro's sshd listens on; "" for none
 	WslHost string `json:"wsl_host"`
-	Note    string `json:"note"`
-	Created string `json:"created"`
-	Updated string `json:"updated"`
+	// SwapWarnPct is the percent of swap used over which the health play's disk report warns; nil for the disk's
+	// threshold, 100 for never (a small swap full of cold pages beside plenty of free memory)
+	SwapWarnPct *int   `json:"swap_warn_pct"`
+	Note        string `json:"note"`
+	Created     string `json:"created"`
+	Updated     string `json:"updated"`
 }
 
 // Friend is an AI that works on the fleet, named by its bus name.

@@ -38,6 +38,10 @@ nova_health_disk_report: true
 nova_health_disk_warn_pct: 85   # DISK-WARN when under 15% is free
 nova_health_disk_on_calendar: hourly   # was every 6 hours: space went 71% to 100% between two reports (2026-12-03)
 nova_health_disk_crit_pct: 95   # DISK-CRIT (journal priority crit) at or over this percent
+# Swap's own DISK-WARN line (files/nova-disk-report): the disk's by default; 100 never warns. A machine whose small swap
+# sits full of cold pages while plenty of memory is free sets it per host, from its registry row: nova-config machine set
+# <machine> --swap_warn_pct 100 (the inventory's nova_health_swap_warn_pct).
+nova_health_swap_warn_pct: "{{ nova_health_disk_warn_pct }}"
 
 # The disk clean: every hour, as the login, what jobs leave and nothing else removes (files/nova-disk-clean): a
 # top-level entry of /tmp, of these dirs and of each runner's TMPDIR unchanged for the age and held by no process, and

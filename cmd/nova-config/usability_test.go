@@ -33,7 +33,7 @@ func TestVerbHelp(t *testing.T) {
 		}
 	}
 	_, out, _ := h.run(t, "machine", "add", "--help")
-	assert.Contains(t, out, "machine fields: name, address, public, user, os, arch, cores, roles, routes, runners, runner_scopes, windows_runners, windows_admin_runners, runner_env, runner_deploy_keys, admin, wsl_host, note")
+	assert.Contains(t, out, "machine fields: name, address, public, user, os, arch, cores, roles, routes, runners, runner_scopes, windows_runners, windows_admin_runners, runner_env, runner_deploy_keys, admin, wsl_host, swap_warn_pct, note")
 	assert.Contains(t, out, "--user <text>")
 	for _, p := range paths[6:] { // the banner names each verb path
 		assert.Contains(t, usage, "nova-config "+strings.Join(p, " "))
