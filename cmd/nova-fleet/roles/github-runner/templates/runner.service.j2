@@ -94,6 +94,11 @@ BindPaths={{ github_runner_tmp }}:/tmp
 {% for p in github_runner_write_paths %}
 ReadWritePaths={{ p }}
 {% endfor %}
+{% if github_runner_ci_build_slots | int > 0 %}
+# the machine's build slots (CI rules, build_slot): one pool every runner shares, so not under the private /var/tmp;
+# optional (-), so a unit still starts while the pool is missing (its jobs then run without a slot)
+ReadWritePaths=-{{ github_runner_ci_build_dir }}
+{% endif %}
 {% if github_runner_uid is defined %}
 # rootless podman: its run root (per boot) and its storage (containers.yml)
 ReadWritePaths=-{{ github_runner_run_dir }}

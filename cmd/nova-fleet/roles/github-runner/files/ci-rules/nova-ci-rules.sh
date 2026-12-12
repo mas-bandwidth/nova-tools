@@ -6,9 +6,13 @@
 #
 #   started             a push outside the allowed branches (push-branches) and tags is refused; then the hook the .env held before
 #                       (NOVA_CI_CHAIN_JOB_STARTED) runs; then a push, pull_request or merge_group job gets a watchdog
-#   completed           the watchdog is stopped; NOVA_CI_CHAIN_JOB_COMPLETED runs; a job the watchdog stopped fails
+#                       a job of a build-repos repository first takes one of the machine's build-slots (nova-reserve)
+#   completed           the watchdog is stopped and the build slot freed; NOVA_CI_CHAIN_JOB_COMPLETED runs; with
+#                       clean-workspace on, the job's workspace and temp directory are emptied; a job the watchdog
+#                       stopped fails
 #   watchdog W DEADLINE (internal) at DEADLINE (unix seconds) kills every process under Runner.Worker W but the hooks
-#   apply LIMIT BRANCHES [DIR..]
+#   hold WORKER         (internal) holds a build slot until WORKER is gone
+#   apply LIMIT BRANCHES [DIR..]   (NOVA_CI_CLEAN_WORKSPACE, NOVA_CI_BUILD_SLOTS, NOVA_CI_BUILD_REPOS from the environment)
 #                       (nova-fleet) puts the hooks, LIMIT and BRANCHES (the allowed push branch globs, one word, split
 #                       at blanks) into each runner directory (DIR, or every running runner) and restarts an idle
 #                       runner whose .env changed
@@ -17,7 +21,8 @@
 #   push-ok REF, limited EVENT, overdue NOW DEADLINE, limit-text SECONDS, on-battery < `pmset -g batt` output,
 #   cgroup-of < /proc/self/cgroup, sample PEAK ANON DIR (a cgroup directory: memory.current, memory.stat),
 #   ancestor PID NAME < "pid ppid comm" lines, tree ROOT EXCLUDE < "pid ppid command" lines,
-#   env-edit HOOKDIR < .env, inside DIR < paths, unlock DIR LISTING (LISTING: a file of git_paths's lines, or none)
+#   env-edit HOOKDIR < .env, inside DIR < paths, unlock DIR LISTING (LISTING: a file of git_paths's lines, or none),
+#   cleanable KIND DIR WORK, repo-in REPO < globs
 set -u
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -189,7 +194,7 @@ fail_started() {
 # read or search bit is entered too.
 unseal() {
 	[ -n "${1:-}" ] && [ -d "$1" ] || return 0
-	find -H "$1" -type d ! -perm -u+rwx -exec chmod u+rwx {} \; || echo "::warning::CI rule: could not make every directory of $1 writable; actions/checkout may fail to empty it"
+	find -H "$1" -type d ! -perm -u+rwx -exec chmod u+rwx {} \; || echo "::warning::CI rule: could not make every directory of ${2:-$1} writable; actions/checkout may fail to empty it"
 }
 
 # inside DIR < paths, one a line: true when one of them is DIR or under it.
@@ -294,6 +299,226 @@ unlock() {
 	rm -f "$err"
 }
 
+# ---- the job's own directories, emptied when it ends (clean-workspace: on, written by apply). A runner keeps each
+# repository's workspace (_work/<repo>/<repo>) between jobs, so a machine with many runners holds one checkout and its
+# build trees per runner and repository (mini-m5, 2026-12-12: 98% full, 1-3 GB more or less with each job). The
+# completed hook empties the workspace and the job's temporary directory; the next job's checkout fetches again. What
+# a workflow keeps beside its workspace on purpose (_work/<repo>/<a build cache>) and the runner's own _actions and
+# _tool are never touched.
+
+# cleanable KIND DIR WORK: true when DIR, a physical path (no symlink anywhere in it), is one this runner may empty at
+# a job's end, where WORK is the runner's physical _work: KIND workspace is _work/<repo>/<path>, at least two levels
+# down, whose first part is not one of the runner's own (_actions, _tool, _temp, _PipelineMapping, any _ name); KIND
+# temp is _work/_temp. Anything else says why on stdout and is false.
+cleanable() {
+	kind=$1 d=${2%/} w=${3%/}
+	case $d in /*) ;; *)
+		echo "is not an absolute path"
+		return 1
+		;;
+	esac
+	case /$d/ in */./* | */../*)
+		echo "has a . or .. part"
+		return 1
+		;;
+	esac
+	rel=${d#"$w"/}
+	[ "$rel" != "$d" ] && [ -n "$rel" ] || {
+		echo "is not under the runner's $w"
+		return 1
+	}
+	case $kind in
+	temp)
+		[ "$rel" = _temp ] && return 0
+		echo "is not the runner's $w/_temp"
+		return 1
+		;;
+	workspace)
+		case $rel in
+		_* | */_PipelineMapping*)
+			echo "is the runner's own ${rel%%/*}"
+			return 1
+			;;
+		*/?*) return 0 ;;
+		esac
+		echo "is a repository's directory, not its workspace"
+		return 1
+		;;
+	esac
+	echo "kind $kind is unknown"
+	return 1
+}
+
+# empty KIND DIR: remove what DIR holds when cleanable says this runner may, keeping DIR itself. DIR is resolved to its
+# physical path and refused if it differs (a symlink anywhere in it). The removal runs inside DIR, entered once and
+# checked to be that physical path, and names entries relative to it, so a path swapped after the check reaches
+# nothing else; rm -rf removes a symlink and never what it names, and find (-P) walks no link. A read-only tree is made
+# writable first (unseal). In the temp directory the runner's own _runner_file_commands stays. A failure is a warning,
+# never the job's result.
+empty() {
+	kind=$1 d=${2:-}
+	[ -n "$d" ] && [ -d "$d" ] || return 0
+	runner=$(dirname "$here")
+	w=$(cd -P "$runner/_work" 2>/dev/null && pwd -P) || {
+		echo "::warning::CI rule: no $runner/_work (a custom work folder is not supported), so the job's $kind is left"
+		return 0
+	}
+	real=$(cd -P -- "$d" 2>/dev/null && pwd -P) || return 0
+	if [ "$real" != "${d%/}" ]; then
+		echo "::warning::CI rule: the job's $kind $(printf %s "$d" | tr -c '[:print:]' '?' | sed 's/::/:?/g') reaches $real through a symlink, so it is left"
+		return 0
+	fi
+	if ! why=$(cleanable "$kind" "$real" "$w"); then
+		echo "::warning::CI rule: the job's $kind $real $why, so it is left"
+		return 0
+	fi
+	kb=
+	[ "$kind" = workspace ] && kb=$(du -sk "$real" 2>/dev/null | awk '{ print $1 }')
+	keep=
+	[ "$kind" = temp ] && keep=_runner_file_commands
+	if (
+		cd -P -- "$real" && [ "$(pwd -P)" = "$real" ] || exit 1
+		unseal . "$real"
+		find -P . -mindepth 1 -maxdepth 1 ! -name "${keep:-.}" -exec rm -rf {} + 2>/dev/null
+		left=$(find -P . -mindepth 1 -maxdepth 1 ! -name "${keep:-.}" -print) || exit 1
+		[ -z "$left" ]
+	); then
+		echo "CI rule: emptied the job's $kind $real${kb:+ ($((kb / 1024)) MiB)}"
+	else
+		echo "::warning::CI rule: could not empty the job's $kind $real; what is left stays until the next job's checkout"
+	fi
+}
+
+# on VALUE: true for on, true, yes or 1 (any case).
+on() {
+	case $(printf %s "${1:-}" | tr '[:upper:]' '[:lower:]') in on | true | yes | 1) return 0 ;; esac
+	return 1
+}
+
+clean_job() {
+	on "$(cat "$here/clean-workspace" 2>/dev/null)" || return 0
+	empty workspace "${GITHUB_WORKSPACE:-}"
+	empty temp "${RUNNER_TEMP:-}"
+}
+
+# ---- build slots (build-slots: N, build-repos: the repository globs, build-dir: the pool, written by apply). A job of
+# a repository whose name matches a glob in build-repos takes one of N slots shared by every runner of the machine,
+# whatever its login, before it starts, and holds it until it ends: at most N such builds run at once (mini-m5: 2 C++
+# builds, 2026-12-12). The slots are nova-reserve's (NOVA_CI_RESERVE), in build-dir (default /var/lib/nova-ci-builds,
+# which the play makes, mode 1777, and opens in a sandboxed Linux unit; never /var/tmp, which such a unit makes each
+# runner's own), so a job of another runner (a Forgejo job) can share them: nova-reserve --dir <build-dir> --slots N --
+# <build>. The hold is a process (nova-reserve, running `nova-ci-rules.sh hold <worker>`), so the OS frees the slot
+# when it ends: at the completed hook (which ends nova-reserve; it passes the signal on and frees the lock), or when the
+# job's Runner.Worker is gone. Waiting is before the time limit is armed, so it is not this rule's job time, though it
+# counts toward the workflow's own timeout-minutes. No nova-reserve, no worker, or a refusal (a pool whose capacity
+# differs: nova-reserve --dir <build-dir> set --slots N while idle) is a warning, and the job runs without a slot;
+# nothing here fails a job.
+
+# repo-in REPO < globs (blank or newline separated): true when REPO matches one.
+repo_in() {
+	set -f
+	# shellcheck disable=SC2013 # the globs are words
+	for g in $(cat); do
+		# shellcheck disable=SC2254 # the pattern is a glob on purpose
+		case $1 in $g) set +f; return 0 ;; esac
+	done
+	set +f
+	return 1
+}
+
+# hold WORKER: (internal) the build slot's holder; ends when WORKER is gone (or is no longer a Runner.Worker: its pid
+# reused) or the completed hook stops it.
+hold() {
+	w=${1:-}
+	case $w in '' | *[!0-9]*) return 2 ;; esac
+	mkdir -p "$state"
+	echo "$$ $w" >"$state/build-slot.hold"
+	# remove the pid file only while it is this holder's (a later job's holder may have written its own)
+	trap 'read -r p _ <"$state/build-slot.hold" 2>/dev/null && [ "$p" = "$$" ] && rm -f "$state/build-slot.hold"' EXIT
+	trap 'exit 0' TERM INT HUP
+	while is_worker "$w"; do sleep 2; done
+}
+
+# is-worker PID: PID is running and is a Runner.Worker (NOVA_CI_WORKER_MATCH, in tests), not a reused pid.
+is_worker() {
+	case $(ps -o command= -p "$1" 2>/dev/null) in *"${NOVA_CI_WORKER_MATCH:-Runner.Worker}"*) return 0 ;; esac
+	return 1
+}
+
+# release_slot: end the hold: nova-reserve itself (its pid in build-slot.reserve, checked against its command line),
+# which passes the signal on to the holder and frees the lock; then the holder, if it is still there.
+release_slot() {
+	if [ -r "$state/build-slot.reserve" ]; then
+		r=$(cat "$state/build-slot.reserve")
+		case $r in *[!0-9]* | '') ;; *)
+			case $(ps -o command= -p "$r" 2>/dev/null) in *"$here/nova-ci-rules.sh hold"*) kill "$r" 2>/dev/null ;; esac
+			;;
+		esac
+		rm -f "$state/build-slot.reserve"
+	fi
+	if [ -r "$state/build-slot.hold" ]; then
+		read -r h hw <"$state/build-slot.hold" || true
+		case ${h:-x}${hw:-x} in *[!0-9]*) ;; *)
+			case $(ps -o command= -p "$h" 2>/dev/null) in *"$here/nova-ci-rules.sh hold $hw") kill "$h" 2>/dev/null ;; esac
+			;;
+		esac
+	fi
+}
+
+build_slot() {
+	n=$(cat "$here/build-slots" 2>/dev/null) || return 0
+	case $n in '' | *[!0-9]*) return 0 ;; esac
+	n=${n#"${n%%[!0]*}"} # no leading zero: $((08)) is an octal error
+	n=$((${n:-0} + 0))
+	[ "$n" -gt 0 ] || return 0
+	[ "$n" -le 1024 ] || n=1024
+	repo=${GITHUB_REPOSITORY:-}
+	[ -n "$repo" ] && repo_in "$repo" <"$here/build-repos" 2>/dev/null || return 0
+	# the file apply wrote (root's under the github-runners play) decides; the environment only where there is none
+	# (tests), so neither runner_env nor a workflow moves or skips the pool
+	if [ -r "$here/build-dir" ]; then dir=$(cat "$here/build-dir"); else dir=${NOVA_CI_BUILD_DIR:-}; fi
+	dir=${dir:-/var/lib/nova-ci-builds}
+	rsv=${NOVA_CI_RESERVE:-nova-reserve}
+	command -v "$rsv" >/dev/null 2>&1 || {
+		echo "::warning::CI rule: no nova-reserve on PATH, so this build takes no build slot ($n on $(hostname -s))"
+		return 0
+	}
+	w=$(my_worker) || w=
+	[ -n "$w" ] || {
+		echo "::warning::CI rule: no Runner.Worker above this hook, so this build takes no build slot"
+		return 0
+	}
+	mkdir -p "$state"
+	release_slot
+	log=$state/build-slot.log
+	: >"$log"
+	why=$(printf 'ci:%s:%s' "$repo" "${GITHUB_JOB:-job}" | tr -c 'A-Za-z0-9_./:=@%+,-' '_')
+	# not nohup: under a macOS LaunchDaemon runner it fails ("can't detach from console"); SIGHUP is ignored instead,
+	# which exec keeps
+	(
+		trap '' HUP
+		exec "$rsv" --dir "$dir" --slots "$n" --why "$why" -- sh "$here/nova-ci-rules.sh" hold "$w"
+	) </dev/null >/dev/null 2>"$log" &
+	r=$!
+	echo "$r" >"$state/build-slot.reserve"
+	said=
+	t0=$(date +%s)
+	until grep -q 'HELD' "$log" 2>/dev/null; do
+		if ! kill -0 "$r" 2>/dev/null; then
+			rm -f "$state/build-slot.reserve"
+			echo "::warning::CI rule: no build slot was taken, so this build runs without one:"
+			tr -c '[:print:]\n' '?' <"$log" | sed -e 's/::/:?/g' -e 's/^/CI rule: /'
+			return 0
+		fi
+		[ -n "$said" ] || {
+			echo "CI rule: waiting for one of the $n build slots on $(hostname -s) (nova-reserve --dir $dir status)"
+			said=1
+		}
+		sleep 1
+	done
+	echo "CI rule: holds a build slot after $(($(date +%s) - t0))s: $(sed -n 's/^nova-reserve: HELD //p' "$log" | head -n 1)"
+}
+
 started() {
 	# whatever an earlier job left (a runner that died before its completed hook) never touches this one
 	disarm
@@ -315,6 +540,8 @@ started() {
 		[ -n "$worker" ] && kill -9 "$worker" 2>/dev/null || true
 		exit "$rc"
 	fi
+	# a build slot, waited for before the time limit is armed; never fails the job
+	(build_slot) || true
 	# measuring never fails or delays a job: any error inside is dropped
 	(measure_start) >/dev/null 2>&1 || true
 	if ! limited "$event"; then
@@ -333,10 +560,13 @@ started() {
 
 completed() {
 	disarm
+	(release_slot) 2>/dev/null || true
 	rc=0
 	# the job's measurement lines; measuring never changes the job's result
 	(measure_end) 2>/dev/null || true
 	chain "${NOVA_CI_CHAIN_JOB_COMPLETED:-}" || rc=$?
+	# the job's workspace and temporary directory, emptied after its chained hook; never changes the job's result
+	(clean_job) || true
 	if [ -e "$state/fired" ]; then
 		rm -f "$state/fired"
 		echo "::error::CI rule: per-commit jobs finish in $(limit_text "$limit"); move longer work to a nightly (schedule) workflow"
@@ -563,6 +793,44 @@ apply() {
 	lim=$1 br=${2:-}
 	[ -n "$br" ] || { echo "nova-ci-rules: apply wants LIMIT BRANCHES [DIR..]" >&2; return 2; }
 	shift 2
+	# NOVA_CI_CLEAN_WORKSPACE (on or off), NOVA_CI_BUILD_SLOTS (0 is none), NOVA_CI_BUILD_REPOS (globs, blank
+	# separated) and NOVA_CI_BUILD_DIR (the slots' pool): what clean_job and build_slot read; unset is off, 0, none and
+	# /var/lib/nova-ci-builds
+	cw=off bs=${NOVA_CI_BUILD_SLOTS:-0} brp=${NOVA_CI_BUILD_REPOS:-} bd=${NOVA_CI_BUILD_DIR:-/var/lib/nova-ci-builds}
+	case $(printf %s "${NOVA_CI_CLEAN_WORKSPACE:-off}" | tr '[:upper:]' '[:lower:]') in
+	on | true | yes | 1) cw=on ;;
+	off | false | no | 0 | '') cw=off ;;
+	*)
+		echo "nova-ci-rules: NOVA_CI_CLEAN_WORKSPACE is on or off" >&2
+		return 2
+		;;
+	esac
+	case $bs in '' | *[!0-9]* | ?????*)
+		echo "nova-ci-rules: NOVA_CI_BUILD_SLOTS is a whole number, 0 to 1024" >&2
+		return 2
+		;;
+	esac
+	bs=${bs#"${bs%%[!0]*}"} # no leading zero: $((08)) is an octal error
+	bs=$((${bs:-0} + 0))
+	[ "$bs" -le 1024 ] || {
+		echo "nova-ci-rules: NOVA_CI_BUILD_SLOTS is a whole number, 0 to 1024" >&2
+		return 2
+	}
+	case $bd in /*) ;; *)
+		echo "nova-ci-rules: NOVA_CI_BUILD_DIR is an absolute path" >&2
+		return 2
+		;;
+	esac
+	case $bd in *[!A-Za-z0-9_./-]* | */../* | */..)
+		echo "nova-ci-rules: NOVA_CI_BUILD_DIR holds only letters, digits and _ . / -" >&2
+		return 2
+		;;
+	esac
+	case $brp in *[!A-Za-z0-9_.*?/\ -]*)
+		echo "nova-ci-rules: NOVA_CI_BUILD_REPOS holds owner/repo globs, blank separated" >&2
+		return 2
+		;;
+	esac
 	src=$here
 	if [ $# -eq 0 ]; then
 		# each listener's uid with its directory: a process names any path it likes, so only the directory's owner's
@@ -607,16 +875,22 @@ apply() {
 			[ "$(id -u)" != 0 ] || [ "$(owner .)" = root ] || exit 1
 			h=ok
 			for f in nova-ci-rules.sh job-started.sh job-completed.sh; do
-				cmp -s "$src/$f" "./$f" || { cp "$src/$f" "./$f" && h='set'; }
+				# a new file renamed into place, never written over: a running hook (hold, watchdog) keeps reading its own
+				cmp -s "$src/$f" "./$f" || { cp "$src/$f" "./.$f.new" && mv -f "./.$f.new" "./$f" && h='set'; }
 				chmod 0755 "./$f"
 			done
 			[ "$(cat limit 2>/dev/null)" = "$lim" ] || { echo "$lim" >limit && h='set'; }
 			[ "$(cat push-branches 2>/dev/null)" = "$br" ] || { echo "$br" >push-branches && h='set'; }
+			# the job-end cleanup and the build slots (clean_job, build_slot), from apply's environment
+			[ "$(cat clean-workspace 2>/dev/null)" = "$cw" ] || { echo "$cw" >clean-workspace && h='set'; }
+			[ "$(cat build-slots 2>/dev/null)" = "$bs" ] || { echo "$bs" >build-slots && h='set'; }
+			[ "$(cat build-repos 2>/dev/null)" = "$brp" ] || { echo "$brp" >build-repos && h='set'; }
+			[ "$(cat build-dir 2>/dev/null)" = "$bd" ] || { echo "$bd" >build-dir && h='set'; }
 			mkdir -p state
 			if [ "$(id -u)" = 0 ]; then
-				chown 0:0 . nova-ci-rules.sh job-started.sh job-completed.sh limit push-branches
+				chown 0:0 . nova-ci-rules.sh job-started.sh job-completed.sh limit push-branches clean-workspace build-slots build-repos build-dir
 				chmod 0755 .
-				chmod 0644 limit push-branches
+				chmod 0644 limit push-branches clean-workspace build-slots build-repos build-dir
 				# state itself only, never what it holds: the login writes there, and a hard link it made to a file of
 				# root's would be given to it by a recursive chown (macOS has no protected_hardlinks to refuse the link)
 				[ -d state ] && [ ! -L state ] && chown -h "$who" state
@@ -668,13 +942,25 @@ cmd=${1:-}
 case $cmd in
 started) started ;;
 completed) completed ;;
-watchdog) watchdog "$@" ;;
+watchdog)
+	watchdog "$@"
+	exit
+	;;
+hold)
+	hold "${1-}"
+	exit
+	;;
+cleanable) cleanable "${1-}" "${2-}" "${3-}" ;;
+repo-in) repo_in "${1-}" ;;
 apply) apply "$@" ;;
 push-ok) push_ok "$1" ;;
 limited) limited "$1" ;;
 overdue) overdue "$1" "$2" ;;
 on-battery) on_battery ;;
-sampler) sampler "$1" "$2" "$3" ;;
+sampler)
+	sampler "${1-}" "${2-}" "${3-}"
+	exit
+	;;
 cgroup-of) cgroup_of ;;
 sample) sample "$1" "$2" "$3" ;;
 limit-text) limit_text "$1" ;;
@@ -685,7 +971,7 @@ inside) inside "$1" ;;
 unlock) unlock "$1" listed "$2" ;;
 env-apply) env_apply "$1" "$2" ;;
 *)
-	echo "nova-ci-rules: want started, completed, watchdog, sampler, apply, push-ok, limited, overdue, on-battery, cgroup-of, sample, limit-text, ancestor, tree, env-edit, env-apply, inside or unlock" >&2
+	echo "nova-ci-rules: want started, completed, watchdog, hold, sampler, apply, push-ok, limited, overdue, on-battery, cgroup-of, sample, limit-text, ancestor, tree, env-edit, env-apply, inside, cleanable, repo-in or unlock" >&2
 	exit 2
 	;;
 esac
