@@ -424,3 +424,10 @@ github_runner_um_podman_env:
   XDG_RUNTIME_DIR: "{{ github_runner_run_dir }}"
   CONTAINERS_CONF_OVERRIDE: "{{ github_runner_podman_conf }}"
   PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# A become task on macOS starts where the ssh login is (the fleet login's home, 0750), which a runner login cannot
+# read: Python, run on stdin (pipelining), takes the cwd as sys.path[0] and failed before the module started (getcwd:
+# Permission denied; mini-m5, 2026-12-12). On Darwin the become command changes to / first (root's, so nothing a job
+# writes is imported from it). Not sudo -i: that would run the runner login's login shell, which sources the dot files
+# its jobs may write, and re-escape the command (a newline in an environment value). Linux: sudo, as Ansible's default.
+ansible_become_exe: "{{ 'cd / && sudo' if (ansible_facts['system'] | default('')) == 'Darwin' else 'sudo' }}"
