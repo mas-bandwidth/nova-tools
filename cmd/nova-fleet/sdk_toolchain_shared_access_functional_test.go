@@ -230,4 +230,3 @@ func runRunnerSDKCheck(t *testing.T, file, sh string) {
 	t.Cleanup(func() { _ = os.Chmod(closed, 0o755) })
 	assert.Equal(t, []string{"CLOSED " + closed}, run(closed), "%s: a bin this login cannot enter fails, not CHECKED 0", file)
 }
-
