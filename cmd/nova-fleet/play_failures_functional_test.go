@@ -99,7 +99,7 @@ func runTasksLocally(t *testing.T, tasks []map[string]any, vars map[string]any, 
 // only --check, before the passwords exist, reports changed for it.
 func TestFunctionalRedisRefusesAnEmptyPasswordFile(t *testing.T) {
 	t.Parallel()
-	tasks := taskRange(t, "roles/redis/tasks/acl.yml", "users.acl from the hashes", "users.acl is pending")
+	tasks := taskRange(t, "roles/redis/tasks/acl.yml", "the scratch-server check", "users.acl is pending")
 	me, err := user.Current()
 	require.NoError(t, err)
 	group, err := user.LookupGroupId(me.Gid)
@@ -119,6 +119,7 @@ func TestFunctionalRedisRefusesAnEmptyPasswordFile(t *testing.T) {
 			out, err := runTasksLocally(t, tasks, map[string]any{
 				"nova_redis_dir": dir, "nova_redis_users": []any{map[string]any{"name": "bus", "rules": "~bus:* +@all"}},
 				"nova_redis_owner": me.Username, "nova_redis_group": group.Name, "redis_acl_default": "off",
+				"nova_redis_server": "redis-server", "nova_redis_cli": "redis-cli",
 			}, nil, extra...)
 			if c.fails {
 				require.Error(t, err, out)

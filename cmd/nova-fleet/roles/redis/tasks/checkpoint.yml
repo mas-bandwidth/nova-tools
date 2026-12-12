@@ -3,6 +3,14 @@
 # AOF base becomes the current dataset, which is what a restart loads with appendonly yes). Any failure fails the
 # host, so the restart handler after this one never runs. A server that predates the admin user cannot be
 # checkpointed: the restart is refused unless -e nova_redis_bootstrap=true says to take it once.
+# a restart reads users.acl at startup, and a server that cannot load it does not come up (or crashes)
+- name: users.acl passes the scratch-server check before any restart
+  ansible.builtin.shell: |
+    {{ redis_acl_check_fn }}
+    redis_acl_check {{ nova_redis_dir }}/users.acl && echo ok
+  args: { executable: /bin/bash }
+  changed_when: false
+
 - name: refuse a restart that cannot be checkpointed
   ansible.builtin.fail:
     msg: >-

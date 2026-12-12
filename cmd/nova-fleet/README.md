@@ -2280,6 +2280,18 @@ at most a second), `maxmemory` with no eviction.
   `NOVA_BUS_PASSWORD` (from the machine's file to `nova-secrets set`'s stdin on the control node; never argv, a log or
   a file in the clear). A seat that holds the name already is left as it is. Push the store after.
 
+On macOS (`tasks/darwin.yml`) the role adopts a server another supervisor already runs from
+`<nova_redis_dir>/nova-redis.conf` (whose `aclfile` must be `<nova_redis_dir>/users.acl`, and which `INFO server`
+must name as its `config_file`), and owns its passwords and `users.acl` only. The config, the data and the supervisor
+are left as they are; nothing on macOS restarts, saves or reconfigures the server, and the handlers do not run there.
+`users.acl` is rendered as `users.acl.next`; the server's ACL (its user names and each user's password hashes) is
+compared with it, and it with `users.acl`. All equal: no `ACL LOAD`; `users.acl.applied` is seeded if missing. Any
+difference, or a server that does not answer the admin user, stops the run naming users only and removes
+`users.acl.next`, unless `-e nova_redis_darwin_change=true`: then `users.acl.next` becomes `users.acl` and is loaded
+with `ACL LOAD`, the server's clients counted before and after. No seal on macOS. The receipt is `REDIS <machine> ...
+acl=<same; applied=already|seeded; no ACL LOAD | loaded n users> clients-before=connected=<n>;users=<user>:<n>,...
+restarted=no seal=not-run proof=names-match,<user>-hashes-match,<user>-login-ok,...`.
+
 A client then runs with `NOVA_BUS_REDIS=<machine's tailnet name>:6379`, `NOVA_BUS_USER=bus` and `NOVA_BUS_PASSWORD`
 from its seat; as a service row: `--env '{"NOVA_BUS_REDIS":"<host>:6379","NOVA_BUS_USER":"bus"}' --keys
 NOVA_BUS_PASSWORD --seat <seat>`.
@@ -2294,10 +2306,12 @@ nova-fleet redis -- -e nova_seal_store=$HOME/secrets -e nova_seal_seat=<seat> \
 |---|---|---|
 | `nova_redis_port` | `6379` | the distribution's own `redis-server` unit listens on 127.0.0.1 and is left as it is |
 | `nova_redis_bind` | the tailnet address | a list replaces it |
-| `nova_redis_dir` | `/var/lib/nova-redis` | data, passwords, `users.acl` |
+| `nova_redis_dir` | `/var/lib/nova-redis` | data, passwords, `users.acl`; on macOS the adopted server's directory |
 | `nova_redis_unit` | `nova-redis` | |
 | `nova_redis_maxmemory` | `2gb` | |
 | `nova_redis_users` | bus, viewer, admin | `{name, rules}` each |
+| `nova_redis_darwin_change` | `false` | macOS: `true` lets a rendered ACL that differs from the server's be loaded |
+| `nova_redis_brew_prefix`, `nova_redis_cli` | `/opt/homebrew`, its `bin/redis-cli` on macOS (`redis-cli` elsewhere) | |
 | `nova_redis_seal_user`, `nova_redis_seal_name` | `bus`, `NOVA_BUS_PASSWORD` | |
 | `nova_seal_store`, `nova_seal_seat`, `nova_seal_key` | none | all three, or no seal |
 
