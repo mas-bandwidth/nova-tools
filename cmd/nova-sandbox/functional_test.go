@@ -72,6 +72,47 @@ type buildError struct{ out string }
 
 func (e *buildError) Error() string { return e.out }
 
+var (
+	relayOnce sync.Once
+	relayNo   bool
+)
+
+// relayRefused says whether this machine refuses --net-allow: a Linux kernel that gives
+// nova-sandbox no usable user namespace for the relay (check's note says so). macOS never
+// does.
+func relayRefused(t *testing.T) bool {
+	t.Helper()
+	relayOnce.Do(func() {
+		_, out, _ := sandbox(t, os.TempDir(), "check")
+		relayNo = strings.Contains(out, "net-allow refused")
+	})
+	return relayNo
+}
+
+// relayNotRun, on a host that refuses --net-allow, proves that refusal (exit 125 for want
+// of a usable user namespace, reason net_unenforceable, the command never ran, and the
+// AppArmor restriction named where it is on) and then skips what, the part of the test
+// that needs the relay. Elsewhere it returns and the caller goes on.
+func relayNotRun(t *testing.T, job, what string) {
+	t.Helper()
+	if !relayRefused(t) {
+		return
+	}
+	marker := filepath.Join(job, "relay-not-run-marker")
+	code, _, stderr := sandbox(t, job, "--write", job, "--net-deny", "--net-allow", "127.0.0.1:1", "--", "/bin/sh", "-c", "touch "+marker)
+	assert.Equal(t, 125, code, stderr)
+	assert.Contains(t, stderr, "reason=net_unenforceable")
+	assert.Contains(t, stderr, "user namespace")
+	assert.Contains(t, stderr, "; run: nova-sandbox check\n", "the refusal ends in its remedy")
+	if b, _ := os.ReadFile("/proc/sys/kernel/apparmor_restrict_unprivileged_userns"); strings.TrimSpace(string(b)) == "1" {
+		assert.Contains(t, stderr, "apparmor_restrict_unprivileged_userns=1", "the refusal names the restriction")
+		assert.Contains(t, stderr, "sandbox-apparmor", "the refusal names the play that installs the profile")
+	}
+	_, err := os.Stat(marker)
+	assert.True(t, os.IsNotExist(err), "the command never started")
+	t.Skipf("%s: --net-allow is refused on this host (no usable user namespace for the relay); the refusal itself was checked", what)
+}
+
 // sandbox runs nova-sandbox with args from dir; returns exit code, stdout, stderr.
 func sandbox(t *testing.T, dir string, args ...string) (int, string, string) {
 	t.Helper()
