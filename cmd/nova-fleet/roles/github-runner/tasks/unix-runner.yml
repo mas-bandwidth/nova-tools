@@ -391,6 +391,9 @@
     path: "{{ github_runner_job_temp }}"
     state: directory
     owner: "{{ github_runner_user }}"
+    # the runner's own mode (0755), set again: it is the sandbox's /srv/runner-tmp, and a test that checks a tree is
+    # world-searchable walks up through it; a 0700 left by a hand repair (amd-1, 2026-12-12) failed those tests
+    mode: "0755"
   become: "{{ github_runner_other }}"
   become_user: "{{ github_runner_user }}"
   vars: { ansible_pipelining: true }
