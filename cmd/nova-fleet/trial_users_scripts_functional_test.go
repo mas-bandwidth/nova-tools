@@ -42,8 +42,13 @@ exit "${rc:-1}"`,
 if grep -qx "$u" "$FAKE/sudo" 2>/dev/null; then echo "User $u may run the following commands on bench-1:"; exit 0; fi
 echo "User $u is not allowed to run sudo on bench-1."`,
 	// ps -e -ww -o pid=,ppid=,uid=,stat=,args=: its nth call prints $FAKE/ps.<n> (the last there is, past the end) when
-	// there is a ps.1; otherwise one sleeping process of uid U for each count in $FAKE/running.<U>, which pkill takes one off
+	// there is a ps.1; otherwise one sleeping process of uid U for each count in $FAKE/running.<U>, which pkill takes one off.
+	// $FAKE/ps.exit makes it fail with that status; $FAKE/ps.empty makes it answer nothing; $FAKE/ps.needs-room makes
+	// it answer nothing, status 1, under any address-space limit, as procps does when its libraries cannot map.
 	"ps": `[ "$*" = "-e -ww -o pid= -o ppid= -o uid= -o stat= -o args=" ] || exit 2
+[ -f "$FAKE/ps.exit" ] && exit "$(cat "$FAKE/ps.exit")"
+[ -f "$FAKE/ps.empty" ] && exit 0
+[ -f "$FAKE/ps.needs-room" ] && [ "$(ulimit -v)" != unlimited ] && exit 1
 n=$(( $(cat "$FAKE/ps.calls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE/ps.calls"
 if [ -f "$FAKE/ps.1" ]; then
   while [ ! -f "$FAKE/ps.$n" ]; do n=$((n - 1)); done
@@ -57,7 +62,9 @@ done`,
 	"kill": `echo "kill $*" >> "$FAKE/log"`,
 	// pgrep -u <uid>: running while $FAKE/running.<uid> holds a count above 0; pkill takes one off
 	"pgrep": `f="$FAKE/running.$2"; [ -f "$f" ] && [ "$(cat "$f")" -gt 0 ]`,
-	"pkill": `f="$FAKE/running.$3"; echo "pkill $*" >> "$FAKE/log"; [ -f "$f" ] || exit 1
+	// pkill: $FAKE/pkill.exit makes it fail with that status
+	"pkill": `f="$FAKE/running.$3"; echo "pkill $*" >> "$FAKE/log"; [ -f "$FAKE/pkill.exit" ] && exit "$(cat "$FAKE/pkill.exit")"
+[ -f "$f" ] || exit 1
 [ "$1" = -KILL ] && echo $(( $(cat "$f") - 1 )) > "$f"
 exit 0`,
 	"chown":   `echo "chown $*" >> "$FAKE/log"`,
@@ -451,8 +458,8 @@ func TestFunctionalTrialUsersResetKillOnly(t *testing.T) {
 
 // A zombie of the trial user runs nothing, so it never holds a reset (it once kept a slot "still running" after 50
 // passes, its parent the login's sudo, stopped): a stopped parent is continued so it reaps, before the kill of each pass
-// and while zombies are left; one that never reaps is killed only when it is the login's sudo -u for this trial or
-// root's nova-sandbox writing its slot, and any other is reported and left alone.
+// and while zombies are left; one that never reaps is reported and left alone, whatever its command line says: a pid
+// from a snapshot may name another process by the time of a signal, and a command line is whatever its process wrote.
 func TestFunctionalTrialUsersResetZombies(t *testing.T) {
 	t.Parallel()
 	const (
@@ -478,14 +485,16 @@ func TestFunctionalTrialUsersResetZombies(t *testing.T) {
 			"kill -CONT 700\n", ""},
 		{"a live process, then its zombie", []string{pid1 + sudo + live, pid1 + sudo + zombie, pid1 + sudo + zombie, pid1}, 1,
 			"pkill -STOP -u 997\nkill -CONT 700\npkill -KILL -u 997\nkill -CONT 700\n", ""},
-		{"the trial's wedged sudo is killed", []string{pid1 + sudo + zombie + zombie2}, 0,
-			cont10 + "kill -KILL 700\n", "nova-trial-reset: killed 700, the wedged parent of 2 zombie(s) of trial2"},
-		{"the trial's wedged nova-sandbox is killed", []string{pid1 + strings.ReplaceAll(sandbox, "ROOT", root) + zombie}, 0,
-			"kill -KILL 700\n", "nova-trial-reset: killed 700, the wedged parent of 1 zombie(s) of trial2"},
+		{"the trial's wedged sudo is reported, not killed", []string{pid1 + sudo + zombie + zombie2}, 0,
+			cont10, "nova-trial-reset: trial2 leaves 2 zombie(s) of parent 700, not killed (pid ppid uid state command: 700 600 1000 T sudo -n -u trial2"},
+		{"the trial's wedged nova-sandbox is reported, not killed", []string{pid1 + strings.ReplaceAll(sandbox, "ROOT", root) + zombie}, 0,
+			"", "nova-trial-reset: trial2 leaves 1 zombie(s) of parent 700, not killed"},
 		{"another parent is reported", []string{pid1 + otherCmd + zombie}, 0,
-			cont10, "nova-trial-reset: trial2 leaves 1 zombie(s) of parent 700, not run for trial2 and not killed (pid ppid uid state command: 700 600 0 T python3 /srv/runner.py -u trial2)"},
+			cont10, "nova-trial-reset: trial2 leaves 1 zombie(s) of parent 700, not killed (pid ppid uid state command: 700 600 0 T python3 /srv/runner.py -u trial2)"},
 		{"another trial's sudo is reported", []string{pid1 + sudo3 + zombie}, 0,
-			cont10, "nova-trial-reset: trial2 leaves 1 zombie(s) of parent 700, not run for trial2 and not killed"},
+			cont10, "nova-trial-reset: trial2 leaves 1 zombie(s) of parent 700, not killed"},
+		{"a long command line is cut to 200 bytes", []string{pid1 + "  700   600  1000 S    " + strings.Repeat("x", 5000) + "\n" + zombie}, 0,
+			"", "command: 700 600 1000 S " + strings.Repeat("x", 200-len("700 600 1000 S ")) + ")"},
 	} {
 		files := map[string]string{"passwd": "trial2:x:997:997::" + root + "/home/trial2:/usr/sbin/nologin\n"}
 		for i, p := range tc.ps {
@@ -497,10 +506,72 @@ func TestFunctionalTrialUsersResetZombies(t *testing.T) {
 		assert.Equal(t, "TRIAL-KILL user=trial2 uid=997 passes="+strconv.Itoa(tc.passes)+"\n", out, tc.name)
 		log, _ := os.ReadFile(filepath.Join(f.dir, "log")) // ignored: absent means no signal
 		assert.Equal(t, tc.log, string(log), tc.name)
+		assert.NotContains(t, string(log), "kill -KILL", "%s: no parent is ever killed", tc.name)
 		if tc.errOut == "" {
 			assert.Empty(t, errOut, tc.name)
 		} else {
 			assert.Contains(t, errOut, tc.errOut, tc.name)
 		}
 	}
+}
+
+// The kill fails closed. A ps that fails or lists no pid 1, or a pkill that fails, ends the reset with a refusal and
+// a non-zero status, never with TRIAL-KILL or TRIAL-RESET, which the worker would read as "nothing of the trial runs".
+func TestFunctionalTrialUsersResetFailsClosed(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "out/slot2"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "out/slot2/result"), []byte("r"), 0o644))
+	for _, tc := range []struct {
+		name   string
+		files  map[string]string
+		errOut string
+	}{
+		{"ps fails", map[string]string{"ps.exit": "2\n", "running.997": "1\n"}, "nova-trial-reset: ps failed (exit 2), so the processes of trial2 are unknown"},
+		{"ps fails with status 1", map[string]string{"ps.exit": "1\n"}, "nova-trial-reset: ps failed (exit 1)"},
+		{"ps answers nothing", map[string]string{"ps.empty": "", "running.997": "1\n"}, "nova-trial-reset: ps listed no pid 1, so the processes of trial2 are unknown"},
+		{"pkill fails", map[string]string{"pkill.exit": "3\n", "running.997": "1\n"}, "nova-trial-reset: pkill -STOP -u 997 failed (exit 3)"},
+	} {
+		for _, args := range [][]string{{"--kill", "trial2"}, {"trial2"}} {
+			files := map[string]string{"passwd": "trial2:x:997:997::" + root + "/home/trial2:/usr/sbin/nologin\n"}
+			for k, v := range tc.files {
+				files[k] = v
+			}
+			f := newTrialUsersFake(t, files)
+			out, errOut, code := f.run(t, trialUsersReset(t, f, root), args...)
+			assert.Equal(t, 1, code, "%s %q: %s", tc.name, args, errOut)
+			assert.Empty(t, out, "%s %q: no TRIAL-KILL or TRIAL-RESET", tc.name, args)
+			assert.Contains(t, errOut, tc.errOut, "%s %q", tc.name, args)
+			assert.Contains(t, errOut, "run: nova-trial-reset [--kill] trial<K>", "%s %q", tc.name, args)
+			_, err := os.Stat(filepath.Join(root, "out/slot2/result"))
+			assert.NoError(t, err, "%s %q: nothing is emptied", tc.name, args)
+		}
+	}
+}
+
+// The caller's resource limits reach the script through sudo. Under an address-space limit procps answers "none"
+// (status 1 from pgrep at 6 MB on amd-1, 2026-12-12), so the script lifts the limits before anything runs: the kill
+// still sees and kills the trial's process. Before the fix this run printed TRIAL-KILL passes=0 and signalled nothing.
+func TestFunctionalTrialUsersResetLiftsCallerLimits(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("an address-space limit is Linux's: macOS refuses RLIMIT_AS")
+	}
+	t.Parallel()
+	root := t.TempDir()
+	f := newTrialUsersFake(t, map[string]string{
+		"passwd":        "trial3:x:996:996::" + root + "/home/trial3:/usr/sbin/nologin\n",
+		"running.996":   "1\n",
+		"ps.needs-room": "",
+	})
+	reset := trialUsersReset(t, f, root)
+	// the caller's soft limit, as nova would carry it into sudo; 1 GiB is room for dash and the stand-ins
+	cmd := exec.Command(trialUsersShell(), "-c", `ulimit -Sv 1048576 || exit 99; exec "$0" "$@"`, trialUsersShell(), reset, "--kill", "trial3")
+	cmd.Env = []string{"PATH=" + f.bin, "FAKE=" + f.dir, "LC_ALL=C"}
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	require.NoError(t, cmd.Run(), errb.String())
+	assert.Equal(t, "TRIAL-KILL user=trial3 uid=996 passes=1\n", out.String())
+	log, err := os.ReadFile(filepath.Join(f.dir, "log"))
+	require.NoError(t, err, "the process was signalled")
+	assert.Equal(t, "pkill -STOP -u 996\npkill -KILL -u 996\n", string(log))
 }
