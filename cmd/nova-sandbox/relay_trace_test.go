@@ -70,8 +70,8 @@ type relayWalk struct {
 	noFilter   bool   // broken: readRelay told every address is wanted, and every descriptor passes
 }
 
-// relayRun is one walk in progress.
-type relayRun struct {
+// traceRun is one walk in progress.
+type traceRun struct {
 	w       relayWalk
 	s       traceState
 	recs    []string
@@ -114,7 +114,7 @@ func tlaBool(b bool) string {
 }
 
 // record appends the state after action a (with p, the pair it names, or "-").
-func (r *relayRun) record(a, p string) {
+func (r *traceRun) record(a, p string) {
 	s := r.s
 	r.recs = append(r.recs, fmt.Sprintf(`R("%s", "%s", "%s", %s, %s, %s, %s, "%s", %s, %s, %s, %s)`, a, p, s.child,
 		setOf(s.made), setOf(s.held), tlaBool(s.caps), seqOf(s.channel), s.parent, setOf(s.relayed), setOf(s.cmdHeld),
@@ -122,13 +122,13 @@ func (r *relayRun) record(a, p string) {
 }
 
 // pause hands the turn to the scheduler; the child goes on when it is given the turn back.
-func (r *relayRun) pause() {
+func (r *traceRun) pause() {
 	r.doneCh <- struct{}{}
 	<-r.goCh
 }
 
 // advance runs the child to its next kernel call; false once it is gone.
-func (r *relayRun) advance() bool {
+func (r *traceRun) advance() bool {
 	if r.over {
 		return false
 	}
@@ -139,7 +139,7 @@ func (r *relayRun) advance() bool {
 
 // flushSkip: the child called the kernel again after a listen failed, so it went on
 // without that address.
-func (r *relayRun) flushSkip() {
+func (r *traceRun) flushSkip() {
 	if r.skipped != "" {
 		r.s.made = append(r.s.made, r.skipped)
 		r.s.child = "listening"
@@ -148,12 +148,12 @@ func (r *relayRun) flushSkip() {
 	}
 }
 
-func (r *relayRun) enter() {
+func (r *traceRun) enter() {
 	r.flushSkip()
 	r.pause()
 }
 
-func (r *relayRun) loUp() error {
+func (r *traceRun) loUp() error {
 	r.enter()
 	if r.w.failLo != nil {
 		return r.w.failLo
@@ -163,7 +163,7 @@ func (r *relayRun) loUp() error {
 	return nil
 }
 
-func (r *relayRun) interfaces() ([]string, error) {
+func (r *traceRun) interfaces() ([]string, error) {
 	r.enter()
 	if r.w.ifaces != nil {
 		return r.w.ifaces, nil
@@ -171,7 +171,7 @@ func (r *relayRun) interfaces() ([]string, error) {
 	return []string{"lo"}, nil
 }
 
-func (r *relayRun) listen(a relayAddr) (int, error) {
+func (r *traceRun) listen(a relayAddr) (int, error) {
 	r.enter()
 	if err := r.w.failListen[a]; err != nil {
 		r.skipped = traceName(a)
@@ -182,7 +182,7 @@ func (r *relayRun) listen(a relayAddr) (int, error) {
 	return r.nextFd, nil
 }
 
-func (r *relayRun) send(hdr []byte, fd int) error {
+func (r *traceRun) send(hdr []byte, fd int) error {
 	r.enter()
 	r.sends++
 	if r.sends == r.w.injectAt {
@@ -216,7 +216,7 @@ func (r *relayRun) send(hdr []byte, fd int) error {
 
 // closeFd completes a Hand: the listener was made and sent, and the child closes its copy
 // (keepsFds: it does not).
-func (r *relayRun) closeFd(fd int) {
+func (r *traceRun) closeFd(fd int) {
 	if !r.w.keepsFds {
 		delete(r.open, fd)
 	}
@@ -235,7 +235,7 @@ func (r *relayRun) closeFd(fd int) {
 	}
 }
 
-func (r *relayRun) dropCaps() error {
+func (r *traceRun) dropCaps() error {
 	r.enter()
 	if r.w.failDrop != nil {
 		return r.w.failDrop
@@ -248,7 +248,7 @@ func (r *relayRun) dropCaps() error {
 
 // child runs setupRelay, then what execWall does with its answer: a refusal ends the
 // child; otherwise the wall, the exec, and the command's exit.
-func (r *relayRun) child() {
+func (r *traceRun) child() {
 	<-r.goCh
 	bad := setupRelay(r, r.w.pairs, nsRefusal)
 	r.skipped = "" // a refusal: the child exits without going on
@@ -269,7 +269,7 @@ func (r *relayRun) child() {
 }
 
 // deliver says whether the parent takes the waiting message now.
-func (r *relayRun) deliver() bool {
+func (r *traceRun) deliver() bool {
 	switch r.w.schedule {
 	case "eager":
 		return true
@@ -282,7 +282,7 @@ func (r *relayRun) deliver() bool {
 // walk runs one walk and returns its records.
 func walk(t *testing.T, w relayWalk) []string {
 	t.Helper()
-	r := &relayRun{w: w, open: map[int]string{}, nextFd: 10, bad: map[int]bool{},
+	r := &traceRun{w: w, open: map[int]string{}, nextFd: 10, bad: map[int]bool{},
 		goCh: make(chan struct{}), doneCh: make(chan struct{})}
 	r.s = traceState{child: "start", caps: true, parent: "receiving"}
 	if seed, err := strconv.ParseUint(w.schedule, 10, 64); err == nil {
