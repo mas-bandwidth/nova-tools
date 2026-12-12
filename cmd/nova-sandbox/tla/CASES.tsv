@@ -3,3 +3,10 @@ Reap.cfg	Reap.tla	pass	-	ignore-terminal
 ReapBrokenNoSubreaper.cfg	Reap.tla	invariant	NothingOutlives	ignore-terminal
 ReapBrokenListOnly.cfg	Reap.tla	invariant	NothingOutlives	ignore-terminal
 ReapBrokenNoSignals.cfg	Reap.tla	invariant	NothingOutlives	ignore-terminal
+Relay.cfg	Relay.tla	pass	-	check
+RelayBrokenKeepsListener.cfg	Relay.tla	invariant	CommandHoldsNoListener	check
+RelayBrokenCapsAtExec.cfg	Relay.tla	invariant	CommandHasNoCapability	check
+RelayBrokenNoFilter.cfg	Relay.tla	invariant	RelayOnlyNamed	check
+RelayTrace.cfg	RelayTrace.tla	pass	-	ignore-terminal
+RelayTraceBrokenKeepsListener.cfg	RelayTrace.tla	invariant	TraceAccepted	ignore-terminal
+RelayTraceBrokenNoFilter.cfg	RelayTrace.tla	invariant	TraceAccepted	ignore-terminal
