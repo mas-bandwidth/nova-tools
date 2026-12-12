@@ -40,6 +40,28 @@
   when: nova_health_housekeeping_status | length > 0
   tags: [housekeeping]
 
+# Read only, on Linux and macOS (files/nova-jobs-report): the nexus_ssh job directories in every login's home, the
+# largest and each out file over nova_health_jobs_out_cap, names and sizes only (2026-12-12: three jobs that read their
+# own output back filled amd-2's disk with their out files). Run as root, since each AI's ~/.nexus-jobs is 0700.
+- name: the nexus jobs' disk use (nova_health_jobs_report)
+  ansible.builtin.script:
+    cmd: nova-jobs-report
+    executable: /bin/bash
+  environment:
+    JOBS_OUT_CAP: "{{ nova_health_jobs_out_cap }}"
+    JOBS_TOP: "{{ nova_health_jobs_top }}"
+  become: true
+  register: health_jobs
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: nova_health_jobs_report | bool
+
+- name: the nexus jobs' receipt
+  ansible.builtin.debug:
+    msg: "{{ (health_jobs.stdout | default('') | trim) or ('JOBS ' ~ inventory_hostname ~ ' unread: ' ~ (health_jobs.stderr | default('') | trim | truncate(120))) }}"
+  when: nova_health_jobs_report | bool
+
 - name: a Mac trims its Go build cache and nothing else (darwin.yml)
   ansible.builtin.include_tasks: darwin.yml
   when: (nova_system | default(ansible_facts['system'])) == 'Darwin'
