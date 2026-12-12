@@ -34,6 +34,8 @@
           {%-     set why = [] -%}
           {%-     if h == nova_health_bus_host and (health_bus_count | default(-1) | int) > 0 -%}
           {%-       set reasons = reasons + ['bus entries dropped: ' ~ (health_bus_count | int) ~ ' in the last ' ~ nova_health_bus_dropped_window ~ ' (run: nova-bus dropped)'] -%}
+          {%-     elif h == nova_health_bus_host and health_bus_dropped.rc is defined and (health_bus_count | default(-1) | int) < 0 -%}
+          {%-       set reasons = reasons + ['the bus was not read (run: nova-bus dropped)'] -%}
           {%-     endif -%}
           {%-     for r0 in reasons -%}
           {%-       set r = r0 | string | trim -%}
@@ -79,7 +81,7 @@
         re_host: '^[a-z0-9][a-z0-9-]*$'
         re_fail_disk: '^DISK-(WARN|CRIT) [a-z0-9-]+ ([a-z]+=[0-9?]+% ?)+((over|at or over) [0-9]+%: [a-z]+(, ?[a-z]+)*)?$'
         re_fail_panic: '^kernel[.]panic is not [0-9]+$'
-        re_fail_bus: '^bus entries dropped: [0-9]+ in the last [0-9a-z]+ [(]run: nova-bus dropped[)]$'
+        re_fail_bus: '^(bus entries dropped: [0-9]+ in the last [0-9a-z]+|the bus was not read) [(]run: nova-bus dropped[)]$'
         re_fail_opener: '^(sshd -t refuses the live config|the crypto drop-in is set aside as /etc/ssh/00-nova-crypto[.]conf[.](disabled|invalid))'
         fail_fixed: ['journal not persistent', 'ssh sessions not killable (OOMScoreAdjust is not 0)', 'the user slice has no MemoryMax']
         re_disk: 'DISK(-WARN|-CRIT)? [a-z0-9-]+ ([a-z]+=[0-9?]+% ?)+'

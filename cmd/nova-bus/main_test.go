@@ -1021,14 +1021,40 @@ func poisoned(t *testing.T, fields map[string]string) *fake {
 	return f
 }
 
+// nexusDeliver is the command a Nexus server gives the hooks it starts.
+const nexusDeliver = "exec '/srv/nexus' server bus-deliver '/tmp/nexus-bus-x/receive'"
+
+// runPoisoned runs a hook over f whose --exec is command, standing in for the
+// Nexus server's bus-deliver: it takes the good line, and refuses any other,
+// exit 1. It returns the exit, stdout, stderr and the lines the command got.
+func runPoisoned(t *testing.T, f *fake, command, good string) (int, string, string, []string) {
+	t.Helper()
+	var exec []string
+	w := execWake{command, sys{shell: func(_ context.Context, _ []string, stdin, _ string, _ io.Writer) (int, error) {
+		exec = append(exec, stdin)
+		if stdin != good {
+			return 1, nil
+		}
+		return 0, nil
+	}}, nil}
+	ctx, cancel := context.WithCancel(context.Background())
+	f.idle = cancel
+	var out, errOut bytes.Buffer
+	code := runHook(ctx, f, "beta", testAddr, f, &out, &errOut, w, "again", nil, owner{machine: "m1", pid: 7})
+	return code, out.String(), errOut.String(), exec
+}
+
 // An entry whose field the Nexus server refuses (red before: the exec wake
 // failed on it, the hook ended unacked, and each restart read it first
 // again) is dropped as HOOK BAD, logged, recorded and acked, and the good
 // message behind it is delivered by the same hook, which runs on. One case
-// per field the hook forwards that the server can refuse.
+// per way a field the hook forwards can be refused: the frame's (re, from,
+// subject) and the delivery's (the prompt's size, UTF-8, NUL, no text, a
+// sprint body). The hook forwards no attachments.
 func TestPoisonedEntryIsDroppedAndTheNextDelivered(t *testing.T) {
 	t.Parallel()
 	big := strings.Repeat("x", maxEnvelopeLine+1)
+	over := strings.Repeat("s", nexusTextLimit)
 	for _, tc := range []struct {
 		name   string
 		fields map[string]string
@@ -1043,30 +1069,26 @@ func TestPoisonedEntryIsDroppedAndTheNextDelivered(t *testing.T) {
 		{"from with a newline", map[string]string{"from": "a\nb", "subject": "hi", "body": "x"}, "invalid=from"},
 		{"from over 1 MiB", map[string]string{"from": big, "subject": "hi", "body": "x"}, "invalid=from"},
 		{"subject over 1 MiB", map[string]string{"from": "rowan", "subject": big, "body": "x"}, "invalid=subject"},
+		{"subject over the prompt limit", map[string]string{"from": "rowan", "subject": over, "body": "x"}, "invalid=subject"},
+		{"inline body over the prompt limit with the subject", map[string]string{"from": "rowan", "subject": strings.Repeat("s", nexusTextLimit-4000), "body": strings.Repeat("b", 4000)}, "invalid=subject"},
+		{"subject not UTF-8", map[string]string{"from": "rowan", "subject": "a\xff", "body": "x"}, "invalid=subject"},
+		{"subject a surrogate", map[string]string{"from": "rowan", "subject": "a\xed\xa0\x80", "body": "x"}, "invalid=subject"},
+		{"inline body not UTF-8", map[string]string{"from": "rowan", "subject": "hi", "body": "b\xc0\xafy"}, "invalid=body"},
+		{"inline body with a NUL", map[string]string{"from": "rowan", "subject": "hi", "body": "a\x00b"}, "invalid=body"},
+		{"blank subject and body", map[string]string{"from": "rowan", "subject": " ", "body": ""}, "invalid=body"},
+		{"blank body and a NUL subject", map[string]string{"from": "rowan", "subject": "\x00", "body": "\n"}, "invalid=body"},
 		{"a body from sprint over 64 KiB", map[string]string{"from": "sprint", "subject": "DEAL", "body": strings.Repeat("y", maxSprintBody+1)}, "invalid=body"},
+		{"a subject from sprint not UTF-8", map[string]string{"from": "sprint", "subject": "\xff", "body": "c1"}, "invalid=subject"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := poisoned(t, tc.fields)
-			// the command stands in for the Nexus server's bus-deliver: it
-			// takes the good line, and refuses any other, exit 1
 			good := "2-0\talpha\t-\tDEAL\ttake c1\n"
-			var exec []string
-			w := execWake{"deliver", sys{shell: func(_ context.Context, _ []string, stdin, _ string, _ io.Writer) (int, error) {
-				exec = append(exec, stdin)
-				if stdin != good {
-					return 1, nil
-				}
-				return 0, nil
-			}}, nil}
-			ctx, cancel := context.WithCancel(context.Background())
-			f.idle = cancel
-			var out, errOut bytes.Buffer
-			code := runHook(ctx, f, "beta", testAddr, f, &out, &errOut, w, "again", nil, owner{machine: "m1", pid: 7})
-			assert.Equal(t, 0, code, "the hook ran on until stopped: %s", errOut.String())
-			assert.Equal(t, "HOOK BAD id=1-0 "+tc.bad+"\nHOOK EXEC OK id=2-0\n", out.String())
+			code, out, errOut, exec := runPoisoned(t, f, nexusDeliver, good)
+			assert.Equal(t, 0, code, "the hook ran on until stopped: %s", errOut)
+			assert.Equal(t, "HOOK BAD id=1-0 "+tc.bad+"\nHOOK EXEC OK id=2-0\n", out)
 			assert.Equal(t, []string{good}, exec, "only the good message reached the command")
-			assert.Contains(t, errOut.String(), "nova-bus hook: dropped 1-0 from bus:beta unread: ")
+			assert.Contains(t, errOut, "nova-bus hook: dropped 1-0 from bus:beta unread: ")
 			assert.Empty(t, f.pending["bus:beta"], "both acked")
 			require.Len(t, f.drops, 1)
 			assert.Equal(t, "beta", f.drops[0].Fields["name"])
@@ -1075,7 +1097,6 @@ func TestPoisonedEntryIsDroppedAndTheNextDelivered(t *testing.T) {
 			assert.Equal(t, "m1", f.drops[0].Fields["host"])
 			assert.LessOrEqual(t, len(f.drops[0].Fields["from"]), 2*maxIDBytes)
 			// a restart finds nothing of it: no replay
-			out.Reset()
 			o, err := runHookOnce(t, f, "beta")
 			assert.True(t, err == nil || errors.Is(err, context.Canceled), "%v", err)
 			assert.Empty(t, o, "nothing replayed")
@@ -1083,19 +1104,54 @@ func TestPoisonedEntryIsDroppedAndTheNextDelivered(t *testing.T) {
 	}
 }
 
-// Every honest field shape passes the rule: re empty, - or an id; a sender
-// with '/'; a sprint body at the bound; a subject at 1 MiB.
+// The delivery rule is the Nexus server's, so a hook that delivers elsewhere
+// (any other --exec, a Monitor) delivers what that server alone refuses; the
+// wire rule holds on every hook.
+func TestOnlyANexusHookDropsWhatOnlyNexusRefuses(t *testing.T) {
+	t.Parallel()
+	only := map[string]string{"from": "sprint", "subject": "a\xff", "body": strings.Repeat("y", maxSprintBody+1)}
+	f := poisoned(t, only)
+	code, out, errOut, exec := runPoisoned(t, f, "deliver", "")
+	assert.Equal(t, 1, code, "the stand-in refuses every line here: the first one ends the hook")
+	assert.Empty(t, f.drops, errOut)
+	require.Len(t, exec, 1)
+	assert.True(t, strings.HasPrefix(exec[0], "1-0\tsprint\t"), "offered, not dropped")
+	assert.Empty(t, out)
+	assert.True(t, nexusHook("nexus/beta", nil), "a Nexus name")
+	assert.True(t, nexusHook("beta", execThenWake{exec: execWake{command: nexusDeliver}}))
+	assert.False(t, nexusHook("beta", execWake{command: "bus-deliver-ish"}))
+
+	f = poisoned(t, map[string]string{"from": "rowan", "subject": "hi", "body": "x", "re": "nope"})
+	code, out, _, _ = runPoisoned(t, f, "deliver", "2-0\talpha\t-\tDEAL\ttake c1\n")
+	assert.Equal(t, 0, code)
+	assert.Equal(t, "HOOK BAD id=1-0 invalid=re\nHOOK EXEC OK id=2-0\n", out, "the wire rule on any hook")
+}
+
+// Honest mail passes both rules: re empty, - or an id; a sender with '/'; a
+// sprint body at its bound; a long body in a file; a prompt exactly at the
+// limit, and one byte over is refused.
 func TestEnvelopeRuleTakesHonestMail(t *testing.T) {
 	t.Parallel()
 	for _, c := range [][4]string{
 		{"rowan", "", "s", "b"}, {"rowan", "-", "s", "b"}, {"rowan", "1730800000000-0", "s", "b"},
 		{"nexus/rowan", "", "s", "b"}, {"sprint", "", "DEAL", strings.Repeat("y", maxSprintBody)},
-		{"rowan", "", strings.Repeat("s", maxEnvelopeLine), strings.Repeat("b", maxSprintBody+1)},
+		{"rowan", "", "s", strings.Repeat("b", 3<<20)}, {"rowan", "", "s", "caf\u00e9 \U0001F600"},
+		{"rowan", "", "line\u2028break\u0085", "b"}, {"rowan", "", "only a subject", ""},
 		{"rowan", strings.Repeat("1", 62) + "-0", "s", "b"},
 	} {
-		field, why := envelopeProblem(c[0], c[1], c[2], c[3])
+		field, why := envelopeProblem(c[0], c[1], c[2])
+		assert.Empty(t, field, "%.40q: %s", c, why)
+		field, why = nexusProblem("1730800000000-0", c[0], c[1], c[2], c[3])
 		assert.Empty(t, field, "%.40q: %s", c, why)
 	}
+	id, base := "1730800000000-0", len(nexusPrompt("1730800000000-0", "rowan", "", "s", "b", true))
+	at := strings.Repeat("s", nexusTextLimit-base+1)
+	assert.Len(t, nexusPrompt(id, "rowan", "", at, "b", true), nexusTextLimit)
+	field, _ := nexusProblem(id, "rowan", "", at, "b")
+	assert.Empty(t, field, "a prompt of exactly the limit")
+	field, _ = nexusProblem(id, "rowan", "", at+"s", "b")
+	assert.Equal(t, "subject", field, "one byte over")
+	assert.Len(t, sentLine("1730800000000-0"), len("Sent: 2024-11-05T09:46:40Z"))
 }
 
 // A record that cannot be written (a login that may not write it, say) is
@@ -1114,17 +1170,14 @@ func TestDropRecordFailureStillAcks(t *testing.T) {
 	assert.Empty(t, f.pending["bus:beta"])
 }
 
-// send refuses what a hook would drop, by the same rule.
+// send refuses what every hook would drop, by the same wire rule.
 func TestSendRefusesWhatAHookWouldDrop(t *testing.T) {
 	t.Parallel()
 	f := newFake()
-	hookedIn(t, f, "sprint")
-	code, _, errOut := call(t, f, testEnv, strings.Repeat("y", maxSprintBody+1), "send", "--as", "sprint", "--to", "beta", "--new", "DEAL", "-")
+	hookedIn(t, f, "a")
+	code, _, errOut := call(t, f, testEnv, "", "send", "--as", "a", "--to", "beta", "--new", strings.Repeat("s", maxEnvelopeLine+1), "b")
 	assert.Equal(t, 2, code)
-	assert.Contains(t, errOut, "a body from sprint is over 65536 bytes, which a hook would drop unread")
-	code, _, errOut = call(t, f, testEnv, "", "send", "--as", "sprint", "--to", "beta", "--new", strings.Repeat("s", maxEnvelopeLine+1), "b")
-	assert.Equal(t, 2, code)
-	assert.Contains(t, errOut, "the subject is over")
+	assert.Contains(t, errOut, "the subject is over 1048576 bytes, which a hook would drop unread")
 	code, _, errOut = call(t, f, testEnv, "", "send", "--as", "a", "--to", "beta", "--re", strings.Repeat("1", 64)+"-0", "s", "b")
 	assert.Equal(t, 2, code)
 	assert.Contains(t, errOut, "is not a message id")
@@ -1137,11 +1190,12 @@ func TestDroppedListsRecentRecords(t *testing.T) {
 	f := newFake()
 	f.drops = []Msg{
 		{ID: fmt.Sprintf("%d-0", t0.Add(-25*time.Hour).UnixMilli()), Fields: map[string]string{"name": "old", "id": "1-0", "bad": "invalid=re", "why": "w", "host": "h"}},
-		{ID: fmt.Sprintf("%d-0", t0.Add(-time.Hour).UnixMilli()), Fields: map[string]string{"name": "nexus/rowan", "id": "2-0", "bad": "invalid=re", "why": "re\tbad", "host": "h"}},
+		{ID: fmt.Sprintf("%d-0", t0.Add(-time.Hour).UnixMilli()), Fields: map[string]string{"name": "nexus/rowan", "id": "2-0", "bad": "invalid=re", "why": "re\tbad", "host": "h", "from": "x y"}},
+		{ID: fmt.Sprintf("%d-1", t0.Add(-time.Hour).UnixMilli()), Fields: map[string]string{"name": "nexus/rowan", "id": "2-0", "bad": "invalid=re", "why": "again", "host": "h"}},
 	}
 	code, out, errOut := call(t, f, testEnv, "", "dropped")
 	assert.Equal(t, 0, code, errOut)
-	assert.Equal(t, fmt.Sprintf("DROPPED OK count=1 since=2026-11-04T12:00:00Z\n%d-0\tnexus/rowan\t2-0\tinvalid=re\th\tre\\tbad\n", t0.Add(-time.Hour).UnixMilli()), out)
+	assert.Equal(t, fmt.Sprintf("DROPPED OK count=1 since=2026-11-04T12:00:00Z\n%d-0\tnexus/rowan\t2-0\tinvalid=re\th\tre\\tbad\tx y\n", t0.Add(-time.Hour).UnixMilli()), out, "a record written twice is one drop")
 	code, out, _ = call(t, f, testEnv, "", "dropped", "--since", "26h")
 	assert.Equal(t, 0, code)
 	assert.True(t, strings.HasPrefix(out, "DROPPED OK count=2 "), out)

@@ -290,6 +290,7 @@ func TestHealthLinesAreReadToTheirGrammar(t *testing.T) {
 		{"journal not persistent " + secret, "another reason (read the health run)"},
 		{"bus entries dropped: 2 in the last 2h (run: nova-bus dropped)", "bus entries dropped: 2 in the last 2h (run: nova-bus dropped)"},
 		{"bus entries dropped: 2 in the last 2h (run: nova-bus dropped) " + secret, "another reason (read the health run)"},
+		{"the bus was not read (run: nova-bus dropped)", "the bus was not read (run: nova-bus dropped)"},
 	} {
 		assert.Equal(t, c.want, healthReason(c.in), "reason %q", c.in)
 	}

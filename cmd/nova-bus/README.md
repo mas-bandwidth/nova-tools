@@ -418,24 +418,35 @@ For the bus transport:
   acking it leaves the entry pending, and the next hook prints it again;
 - an acked message is never printed again;
 - an entry send did not write (no `from` or `subject`: something else wrote
-  the stream), or one with a field the Nexus server refuses, is not mail: the
-  hook prints `HOOK BAD id=<id> missing=<fields>` or `HOOK BAD id=<id>
+  the stream, or a field outside the bus's wire rule), and, on a hook that
+  delivers to a Nexus server, one that server refuses, is not mail: the hook
+  prints `HOOK BAD id=<id> missing=<fields>` or `HOOK BAD id=<id>
   invalid=<field>` on stdout, says why on stderr (`nova-bus hook: dropped <id>
   from bus:<name> unread: <why>`), records it in `bus:dropped:log` and acks it,
-  so it never blocks the inbox. The Nexus server would refuse it on every
-  offer, and a hook that ended on it would read it first again at every
-  restart, deaf to everything behind it. The rule is one function,
-  `envelopeProblem`, that send refuses by too (exit 2): `from` only letters,
-  digits, `.`, `_`, `-` and `/`, at most 1 MiB; `re` empty, `-` or a stream id
-  of at most 64 bytes; `subject` at most 1 MiB; a body from `sprint` at most
-  64 KiB (the server's bounds: nexus `src/server/bus_frame.cpp`,
-  `src/server/bus_inbox.cpp`). A record that cannot be written is said on
-  stderr and the entry is acked anyway;
+  so it never blocks the inbox. The Nexus server refuses such an entry on every
+  offer, and a hook that ended on it read it first again at every restart,
+  deaf to everything behind it. Two rules, each a copy of the server's
+  (`envelope.go`):
+  - the wire rule, `envelopeProblem`, which every hook drops by and send
+    refuses by (exit 2): `from` only letters, digits, `.`, `_`, `-` and `/`, at
+    most 1 MiB; `re` empty, `-` or a stream id of at most 64 bytes; `subject`
+    at most 1 MiB (nexus `src/server/bus_frame.cpp`);
+  - the delivery rule, `nexusProblem`, only on a hook acting as a Nexus name or
+    whose `--exec` runs the server's `bus-deliver` (the hooks a Nexus server
+    starts): the prompt the server builds at most 32 KiB, the subject and an
+    inline body (4 KiB or less) UTF-8 with no NUL, some text in the body or
+    subject, and a body from `sprint` at most 64 KiB (`src/server/bus_inbox.cpp`,
+    `src/sync/hub.cpp` deliverBus). Elsewhere such mail is delivered as before.
+
+  A record that cannot be written is said on stderr and the entry is acked
+  anyway. A body too large to cross to the server within the 8 s exec bound is
+  not covered: it depends on the machine;
 - `nova-bus dropped [--since 24h]` prints `DROPPED OK count=<n> since=<time>`
-  and the records, `record<TAB>name<TAB>id<TAB>bad<TAB>host<TAB>why`, oldest
-  first; the stream keeps about the last 1000. The health play reads it on the
-  control node and fails, `HEALTH FAIL <the services machine>: bus entries
-  dropped: ...`, while any is recent (cmd/nova-fleet/README.md, "health");
+  and the records, `record<TAB>name<TAB>id<TAB>bad<TAB>host<TAB>why<TAB>from`,
+  oldest first, once per inbox and id; the stream keeps about the last 1000.
+  The health play reads it on the control node and fails, `HEALTH FAIL <the
+  services machine>: bus entries dropped: ...`, while any is recent
+  (cmd/nova-fleet/README.md, "health");
 - a read whose reply is lost (the connection dropped after the server handed
   the batch) is not retried: the hook reconnects after a second and starts
   again from the pending list, so the batch is printed then.

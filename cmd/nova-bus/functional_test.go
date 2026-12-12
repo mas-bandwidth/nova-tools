@@ -504,7 +504,8 @@ func TestFunctionalPoisonedEntryIsDropped(t *testing.T) {
 	c := redis.NewClient(&redis.Options{Addr: addr, Username: "bus", Password: "secret"})
 	t.Cleanup(func() { _ = c.Close() }) // ignored: closing a test client
 	env := append(os.Environ(), "NOVA_BUS_REDIS="+addr, "NOVA_BUS_USER=bus", "NOVA_BUS_PASSWORD=secret")
-	deliver := `awk -F '\t' '$3 != "-" && $3 !~ /^[0-9]+-[0-9]+$/ { bad = 1 } { print >> "` + got + `" } END { exit bad }'`
+	// named as the server's, so the hook applies the delivery rule too
+	deliver := `awk -F '\t' '$3 != "-" && $3 !~ /^[0-9]+-[0-9]+$/ { bad = 1 } { print >> "` + got + `" } END { exit bad }' # stands in for the server's bus-deliver here`
 	start := func() *hookProc {
 		t.Helper()
 		cmd := exec.Command(bin, "hook", "--as", "beta", "--exec", deliver)
@@ -535,9 +536,12 @@ func TestFunctionalPoisonedEntryIsDropped(t *testing.T) {
 	hookIn(t, c, "alpha")
 	poison, err := c.XAdd(ctx, &redis.XAddArgs{Stream: "bus:beta", Values: []string{"from", "rowan", "to", "beta", "subject", "hi", "body", "x", "re", "not-an-id"}}).Result()
 	require.NoError(t, err)
+	latin1, err := c.XAdd(ctx, &redis.XAddArgs{Stream: "bus:beta", Values: []string{"from", "rowan", "to", "beta", "subject", "caf\xe9", "body", "x", "re", ""}}).Result()
+	require.NoError(t, err)
 	deal := send("DEAL")
 	first := start()
 	assert.Equal(t, "HOOK BAD id="+poison+" invalid=re", first.next(t))
+	assert.Equal(t, "HOOK BAD id="+latin1+" invalid=subject", first.next(t), "the server's delivery rule: not UTF-8")
 	assert.Equal(t, "HOOK EXEC OK id="+deal, first.next(t), "the honest message behind it is delivered")
 	require.Eventually(t, func() bool { n, err := c.XLen(ctx, "bus:beta").Result(); return err == nil && n == 0 }, wait, 20*time.Millisecond, "both acked and deleted")
 	first.kill()
@@ -553,5 +557,5 @@ func TestFunctionalPoisonedEntryIsDropped(t *testing.T) {
 	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))
-	assert.Regexp(t, `^DROPPED OK count=1 since=\S+\n\d+-\d+\tbeta\t`+poison+`\tinvalid=re\t[^\t]*\tre is not a message id of at most 64 bytes\n$`, string(out))
+	assert.Regexp(t, `^DROPPED OK count=2 since=\S+\n\d+-\d+\tbeta\t`+poison+`\tinvalid=re\t[^\t]*\tre is not a message id of at most 64 bytes\trowan\n\d+-\d+\tbeta\t`+latin1+`\tinvalid=subject\t[^\t]*\tthe subject is not UTF-8 text\trowan\n$`, string(out))
 }

@@ -82,5 +82,14 @@ func TestFunctionalHealthQuietWithoutABusDrop(t *testing.T) {
 
 	out, _ = runBusPlay(t, "DROPPED OK count=5 since=x\n", false)
 	assert.Contains(t, out, "BUS dropped=? window=2h | bus not read: no NOVA_BUS_REDIS in the environment")
-	assert.NotContains(t, out, "FAILED!", "an unread bus fails nothing")
+	assert.NotContains(t, out, "FAILED!", "a run without the bus fails nothing")
+}
+
+// A read that ran and failed (the bus down, the login refused) pages: a watch that cannot see drops says so.
+func TestFunctionalHealthPagesWhenTheBusCannotBeRead(t *testing.T) {
+	t.Parallel()
+	out, summary := runBusPlay(t, "", true) // the stand-in prints nothing: no DROPPED OK line
+	assert.Contains(t, out, "BUS dropped=? window=2h | bus not read: ")
+	assert.Contains(t, out, `"msg": "HEALTH FAIL store-1: the bus was not read (run: nova-bus dropped)"`)
+	assert.Contains(t, summary, "HEALTH FAIL store-1: the bus was not read (run: nova-bus dropped)\n")
 }

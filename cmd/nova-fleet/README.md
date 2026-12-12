@@ -2530,7 +2530,9 @@ id=<id> <bad>` line for each, re-derived to that shape, and `BUS dropped=<n> win
 a read that fails, `BUS dropped=?` with the reason, and nothing fails. Any drop names a reason on the summary below,
 `HEALTH FAIL <nova_health_bus_host>: bus entries dropped: <n> in the last <w> (run: nova-bus dropped)`
 (`nova_health_bus_host` is the `services` group's first machine, the bus's Redis), and then fails the run with that
-line as its last task (`bus_page.yml`), so health-watch pages on it while the drop is in the window.
+line as its last task (`bus_page.yml`), so health-watch pages on it while the drop is in the window. A read that ran
+and failed pages the same way, `the bus was not read (run: nova-bus dropped)`: a watch that cannot see drops says so.
+The window is a Go duration (`2h`, `90m`).
 
 The fleet page's health column (`nova-config dash --health <file>`): with `nova_health_summary_host` and
 `nova_health_summary_path` both set, a whole run (no `--tags` and no `--limit`, so a part of the fleet never replaces

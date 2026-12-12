@@ -53,7 +53,8 @@
 \*   "exitbad"   a poisoned entry is offered like mail (the hook before
 \*               2026-12-12): its wake fails and ends the hook unacked, and
 \*               every restart reads it first again, so EveryPrinted fails
-\*               for the entries behind it
+\*               for the mail behind it (with Poison = {1}; with the poison
+\*               last, nothing is behind it and it holds)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS N, MaxCrash, MaxFail, Broken, Fail, Exec, Poison
@@ -183,15 +184,17 @@ Spec == Init /\ [][Next]_vars
           /\ WF_vars(Send) /\ WF_vars(ReadPending) /\ WF_vars(ReadNew)
           /\ WF_vars(RunExec) /\ WF_vars(Print) /\ WF_vars(Drop) /\ WF_vars(Ack) /\ WF_vars(Restart)
 
-\* No entry is acked before it is printed, or dropped as poison; a poisoned
-\* entry is never printed.
-AckedOnlyPrinted == acked \subseteq printed \cup dropped /\ printed \cap Poison = {}
+\* No entry is acked before it is printed, or dropped as poison.
+AckedOnlyPrinted == acked \subseteq printed \cup dropped
 
 \* After any restart, nothing acked is printed again (a printed, unacked
 \* entry may be: at-least-once).
 NoAckedReprint == ~badPrint
 
-\* Every sent entry is printed at least once, failed wakes included, and
-\* every poisoned one is acked: nothing behind a poisoned entry waits on it.
-EveryPrinted == \A m \in Ids : <>(m \in printed \/ (m \in Poison /\ m \in acked))
+\* Every sent entry that is mail is printed at least once, failed wakes
+\* included: nothing behind a poisoned entry waits on it.
+EveryPrinted == \A m \in Ids \ Poison : <>(m \in printed)
+
+\* Every poisoned entry is dropped and acked, never left to block.
+EveryPoisonDropped == \A m \in Poison : <>(m \in acked)
 =============================================================================

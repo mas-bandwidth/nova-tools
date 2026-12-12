@@ -114,6 +114,6 @@ nova_health_summary_path: ""
 # The bus (nova-bus dropped, run on the control node when NOVA_BUS_REDIS is in its environment): an entry a hook
 # dropped unread in the last window (it would have deafened the inbox; cmd/nova-bus/README.md, "Delivery") fails the run
 # with HEALTH FAIL on the machine named here, the bus's Redis (the services group's first) by default. The hourly
-# health-watch reads every drop within two runs.
+# health-watch reads every drop within two runs. The window is a Go duration (2h, 90m; not 1d).
 nova_health_bus_dropped_window: 2h
 nova_health_bus_host: "{{ (groups['services'] | default([]) + ['localhost']) | first }}"
