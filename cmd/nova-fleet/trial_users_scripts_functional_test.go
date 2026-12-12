@@ -43,12 +43,12 @@ if grep -qx "$u" "$FAKE/sudo" 2>/dev/null; then echo "User $u may run the follow
 echo "User $u is not allowed to run sudo on bench-1."`,
 	// ps -e -ww -o pid=,ppid=,uid=,stat=,args=: its nth call prints $FAKE/ps.<n> (the last there is, past the end) when
 	// there is a ps.1; otherwise one sleeping process of uid U for each count in $FAKE/running.<U>, which pkill takes one off.
-	// $FAKE/ps.exit makes it fail with that status; $FAKE/ps.empty makes it answer nothing; $FAKE/ps.needs-room makes
-	// it answer nothing, status 1, under any address-space limit, as procps does when its libraries cannot map.
+	// $FAKE/ps.exit makes it fail with that status; $FAKE/ps.empty makes it answer nothing; $FAKE/procps.needs-room
+	// makes it answer nothing, status 1, under any address-space limit, as procps does when its libraries cannot map.
 	"ps": `[ "$*" = "-e -ww -o pid= -o ppid= -o uid= -o stat= -o args=" ] || exit 2
 [ -f "$FAKE/ps.exit" ] && exit "$(cat "$FAKE/ps.exit")"
 [ -f "$FAKE/ps.empty" ] && exit 0
-[ -f "$FAKE/ps.needs-room" ] && [ "$(ulimit -v)" != unlimited ] && exit 1
+[ -f "$FAKE/procps.needs-room" ] && [ "$(ulimit -v)" != unlimited ] && exit 1
 n=$(( $(cat "$FAKE/ps.calls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE/ps.calls"
 if [ -f "$FAKE/ps.1" ]; then
   while [ ! -f "$FAKE/ps.$n" ]; do n=$((n - 1)); done
@@ -60,8 +60,10 @@ for f in "$FAKE"/running.*; do
   i=0; while [ "$i" -lt "$(cat "$f")" ]; do echo " $((5000 + i))     1 ${f##*.} S    sh -c x"; i=$((i + 1)); done
 done`,
 	"kill": `echo "kill $*" >> "$FAKE/log"`,
-	// pgrep -u <uid>: running while $FAKE/running.<uid> holds a count above 0; pkill takes one off
-	"pgrep": `f="$FAKE/running.$2"; [ -f "$f" ] && [ "$(cat "$f")" -gt 0 ]`,
+	// pgrep -u <uid>: running while $FAKE/running.<uid> holds a count above 0; pkill takes one off. Under
+	// $FAKE/procps.needs-room and an address-space limit it answers "none", status 1, as pgrep did at 6 MB on amd-1.
+	"pgrep": `[ -f "$FAKE/procps.needs-room" ] && [ "$(ulimit -v)" != unlimited ] && exit 1
+f="$FAKE/running.$2"; [ -f "$f" ] && [ "$(cat "$f")" -gt 0 ]`,
 	// pkill: $FAKE/pkill.exit makes it fail with that status
 	"pkill": `f="$FAKE/running.$3"; echo "pkill $*" >> "$FAKE/log"; [ -f "$FAKE/pkill.exit" ] && exit "$(cat "$FAKE/pkill.exit")"
 [ -f "$f" ] || exit 1
@@ -559,9 +561,9 @@ func TestFunctionalTrialUsersResetLiftsCallerLimits(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	f := newTrialUsersFake(t, map[string]string{
-		"passwd":        "trial3:x:996:996::" + root + "/home/trial3:/usr/sbin/nologin\n",
-		"running.996":   "1\n",
-		"ps.needs-room": "",
+		"passwd":            "trial3:x:996:996::" + root + "/home/trial3:/usr/sbin/nologin\n",
+		"running.996":       "1\n",
+		"procps.needs-room": "",
 	})
 	reset := trialUsersReset(t, f, root)
 	// the caller's soft limit, as nova would carry it into sudo; 1 GiB is room for dash and the stand-ins
