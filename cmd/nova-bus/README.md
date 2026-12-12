@@ -105,7 +105,10 @@ Do not add `--resume` to the queue command or resume the same chat in a second a
 The thread id is the chat's: `CODEX_THREAD_ID` in any command the chat runs, or the uuid ending its rollout file's
 name, `${CODEX_HOME:-~/.codex}/sessions/<y>/<m>/<d>/rollout-<start>-<id>.jsonl`. The service saves each message as
 `<id>.json` in `~/.local/state/nova-bus/<name>-codex-<thread>/` (mode 0600), also printed as `events=...` in
-`HOOK HARNESS OK`. The queued text names
+`HOOK HARNESS OK`. A message from a stream other than the hook's own `bus:<name>` is saved as `<lane>-<id>.json`,
+where `<lane>` is the first 16 hex digits of the SHA-256 of the stream's name: a stream id is unique only within its
+stream, so each stream keeps its own files and woken mark, one wake names one stream's messages, and `show
+codex-wake` and `--resolve` name that stream's ids `<lane>-<id>`. The queued text names
 the saved file and the reply command; the message body stays in the file. The service invokes `codex queue`
 with separate arguments, without a shell or `--resume`, using the installer's `PATH` and `CODEX_HOME`.
 
