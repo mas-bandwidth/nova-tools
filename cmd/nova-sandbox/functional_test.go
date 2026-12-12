@@ -72,6 +72,61 @@ type buildError struct{ out string }
 
 func (e *buildError) Error() string { return e.out }
 
+var (
+	relayOnce sync.Once
+	relayNo   bool
+)
+
+// relayRefused says whether this machine refuses --net-allow: a Linux kernel that gives
+// nova-sandbox no usable user namespace for the relay (check's note says so). macOS never
+// does.
+func relayRefused(t *testing.T) bool {
+	t.Helper()
+	relayOnce.Do(func() {
+		_, out, _ := sandbox(t, os.TempDir(), "check")
+		relayNo = strings.Contains(out, "net-allow refused")
+	})
+	return relayNo
+}
+
+// relayNotRun, on a host that refuses --net-allow, proves that refusal (exit 125 for want
+// of a usable user namespace, reason net_unenforceable, the command never ran, the
+// AppArmor restriction named where it is on) and logs "NOT RUN: <what>", which CI
+// reports; it is never a skip, and the caller returns. With NOVA_SANDBOX_REQUIRE_RELAY=1,
+// set on a leg that must run the relay, a refused relay fails the test instead. Where the
+// relay works it returns false and the caller goes on.
+func relayNotRun(t *testing.T, job, what string) bool {
+	t.Helper()
+	if !relayRefused(t) {
+		return false
+	}
+	marker := filepath.Join(job, "relay-not-run-marker")
+	code, _, stderr := sandbox(t, job, "--write", job, "--net-deny", "--net-allow", "127.0.0.1:1", "--", "/bin/sh", "-c", "touch "+marker)
+	assert.Equal(t, 125, code, stderr)
+	assert.Contains(t, stderr, "reason=net_unenforceable")
+	assert.Contains(t, stderr, "user namespace")
+	assert.Contains(t, stderr, "; run: nova-sandbox check\n", "the refusal ends in its remedy")
+	if b, _ := os.ReadFile("/proc/sys/kernel/apparmor_restrict_unprivileged_userns"); strings.TrimSpace(string(b)) == "1" {
+		assert.Contains(t, stderr, "apparmor_restrict_unprivileged_userns=1", "the refusal names the restriction")
+		assert.Contains(t, stderr, "sandbox-apparmor", "the refusal names the play that installs the profile")
+	}
+	_, err := os.Stat(marker)
+	assert.True(t, os.IsNotExist(err), "the command never started")
+	notRun(t, what)
+	return true
+}
+
+// notRun logs "NOT RUN: <what>" for a part the refused relay kept from running, or fails
+// the test under NOVA_SANDBOX_REQUIRE_RELAY=1.
+func notRun(t *testing.T, what string) {
+	t.Helper()
+	if os.Getenv("NOVA_SANDBOX_REQUIRE_RELAY") == "1" {
+		t.Errorf("%s: --net-allow is refused on this host, and NOVA_SANDBOX_REQUIRE_RELAY=1 says this leg must run the relay", what)
+		return
+	}
+	t.Logf("NOT RUN: %s: --net-allow is refused on this host (no usable user namespace for the relay)", what)
+}
+
 // sandbox runs nova-sandbox with args from dir; returns exit code, stdout, stderr.
 func sandbox(t *testing.T, dir string, args ...string) (int, string, string) {
 	t.Helper()
@@ -140,11 +195,21 @@ func TestCheckAndProbe(t *testing.T) {
 	assert.Contains(t, out, "name=write_outside expect=deny got=deny")
 	assert.Contains(t, out, "name=read_named expect=allow got=allow")
 	assert.Contains(t, out, "name=unix_deny expect=deny got=deny")
-	steps := []string{"unix_control expect=allow got=allow", "net_deny expect=deny got=deny", "tcp_allow expect=allow got=allow",
-		"udp_control expect=allow got=allow", "udp_deny expect=deny got=deny", "tcp_other_deny expect=deny got=deny",
-		"udp_deny_allowmode expect=deny got=deny"}
+	steps := []string{"unix_control expect=allow got=allow", "net_deny expect=deny got=deny",
+		"udp_control expect=allow got=allow", "udp_deny expect=deny got=deny"}
+	allowMode := []string{"tcp_allow expect=allow got=allow", "tcp_other_deny expect=deny got=deny", "udp_deny_allowmode expect=deny got=deny"}
 	if runtime.GOOS == "linux" { // the macOS probe has no listen steps
-		steps = append(steps, "listen_control expect=allow got=allow", "listen_deny expect=deny got=deny")
+		steps = append(steps, "listen_control expect=allow got=allow")
+		allowMode = append(allowMode, "listen_deny expect=deny got=deny")
+	}
+	for _, step := range allowMode {
+		if relayRefused(t) { // every --net-allow step is the wall's refusal, said as such
+			notRun(t, "probe step "+strings.Fields(step)[0])
+			step = step[:strings.LastIndex(step, "got=")] + "got=wall_refused note=--net-allow is not enforceable"
+			assert.Contains(t, out, "name="+step)
+			continue
+		}
+		steps = append(steps, step)
 	}
 	for _, step := range steps {
 		assert.Contains(t, out, "name="+step+"\n")
@@ -479,6 +544,9 @@ func TestNetDenyRefusesAConnect(t *testing.T) {
 		t.Skip("--net-deny is not enforceable on this machine: " + stderr)
 	}
 	assert.Equal(t, 1, code, "the kernel refused the connect")
+	if relayNotRun(t, job, "the --net-allow connect") {
+		return
+	}
 	code, _, stderr = sandbox(t, job, args("--net-deny", "--net-allow", l.Addr().String())...)
 	assert.Equal(t, 0, code, "--net-allow opens the named loopback port back up: "+stderr)
 }
@@ -513,8 +581,8 @@ func TestNetDenyClosesUDP(t *testing.T) {
 	code, _, stderr = sandbox(t, job, args("--net-deny")...)
 	assert.Equal(t, 1, code, "socket(AF_INET, SOCK_DGRAM) is refused: "+stderr)
 	assert.False(t, got(500*time.Millisecond))
-	if runtime.GOOS != "linux" {
-		return // macOS --net-allow opens UDP to localhost on the port too (README)
+	if relayNotRun(t, job, "UDP under --net-allow") {
+		return
 	}
 	code, _, stderr = sandbox(t, job, args("--net-deny", "--net-allow", addr)...)
 	assert.Equal(t, 1, code, "--net-allow reopens TCP only, even on the datagram's own port: "+stderr)
@@ -553,6 +621,9 @@ for name, f, t, p in kinds:
 		assert.Contains(t, closed, k+" eperm\n", "--net-deny: "+closed)
 	}
 	assert.NotContains(t, closed, "netlink eperm", "netlink stays open: "+closed)
+	if relayNotRun(t, job, "the socket kinds under --net-allow") {
+		return
+	}
 	allow := run("--net-deny", "--net-allow", "127.0.0.1:1")
 	assert.Contains(t, allow, "tcp ok\n")
 	assert.Contains(t, allow, "tcp6 ok\n")
@@ -676,6 +747,9 @@ print("sent")`, port)
 		assert.Equal(t, "leak", d, "the control's data arrives")
 	case <-time.After(3 * time.Second):
 		t.Fatal("the control's connection never arrived")
+	}
+	if relayNotRun(t, job, "Fast Open and listen under --net-allow") {
+		return
 	}
 	code, out, stderr = sandbox(t, job, append(allow, "--", "python3", "-c", tfo)...)
 	assert.NotEqual(t, 0, code, out)

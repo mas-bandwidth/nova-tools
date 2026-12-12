@@ -164,7 +164,13 @@ func TestFunctionalMinimalWallsRefuseSysVAndMqueue(t *testing.T) {
 	assert.Equal(t, "shmget=ok msgget=ok semget=ok mq_open=EACCES mq_existing=EACCES", run(), "control")
 	assert.Equal(t, syscall.Errno(0), unlink(), "the default wall left its queue behind")
 	want := "shmget=EPERM msgget=EPERM semget=EPERM mq_open=EPERM mq_existing=EPERM"
-	for _, extra := range [][]string{{}, {"--net-deny"}, {"--net-deny", "--net-allow", "localhost:1"}} {
+	extras := [][]string{{}, {"--net-deny"}}
+	if relayRefused(t) { // functional_test.go's relayNotRun proves that refusal
+		notRun(t, "the minimal wall under --net-allow")
+	} else {
+		extras = append(extras, []string{"--net-deny", "--net-allow", "localhost:1"})
+	}
+	for _, extra := range extras {
 		assert.Equal(t, want, run(append([]string{"--system-roots", "minimal"}, extra...)...), extra)
 		assert.Equal(t, syscall.ENOENT, unlink(), "a minimal wall makes no queue: %v", extra)
 	}

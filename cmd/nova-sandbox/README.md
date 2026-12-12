@@ -37,7 +37,7 @@ nova-sandbox [--read <dir>]... [--write <dir>]... [--net-deny [--net-allow <host
 | `--read <dir>` | Read, list and run files beneath the directory. |
 | `--write <dir>` | Also create, change, rename and delete beneath it. |
 | `--net-deny` | Close the network, or refuse to start if the host cannot. |
-| `--net-allow <host:port>` | Under `--net-deny`, allow a port named with a loopback host. Linux permits TCP to that port on every destination address; macOS permits TCP and UDP to localhost on it. |
+| `--net-allow <host:port>` | Under `--net-deny`, allow TCP connect to one loopback pair: `localhost:<port>` (both families), `127.0.0.1:<port>` or `[::1]:<port>`, port 1-65535. Repeatable. Linux runs the command in a network namespace of its own and relays each named pair to the same address and port outside; a kernel that gives nova-sandbox no usable user namespace refuses the run (`net_unenforceable`, exit 125). macOS permits TCP to that port on the pair's loopback family and on the machine's own addresses of that family. UDP stays closed. See [Linux network and seccomp rules](#linux-network-and-seccomp-rules). |
 | `--gpu` | macOS only: allow Metal and video services. On Linux, use `--write /dev/dri`. |
 | `--env <name>` | Pass this variable by name. `PATH`, `HOME`, `LANG` and `TERM` pass without it. Repeatable. An unset name is refused. |
 | `--system-roots minimal` | Drop the broad system roots: `/opt` on Linux, `/opt/homebrew` and `/opt/local` on macOS. A toolchain there is reachable only by its own `--read`. On Linux, `/dev` is narrowed to named devices, `/dev/shm` is closed, and SysV IPC, POSIX message queues, the keyrings, chown, xattr changes and setuid, setgid or sticky by chmod are refused. `default`, or no flag, keeps every root. See [System roots](#system-roots) and [What minimal refuses](#what---system-roots-minimal-refuses-on-linux). |
@@ -85,12 +85,15 @@ nova-sandbox check
 ```
 
 ```text
-CHECK OK backend=landlock abi=4 net=enforceable note=landlock abi 4; seccomp available; net-deny landlock_tcp+seccomp; signals scoped to the wall at abi 6+
+CHECK OK backend=landlock abi=4 net=enforceable note=landlock abi 4; seccomp available; net-deny landlock_tcp+seccomp; signals scoped to the wall at abi 6+; net-allow relayed from a network namespace of its own
 next: nova-sandbox probe
 ```
 
 Exit 1 prints `CHECK FAILED ... reason=...`. `net=unavailable` means
-`--net-deny` will be refused here.
+`--net-deny` will be refused here. On Linux `check` starts nova-sandbox in a
+user and network namespace and sets `lo` up there, as a `--net-allow` run does
+first; where that fails the note ends in `net-allow refused: no usable user
+namespace for this program (<why>)` instead, and `--net-allow` runs are refused.
 
 ## Test the wall: `probe`
 
@@ -181,13 +184,13 @@ If the command is killed by signal N, stderr gains
 | `no_command` | 2 | No `--`, or nothing after it. Put the command after `--`. |
 | `bad_read`, `bad_write` | 2 | Directory is relative, missing or has unsupported characters, or the command is outside every grant. A missing `--write` names `mkdir -p`. Create it, use its absolute path, or `--read` the command's directory. |
 | `cwd` | 125 | The working directory is outside the system roots and every grant. cd into a granted directory, or add `--read` of the working directory. Exit 2 is the tool's usage code, so this refusal is not 2. |
-| `bad_net` | 2 | Bad loopback `host:port`, or `--net-allow` without `--net-deny`. |
+| `bad_net` | 2 | `--net-allow` without `--net-deny`, or a value that is not one loopback pair: a host other than `localhost`, `127.0.0.1` or `[::1]`, a wildcard, a range, a list, port 0, a sign or a leading zero. The refusal names which. |
 | `bad_gpu` | 2 | `--gpu` on Linux. Use `--write /dev/dri`. |
 | `bad_env` | 2 | `--env` is not a name of letters, digits and underscores, or the name is unset on a run. Set it in the environment; the value is never an argument. |
 | `not_found` | 127 | Command is on no PATH entry. Fix PATH or the path. |
 | `not_executable` | 126 | Not an executable file. Fix its permissions. |
 | `scratch` | 125 | The default `TMPDIR`, `.nova-sandbox-tmp` under the first `--write`, is a file or link, or could not be made. Remove it (`run: rm <dir>`), or pass `--env TMPDIR` naming a directory inside a `--write`. |
-| `no_sandbox`, `no_seccomp`, `net_unenforceable`, `sandbox_failed` | 125 | The host cannot apply the wall. Run `check` and use a host that can. |
+| `no_sandbox`, `no_seccomp`, `net_unenforceable`, `sandbox_failed` | 125 | The host cannot apply the wall. Run `check` and use a host that can. Under `--net-allow` on Linux, `net_unenforceable` means this kernel gives nova-sandbox no usable user namespace for the relay; the text says why and ends in `run: nova-sandbox check`. |
 | `survivors` | 125 | Linux: after the command exited, processes it started could not be killed in 500 rounds (for example stuck in uninterruptible sleep). Their pids are listed. |
 
 ## Guarantees
@@ -195,7 +198,7 @@ If the command is killed by signal N, stderr gains
 - Outside the system roots and your grants, the command cannot open, list, run, create, rename or delete files. It can write only beneath `--write` grants, plus `/dev/null`, `/dev/tty` and, on Linux, `/dev/shm` (not under `--system-roots minimal`).
 - Restrictions pass to every child process. On Linux no process the command started outlives the run (see Reference).
 - Without `--net-deny` the network is unrestricted. With it, Linux allows no TCP, UDP or raw sockets, and macOS no outbound IP or DNS socket. Names in `/etc/hosts` resolve on Linux. If the host cannot enforce this, the tool refuses to start.
-- With `--net-allow`, Linux allows TCP connect to that port on every address; listen and accept are refused. macOS allows TCP and UDP to localhost on it.
+- With `--net-allow`, Linux allows TCP connect to each named loopback pair and to nothing else: the command's network namespace holds only `lo`, and nova-sandbox relays the pair to the same address and port outside. Listen, accept, TCP Fast Open and making or entering a namespace are refused. A kernel that will not give nova-sandbox the namespace refuses the run; it never opens the port on every address. macOS allows TCP to the pair's port on its loopback family and on the machine's own addresses of that family, never a remote host.
 - Linux also refuses `ptrace`, `io_uring` and Unix-domain sockets (syslog, D-Bus and agents fail). No flag opens them.
 
 ## Limits
@@ -345,10 +348,47 @@ sockets. With no allowed port, IP sockets are denied. Local `NETLINK_ROUTE`
 queries remain available for interface information. Unix-domain sockets
 follow the separate rules below.
 
-With `--net-allow`, TCP client connections to the named ports are permitted
-on every destination address. UDP, raw sockets and other network protocols
-remain denied. Listening, accepting connections and TCP Fast Open are also
-refused in this mode.
+With `--net-allow`, Landlock's network rule names a TCP port and never an
+address, so on its own it would open the port on every address, remote hosts
+included. nova-sandbox therefore starts the command in a user and network
+namespace of its own, whose only interface is `lo`. Before the wall is
+applied, its hidden child (uid and gid mapped to themselves, and
+`CAP_NET_ADMIN`, `CAP_NET_BIND_SERVICE` and `CAP_SETPCAP` inside that
+namespace only) sets `lo` up, checks that `lo` is its only interface, listens
+on each named pair (`127.0.0.1:P`, `[::1]:P`, or both for `localhost:P`; a
+`localhost` pair on a namespace with no `::1` keeps its IPv4 half), hands each
+listener to nova-sandbox over a unix socket pair and closes its own copy, then
+drops every capability, the bounding set first, on the thread that execs.
+nova-sandbox takes a listener only for a pair it named itself, and only once
+the kernel says it is a listening TCP socket bound to that very address and
+port; a hand-over that went wrong relays nothing and prints
+
+```text
+nova-sandbox: --net-allow relay: <error>; nothing is relayed; run: nova-sandbox check
+```
+
+It accepts on each listener and connects every connection to the same
+address and port in the host's namespace, at most 64 at once (a guess: far
+above what a client of one local service opens); past that, connects wait in
+the kernel's backlog until one ends. Everything it holds is closed when the
+command is gone. The command holds no listener, no capability and no route
+out: another port, another loopback address (`127.0.0.2`), the machine's own
+LAN address and any remote host are unreachable, and `[::ffff:127.0.0.1]` is
+not `127.0.0.1`. UDP, raw sockets and other network protocols remain denied.
+Listening, accepting connections and TCP Fast Open are also refused, and so
+are `unshare` and `clone` with a namespace flag and `setns`; `clone3` returns
+`ENOSYS` (its flags cannot be read), and glibc and Go fall back to `clone`.
+
+The namespace needs a kernel that gives nova-sandbox unprivileged user
+namespaces. Ubuntu with `kernel.apparmor_restrict_unprivileged_userns=1` makes
+the namespace and then denies every capability in it unless an AppArmor
+profile allows the program `userns`; `lo` cannot come up, and the run is
+refused (`net_unenforceable`, exit 125) before the command starts. An AppArmor
+profile attached to the binary's own path, owned by root and writable by no
+one else, that allows `userns` (nova-fleet's `sandbox-apparmor` play installs
+one) lets it. Only `EPERM`, `EACCES` or `ENOSPC` at the start are that
+refusal; any other failure to start the child is `sandbox_failed`, naming the
+errno. `--net-allow` never falls back to opening the port on every address.
 
 Under `--net-deny`, ordinary DNS over UDP is unavailable. Names in
 `/etc/hosts` work; with an allowed port, a command can use a resolver that
@@ -460,7 +500,9 @@ support and control results determine which can run. The probe uses local
 listeners and performs a DNS lookup.
 
 Where TCP restrictions are unavailable, `net_deny` reports `got=wall_refused`
-with a note and does not fail the probe. Read the step results as well as the
+with a note and does not fail the probe. Where `--net-allow` is refused (no
+usable user namespace, as `check` says), `tcp_allow`, `tcp_other_deny`,
+`udp_deny_allowmode` and `listen_deny` report `got=wall_refused` the same way. Read the step results as well as the
 exit code. A failed DNS or Fast Open control makes the corresponding denial
 check `untested`, with an explanation. So does a Unix socket or UDP listener the
 probe cannot set up for itself, such as a socket path too long under a deep

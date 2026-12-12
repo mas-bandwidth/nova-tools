@@ -24,10 +24,19 @@ const runFlags = `  --read <dir>          readable and executable, recursively. 
                         unix sockets with or without it: only a connected stream or
                         seqpacket pair (socketpair) can be made, so /dev/log, NSS
                         sockets, agents and local daemons fail.
-  --net-allow <h:port>  under --net-deny, reopen connect to one loopback port. Linux: TCP
-                        connect only, on every address with that port; UDP stays closed,
-                        and listen, accept and TCP Fast Open are refused on every socket.
-                        macOS: TCP and UDP to localhost on that port. Repeatable.
+  --net-allow <h:port>  under --net-deny, reopen TCP connect to one loopback pair. The host
+                        is localhost (both), 127.0.0.1 or [::1]; the port 1-65535. A
+                        wildcard, a range, a list, port 0 or any other host is refused.
+                        Linux: the command runs in a network namespace of its own, lo
+                        alone, and nova-sandbox relays each named pair to the same
+                        address and port outside; nothing else leaves, and listen, accept,
+                        TCP Fast Open and making or entering a namespace stay refused. A
+                        kernel that refuses this program a usable user namespace
+                        (Ubuntu's AppArmor restriction, with no profile allowing it
+                        userns) refuses --net-allow, exit 125; check says which. macOS:
+                        that port on the loopback address and on the machine's own
+                        addresses of that family (sandbox-exec's localhost is every local
+                        address, never a remote one). UDP stays closed. Repeatable.
   --gpu                 macOS: open the Metal and IOSurface IOKit clients and the
                         MTLCompiler, CoreMedia videoencoder and videodecoder services.
   --env <name>          pass NAME from the environment, never as an argument. Repeatable. PATH, HOME, LANG, TERM pass without it; unset is refused.
@@ -188,7 +197,12 @@ func launch(args []string, stderr io.Writer, env []string, wait bool) int {
 			return report(stderr, "", []refusal{*r})
 		}
 	}
-	return supervise(args, kept, stderr)
+	// --net-allow on Linux: the child goes into a namespace of its own, and this process relays (netns.go).
+	hook, rf := relayHookFor(w)
+	if rf != nil {
+		return report(stderr, "", []refusal{*rf})
+	}
+	return supervise(args, kept, hook, stderr)
 }
 
 // scratchName is the directory under the first --write that TMPDIR (and

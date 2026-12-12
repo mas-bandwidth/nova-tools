@@ -93,7 +93,7 @@ type ruleset struct {
 func buildRuleset(w *wall, abi int, resolverDir string) *ruleset {
 	rs := &ruleset{fs: handledFS(abi)}
 	if abi >= 4 && w.netDeny {
-		rs.net, rs.connectPorts = netBindTCP|netConnectTCP, w.netPorts
+		rs.net, rs.connectPorts = netBindTCP|netConnectTCP, linuxConnectPorts(w.netAllow)
 	}
 	if abi >= 6 {
 		rs.scope = scopeAbstractUnix | scopeSignal

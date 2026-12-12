@@ -4,13 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -36,8 +34,8 @@ type wall struct {
 	optRoots      []string // darwin: the active developer directory the /usr/bin shims read
 	minimalRoots  bool     // --system-roots minimal: the broad roots are not granted
 	netDeny, gpu  bool
-	netPorts      []uint16 // --net-allow, loopback only
-	passEnv       []string // --env names, beyond PATH, HOME, LANG and TERM
+	netAllow      []loopbackPort // --net-allow: loopback host:port pairs (netallow.go)
+	passEnv       []string       // --env names, beyond PATH, HOME, LANG and TERM
 	command       string
 	argv          []string
 }
@@ -58,17 +56,12 @@ func build(s spec, goos string) (*wall, []refusal) {
 		bad = append(bad, refuse("bad_net", "--net-allow reopens a port under --net-deny and means nothing without it"))
 	}
 	for _, hp := range s.netAllow {
-		host, port, err := net.SplitHostPort(hp)
-		ip := net.ParseIP(host)
-		n, perr := strconv.ParseUint(port, 10, 16)
-		switch {
-		case err != nil || perr != nil || n == 0:
-			bad = append(bad, refuse("bad_net", "--net-allow wants host:port and got %s", hp))
-		case !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()):
-			bad = append(bad, refuse("bad_net", "--net-allow %s is not loopback; the kernel filters by port only, so a remote host cannot be named honestly", hp))
-		default:
-			w.netPorts = append(w.netPorts, uint16(n))
+		lp, err := parseNetAllow(hp)
+		if err != nil {
+			bad = append(bad, refuse("bad_net", "%v", err))
+			continue
 		}
+		w.netAllow = addLoopback(w.netAllow, lp)
 	}
 	resolveAll := func(flag string, raw []string, dst *[]string) {
 		for _, r := range raw {

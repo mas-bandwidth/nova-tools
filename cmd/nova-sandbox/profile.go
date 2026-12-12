@@ -61,11 +61,8 @@ func darwinProfile(w *wall) (text string, params []string, err error) {
 		// DNS is the mDNSResponder socket, so it goes with the network.
 		netLines = append(netLines, `(allow network-outbound (remote ip) (literal "/private/var/run/mDNSResponder"))`)
 	}
-	// sandbox-exec takes only the literal "localhost" as a host here, and it admits
-	// both 127.0.0.1 and ::1.
-	for _, port := range w.netPorts {
-		netLines = append(netLines, fmt.Sprintf(`(allow network-outbound (remote ip "localhost:%d"))`, port))
-	}
+	// Each --net-allow pair, TCP to its own loopback family and port (netallow.go).
+	netLines = append(netLines, darwinNetAllow(w.netAllow)...)
 	fill := map[string]string{
 		"@@ROOTS@@": strings.Join(roots, "\n"), "@@OPTROOTS@@": strings.Join(optRoots, "\n"), "@@ANCESTORS@@": strings.Join(anc, "\n"),
 		"@@READS@@": strings.Join(reads, "\n"), "@@WRITES@@": strings.Join(writes, "\n"),

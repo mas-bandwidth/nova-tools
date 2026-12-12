@@ -171,13 +171,16 @@ func TestFilterNames(t *testing.T) {
 	assert.Contains(t, closed, "eperm: socketpair(AF_UNIX) unless SOCK_STREAM or SOCK_SEQPACKET")
 	_, tcp := buildFilter(archTable["arm64"], filterOpts{net: netTCPOnly})
 	assert.Contains(t, tcp, "eperm: socket(AF_INET or AF_INET6) unless SOCK_STREAM with protocol 0 or IPPROTO_TCP (no UDP, raw, ICMP, SCTP or MPTCP)")
+	assert.Contains(t, tcp, "eperm: unshare and clone with a namespace flag, and setns (no namespace but the relay's)")
+	assert.Contains(t, tcp, "enosys: clone3 (its flags cannot be read; libc falls back to clone)")
+	assert.NotContains(t, closed, "enosys: clone3 (its flags cannot be read; libc falls back to clone)", "only --net-allow has the relay's namespace")
 }
 
 func TestFilterOptsOf(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, filterOpts{}, filterOptsOf(&wall{}))
 	assert.Equal(t, filterOpts{net: netClosed}, filterOptsOf(&wall{netDeny: true}))
-	assert.Equal(t, filterOpts{net: netTCPOnly}, filterOptsOf(&wall{netDeny: true, netPorts: []uint16{8080}}))
+	assert.Equal(t, filterOpts{net: netTCPOnly}, filterOptsOf(&wall{netDeny: true, netAllow: []loopbackPort{{loopV4, 8080}}}))
 	assert.Equal(t, filterOpts{minimal: true}, filterOptsOf(&wall{minimalRoots: true}))
 	assert.Equal(t, filterOpts{net: netClosed, minimal: true}, filterOptsOf(&wall{netDeny: true, minimalRoots: true}))
 }
@@ -252,4 +255,59 @@ func TestAssembleRefusesABadJump(t *testing.T) {
 	t.Parallel()
 	assert.Panics(t, func() { assemble([]insn{{code: bpfJmpJA, jt: "nowhere"}}) })
 	assert.Panics(t, func() { assemble([]insn{{label: "back", code: bpfRetK}, {code: bpfJmpJA, jt: "back"}}) })
+}
+
+// TestSeccompFilterNamespaces: under --net-allow the command lives in the relay's user and
+// network namespace, and makes or enters no other. The AppArmor profile a restricted
+// Ubuntu needs for the relay (allowing userns) is inherited by the command, which could
+// otherwise make a nested user namespace with every capability in it. unshare and clone
+// with a namespace flag and setns are refused; clone3, whose flags the filter cannot read,
+// is ENOSYS, which glibc and Go take as the cue to use clone. Elsewhere nothing changes.
+// The numbers are written out from the kernel's tables, not read from archTable.
+func TestSeccompFilterNamespaces(t *testing.T) {
+	t.Parallel()
+	const enosys = 0x00050000 | 38
+	nrs := map[string]struct{ unshare, setns, clone, clone3 uint32 }{
+		"amd64": {272, 308, 56, 435},
+		"arm64": {97, 268, 220, 435},
+	}
+	const (
+		cloneThread = 0x003d0f00 // CLONE_VM|FS|FILES|SIGHAND|THREAD|SYSVSEM|SETTLS|PARENT_SETTID|CHILD_CLEARTID
+		newUser     = 0x10000000
+		newNet      = 0x40000000
+		newNS       = 0x00020000
+		newPid      = 0x20000000
+		newTime     = 0x00000080
+		cloneFS     = 0x00000200
+		sigchld     = 17
+	)
+	for goarch, arch := range archTable {
+		n := nrs[goarch]
+		progs := make([][]sockFilter, len(allOpts))
+		for i, o := range allOpts {
+			progs[i], _ = buildFilter(arch, o)
+		}
+		d := func(nr, arg0 uint32) data { return data{arch: arch.audit, nr: nr, arg0: arg0} }
+		for _, c := range []struct {
+			name string
+			d    data
+			want [3]uint32
+		}{
+			{"unshare user", d(n.unshare, newUser), [3]uint32{A, A, E}},
+			{"unshare net", d(n.unshare, newNet), [3]uint32{A, A, E}},
+			{"unshare mount", d(n.unshare, newNS), [3]uint32{A, A, E}},
+			{"unshare time", d(n.unshare, newTime), [3]uint32{A, A, E}},
+			{"unshare fs only", d(n.unshare, cloneFS), [3]uint32{A, A, A}},
+			{"setns", d(n.setns, 0), [3]uint32{A, A, E}},
+			{"clone a thread", d(n.clone, cloneThread), [3]uint32{A, A, A}},
+			{"clone a process", d(n.clone, sigchld), [3]uint32{A, A, A}},
+			{"clone into a user namespace", d(n.clone, newUser|sigchld), [3]uint32{A, A, E}},
+			{"clone into a pid namespace", d(n.clone, newPid|sigchld), [3]uint32{A, A, E}},
+			{"clone3", d(n.clone3, 0), [3]uint32{A, A, enosys}},
+		} {
+			for i := range allOpts {
+				assert.Equal(t, c.want[i], verdict(t, progs[i], c.d), "%s %s under %s", goarch, c.name, optsNames[i])
+			}
+		}
+	}
 }
