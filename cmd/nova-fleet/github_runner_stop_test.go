@@ -96,6 +96,25 @@ func TestRunnerServiceHidesOtherLoginsProcesses(t *testing.T) {
 	assert.Equal(t, 0, depth, "ProtectProc is on every runner unit, never under a condition")
 }
 
+// PrivatePIDs (a PID namespace per runner) is opt-in by github_runner_private_pids, off by default, until the bench
+// trial of FLEET-CHANGE 2026-12-12 C3 says it is harmless.
+func TestRunnerServicePrivatePIDsIsOptIn(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile(runnerStopService)
+	require.NoError(t, err)
+	s := string(b)
+	assert.Equal(t, 1, strings.Count(s, "\nPrivatePIDs="), "one PrivatePIDs line")
+	assert.Contains(t, s, "{% if github_runner_private_pids | bool %}\n# a PID namespace")
+	assert.Contains(t, s, "\nPrivatePIDs=yes\n{% endif %}\n")
+	d, err := os.ReadFile("roles/github-runner/defaults/main.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(d), "\ngithub_runner_private_pids: false\n")
+	m, err := os.ReadFile("roles/github-runner/tasks/main.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(m), "- name: PrivatePIDs only for a runner login of its own, in the sandbox, on systemd 257 or later")
+	assert.Contains(t, string(m), "      - github_runner_other | bool\n      - github_runner_sandbox | bool\n      - (github_runner_systemd_version.stdout_lines[0].split()[1] | int) >= 257\n")
+}
+
 // On Linux, a runner unit carries high CPU and I/O weights and negative nice inside /system.slice, so CI wins
 // immediately under contention against background units.
 func TestRunnerServiceCarriesHighPriorityWeights(t *testing.T) {
@@ -106,4 +125,18 @@ func TestRunnerServiceCarriesHighPriorityWeights(t *testing.T) {
 	assert.Contains(t, s, "\nCPUWeight=10000\n")
 	assert.Contains(t, s, "\nIOWeight=10000\n")
 	assert.Contains(t, s, "\nNice=-10\n")
+}
+
+// A held runner (github_runner_hold) is left as it is on Linux: the enable-and-start task skips it, so one stopped and
+// disabled by hand stays so, and scope.yml waits online only for the runners not held (amd-1, 2026-12-12).
+func TestHeldRunnerIsLeftAsItIs(t *testing.T) {
+	t.Parallel()
+	start := runnerTask(t, roleTaskFile(t, "unix-runner.yml"), "the service is enabled at boot and running (Linux)")
+	assert.Contains(t, asText(start["when"]), "not in github_runner_hold", "a held runner is neither enabled nor started")
+	s, err := os.ReadFile("roles/github-runner/tasks/scope.yml")
+	require.NoError(t, err)
+	ss := string(s)
+	assert.Contains(t, ss, "- name: the wanted runners that must come online (the held ones left as they are)")
+	assert.Contains(t, ss, "      - github_runner_want_online | map('regex_replace', '^', github_runner_name_stem ~ '-')")
+	assert.NotContains(t, ss, "      - github_runner_want | map('regex_replace', '^', github_runner_name_stem ~ '-')")
 }

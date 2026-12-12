@@ -452,8 +452,9 @@
   register: github_runner_dropins
   when: ansible_facts['system'] == 'Linux'
 
-# A held runner (github_runner_hold names its directory) keeps running what it runs: its changed unit or daemon file is
-# written, and nothing waits on it or restarts it; the run says RUNNER-HELD and the restart is owed to a later run.
+# A held runner (github_runner_hold names its directory) is left as it is (Linux): its changed unit file is written,
+# and nothing waits on it, restarts, starts, stops, enables or disables it (one stopped and disabled by hand stays so,
+# and scope.yml does not wait for it online); the run says RUNNER-HELD and the restart is owed to a later run.
 - name: a held runner is not waited on or restarted (Linux)
   ansible.builtin.debug:
     msg: "RUNNER-HELD {{ inventory_hostname }} {{ github_runner_dir | basename }}: its file changed; the restart is owed to a later run"
@@ -483,7 +484,9 @@
       {{ 'restarted' if ((github_runner_unit_file is changed or github_runner_dropins is changed)
       and (github_runner_dir | basename) not in github_runner_hold) else 'started' }}
   become: true
-  when: ansible_facts['system'] == 'Linux' and not (ansible_check_mode and github_runner_unit_file is changed)
+  when: >-
+    ansible_facts['system'] == 'Linux' and not (ansible_check_mode and github_runner_unit_file is changed)
+    and (github_runner_dir | basename) not in github_runner_hold
 
 # its registration there was replaced by the one here
 - name: the moved runner's old directory is deleted (Linux)
@@ -570,9 +573,10 @@
   become: "{{ not ansible_check_mode }}"
   register: github_runner_boot
   changed_when: "'BOOTSTRAPPED' in github_runner_boot.stdout"
+  # a held runner is left as it is: one booted out (or disabled) by hand is not bootstrapped again
   when: >-
-    ansible_facts['system'] == 'Darwin' and (github_runner_loaded.rc != 0
-    or (github_runner_unit_file is changed and (github_runner_dir | basename) not in github_runner_hold))
+    ansible_facts['system'] == 'Darwin' and (github_runner_dir | basename) not in github_runner_hold
+    and (github_runner_loaded.rc != 0 or github_runner_unit_file is changed)
 
 # its registration there was replaced by the one here, and the daemon runs it here now
 - name: the moved runner's old directory is deleted (macOS)

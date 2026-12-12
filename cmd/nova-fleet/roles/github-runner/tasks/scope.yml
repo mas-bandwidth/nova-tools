@@ -101,6 +101,16 @@
 # runner must be there and online; a runner that has just started is given a minute. Under
 # --check it is read and reported, never failed. Without gh, or a gh that cannot read the list,
 # the receipt says why and the run fails: an unverified runner is not reported as done.
+# A held runner (github_runner_hold) is left as it is, running or stopped (unix-runner.yml): one stopped by hand stays
+# offline, so only the runners not held must come online here.
+- name: the wanted runners that must come online (the held ones left as they are)
+  ansible.builtin.set_fact:
+    github_runner_want_online: >-
+      {{ github_runner_want | map('string')
+         | reject('in', github_runner_hold | select('match', '^' ~ (github_runner_slug | regex_escape) ~ '-[0-9]+$')
+                        | map('regex_replace', '^.*-', '') | list)
+         | list }}
+
 - name: the runners as GitHub lists them
   ansible.builtin.command:
     argv:
@@ -117,7 +127,7 @@
   failed_when: false
   check_mode: false
   vars:
-    github_runner_online_want: "{{ github_runner_want | map('regex_replace', '^', github_runner_name_stem ~ '-') | map('regex_replace', '$', ' online') | list }}"
+    github_runner_online_want: "{{ github_runner_want_online | map('regex_replace', '^', github_runner_name_stem ~ '-') | map('regex_replace', '$', ' online') | list }}"
   until: >-
     ansible_check_mode or github_runner_listed.rc != 0
     or (github_runner_online_want | difference(github_runner_listed.stdout_lines) | length == 0)
@@ -128,9 +138,9 @@
 - name: the runners' receipt
   ansible.builtin.debug:
     msg: >-
-      RUNNERS {{ inventory_hostname }} want={{ github_runner_want | length }}
+      RUNNERS {{ inventory_hostname }} want={{ github_runner_want | length }} held={{ github_runner_want | length - github_runner_want_online | length }}
       {% if github_runner_listed.rc | default(1) != 0 %}verified=no reason={{ (github_runner_listed.stderr | default(github_runner_listed.msg | default('gh not run'))) | trim | replace('\n', ' ') }}
-      {% else %}online={{ github_runner_want | map('regex_replace', '^', github_runner_name_stem ~ '-') | map('regex_replace', '$', ' online') | intersect(github_runner_listed.stdout_lines) | length }}
+      {% else %}online={{ github_runner_want | map('string') | map('regex_replace', '^', github_runner_name_stem ~ '-') | map('regex_replace', '$', ' online') | intersect(github_runner_listed.stdout_lines) | length }}
       listed={{ github_runner_listed.stdout_lines | select('match', '^' ~ github_runner_name_stem ~ '-[0-9]+ ') | map('split') | map('first') | join(',') }}{% endif %}
       {{ '(check: nothing changed)' if ansible_check_mode else '' }}
   when: github_runner_verify | bool and github_runner_want | length > 0
@@ -140,7 +150,7 @@
     quiet: true
     that:
       - github_runner_listed.rc == 0
-      - github_runner_want | map('regex_replace', '^', github_runner_name_stem ~ '-') | map('regex_replace', '$', ' online') | difference(github_runner_listed.stdout_lines) | length == 0
+      - github_runner_want_online | map('regex_replace', '^', github_runner_name_stem ~ '-') | map('regex_replace', '$', ' online') | difference(github_runner_listed.stdout_lines) | length == 0
     fail_msg: >-
       github-runner: {{ inventory_hostname }}'s runners are not all online in GitHub (see the RUNNERS line);
       check: {{ github_runner_gh }} api {{ 'orgs' if github_runner_scope == 'org' else 'repos' }}/{{ github_runner_path }}/actions/runners

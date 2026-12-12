@@ -1125,3 +1125,35 @@ func TestAntigravityCutOffWakeIsNotAcked(t *testing.T) {
 	assert.Empty(t, out.String(), "no OK receipt")
 	assert.True(t, strings.HasPrefix(errOut.String(), "HOOK WAKE FAILED harness=antigravity id=7-0 reason=agentapi send-message: context deadline exceeded (cut off after 5s)"), errOut.String())
 }
+
+// A saved event's name is its stream's: the hook's own stream (or none)
+// keeps <id>.json, and another stream's is <lane>-<id>.json, so two streams'
+// equal ids never overwrite each other.
+func TestSaveNamesAnotherStreamsEventByItsLane(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, stream := range []string{"", "bus:beta"} {
+		path, err := save(dir, "beta", Msg{ID: "5-0", Stream: stream, Fields: map[string]string{"from": "a", "subject": "s", "body": "own"}})
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(dir, "5-0.json"), path)
+	}
+	one, err := save(dir, "beta", Msg{ID: "5-0", Stream: "nb:from:a:to:beta", Fields: map[string]string{"from": "a", "subject": "s", "body": "one"}})
+	require.NoError(t, err)
+	two, err := save(dir, "beta", Msg{ID: "5-0", Stream: "nb:from:c:to:beta", Fields: map[string]string{"from": "c", "subject": "s", "body": "two"}})
+	require.NoError(t, err)
+	assert.NotEqual(t, one, two)
+	for path, body := range map[string]string{filepath.Join(dir, "5-0.json"): "own", one: "one", two: "two"} {
+		b, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Contains(t, string(b), `"body": "`+body+`"`, path)
+	}
+	assert.Equal(t, filepath.Join(dir, laneOf("beta", "nb:from:a:to:beta")+"-5-0.json"), one)
+	for _, stem := range []string{"5-0", laneOf("beta", "nb:from:a:to:beta") + "-5-0"} {
+		lane, id, ok := parseLaneFile(stem)
+		assert.True(t, ok && id == "5-0" && laneFile(lane, id) == stem, stem)
+	}
+	for _, bad := range []string{"", "5", "x-5-0", "0123456789ABCDEF-5-0", "0123456789abcdef-5", "0123456789abcdef0-5-0"} {
+		_, _, ok := parseLaneFile(bad)
+		assert.False(t, ok, bad)
+	}
+}

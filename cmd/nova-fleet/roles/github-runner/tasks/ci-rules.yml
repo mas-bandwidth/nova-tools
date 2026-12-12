@@ -12,6 +12,11 @@
 # github-runners play, whose macOS runners are LaunchDaemons); otherwise macOS applies as the login, which reaches the
 # login's own runners only (a daemon says restart=needs-root). A WSL machine also applies nova-ci-rules.ps1 to the Windows side.
 
+- name: the build slots' pool
+  ansible.builtin.include_tasks: ci-build-pool.yml
+  vars:
+    ci_build_pool_become: "{{ ci_rules_become | default(ansible_facts['system'] == 'Linux') | bool }}"
+
 - name: the CI rules, staged (Linux and macOS)
   when: not ansible_check_mode
   block:
@@ -26,6 +31,11 @@
     - name: apply them to the runners
       ansible.builtin.command:
         argv: "{{ ['sh', ci_rules_stage.path ~ '/nova-ci-rules.sh', 'apply', github_runner_ci_limit_seconds | string, github_runner_ci_push_branches | join(' ')] + (ci_rules_dirs | default([])) }}"
+      environment:
+        NOVA_CI_CLEAN_WORKSPACE: "{{ 'on' if github_runner_ci_clean_workspace | bool else 'off' }}"
+        NOVA_CI_BUILD_SLOTS: "{{ github_runner_ci_build_slots | int }}"
+        NOVA_CI_BUILD_REPOS: "{{ github_runner_ci_build_repos | join(' ') }}"
+        NOVA_CI_BUILD_DIR: "{{ github_runner_ci_build_dir }}"
       become: "{{ ci_rules_become | default(ansible_facts['system'] == 'Linux') | bool }}"
       register: ci_rules_applied
       changed_when: "'hooks=set' in ci_rules_applied.stdout or 'restart=done' in ci_rules_applied.stdout"

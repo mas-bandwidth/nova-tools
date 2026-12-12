@@ -190,6 +190,10 @@ type Msg struct {
 	ID     string
 	Fields map[string]string
 	Exec   *execResult // the --exec command's receipt, for a harness wake beside it (execThenWake)
+	// Stream is the stream the hook read it from ("" is the hook's own,
+	// bus:<name>). A stream id is unique only within its stream: a wake keeps
+	// its saved events and its marks per stream (laneOf).
+	Stream string
 }
 
 // Store is the part of Redis nova-bus uses.
@@ -765,6 +769,7 @@ func hook(ctx context.Context, store Store, name, value string, clk Clock, out, 
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			m.Stream = stream
 			if err := refresh(); err != nil {
 				return err
 			}
