@@ -3127,7 +3127,7 @@ the walled one denies `userns`, so the command a wall runs never makes a namespa
 filter refuses unshare, clone into a namespace and setns under `--net-allow` too). Nothing else changes for the binary
 or its command.
 
-A profile is only as safe as its path: anyone who could replace the binary would get the namespace. So each path and
+A profile is only as safe as every route to it. An unconfined process could switch onto it (`aa-exec -p <profile>`): the play sets `kernel.apparmor_restrict_unprivileged_unconfined = 1` in `/etc/sysctl.d/60-nova-sandbox-apparmor.conf` and applies it, and after loading proves, as the fleet login, that `aa-exec -p <each profile> -- unshare -Urn true` is refused. A user could trace the profiled binary as their own child and inject a call into it: the play requires `kernel.yama.ptrace_scope` at 2 or more and does not set it (2 refuses every unprivileged ptrace, gdb and strace of one's own programs and LeakSanitizer included; a fleet decision). Where either guard does not hold, or a path's chain fails, the play fails closed: it unloads and removes every profile of its own that no passing path names, proves each is gone from the kernel, and fails the machine. And anyone who could replace the binary would get the namespace. So each path and
 every directory above it must exist, not be a link, be owned by root and be writable by neither group nor other, or the
 play refuses that machine (`SANDBOX-APPARMOR FAIL <machine>: <path> is not root's alone ...`). A login-owned copy
 (`~/.local/bin/nova-sandbox`) is never profiled: a consumer that needs `--net-allow` on such a machine runs the
@@ -3148,8 +3148,8 @@ nova-fleet sandbox-apparmor -- -l bench-1
 | `nova_sandbox_apparmor_paths` | `/opt/nova/bin/nova-sandbox`, `/opt/nova/trial/bin/nova-sandbox` | the root-owned binaries to profile; one with no file is reported absent |
 | `nova_sandbox_apparmor_copies` | `[]` | `{src, dest}` pairs: a file on the control node installed root's 0755 at `dest` (its folder made root's 0755), then profiled |
 
-**Check.** `SANDBOX-APPARMOR host=<machine> restrict=<0|1> profiles=<n> absent=<n> changed=<n> pruned=<n>
-unprivileged_unshare=refused`, one line per machine (`(check: nothing changed)` under `--check`).
+**Check.** `SANDBOX-APPARMOR host=<machine> restrict=<0|1> unconfined=<0|1> ptrace_scope=<n> profiles=<n> absent=<n>
+changed=<n> pruned=<n> aa_exec=refused unprivileged_unshare=refused`, one line per machine (`(check: nothing changed)` under `--check`).
 **Rollback.** `sudo apparmor_parser -R /etc/apparmor.d/nova-sandbox-<hash>`, then `sudo rm` it, for each file whose
 first line is `# nova-fleet sandbox-apparmor:`; nova-sandbox then refuses `--net-allow` there again.
 

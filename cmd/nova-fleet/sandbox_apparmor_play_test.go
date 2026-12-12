@@ -60,25 +60,34 @@ func TestSandboxAppArmorProfileAllowsUsernsToTheBinaryOnly(t *testing.T) {
 	}
 }
 
-// The role checks the whole chain, never touches the sysctl, refuses a non-plain path and proves an unprivileged
-// unshare is still refused after.
-func TestSandboxAppArmorRoleChecksTheChainAndLeavesTheSysctl(t *testing.T) {
+// The role fails closed: it sets only kernel.apparmor_restrict_unprivileged_unconfined (never the userns sysctl itself),
+// requires ptrace_scope at 2 or more, checks the whole chain, unloads every profile of its own that no passing path
+// names (and proves it gone, with no error swallowed), proves aa-exec onto each loaded profile is refused and an
+// unprivileged unshare too.
+func TestSandboxAppArmorRoleFailsClosed(t *testing.T) {
 	t.Parallel()
 	b, err := os.ReadFile(nsaRole + "/tasks/main.yml")
 	require.NoError(t, err)
 	s := string(b)
-	for _, bad := range []string{"sysctl -w", "sysctl:", "ansible.posix.sysctl", "aa-disable", "aa-complain", "/etc/sysctl"} {
+	for _, bad := range []string{"sysctl -w", "ansible.posix.sysctl", "aa-disable", "aa-complain", "apparmor_restrict_unprivileged_userns = 0",
+		"apparmor_restrict_unprivileged_userns=0", "ptrace_scope =", "|| true"} {
 		assert.NotContains(t, s, bad)
 	}
 	for _, want := range []string{
-		"item.stat.uid == 0 and not item.stat.wgrp and not item.stat.woth", // every link of the chain is root's alone
-		"not item.stat.islnk",
-		"^/[A-Za-z0-9._/-]+$",
+		"kernel.apparmor_restrict_unprivileged_unconfined = 1",
+		"/etc/sysctl.d/60-nova-sandbox-apparmor.conf",
+		"(nsa_ptrace | int(default=0)) >= 2",
+		"rejectattr('stat.uid', 'equalto', 0)",
+		"selectattr('stat.wgrp')",
+		"selectattr('stat.woth')",
+		"selectattr('stat.islnk')",
+		"argv: [aa-exec, -p,",
+		"failed_when: nsa_aaexec.rc == 0",
 		`argv: [unshare, -Urn, "true"]`,
 		"failed_when: nsa_unshare.rc == 0",
-		`dest: "/etc/apparmor.d/{{ item.name }}"`,
-		"product(['', '-walled'])",
-		`contains: "^# nova-fleet sandbox-apparmor:"`, // only this play's own files are pruned
+		`! grep -q "^$name\(-walled\)\? (" /sys/kernel/security/apparmor/profiles`,
+		`contains: "^# nova-fleet sandbox-apparmor:"`,
+		"ansible.builtin.fail:",
 	} {
 		assert.Contains(t, s, want)
 	}
