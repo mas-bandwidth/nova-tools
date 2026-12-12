@@ -32,7 +32,7 @@
   check_mode: false
   when: github_runner_group | length > 0
 
-# The fields are joined by "|", which no id, boolean or workflow path holds. They were a tab (jq's @tsv) split with
+# The fields are joined by "|", which no id or boolean holds; the workflows, last, keep any "|" of theirs (maxsplit 2). They were a tab (jq's @tsv) split with
 # '\t' inside this folded scalar, which the templar did not take for a tab: id was the whole line, restricted false and
 # workflows empty, so the assert below passed on nothing and group-members.yml asked for a URL with tabs in it (hulk,
 # 2026-12-12: "net/url: invalid control character in URL").
@@ -41,9 +41,9 @@
     github_runner_group_main_only: "{{ github_runner_group_interop.stat.exists | default(false) }}"
     github_runner_group_have: >-
       {{ {'found': (github_runner_group_read.stdout | default('') | trim | length > 0),
-          'id': ((github_runner_group_read.stdout | default('')).split('|')[0] | trim),
-          'restricted': ((github_runner_group_read.stdout | default('') ~ '|').split('|')[1] | trim) == 'true',
-          'workflows': ((github_runner_group_read.stdout | default('') ~ '||').split('|')[2] | default('')).split() | sort} }}
+          'id': ((github_runner_group_read.stdout | default('')).split('|', 2)[0] | trim),
+          'restricted': ((github_runner_group_read.stdout | default('') ~ '|').split('|', 2)[1] | trim) == 'true',
+          'workflows': ((github_runner_group_read.stdout | default('') ~ '||').split('|', 2)[2] | default('')).split() | sort} }}
 
 - name: the scope's runner group is one it may be in
   ansible.builtin.assert:
