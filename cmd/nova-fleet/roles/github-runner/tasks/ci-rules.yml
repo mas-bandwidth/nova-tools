@@ -12,29 +12,10 @@
 # github-runners play, whose macOS runners are LaunchDaemons); otherwise macOS applies as the login, which reaches the
 # login's own runners only (a daemon says restart=needs-root). A WSL machine also applies nova-ci-rules.ps1 to the Windows side.
 
-- name: the build-slot settings are sound
-  ansible.builtin.assert:
-    that:
-      - github_runner_ci_build_slots | string is match('^[0-9]{1,4}$')
-      - github_runner_ci_build_slots | int <= 1024
-      - github_runner_ci_build_repos | select('match', '^[A-Za-z0-9_.*?-]+/[A-Za-z0-9_.*?-]+$') | list | length == github_runner_ci_build_repos | length
-      - github_runner_ci_build_dir is match('^/[A-Za-z0-9_./-]+$')
-      - not (github_runner_ci_build_dir is match('^/(private/)?(var/)?tmp(/|$)'))
-    fail_msg: >-
-      NOVA_CI_BUILD_SLOTS is a whole number 0..1024 (got {{ github_runner_ci_build_slots }}), NOVA_CI_BUILD_REPOS is
-      owner/repo globs blank separated (got {{ github_runner_ci_build_repos | join(' ') }}), and github_runner_ci_build_dir
-      is an absolute path outside /tmp and /var/tmp (got {{ github_runner_ci_build_dir }}); the machine record's runner_env
-      sets the first two
-    quiet: true
-
-- name: the build slots' pool (root's, every login may take a slot)
-  ansible.builtin.file:
-    path: "{{ github_runner_ci_build_dir }}"
-    state: directory
-    owner: root
-    mode: "01777"
-  become: true
-  when: github_runner_ci_build_slots | int > 0
+- name: the build slots' pool
+  ansible.builtin.include_tasks: ci-build-pool.yml
+  vars:
+    ci_build_pool_become: "{{ ci_rules_become | default(ansible_facts['system'] == 'Linux') | bool }}"
 
 - name: the CI rules, staged (Linux and macOS)
   when: not ansible_check_mode

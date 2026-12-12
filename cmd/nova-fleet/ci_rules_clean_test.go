@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -272,16 +274,29 @@ func TestCIRulesApplyWritesTheSettings(t *testing.T) {
 	runner := filepath.Join(root, "o-r-1")
 	require.NoError(t, os.MkdirAll(filepath.Join(runner, "bin"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(runner, ".env"), []byte("LANG=C\n"), 0o644))
-	good := []string{"NOVA_CI_CLEAN_WORKSPACE=TRUE", "NOVA_CI_BUILD_SLOTS=02", "NOVA_CI_BUILD_REPOS=o/a o/b*", "NOVA_CI_BUILD_DIR=/var/lib/nova-ci-builds"}
+	good := []string{"NOVA_CI_CLEAN_WORKSPACE=TRUE", "NOVA_CI_BUILD_SLOTS=08", "NOVA_CI_BUILD_REPOS=o/a o/b*", "NOVA_CI_BUILD_DIR=/var/lib/nova-ci-builds"}
 	code, out := ciRun(t, sh, src, "", good, "apply", "120", "main", runner)
 	require.Equal(t, 0, code, out)
-	for f, want := range map[string]string{"clean-workspace": "on", "build-slots": "2", "build-repos": "o/a o/b*", "build-dir": "/var/lib/nova-ci-builds"} {
+	hd := filepath.Join(runner, ".nova-ci-rules")
+	ino := func() uint64 {
+		fi, err := os.Stat(filepath.Join(hd, "nova-ci-rules.sh"))
+		require.NoError(t, err)
+		return fi.Sys().(*syscall.Stat_t).Ino
+	}
+	before := ino()
+	b, err := os.ReadFile(filepath.Join(hd, "nova-ci-rules.sh"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(src, "nova-ci-rules.sh"), append(b, []byte("# changed\n")...), 0o755))
+	code, out = ciRun(t, sh, src, "", good, "apply", "120", "main", runner)
+	require.Equal(t, 0, code, out)
+	assert.NotEqual(t, before, ino(), "a changed script is renamed into place, never written over one a hold or watchdog runs")
+	for f, want := range map[string]string{"clean-workspace": "on", "build-slots": "8", "build-repos": "o/a o/b*", "build-dir": "/var/lib/nova-ci-builds"} {
 		b, err := os.ReadFile(filepath.Join(runner, ".nova-ci-rules", f))
 		require.NoError(t, err)
 		assert.Equal(t, want+"\n", string(b), f)
 	}
 	for _, bad := range [][]string{
-		{"NOVA_CI_CLEAN_WORKSPACE=maybe"}, {"NOVA_CI_BUILD_SLOTS=1025"}, {"NOVA_CI_BUILD_SLOTS=-1"}, {"NOVA_CI_BUILD_SLOTS=2x"},
+		{"NOVA_CI_CLEAN_WORKSPACE=maybe"}, {"NOVA_CI_BUILD_SLOTS=1025"}, {"NOVA_CI_BUILD_SLOTS=01025"}, {"NOVA_CI_BUILD_SLOTS=-1"}, {"NOVA_CI_BUILD_SLOTS=2x"},
 		{"NOVA_CI_BUILD_REPOS=o/a;rm"}, {"NOVA_CI_BUILD_DIR=rel/dir"}, {"NOVA_CI_BUILD_DIR=/var/lib/../tmp"},
 	} {
 		code, _ := ciRun(t, sh, src, "", bad, "apply", "120", "main", runner)
@@ -295,6 +310,84 @@ func TestRunnerUnitOpensTheBuildSlotPool(t *testing.T) {
 	off, _, _ := renderRunnerUnits(t)
 	assert.NotContains(t, off, "nova-ci-builds")
 	on, _, _ := renderRunnerUnits(t, "-e", `{"github_runner_env": {"NOVA_CI_BUILD_SLOTS": "2"}}`)
-	assert.Contains(t, on, "ReadWritePaths=/var/lib/nova-ci-builds\n")
+	// optional (-): the unit starts while the pool is missing (made later, or removed), and never crash-loops on it
+	assert.Contains(t, on, "ReadWritePaths=-/var/lib/nova-ci-builds\n")
+	assert.NotContains(t, on, "ReadWritePaths=/var/lib/nova-ci-builds")
 	assert.Contains(t, on, "BindPaths=/runners/o-r-1/_work/_var-tmp:/var/tmp", "the pool is not under the bound /var/tmp")
+}
+
+// A job cancelled while its started hook still waits for a slot: the completed hook ends that wait (it ends the waiting
+// nova-reserve), the started hook goes on without a slot, and nothing is left holding or waiting.
+func TestCIRulesCompletedEndsAWaitingStart(t *testing.T) {
+	sh := ciShells(t)[0]
+	rsv := filepath.Join(t.TempDir(), "nova-reserve")
+	out, err := exec.Command("go", "build", "-o", rsv, "../nova-reserve").CombinedOutput()
+	require.NoError(t, err, string(out))
+	pool := filepath.Join(t.TempDir(), "builds")
+	settings := map[string]string{"build-slots": "1", "build-repos": "o/*", "build-dir": pool}
+	hooksA, _ := ciRunner(t, settings)
+	hooksB, _ := ciRunner(t, settings)
+	worker := func() int {
+		w := exec.Command("sleep", "120")
+		require.NoError(t, w.Start())
+		t.Cleanup(func() { _ = w.Process.Kill(); _ = w.Wait() })
+		return w.Process.Pid
+	}
+	env := func(w int) []string {
+		return []string{"GITHUB_EVENT_NAME=schedule", "GITHUB_REF=refs/heads/main", "NOVA_CI_CHAIN_JOB_STARTED=",
+			"NOVA_CI_CHAIN_JOB_COMPLETED=", "NOVA_CI_RESERVE=" + rsv, "NOVA_CI_WORKER_MATCH=sleep", "GITHUB_REPOSITORY=o/r",
+			"GITHUB_JOB=build", "NOVA_CI_WORKER_PID=" + strconv.Itoa(w), "NOVA_CI_JOBS_LOG=" + filepath.Join(t.TempDir(), "log")}
+	}
+	wa, wb := worker(), worker()
+	code, outA := ciRun(t, sh, hooksA, "", env(wa), "started")
+	require.Equal(t, 0, code, outA)
+	require.Contains(t, outA, "holds a build slot")
+
+	argv := sh.argv(filepath.Join(hooksB, "nova-ci-rules.sh"), "started")
+	b := exec.Command(argv[0], argv[1:]...)
+	b.Env = append(append(os.Environ(), "GITHUB_WORKSPACE="), env(wb)...)
+	var bout syncBuffer
+	b.Stdout = &bout
+	require.NoError(t, b.Start())
+	done := make(chan error, 1)
+	go func() { done <- b.Wait() }()
+	require.Eventually(t, func() bool { return strings.Contains(bout.String(), "waiting for one of the 1 build slots") },
+		15*time.Second, 200*time.Millisecond)
+
+	code, outB := ciRun(t, sh, hooksB, "", env(wb), "completed")
+	require.Equal(t, 0, code, outB)
+	select {
+	case err := <-done:
+		require.NoError(t, err, bout.String())
+	case <-time.After(30 * time.Second):
+		_ = b.Process.Kill()
+		t.Fatalf("the waiting started hook never ended: %q", bout.String())
+	}
+	assert.Contains(t, bout.String(), "no build slot was taken")
+	assert.NotContains(t, bout.String(), "holds a build slot")
+
+	code, outA = ciRun(t, sh, hooksA, "", env(wa), "completed")
+	require.Equal(t, 0, code, outA)
+	require.Eventually(t, func() bool {
+		st, _ := exec.Command(rsv, "status", "--dir", pool).CombinedOutput()
+		return strings.Contains(string(st), "free=1/1")
+	}, 30*time.Second, 500*time.Millisecond, "nothing holds the slot once both jobs are done")
+}
+
+// syncBuffer is a strings.Builder safe to read while a process writes to it.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }

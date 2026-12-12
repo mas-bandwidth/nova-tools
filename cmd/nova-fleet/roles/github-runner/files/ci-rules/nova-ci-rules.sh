@@ -194,7 +194,7 @@ fail_started() {
 # read or search bit is entered too.
 unseal() {
 	[ -n "${1:-}" ] && [ -d "$1" ] || return 0
-	find -H "$1" -type d ! -perm -u+rwx -exec chmod u+rwx {} \; || echo "::warning::CI rule: could not make every directory of $1 writable; actions/checkout may fail to empty it"
+	find -H "$1" -type d ! -perm -u+rwx -exec chmod u+rwx {} \; || echo "::warning::CI rule: could not make every directory of ${2:-$1} writable; actions/checkout may fail to empty it"
 }
 
 # inside DIR < paths, one a line: true when one of them is DIR or under it.
@@ -374,11 +374,14 @@ empty() {
 	fi
 	kb=
 	[ "$kind" = workspace ] && kb=$(du -sk "$real" 2>/dev/null | awk '{ print $1 }')
+	keep=
+	[ "$kind" = temp ] && keep=_runner_file_commands
 	if (
 		cd -P -- "$real" && [ "$(pwd -P)" = "$real" ] || exit 1
-		unseal .
-		find -P . -mindepth 1 -maxdepth 1 ! -name _runner_file_commands -exec rm -rf {} + 2>/dev/null
-		[ -z "$(find -P . -mindepth 1 -maxdepth 1 ! -name _runner_file_commands -print 2>/dev/null | head -n 1)" ]
+		unseal . "$real"
+		find -P . -mindepth 1 -maxdepth 1 ! -name "${keep:-.}" -exec rm -rf {} + 2>/dev/null
+		left=$(find -P . -mindepth 1 -maxdepth 1 ! -name "${keep:-.}" -print) || exit 1
+		[ -z "$left" ]
 	); then
 		echo "CI rule: emptied the job's $kind $real${kb:+ ($((kb / 1024)) MiB)}"
 	else
@@ -430,7 +433,8 @@ hold() {
 	case $w in '' | *[!0-9]*) return 2 ;; esac
 	mkdir -p "$state"
 	echo "$$ $w" >"$state/build-slot.hold"
-	trap 'rm -f "$state/build-slot.hold"' EXIT
+	# remove the pid file only while it is this holder's (a later job's holder may have written its own)
+	trap 'read -r p _ <"$state/build-slot.hold" 2>/dev/null && [ "$p" = "$$" ] && rm -f "$state/build-slot.hold"' EXIT
 	trap 'exit 0' TERM INT HUP
 	while is_worker "$w"; do sleep 2; done
 }
@@ -447,7 +451,7 @@ release_slot() {
 	if [ -r "$state/build-slot.reserve" ]; then
 		r=$(cat "$state/build-slot.reserve")
 		case $r in *[!0-9]* | '') ;; *)
-			case $(ps -o command= -p "$r" 2>/dev/null) in *nova-ci-rules.sh\ hold*) kill "$r" 2>/dev/null ;; esac
+			case $(ps -o command= -p "$r" 2>/dev/null) in *"$here/nova-ci-rules.sh hold"*) kill "$r" 2>/dev/null ;; esac
 			;;
 		esac
 		rm -f "$state/build-slot.reserve"
@@ -455,7 +459,7 @@ release_slot() {
 	if [ -r "$state/build-slot.hold" ]; then
 		read -r h hw <"$state/build-slot.hold" || true
 		case ${h:-x}${hw:-x} in *[!0-9]*) ;; *)
-			case $(ps -o command= -p "$h" 2>/dev/null) in *"nova-ci-rules.sh hold $hw") kill "$h" 2>/dev/null ;; esac
+			case $(ps -o command= -p "$h" 2>/dev/null) in *"$here/nova-ci-rules.sh hold $hw") kill "$h" 2>/dev/null ;; esac
 			;;
 		esac
 	fi
@@ -464,12 +468,15 @@ release_slot() {
 build_slot() {
 	n=$(cat "$here/build-slots" 2>/dev/null) || return 0
 	case $n in '' | *[!0-9]*) return 0 ;; esac
-	n=$((n + 0))
+	n=${n#"${n%%[!0]*}"} # no leading zero: $((08)) is an octal error
+	n=$((${n:-0} + 0))
 	[ "$n" -gt 0 ] || return 0
 	[ "$n" -le 1024 ] || n=1024
 	repo=${GITHUB_REPOSITORY:-}
 	[ -n "$repo" ] && repo_in "$repo" <"$here/build-repos" 2>/dev/null || return 0
-	dir=${NOVA_CI_BUILD_DIR:-$(cat "$here/build-dir" 2>/dev/null)}
+	# the file apply wrote (root's under the github-runners play) decides; the environment only where there is none
+	# (tests), so neither runner_env nor a workflow moves or skips the pool
+	if [ -r "$here/build-dir" ]; then dir=$(cat "$here/build-dir"); else dir=${NOVA_CI_BUILD_DIR:-}; fi
 	dir=${dir:-/var/lib/nova-ci-builds}
 	rsv=${NOVA_CI_RESERVE:-nova-reserve}
 	command -v "$rsv" >/dev/null 2>&1 || {
@@ -803,7 +810,8 @@ apply() {
 		return 2
 		;;
 	esac
-	bs=$((bs + 0))
+	bs=${bs#"${bs%%[!0]*}"} # no leading zero: $((08)) is an octal error
+	bs=$((${bs:-0} + 0))
 	[ "$bs" -le 1024 ] || {
 		echo "nova-ci-rules: NOVA_CI_BUILD_SLOTS is a whole number, 0 to 1024" >&2
 		return 2
@@ -949,7 +957,10 @@ push-ok) push_ok "$1" ;;
 limited) limited "$1" ;;
 overdue) overdue "$1" "$2" ;;
 on-battery) on_battery ;;
-sampler) sampler "$1" "$2" "$3" ;;
+sampler)
+	sampler "${1-}" "${2-}" "${3-}"
+	exit
+	;;
 cgroup-of) cgroup_of ;;
 sample) sample "$1" "$2" "$3" ;;
 limit-text) limit_text "$1" ;;

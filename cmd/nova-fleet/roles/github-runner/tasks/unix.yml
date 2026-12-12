@@ -213,6 +213,11 @@
   ansible.builtin.include_tasks: containers.yml
   when: github_runner_want | length > 0 and ansible_facts['system'] == 'Linux' and github_runner_sandbox | bool
 
+# before any unit that opens the pool is written and started
+- name: the build slots' pool
+  ansible.builtin.include_tasks: ci-build-pool.yml
+  vars: { ci_build_pool_become: true }
+
 - name: each wanted runner
   ansible.builtin.include_tasks: unix-runner.yml
   loop: "{{ github_runner_want }}"
