@@ -135,10 +135,21 @@ func TestRedisScratchCheckCleansUpAndPrecedesAStart(t *testing.T) {
 	t.Parallel()
 	fn := roleTask(t, "roles/redis/tasks/acl.yml", "the scratch-server check")["ansible.builtin.set_fact"].(map[string]any)["redis_acl_check_fn"]
 	assert.Contains(t, asText(fn), "redis_acl_check() (", "a subshell, so its trap is its own")
-	assert.Contains(t, asText(fn), `trap 'kill "$pid" 2>/dev/null; rm -rf "$t"' EXIT INT TERM HUP`)
+	// cleanup on EXIT only (a bash INT/TERM/HUP trap runs and then carries on); a signal exits, which runs it
+	assert.Contains(t, asText(fn), `trap 'kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rm -rf "$t"' EXIT`)
+	assert.Contains(t, asText(fn), `trap 'exit 1' INT TERM HUP`)
 	render := asText(roleTask(t, "roles/redis/tasks/acl.yml", "users.acl from the hashes")["ansible.builtin.shell"])
-	assert.Contains(t, render, `trap 'rm -f "$t"' EXIT INT TERM HUP`)
-	assert.Contains(t, render, `trap 'rm -rf "$c"' EXIT INT TERM HUP`)
+	assert.Contains(t, render, `trap 'rm -f "$t"' EXIT; trap 'exit 1' INT TERM HUP`)
+	assert.Contains(t, render, `trap 'rm -rf "$c"' EXIT; trap 'exit 1' INT TERM HUP`)
+	for _, f := range []string{"roles/redis/tasks/acl.yml", redisDarwinFile} {
+		for _, task := range roleFileTasks(t, f) {
+			body := asText(task["ansible.builtin.shell"])
+			if m, ok := task["ansible.builtin.set_fact"].(map[string]any); ok {
+				body = asText(m["redis_acl_check_fn"])
+			}
+			assert.NotRegexp(t, `trap '[^']*(rm|mv|kill)[^']*' [A-Z ]*(INT|TERM|HUP)`, body, "%s %q: cleanup on a signal trap carries on", f, task["name"])
+		}
+	}
 
 	tasks := roleFileTasks(t, "roles/redis/tasks/main.yml")
 	check := taskIndex(tasks, "users.acl passes the scratch-server check before the server starts")

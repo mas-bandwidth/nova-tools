@@ -3,6 +3,7 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"os/exec"
 	"os/user"
@@ -168,6 +169,87 @@ func TestFunctionalRedisDarwinLoadPutsTheOldFileBack(t *testing.T) {
 			}
 			require.NoError(t, err, out)
 			assert.Equal(t, next, string(got))
+		})
+	}
+}
+
+// TestFunctionalRedisDarwinLoadWindowStaysConsistent runs the macOS load script under bash and signals it inside the
+// window (a bash INT/TERM/HUP trap runs and then carries on, so the script must act on the signal itself): a TERM between
+// the move and the load exits non-zero with the old users.acl back and nothing loaded; a TERM during the load lets it
+// finish, records it, and exits non-zero with the new file in place; a users.acl that cannot be kept as .prev stops
+// the run before anything is moved.
+func TestFunctionalRedisDarwinLoadWindowStaysConsistent(t *testing.T) {
+	t.Parallel()
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash")
+	}
+	body := asText(roleTask(t, redisDarwinFile, "users.acl.next checked by a scratch server")["ansible.builtin.shell"])
+	const old, next = "user default off\n", "user default off\nuser bus on ~bus:*\n"
+	for name, c := range map[string]struct {
+		fakes                    map[string]string
+		loaded, wantNew, applied bool
+		says                     string
+	}{
+		"TERM between the move and the load": {
+			fakes: map[string]string{"mv": `/bin/mv "$@"; kill -TERM "$(cat "$PIDFILE")"`},
+			says:  "interrupted before the ACL LOAD",
+		},
+		"TERM during the load": {
+			fakes:  map[string]string{"redis-cli": `case "$1 $2" in "ACL LOAD") echo load >> "$LOADS"; kill -TERM "$(cat "$PIDFILE")"; sleep 0.2; echo OK ;; "ACL USERS") printf 'default\nbus\n' ;; esac`},
+			loaded: true, wantNew: true, applied: true,
+			says: "interrupted during the ACL LOAD",
+		},
+		"users.acl cannot be kept": {
+			fakes: map[string]string{"cp": `exit 1`},
+			says:  "could not be kept as users.acl.prev",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "bin")
+			require.NoError(t, os.MkdirAll(bin, 0o755))
+			loads := filepath.Join(dir, "loads")
+			fakes := map[string]string{"redis-cli": `case "$1 $2" in "ACL LOAD") echo load >> "$LOADS"; echo OK ;; "ACL USERS") printf 'default\nbus\n' ;; esac`}
+			maps.Copy(fakes, c.fakes)
+			for n, s := range fakes {
+				require.NoError(t, os.WriteFile(filepath.Join(bin, n), []byte("#!/bin/sh\n"+s+"\n"), 0o755))
+			}
+			data := filepath.Join(dir, "data")
+			require.NoError(t, os.MkdirAll(data, 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(data, "users.acl"), []byte(old), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(data, "users.acl.next"), []byte(next), 0o600))
+			script := strings.NewReplacer(
+				"{{ nova_redis_dir | quote }}", data,
+				"{{ redis_acl_check_fn }}", "redis_acl_check() { :; }",
+				"{{ redis_cli }}", "redis-cli",
+				"{{ redis_acl_applied }}", "/bin/cp "+filepath.Join(data, "users.acl")+" "+filepath.Join(data, "users.acl.applied"),
+			).Replace(body)
+			require.NotContains(t, script, "{{")
+			file := filepath.Join(dir, "load.sh")
+			require.NoError(t, os.WriteFile(file, []byte(script), 0o600))
+			pidfile := filepath.Join(dir, "pid")
+			cmd := exec.Command(bash, "-c", `echo $$ > "$PIDFILE"; exec bash "$0"`, file)
+			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "PIDFILE="+pidfile, "LOADS="+loads)
+			out, err := cmd.CombinedOutput()
+			require.Error(t, err, "a signal or a failed copy exits non-zero: %s", out)
+			assert.Contains(t, string(out), c.says)
+			got, _ := os.ReadFile(filepath.Join(data, "users.acl"))
+			if c.wantNew {
+				assert.Equal(t, next, string(got), "the loaded file stays")
+			} else {
+				assert.Equal(t, old, string(got), "the old users.acl is in place")
+			}
+			_, loadErr := os.Stat(loads)
+			assert.Equal(t, c.loaded, loadErr == nil, "ACL LOAD sent")
+			applied, appliedErr := os.ReadFile(filepath.Join(data, "users.acl.applied"))
+			assert.Equal(t, c.applied, appliedErr == nil, "users.acl.applied written")
+			if c.applied {
+				assert.Equal(t, next, string(applied))
+			}
+			_, prevErr := os.Stat(filepath.Join(data, "users.acl.prev"))
+			assert.True(t, os.IsNotExist(prevErr), "no users.acl.prev is left")
 		})
 	}
 }

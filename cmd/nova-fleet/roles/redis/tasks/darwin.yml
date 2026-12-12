@@ -69,9 +69,12 @@
   ansible.builtin.shell: |
     i=$({{ redis_cli }} INFO server | tr -d '\r')
     f=$(printf '%s\n' "$i" | sed -n 's/^config_file://p'); x=$(printf '%s\n' "$i" | sed -n 's/^executable://p')
+    v=$(printf '%s\n' "$i" | sed -n 's/^redis_version://p')
+    sv=$({{ nova_redis_server | quote }} --version 2>/dev/null | sed -n 's/.*v=\([0-9][0-9.]*\).*/\1/p')
     real() { realpath "$1" 2>/dev/null || echo "$1"; }
     if [ "$f" != {{ (nova_redis_dir ~ '/nova-redis.conf') | quote }} ]; then echo "differs: the server runs ${f:-no config file}"
     elif [ "$(real "$x")" != "$(real {{ nova_redis_server | quote }})" ]; then echo "differs: the server's binary is ${x:-unknown}, not {{ nova_redis_server }}"
+    elif [ "$v" != "$sv" ]; then echo "differs: the server runs ${v:-unknown} but {{ nova_redis_server }} is ${sv:-unknown} (an upgrade it has not been restarted into)"
     else echo same; fi
   args: { executable: /bin/bash }
   register: redis_darwin_cfg
@@ -141,20 +144,27 @@
         set -u
         d={{ nova_redis_dir | quote }}
         {{ redis_acl_check_fn }}
+        sig=
         if [ -s "$d/users.acl.next" ]; then
           redis_acl_check "$d/users.acl.next" || { rm -f "$d/users.acl.next"; exit 1; }
-          # until the server has loaded the new file, any failure puts the old one back
-          cp -p "$d/users.acl" "$d/users.acl.prev"
-          trap 'mv -f "$d/users.acl.prev" "$d/users.acl" && echo "users.acl put back as it was" >&2' EXIT INT TERM HUP
+          # From here a signal is only noted, and acted on where users.acl and the server agree: before the load it
+          # exits with the old file back and nothing loaded; during the load it lets the load finish, records it, and
+          # then exits non-zero. Until the load is done, any exit puts the old users.acl back.
+          trap 'sig=1' INT TERM HUP
+          cp -p "$d/users.acl" "$d/users.acl.prev" || { rm -f "$d/users.acl.next" "$d/users.acl.prev"; echo "users.acl could not be kept as users.acl.prev; nothing was moved or loaded" >&2; exit 1; }
+          trap 'mv -f "$d/users.acl.prev" "$d/users.acl" && echo "users.acl put back as it was" >&2' EXIT
           mv "$d/users.acl.next" "$d/users.acl"
         else
           redis_acl_check "$d/users.acl" || exit 1
+          trap 'sig=1' INT TERM HUP
         fi
-        r=$({{ redis_cli }} ACL LOAD 2>&1)
+        [ -z "$sig" ] || { echo "interrupted before the ACL LOAD: nothing was loaded" >&2; exit 1; }
+        r=$(trap '' INT TERM HUP; {{ redis_cli }} ACL LOAD 2>&1)   # the load is never cut off half-way
         [ "$r" = OK ] || { echo "ACL LOAD refused: $(printf '%s' "$r" | sed -E 's/#[0-9a-f]{64}/#REDACTED/g') (the server keeps the ACL it had)" >&2; exit 1; }
-        trap - EXIT INT TERM HUP; rm -f "$d/users.acl.prev"   # loaded: the new file stays
+        trap - EXIT; rm -f "$d/users.acl.prev"   # loaded: the new file stays
         {{ redis_acl_applied }}
         {{ redis_cli }} ACL USERS | grep -c .
+        [ -z "$sig" ] || { echo "interrupted during the ACL LOAD: it finished, and users.acl and users.acl.applied are the loaded file" >&2; exit 1; }
       args: { executable: /bin/bash }
       register: redis_acl_load
 

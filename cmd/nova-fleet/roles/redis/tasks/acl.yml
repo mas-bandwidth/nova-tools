@@ -45,9 +45,10 @@
   ansible.builtin.set_fact:
     redis_acl_check_fn: |
       redis_acl_check() (
-        # a subshell: its trap stops the scratch server and removes its dir however it ends (a kill included)
+        # a subshell: on any exit it stops the scratch server, waits for it, and removes its dir; a signal exits
         f=$1; pid=; t=
-        trap 'kill "$pid" 2>/dev/null; rm -rf "$t"' EXIT INT TERM HUP
+        trap 'kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rm -rf "$t"' EXIT
+        trap 'exit 1' INT TERM HUP
         [ -x {{ nova_redis_server | quote }} ] || { echo "REDIS ACL CHECK FAILED: no {{ nova_redis_server }} to check users.acl with; nothing was touched" >&2; exit 1; }
         t=$(mktemp -d /tmp/nova-redis-aclcheck.XXXXXX) || exit 1
         ( umask 077; cp "$f" "$t/users.acl" )
@@ -99,12 +100,12 @@
     {% if ansible_check_mode %}
     # --check: the would-be file is checked in a temp dir (before the server is installed there is nothing to check with)
     if [ -x {{ nova_redis_server | quote }} ]; then
-      c=$(mktemp -d /tmp/nova-redis-aclgen.XXXXXX); trap 'rm -rf "$c"' EXIT INT TERM HUP
+      c=$(mktemp -d /tmp/nova-redis-aclgen.XXXXXX); trap 'rm -rf "$c"' EXIT; trap 'exit 1' INT TERM HUP
       ( umask 077; gen > "$c/users.acl" )
       redis_acl_check "$c/users.acl" || exit 1
     fi
     {% else %}
-    umask 077; t=$(mktemp "$d/users.acl.XXXXXX"); trap 'rm -f "$t"' EXIT INT TERM HUP
+    umask 077; t=$(mktemp "$d/users.acl.XXXXXX"); trap 'rm -f "$t"' EXIT; trap 'exit 1' INT TERM HUP
     gen > "$t"
     redis_acl_check "$t" || exit 1
     chown {{ nova_redis_owner }}:{{ nova_redis_group }} "$t"; mv "$t" "$d/{{ redis_acl_out | default('users.acl') }}"
