@@ -35,6 +35,35 @@
         fail_msg: "NEXUS-BWRAP FAIL {{ inventory_hostname }}: /etc/apparmor.d is not a folder of root's that no one else can write"
         quiet: true
 
+    - name: an unconfined process may not switch onto a profile that allows userns (aa-exec), kept across boots
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/60-nexus-bwrap-apparmor.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # nova-fleet nexus-bwrap-apparmor: no unconfined process switches onto a profile that allows user namespaces.
+          kernel.apparmor_restrict_unprivileged_unconfined = 1
+      become: true
+      register: nbw_sysctl_file
+
+    - name: and now
+      ansible.builtin.command: { argv: [/usr/sbin/sysctl, -q, -p, /etc/sysctl.d/60-nexus-bwrap-apparmor.conf] }
+      become: true
+      when: not ansible_check_mode and nbw_sysctl_file is changed
+      changed_when: true
+
+    - name: the two settings the profile's safety rests on, as the kernel has them
+      ansible.builtin.slurp: { src: "{{ item }}" }
+      register: nbw_guards
+      loop: [/proc/sys/kernel/apparmor_restrict_unprivileged_unconfined, /proc/sys/kernel/yama/ptrace_scope]
+      failed_when: false
+
+    - name: what they say
+      ansible.builtin.set_fact:
+        nbw_unconfined: "{{ (nbw_guards.results[0].content | default('') | b64decode | trim) }}"
+        nbw_ptrace: "{{ (nbw_guards.results[1].content | default('') | b64decode | trim) }}"
+
     - name: the copy's folders, root's, 0755
       ansible.builtin.file: { path: "{{ item }}", state: directory, owner: root, group: root, mode: "0755" }
       become: true
@@ -54,16 +83,18 @@
         {%- for i in range(1, parts | length + 1) -%}{%- set _ = out.append('/' ~ (parts[:i] | join('/'))) -%}{%- endfor -%}
         {{ out }}
 
-    - name: refuse a chain anyone but root could change
-      ansible.builtin.assert:
-        that:
-          - item.stat.exists and not item.stat.islnk
-          - item.stat.uid == 0 and not item.stat.wgrp and not item.stat.woth
-        fail_msg: "NEXUS-BWRAP FAIL {{ inventory_hostname }}: {{ item.item }} is not root's alone: a bwrap anyone else could replace would hand them a user namespace"
-        quiet: true
-      loop: "{{ nbw_chain.results }}"
-      loop_control: { label: "{{ item.item }}" }
-      when: not ansible_check_mode or item.stat.exists
+    - name: the links of the chain anyone but root could change
+      ansible.builtin.set_fact:
+        nbw_bad_links: >-
+          {{ nbw_chain.results | rejectattr('stat.exists') | map(attribute='item') | list
+             + nbw_chain.results | selectattr('stat.exists') | selectattr('stat.islnk') | map(attribute='item') | list
+             + nbw_chain.results | selectattr('stat.exists') | rejectattr('stat.uid', 'equalto', 0) | map(attribute='item') | list
+             + nbw_chain.results | selectattr('stat.exists') | selectattr('stat.wgrp') | map(attribute='item') | list
+             + nbw_chain.results | selectattr('stat.exists') | selectattr('stat.woth') | map(attribute='item') | list }}
+
+    - name: whether the profile may stand (a root-only chain, and both guards)
+      ansible.builtin.set_fact:
+        nbw_ok: "{{ (nbw_bad_links | length == 0 or ansible_check_mode) and nbw_unconfined == '1' and (nbw_ptrace | int(default=0)) >= 2 }}"
 
     - name: the profile name nexus's driver gives that path (sha256, 16 hex)
       ansible.builtin.set_fact:
@@ -74,48 +105,63 @@
       ansible.builtin.template: { src: nexus-bwrap.j2, dest: "/etc/apparmor.d/{{ nbw_name }}", owner: root, group: root, mode: "0644" }
       become: true
       register: nbw_file
+      when: nbw_ok | bool
 
     - name: load it
       ansible.builtin.command: { argv: [/usr/sbin/apparmor_parser, -r, "/etc/apparmor.d/{{ nbw_name }}"] }
       become: true
-      when: not ansible_check_mode and nbw_file is changed
+      when: not ansible_check_mode and nbw_ok | bool and nbw_file is changed
       changed_when: true
 
     - name: every other nexus-bwrap profile (a build tree's, a runner cache's, a work checkout's)
       ansible.builtin.find: { paths: /etc/apparmor.d, patterns: "nexus-bwrap-*", file_type: file }
       register: nbw_others
 
-    - name: unload and remove each; the programs they named are left where they are
+    - name: unload and remove each (only when loaded; a failed unload fails the machine); the programs they named are left where they are
       ansible.builtin.shell: |
-        set -e
-        /usr/sbin/apparmor_parser -R "{{ item.path }}" || true
+        set -eu
+        name=$(basename "{{ item.path }}")
+        if grep -q "^$name (" /sys/kernel/security/apparmor/profiles; then /usr/sbin/apparmor_parser -R "{{ item.path }}"; fi
         /usr/bin/rm -f -- "{{ item.path }}"
+        ! grep -q "^$name\(-walled\)\? (" /sys/kernel/security/apparmor/profiles
+        [ ! -e "{{ item.path }}" ]
       become: true
-      loop: "{{ nbw_others.files | rejectattr('path', 'equalto', '/etc/apparmor.d/' ~ nbw_name) | list }}"
+      loop: "{{ nbw_others.files | rejectattr('path', 'equalto', '/etc/apparmor.d/' ~ nbw_name if nbw_ok | bool else '') | list }}"
       loop_control: { label: "{{ item.path }}" }
       register: nbw_removed
+      when: not ansible_check_mode
       changed_when: true
 
     - name: any nexus-bwrap profile still loaded with no file behind it (one loaded by hand, its file since removed)
       ansible.builtin.shell: |
         set -e
         for n in $(grep -o '^nexus-bwrap-[0-9a-f]*' /sys/kernel/security/apparmor/profiles | sort -u); do
-          [ "$n" = "{{ nbw_name }}" ] && continue
+          {% if nbw_ok | bool %}[ "$n" = "{{ nbw_name }}" ] && continue{% endif %}
           printf '%s' "$n" > /sys/kernel/security/apparmor/.remove && echo "unloaded $n"
         done
       become: true
       register: nbw_orphans
+      when: not ansible_check_mode
       changed_when: nbw_orphans.stdout | length > 0
 
-    - name: no nexus-bwrap profile but this one is loaded in the kernel
-      ansible.builtin.shell: "grep -o '^nexus-bwrap-[0-9a-f]*' /sys/kernel/security/apparmor/profiles | sort -u"
+    - name: no nexus-bwrap profile but this one (when it may stand) is loaded in the kernel
+      ansible.builtin.shell: "grep -o '^nexus-bwrap-[0-9a-f]*' /sys/kernel/security/apparmor/profiles | sort -u || :"
       become: true
       register: nbw_loaded
       check_mode: false
       changed_when: false
       failed_when: >-
-        (not ansible_check_mode) and (nbw_loaded.stdout_lines | reject('equalto', nbw_name) | reject('equalto', nbw_name ~ '-walled') | list | length > 0
-        or nbw_name not in nbw_loaded.stdout_lines)
+        (not ansible_check_mode) and (nbw_loaded.stdout_lines | reject('equalto', nbw_name if nbw_ok | bool else '') | list | length > 0
+        or (nbw_ok | bool and nbw_name not in nbw_loaded.stdout_lines))
+
+    - name: an unprivileged program cannot switch onto it or its walled stack (aa-exec), as the fleet login
+      ansible.builtin.command: { argv: [aa-exec, -p, "{{ nbw_name }}{{ item }}", --, unshare, -Urn, "true"] }
+      register: nbw_aaexec
+      loop: ['', '-walled']
+      check_mode: false
+      changed_when: false
+      failed_when: nbw_aaexec.rc == 0
+      when: nbw_ok | bool and not ansible_check_mode
 
     - name: an unprivileged program still gets no user namespace (the fleet login, no profile)
       ansible.builtin.command: { argv: [unshare, -Urn, "true"] }
@@ -127,8 +173,19 @@
     - name: the receipt
       ansible.builtin.debug:
         msg: >-
-          NEXUS-BWRAP host={{ inventory_hostname }} path={{ nbw_path }} profile={{ nbw_name }}
-          changed={{ 1 if nbw_file is changed else 0 }} removed={{ nbw_removed.results | default([]) | length }}
+          NEXUS-BWRAP host={{ inventory_hostname }} path={{ nbw_path }} profile={{ nbw_name if nbw_ok | bool else 'none' }}
+          unconfined={{ nbw_unconfined }} ptrace_scope={{ nbw_ptrace }}
+          changed={{ 1 if (nbw_file is defined and nbw_file is changed) else 0 }} removed={{ nbw_removed.results | default([]) | length }}
           unloaded={{ (nbw_orphans.stdout_lines | default([])) | length }}
           loaded={{ nbw_loaded.stdout_lines | join(',') }} unprivileged_unshare={{ 'refused' if nbw_unshare.rc != 0 else 'allowed' }}
           {{ '(check: nothing changed)' if ansible_check_mode else '' }}
+
+    - name: fail closed when a guard does not hold or the chain is not root's alone (no nexus-bwrap profile is left)
+      ansible.builtin.fail:
+        msg: >-
+          NEXUS-BWRAP FAIL {{ inventory_hostname }}:
+          {{ ('kernel.apparmor_restrict_unprivileged_unconfined is ' ~ nbw_unconfined ~ ', not 1; ') if nbw_unconfined != '1' else '' }}
+          {{ ('kernel.yama.ptrace_scope is ' ~ nbw_ptrace ~ ', below 2: any user could trace bwrap as their own child and make a user namespace through it; ') if (nbw_ptrace | int(default=0)) < 2 else '' }}
+          {{ ('not root\'s alone: ' ~ (nbw_bad_links | join(', '))) if nbw_bad_links | length > 0 else '' }}
+          no nexus-bwrap profile is loaded here
+      when: not (nbw_ok | bool)

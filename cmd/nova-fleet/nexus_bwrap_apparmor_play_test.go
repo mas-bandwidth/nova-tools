@@ -72,14 +72,16 @@ func TestNexusBwrapProfileStacksAWalledProfile(t *testing.T) {
 	}
 }
 
-// The role installs root's copy, checks the chain, removes every other nexus-bwrap profile (files and loaded ones),
-// proves the unprivileged unshare, and never touches the sysctl.
+// The role installs root's copy, checks the chain, sets only kernel.apparmor_restrict_unprivileged_unconfined and
+// requires ptrace_scope >= 2, removes every other nexus-bwrap profile (files and loaded ones, its own too when a guard or
+// the chain fails) with no error swallowed, proves aa-exec onto it and an unprivileged unshare refused, and fails closed.
 func TestNexusBwrapRoleRemovesTheOthersAndLeavesTheSysctl(t *testing.T) {
 	t.Parallel()
 	b, err := os.ReadFile(nbwRole + "/tasks/main.yml")
 	require.NoError(t, err)
 	s := string(b)
-	for _, bad := range []string{"sysctl -w", "sysctl:", "ansible.posix.sysctl", "aa-disable", "aa-complain", "/etc/sysctl", "github_runner_home"} {
+	for _, bad := range []string{"sysctl -w", "ansible.posix.sysctl", "aa-disable", "aa-complain", "apparmor_restrict_unprivileged_userns = 0",
+		"ptrace_scope =", "github_runner_home", "|| true"} {
 		assert.NotContains(t, s, bad)
 	}
 	for _, want := range []string{
@@ -87,6 +89,11 @@ func TestNexusBwrapRoleRemovesTheOthersAndLeavesTheSysctl(t *testing.T) {
 		"item.stat.uid == 0 and not item.stat.wgrp and not item.stat.woth",
 		`patterns: "nexus-bwrap-*"`,
 		"/sys/kernel/security/apparmor/.remove",
+		"kernel.apparmor_restrict_unprivileged_unconfined = 1",
+		"(nbw_ptrace | int(default=0)) >= 2",
+		"argv: [aa-exec, -p,",
+		"failed_when: nbw_aaexec.rc == 0",
+		"ansible.builtin.fail:",
 		`argv: [unshare, -Urn, "true"]`,
 		"failed_when: nbw_unshare.rc == 0",
 	} {

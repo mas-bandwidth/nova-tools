@@ -3142,8 +3142,12 @@ bwrap is not root's or is writable by group or other. The profile, `/etc/apparmo
 sha256 of the path>`, allows `userns` to that one path and stacks `<name>-walled`, which denies `userns`, onto
 everything that bwrap runs: no command it sandboxes makes a namespace of its own. Every other `nexus-bwrap-*` file in
 `/etc/apparmor.d` is unloaded and removed, as is any `nexus-bwrap-*` profile still loaded with no file behind it; the
-programs they named are left where they are. It never changes the sysctl; it proves after that an unprivileged
-`unshare -Urn true` is still refused. `/etc/apparmor.d` must be root's and writable by no one else. A kernel with no
+programs they named are left where they are. It sets `kernel.apparmor_restrict_unprivileged_unconfined = 1` in
+`/etc/sysctl.d/60-nexus-bwrap-apparmor.conf` (an unconfined process may not switch onto the profile with `aa-exec`) and
+requires `kernel.yama.ptrace_scope` at 2 or more, which it does not set (below 2 a user could trace bwrap as their own
+child); after loading it proves, as the fleet login, that `aa-exec -p` onto the profile and its walled stack and a plain
+`unshare -Urn true` are refused. Where a guard or the chain fails it fails closed: no `nexus-bwrap` profile is left
+loaded, its own included, and the machine fails. It never changes `kernel.apparmor_restrict_unprivileged_userns`. `/etc/apparmor.d` must be root's and writable by no one else. A kernel with no
 such sysctl (WSL2) is reported `restrict=none` and left alone.
 
 ```
@@ -3156,7 +3160,7 @@ nova-fleet nexus-bwrap-apparmor -- -l bench-1 -e nova_nexus_bwrap_src=/srv/nexus
 | `nova_nexus_bwrap_src` | none: required | the folder on the control node holding `bwrap/bwrap` and `socat/socat` from nexus's build |
 | `nova_nexus_bwrap_dir` | `/usr/local/libexec/nexus/sandbox` | where the root-owned copy goes; `NEXUS_SANDBOX_BIN` names it |
 
-**Check.** `NEXUS-BWRAP host=<machine> path=<bwrap> profile=<name> changed=<0|1> removed=<n> unloaded=<n>
+**Check.** `NEXUS-BWRAP host=<machine> path=<bwrap> profile=<name|none> unconfined=<0|1> ptrace_scope=<n> changed=<0|1> removed=<n> unloaded=<n>
 loaded=<the nexus-bwrap profiles loaded> unprivileged_unshare=refused`, one line per machine (`(check: nothing
 changed)` under `--check`).
 **Rollback.** `sudo apparmor_parser -R /etc/apparmor.d/nexus-bwrap-<hash>`, `sudo rm` it, and `sudo rm -r
