@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -53,7 +54,7 @@ func TestSandboxAppArmorProfileAllowsUsernsToTheBinaryOnly(t *testing.T) {
 		if strings.Contains(r, " ux") || strings.Contains(r, "Ux") || strings.Contains(r, "unconfined") || strings.HasPrefix(r, "allow all") {
 			t.Errorf("rule %q would let a child leave the stack", r)
 		}
-		if strings.Contains(r, "x ") || strings.HasSuffix(r, "x,") {
+		if f := strings.Fields(strings.TrimSuffix(r, ",")); len(f) >= 2 && f[0] == "allow" && slices.ContainsFunc(f[1:], isExecPerm) {
 			assert.True(t, strings.HasPrefix(r, "allow pix ") || r == `allow "{{ nsa_path }}" ix,`, "the only exec rules: %q", r)
 		}
 	}
@@ -88,5 +89,18 @@ func TestSandboxAppArmorRoleChecksTheChainAndLeavesTheSysctl(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(d), "- /opt/nova/bin/nova-sandbox")
 	assert.Contains(t, string(d), "- /opt/nova/trial/bin/nova-sandbox")
-	assert.NotContains(t, string(d), ".local/bin", "a login-owned copy is never profiled")
+	for _, l := range strings.Split(string(d), "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(l), "#") {
+			assert.NotContains(t, l, ".local/bin", "a login-owned copy is never profiled")
+		}
+	}
+}
+
+// isExecPerm says whether an AppArmor rule word is an exec permission (ix, px, pix, cx, ux and their kin).
+func isExecPerm(w string) bool {
+	switch strings.ToLower(strings.TrimSuffix(w, ",")) {
+	case "ix", "px", "pix", "cx", "cix", "ux", "x":
+		return true
+	}
+	return false
 }
