@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -136,7 +137,8 @@ func TestRedisScratchCheckCleansUpAndPrecedesAStart(t *testing.T) {
 	fn := roleTask(t, "roles/redis/tasks/acl.yml", "the scratch-server check")["ansible.builtin.set_fact"].(map[string]any)["redis_acl_check_fn"]
 	assert.Contains(t, asText(fn), "redis_acl_check() (", "a subshell, so its trap is its own")
 	// cleanup on EXIT only (a bash INT/TERM/HUP trap runs and then carries on); a signal exits, which runs it
-	assert.Contains(t, asText(fn), `trap 'kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rm -rf "$t"' EXIT`)
+	assert.Contains(t, asText(fn), `trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; rm -rf "$t"' EXIT`)
+	assert.Contains(t, asText(fn), "set +e", "a caller's errexit would end the EXIT trap before the dir is removed")
 	assert.Contains(t, asText(fn), `trap 'exit 1' INT TERM HUP`)
 	render := asText(roleTask(t, "roles/redis/tasks/acl.yml", "users.acl from the hashes")["ansible.builtin.shell"])
 	assert.Contains(t, render, `trap 'rm -f "$t"' EXIT; trap 'exit 1' INT TERM HUP`)
@@ -156,4 +158,13 @@ func TestRedisScratchCheckCleansUpAndPrecedesAStart(t *testing.T) {
 	require.GreaterOrEqual(t, check, 0)
 	assert.Less(t, check, taskIndex(tasks, "enabled and running"))
 	assert.Contains(t, asText(tasks[check]["ansible.builtin.shell"]), "redis_acl_check {{ nova_redis_dir }}/users.acl")
+}
+
+// The scratch check's temp dirs follow TMPDIR: a CI runner's wall may have no /tmp (it sets TMPDIR instead).
+func TestRedisScratchDirsFollowTMPDIR(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile("roles/redis/tasks/acl.yml")
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), "mktemp -d /tmp/", "a hard-coded /tmp fails where only TMPDIR exists")
+	assert.Contains(t, string(b), `mktemp -d "${TMPDIR:-/tmp}/nova-redis-aclcheck.XXXXXX"`)
 }
