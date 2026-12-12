@@ -2479,7 +2479,13 @@ Each machine's last housekeeping run, on Linux and macOS, read only: the first l
 `nova_health_housekeeping_status` (`~/.nexus/server/housekeeping.status`, which a nexus on the machine writes after each
 run, its server's own timer or a services row running `nexus-server housekeep-run`) is the machine's
 `HOUSEKEEPING <machine> last run at <time> (<reason>): removed <n> (<size>), ... ended <time>` line, or
-`HOUSEKEEPING <machine> none: no <file>`. Then, once on the control node, what bills with nothing using it, read only:
+`HOUSEKEEPING <machine> none: no <file>`. The nexus jobs, on Linux and macOS, read only, as root
+(`roles/health/files/nova-jobs-report`): the `~/.nexus-jobs/<job>` directories of every home under `/home` and
+`/Users`, and `/root`, as `JOBS <machine> dirs=<n> total=<size> largest=<login>/<job>:<size>,...` (the
+`nova_health_jobs_top` largest), or `JOBS <machine> none`; any job's `out` file over `nova_health_jobs_out_cap` (nexus's
+own cap, 1 GiB) makes it `JOBS-WARN ... over-cap=<login>/<job>:<size>,...`. Names and sizes only: nothing a job printed
+is read (2026-12-12: three jobs on amd-2 read their own output back, their out files reached 162 GB, 18 GB and 7.5 GB,
+and the disk filled). Then, once on the control node, what bills with nothing using it, read only:
 a `RENTED-PAST` line for each `nova-fleet rented` box past its `return_by`, a `VOLUME-UNATTACHED provider=aws
 region=<r> id=<vol> size=<n>GiB created=<time>` line for each AWS volume in the `available` state in every region the
 account has (a region that does not answer is a `VOLUME-UNREAD` line), and `COST past=<n> unattached=<n>`. A read that
@@ -2534,6 +2540,7 @@ tail /Library/Logs/nova-files-watch.log            # a Mac: who held the files
 | `nova_health_disk_clean`, `nova_health_disk_clean_dirs`, `nova_health_disk_clean_caches` | `true`, `/tmp`, `~/.cache/go-build` | |
 | `nova_health_disk_clean_age_min`, `nova_health_disk_clean_pressed_min`, `nova_health_disk_clean_on_calendar` | `2880`, `360`, hourly | minutes |
 | `nova_health_files_watch`, `nova_health_files_watch_interval`, `nova_health_files_watch_max`, `nova_health_files_watch_top` | `true`, `10`, `50000`, `10` | a Mac; seconds, open files, processes |
+| `nova_health_jobs_report`, `nova_health_jobs_out_cap`, `nova_health_jobs_top` | `true`, `1073741824`, `5` | bytes; the JOBS line |
 | `nova_health_housekeeping_status` | `~/.nexus/server/housekeeping.status` | the HOUSEKEEPING line's file; empty: not read |
 | `nova_health_summary_host`, `nova_health_summary_path` | empty, empty | where a whole run writes its per-machine summary for `nova-config dash --health`; either empty: none is written |
 

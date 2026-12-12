@@ -1,0 +1,49 @@
+#!/bin/bash
+# nova-jobs-report [home ...]: one JOBS line for this machine (fleet/health.yml): the nexus_ssh job directories
+# (~/.nexus-jobs/<job>) of every login's home, their count and total size, the JOBS_TOP (5) largest, and every job's
+# out file over JOBS_OUT_CAP bytes (1 GiB, nexus's own cap on it). Names and sizes only: nothing a job printed is read.
+# Any out file over the cap makes the line JOBS-WARN (a nexus without the cap, or one written before it). With no home
+# named, every home under /home and /Users, and /root, that has a ~/.nexus-jobs. Read only. Also printed on stdout.
+#
+# Why (2026-12-12, amd-2): three jobs that read their own output back grew their out files to 162 GB, 18 GB and
+# 7.5 GB and filled the disk; the DISK line said the disk was full, not what filled it.
+set -u
+CAP=${JOBS_OUT_CAP:-1073741824}
+TOP=${JOBS_TOP:-5}
+if [ "$#" -eq 0 ]; then
+  set --
+  for h in /home/* /Users/* /root; do [ -d "$h/.nexus-jobs" ] && set -- "$@" "$h"; done
+fi
+human() { awk -v k="$1" 'BEGIN { split("K M G T P", u, " "); i = 1; while (k >= 1024 && i < 5) { k /= 1024; i++ }
+  printf (k < 10 && i > 1 ? "%.1f%s" : "%d%s"), k, u[i] }'; }
+host=$(hostname -s)
+list=$(mktemp "${TMPDIR:-/tmp}/nova-jobs-report.XXXXXX") || exit 1
+trap 'rm -f "$list"' EXIT
+over=""
+for h in "$@"; do
+  base="$h/.nexus-jobs"
+  [ -d "$base" ] || continue
+  login=$(basename "$h")
+  # du -sk of each job directory: <KiB> <path>, named <login>/<job>
+  find "$base" -mindepth 1 -maxdepth 1 -type d -print0 2>/dev/null \
+    | xargs -0 -r du -sk 2>/dev/null \
+    | awk -v login="$login" '{ n = $2; sub(".*/", "", n); print $1 " " login "/" n }' >> "$list"
+  while IFS= read -r -d '' f; do
+    size=$(wc -c < "$f" 2>/dev/null | tr -d ' ') || continue
+    [ -n "$size" ] && [ "$size" -gt "$CAP" ] || continue
+    job=$(basename "$(dirname "$f")")
+    over="$over,$login/$job:$(human $((size / 1024)))"
+  done < <(find "$base" -mindepth 2 -maxdepth 2 -name out -type f -size +"$CAP"c -print0 2>/dev/null)
+done
+dirs=$(wc -l < "$list" | tr -d ' ')
+if [ "$dirs" -eq 0 ]; then
+  msg="JOBS $host none"
+else
+  total=$(awk '{ t += $1 } END { printf "%d", t }' "$list")
+  largest=$(sort -k1,1nr "$list" | head -n "$TOP" | while read -r k name; do printf ',%s:%s' "$name" "$(human "$k")"; done)
+  msg="JOBS $host dirs=$dirs total=$(human "$total") largest=${largest#,}"
+fi
+if [ -n "$over" ]; then
+  msg="JOBS-WARN ${msg#JOBS } over-cap=${over#,}"
+fi
+echo "$msg"
