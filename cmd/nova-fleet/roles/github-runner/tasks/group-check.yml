@@ -42,8 +42,8 @@
     github_runner_group_have: >-
       {{ {'found': (github_runner_group_read.stdout | default('') | trim | length > 0),
           'id': ((github_runner_group_read.stdout | default('')).split('|', 2)[0] | trim),
-          'restricted': ((github_runner_group_read.stdout | default('') ~ '|').split('|', 2)[1] | trim) == 'true',
-          'workflows': ((github_runner_group_read.stdout | default('') ~ '||').split('|', 2)[2] | default('')).split() | sort} }}
+          'restricted': (((github_runner_group_read.stdout | default('')).split('|', 2) + ['', ''])[1] | trim) == 'true',
+          'workflows': (((github_runner_group_read.stdout | default('')).split('|', 2) + ['', ''])[2]).split() | sort} }}
 
 - name: the scope's runner group is one it may be in
   ansible.builtin.assert:
