@@ -1,0 +1,21 @@
+# purpose: an AppArmor profile that lets a root-owned nova-sandbox make the user namespace its --net-allow relay needs, and nothing it runs (bench and runner groups)
+#
+# sandbox-apparmor.yml (cmd/nova-fleet/README.md, "sandbox-apparmor"). Ubuntu 24.04 and later restrict unprivileged
+# user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1). nova-sandbox's --net-allow runs the command in a
+# user and network namespace of its own and relays the named loopback pairs out of it (cmd/nova-sandbox/README.md);
+# where the kernel gives it no usable namespace it refuses --net-allow. This play attaches a profile to the path of
+# each binary named, allowing userns for that binary, and stacks a walled profile, which denies userns, onto
+# everything the binary runs: the command never makes a namespace of its own. Each path, and every directory above
+# it, must be root's and writable by no one else, or the play refuses: a binary anyone else could replace would hand
+# them the namespace. It never touches the sysctl, and proves after that an unprivileged `unshare -Urn true` is still
+# refused. One line per machine: SANDBOX-APPARMOR host=<machine> ...; --check --diff shows each missing or different
+# profile.
+#
+#   nova-fleet sandbox-apparmor --check --diff -- -l <machine>
+#   nova-fleet sandbox-apparmor -- -l <machine>
+- name: an AppArmor profile for each root-owned nova-sandbox, allowing it a user namespace and nothing it runs
+  hosts: bench:runner   # a machine whose kernel has no AppArmor userns restriction (WSL2) is reported and left alone
+  gather_facts: true
+  gather_subset: [min]
+  roles:
+    - sandbox-apparmor
