@@ -3,8 +3,8 @@
 # sandbox-apparmor.yml (cmd/nova-fleet/README.md, "sandbox-apparmor"). Ubuntu 24.04 and later restrict unprivileged
 # user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1). nova-sandbox's --net-allow runs the command in a
 # user and network namespace of its own and relays the named loopback pairs out of it (cmd/nova-sandbox/README.md);
-# where the kernel gives it no usable namespace it refuses --net-allow. This play attaches a profile to each named
-# nova-sandbox path that allows userns for that binary, and stacks a walled profile, which denies userns, onto
+# where the kernel gives it no usable namespace it refuses --net-allow. This play attaches a profile to the path of
+# each binary named, allowing userns for that binary, and stacks a walled profile, which denies userns, onto
 # everything the binary runs: the command never makes a namespace of its own. Each path, and every directory above
 # it, must be root's and writable by no one else, or the play refuses: a binary anyone else could replace would hand
 # them the namespace. It never touches the sysctl, and proves after that an unprivileged `unshare -Urn true` is still
