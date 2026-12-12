@@ -168,6 +168,12 @@ github_runner_cpus: >-
 github_runner_casefold_dir: /srv/casefold
 github_runner_casefold_image: "{{ nova_shared_dir }}/casefold.img"
 github_runner_casefold_size: 1G
+# A kernel without ext4 casefold gives a host none, as an empty dir would (tasks/main.yml), unless the scratch is required:
+# then the run fails by name (CASEFOLD-KERNEL). Required by default when a runner of the host carries the casefold label,
+# since that label promises its jobs the scratch.
+github_runner_casefold_required: >-
+  {{ 'casefold' in ((nova_runner_scopes | default([], true) | map(attribute='labels', default=[]) | flatten | list)
+     + (github_runner_labels | default([], true) | list)) }}
 
 # Linux: needrestart's drop-in that deselects every github-runner unit from its restarts after a package upgrade
 # (tasks/needrestart.yml); the runners restart themselves between jobs.
