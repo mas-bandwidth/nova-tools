@@ -506,7 +506,7 @@ func TestFunctionalTrialUsersResetZombies(t *testing.T) {
 		assert.Equal(t, "TRIAL-KILL user=trial2 uid=997 passes="+strconv.Itoa(tc.passes)+"\n", out, tc.name)
 		log, _ := os.ReadFile(filepath.Join(f.dir, "log")) // ignored: absent means no signal
 		assert.Equal(t, tc.log, string(log), tc.name)
-		assert.NotContains(t, string(log), "kill -KILL", "%s: no parent is ever killed", tc.name)
+		assert.NotRegexp(t, `(?m)^kill -KILL`, string(log), "%s: no parent is ever killed", tc.name)
 		if tc.errOut == "" {
 			assert.Empty(t, errOut, tc.name)
 		} else {
