@@ -3301,14 +3301,18 @@ No directory is written by both a trial and the login, and nothing a trial left 
 runs. For each trial of slot K the worker (the login):
 
 1. Checks the free space of the filesystem `<root>` is on, and deals no trial when it is short.
-2. Runs `sudo -n /opt/nova/trial/bin/nova-trial-reset trialK`: it stops and kills every process of `trialK` (each
-   pass `pkill -STOP -u`, `SIGCONT` to a stopped parent of another user, then `pkill -KILL -u`, until `ps` shows none
-   but zombies; a parent that still has not reaped them is named on stderr and never killed), empties `<root>/home/trialK`,
+2. Runs `sudo -n /opt/nova/trial/bin/nova-trial-reset trialK`: it kills every process of `trialK` (each pass one
+   `kill -s KILL -- -1` run as `trialK` through `setpriv`, which the kernel sends to all of them at once so no fork
+   escapes it, then `SIGCONT` to a stopped parent of another user, until `ps` shows none but zombies; a zombie leader
+   whose threads still run counts as running; a parent that still has not reaped its zombies is named on stderr and
+   never killed, and a process of `trialK` that runs again after the kill is a refusal), empties `<root>/home/trialK`,
    `<root>/slotK` and `<root>/out/slotK`, and gives each back `trialK:trialK` and its mode (`0700`, `0700`, `0750`). It
-   refuses any argument but `[--kill] trial<K>`, and a user that is not one of this play's. It fails closed: it lifts
+   refuses any argument but `[--kill] trial<K>`, and a user that is not one of this play's. It fails closed. It raises
    the resource limits the caller's sudo passes on (sudo-rs sets none, and under a small address space procps answers
-   "none"), and refuses, non-zero and with neither `TRIAL-KILL` nor `TRIAL-RESET`, when `ps` fails or lists no pid 1
-   or `pkill` exits above 1.
+   "none"): CPU time, data, address space and, where the shell can, the process count unlimited, the stack at 8 MiB
+   and open files at 1024. It refuses, non-zero and with neither `TRIAL-KILL` nor `TRIAL-RESET`, when `ps` or `awk`
+   fails, when `ps` lists no pid 1, or when the kill fails (exit above 1). It prints every `ps` row with `printf`,
+   since dash's `echo` would end the list at a `\c` some process wrote into its command line.
 3. Makes `<root>/in/slotK` afresh: removes it, then creates it `<login>:trialK` `0750` and writes the inputs there,
    none of them writable by group `trialK` or others, and no set-group-id directory.
 4. Runs the wall: `sudo -n -u trialK /opt/nova/trial/bin/nova-sandbox --system-roots minimal --net-deny --net-allow

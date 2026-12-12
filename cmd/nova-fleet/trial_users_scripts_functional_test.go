@@ -19,8 +19,8 @@ import (
 )
 
 // trial_users_scripts_functional_test.go runs every script in roles/trial-users/files under dash (/bin/sh where there
-// is no dash), with fixture files for the accounts and stand-ins for getent, id, runuser, sudo, pgrep, ps, pkill, kill, gpasswd,
-// chown and sleep, so each script's output is checked on inputs the fleet's hosts give it, the users already made included.
+// is no dash), with fixture files for the accounts and stand-ins for getent, id, runuser, sudo, pgrep, ps, setpriv, kill,
+// gpasswd, chown, sleep and awk, so each script's output is checked on inputs the fleet's hosts give it, the users already made included.
 
 const trialUsersFiles = "roles/trial-users/files"
 
@@ -42,7 +42,7 @@ exit "${rc:-1}"`,
 if grep -qx "$u" "$FAKE/sudo" 2>/dev/null; then echo "User $u may run the following commands on bench-1:"; exit 0; fi
 echo "User $u is not allowed to run sudo on bench-1."`,
 	// ps -e -ww -o pid=,ppid=,uid=,stat=,args=: its nth call prints $FAKE/ps.<n> (the last there is, past the end) when
-	// there is a ps.1; otherwise one sleeping process of uid U for each count in $FAKE/running.<U>, which pkill takes one off.
+	// there is a ps.1; otherwise one sleeping process of uid U for each count in $FAKE/running.<U>, which a kill as U takes one off.
 	// $FAKE/ps.exit makes it fail with that status; $FAKE/ps.empty makes it answer nothing; $FAKE/procps.needs-room
 	// makes it answer nothing, status 1, under any address-space limit, as procps does when its libraries cannot map.
 	"ps": `[ "$*" = "-e -ww -o pid= -o ppid= -o uid= -o stat= -o args=" ] || exit 2
@@ -60,15 +60,19 @@ for f in "$FAKE"/running.*; do
   i=0; while [ "$i" -lt "$(cat "$f")" ]; do echo " $((5000 + i))     1 ${f##*.} S    sh -c x"; i=$((i + 1)); done
 done`,
 	"kill": `echo "kill $*" >> "$FAKE/log"`,
-	// pgrep -u <uid>: running while $FAKE/running.<uid> holds a count above 0; pkill takes one off. Under
+	// pgrep -u <uid>: running while $FAKE/running.<uid> holds a count above 0; a kill as uid takes one off. Under
 	// $FAKE/procps.needs-room and an address-space limit it answers "none", status 1, as pgrep did at 6 MB on amd-1.
 	"pgrep": `[ -f "$FAKE/procps.needs-room" ] && [ "$(ulimit -v)" != unlimited ] && exit 1
 f="$FAKE/running.$2"; [ -f "$f" ] && [ "$(cat "$f")" -gt 0 ]`,
-	// pkill: $FAKE/pkill.exit makes it fail with that status
-	"pkill": `f="$FAKE/running.$3"; echo "pkill $*" >> "$FAKE/log"; [ -f "$FAKE/pkill.exit" ] && exit "$(cat "$FAKE/pkill.exit")"
-[ -f "$f" ] || exit 1
-[ "$1" = -KILL ] && echo $(( $(cat "$f") - 1 )) > "$f"
-exit 0`,
+	// setpriv --reuid=U --regid=G --clear-groups -- kill -s KILL -- -1: logs "kill-as U" and takes one off
+	// $FAKE/running.<U>; status 1 when there was nothing to signal; $FAKE/setpriv.exit makes it fail with that status
+	"setpriv": `case "$*" in "--reuid="*" --regid="*" --clear-groups -- kill -s KILL -- -1") ;; *) exit 2 ;; esac
+u=${1#--reuid=}; echo "kill-as $u" >> "$FAKE/log"; [ -f "$FAKE/setpriv.exit" ] && exit "$(cat "$FAKE/setpriv.exit")"
+f="$FAKE/running.$u"; [ -f "$f" ] && [ "$(cat "$f")" -gt 0 ] || exit 1
+echo $(( $(cat "$f") - 1 )) > "$f"`,
+	// awk: the host's, unless $FAKE/awk.exit makes it fail with that status
+	"awk": `[ -f "$FAKE/awk.exit" ] && exit "$(cat "$FAKE/awk.exit")"
+exec /usr/bin/awk "$@"`,
 	"chown":   `echo "chown $*" >> "$FAKE/log"`,
 	"gpasswd": `echo "gpasswd $*" >> "$FAKE/log"`,
 	"sleep":   `exit 0`,
@@ -385,7 +389,7 @@ func TestFunctionalTrialUsersResetRefuses(t *testing.T) {
 	assert.Empty(t, string(log), "a refused name kills nothing")
 }
 
-// A full reset stops and kills every process of the user, pass after pass, empties its three directories and gives
+// A full reset kills every process of the user, pass after pass, empties its three directories and gives
 // each back its owner and mode.
 func TestFunctionalTrialUsersResetKillsAndEmpties(t *testing.T) {
 	t.Parallel()
@@ -421,9 +425,9 @@ func TestFunctionalTrialUsersResetKillsAndEmpties(t *testing.T) {
 	assert.NoError(t, err, "another slot is left alone")
 	log, err := os.ReadFile(filepath.Join(f.dir, "log"))
 	require.NoError(t, err)
-	assert.Equal(t, "pkill -STOP -u 997\npkill -KILL -u 997\npkill -STOP -u 997\npkill -KILL -u 997\n"+
+	assert.Equal(t, "kill-as 997\nkill-as 997\n"+
 		"chown trial2:trial2 "+root+"/home/trial2\nchown trial2:trial2 "+root+"/slot2\nchown trial2:trial2 "+root+"/out/slot2\n", string(log),
-		"each pass stops before it kills")
+		"each pass kills every process of the user at once, as the user")
 
 	// a missing directory is refused
 	require.NoError(t, os.Remove(filepath.Join(root, "out/slot2")))
@@ -432,7 +436,7 @@ func TestFunctionalTrialUsersResetKillsAndEmpties(t *testing.T) {
 	assert.Contains(t, errOut, "out/slot2 is not a directory")
 }
 
-// --kill stops and kills, and leaves every directory as it is: the worker runs it the moment a wall returns.
+// --kill kills, and leaves every directory as it is: the worker runs it the moment a wall returns.
 func TestFunctionalTrialUsersResetKillOnly(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -449,7 +453,7 @@ func TestFunctionalTrialUsersResetKillOnly(t *testing.T) {
 	assert.NoError(t, err, "the output stays for the worker to read")
 	log, err := os.ReadFile(filepath.Join(f.dir, "log"))
 	require.NoError(t, err)
-	assert.Equal(t, "pkill -STOP -u 996\npkill -KILL -u 996\n", string(log))
+	assert.Equal(t, "kill-as 996\n", string(log))
 
 	// nothing running: no pass, no signal
 	f = newTrialUsersFake(t, map[string]string{"passwd": "trial3:x:996:996::" + root + "/home/trial3:/usr/sbin/nologin\n"})
@@ -486,7 +490,11 @@ func TestFunctionalTrialUsersResetZombies(t *testing.T) {
 		{"reaped once its stopped parent runs", []string{pid1 + sudo + zombie + zombie2, pid1 + sudo + zombie + zombie2, pid1}, 0,
 			"kill -CONT 700\n", ""},
 		{"a live process, then its zombie", []string{pid1 + sudo + live, pid1 + sudo + zombie, pid1 + sudo + zombie, pid1}, 1,
-			"pkill -STOP -u 997\nkill -CONT 700\npkill -KILL -u 997\nkill -CONT 700\n", ""},
+			"kill-as 997\nkill -CONT 700\nkill -CONT 700\n", ""},
+		{"a zombie leader whose threads run is killed", []string{pid1 + "  450     1   997 Zl   [leader] <defunct>\n", pid1}, 1,
+			"kill-as 997\n", ""},
+		{"a backslash-c in one row hides no row after it", []string{pid1 + "  300   400   997 Z    [\\c] <defunct>\n" +
+			"  400     1   997 S    python3 evil.py\n", pid1}, 1, "kill-as 997\n", ""},
 		{"the trial's wedged sudo is reported, not killed", []string{pid1 + sudo + zombie + zombie2}, 0,
 			cont10, "nova-trial-reset: trial2 leaves 2 zombie(s) of parent 700, not killed (pid ppid uid state command: 700 600 1000 T sudo -n -u trial2"},
 		{"the trial's wedged nova-sandbox is reported, not killed", []string{pid1 + strings.ReplaceAll(sandbox, "ROOT", root) + zombie}, 0,
@@ -517,7 +525,8 @@ func TestFunctionalTrialUsersResetZombies(t *testing.T) {
 	}
 }
 
-// The kill fails closed. A ps that fails or lists no pid 1, or a pkill that fails, ends the reset with a refusal and
+// The kill fails closed. A ps or awk that fails, a ps that lists no pid 1, a kill that fails, or a process of the user
+// running again after the kill ends the reset with a refusal and
 // a non-zero status, never with TRIAL-KILL or TRIAL-RESET, which the worker would read as "nothing of the trial runs".
 func TestFunctionalTrialUsersResetFailsClosed(t *testing.T) {
 	t.Parallel()
@@ -532,7 +541,10 @@ func TestFunctionalTrialUsersResetFailsClosed(t *testing.T) {
 		{"ps fails", map[string]string{"ps.exit": "2\n", "running.997": "1\n"}, "nova-trial-reset: ps failed (exit 2), so the processes of trial2 are unknown"},
 		{"ps fails with status 1", map[string]string{"ps.exit": "1\n"}, "nova-trial-reset: ps failed (exit 1)"},
 		{"ps answers nothing", map[string]string{"ps.empty": "", "running.997": "1\n"}, "nova-trial-reset: ps listed no pid 1, so the processes of trial2 are unknown"},
-		{"pkill fails", map[string]string{"pkill.exit": "3\n", "running.997": "1\n"}, "nova-trial-reset: pkill -STOP -u 997 failed (exit 3)"},
+		{"the kill as the user fails", map[string]string{"setpriv.exit": "126\n", "running.997": "1\n"}, "nova-trial-reset: the kill as trial2 failed (exit 126)"},
+		{"awk fails", map[string]string{"awk.exit": "2\n", "running.997": "1\n"}, "nova-trial-reset: "},
+		{"a process starts again after the kill", map[string]string{"ps.1": "    1     0     0 Ss   /sbin/init\n",
+			"ps.2": "    1     0     0 Ss   /sbin/init\n  500     1   997 S    sh -c x\n"}, "nova-trial-reset: trial2 runs 1 process(es) again after the kill"},
 	} {
 		for _, args := range [][]string{{"--kill", "trial2"}, {"trial2"}} {
 			files := map[string]string{"passwd": "trial2:x:997:997::" + root + "/home/trial2:/usr/sbin/nologin\n"}
@@ -575,5 +587,5 @@ func TestFunctionalTrialUsersResetLiftsCallerLimits(t *testing.T) {
 	assert.Equal(t, "TRIAL-KILL user=trial3 uid=996 passes=1\n", out.String())
 	log, err := os.ReadFile(filepath.Join(f.dir, "log"))
 	require.NoError(t, err, "the process was signalled")
-	assert.Equal(t, "pkill -STOP -u 996\npkill -KILL -u 996\n", string(log))
+	assert.Equal(t, "kill-as 996\n", string(log))
 }

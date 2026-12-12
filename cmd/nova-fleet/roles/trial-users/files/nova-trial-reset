@@ -1,5 +1,5 @@
 #!/bin/sh
-# nova-trial-reset [--kill] trial<K>: as root (sudo -n), stop and kill every process of trial<K>; without --kill, then
+# nova-trial-reset [--kill] trial<K>: as root (sudo -n), kill every process of trial<K>; without --kill, then
 # empty its home, its scratch and its output directory and give each back its owner and mode. A trial's processes can
 # outlive its wall, so the worker runs --kill the moment the wall returns, before it reads anything, and the full reset
 # between trials. Installed root's by nova-fleet trial-users (cmd/nova-fleet/README.md, "trial-users"); the play sets
@@ -8,12 +8,17 @@ set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 root=/var/lib/nova-trial
-refuse() { echo "nova-trial-reset: $1; run: nova-trial-reset [--kill] trial<K>" >&2; exit "$2"; }
-# The caller's resource limits reach this script through sudo (sudo-rs sets none). Under a small address space ps and
-# pgrep fail or answer "none", and the kill would end as if nothing ran, so root lifts them before any command runs.
+# Every text that holds what a process wrote (a command line in a ps row) is printed with printf '%s\n', never echo:
+# dash's echo acts on backslashes, and a \c in one row would end the snapshot there, hiding every row after it.
+refuse() { printf 'nova-trial-reset: %s; run: nova-trial-reset [--kill] trial<K>\n' "$1" >&2; exit "$2"; }
+# The caller's resource limits reach this script through sudo (sudo-rs sets none). Under a small address space procps
+# answers "none", and the kill would end as if nothing ran, so root raises them before any command runs: CPU time, data
+# and address space unlimited, the stack and open files at fixed sizes. The process count is raised where the shell can
+# (dash -p, bash -u): setpriv's exec as the trial user is refused while that user runs more processes than it allows.
 ulimit -t unlimited && ulimit -d unlimited && ulimit -s 8192 && ulimit -n 1024 ||
   refuse "the resource limits could not be raised" 1
 if [ "$(ulimit -v)" != unlimited ]; then ulimit -v unlimited || refuse "the address-space limit could not be raised" 1; fi
+ulimit -p unlimited 2>/dev/null || ulimit -u unlimited 2>/dev/null || :
 kill_only=0
 if [ $# -eq 2 ] && [ "$1" = --kill ]; then kill_only=1; shift; fi
 [ $# -eq 1 ] || refuse "want the trial user, after --kill or alone" 2
@@ -22,48 +27,67 @@ k=${u#trial}
 case $u in trial*) ;; *) refuse "$u is not trial<K>" 2 ;; esac
 case $k in '' | 0* | *[!0-9]*) refuse "$u is not trial<K>" 2 ;; esac
 e=$(getent passwd "$u") || refuse "no user $u on this machine" 1
-uid=$(echo "$e" | cut -d: -f3)
-home=$(echo "$e" | cut -d: -f6)
-if [ "$uid" -le 0 ] || [ "$uid" -ge 1000 ] || [ "$home" != "$root/home/$u" ]; then
-  refuse "$u (uid $uid, home $home) is not a trial user of $root" 1
+uid=$(printf '%s\n' "$e" | cut -d: -f3)
+gid=$(printf '%s\n' "$e" | cut -d: -f4)
+home=$(printf '%s\n' "$e" | cut -d: -f6)
+case $uid$gid in '' | *[!0-9]*) refuse "$u has no numeric uid and gid" 1 ;; esac
+if [ "$uid" -le 0 ] || [ "$uid" -ge 1000 ] || [ "$gid" -le 0 ] || [ "$home" != "$root/home/$u" ]; then
+  refuse "$u (uid $uid, gid $gid, home $home) is not a trial user of $root" 1
 fi
-# snap is every process once: pid, ppid, uid, state and command line. A zombie (state Z) of the user has ended and
-# runs nothing: only its parent's wait removes it, so it is never counted as a process of the user's still running.
-# A ps that fails, or that does not list pid 1 (which every pid namespace has), is no proof that nothing runs: the
-# reset refuses rather than go on as if the user ran nothing.
+# snap is every process once: pid, ppid, uid, state and command line. A ps that fails, or that does not list pid 1
+# (which every pid namespace has), is no proof that nothing runs: the reset refuses rather than go on as if the user ran
+# nothing. snap runs in a command substitution, so its refusal ends only that subshell: each call is checked.
 snap() {
   out=$(ps -e -ww -o pid= -o ppid= -o uid= -o stat= -o args=) || refuse "ps failed (exit $?), so the processes of $u are unknown" 1
-  echo "$out" | awk '$1 == 1 { f = 1 } END { exit !f }' || refuse "ps listed no pid 1, so the processes of $u are unknown" 1
-  echo "$out"
+  printf '%s\n' "$out" | awk '$1 == 1 { f = 1 } END { exit !f }' || refuse "ps listed no pid 1, so the processes of $u are unknown" 1
+  printf '%s\n' "$out"
 }
-# pkill exits 1 when nothing matched (each process may have ended since the scan); above 1 it failed.
-signal() { pkill "-$1" -u "$uid" || { rc=$?; [ "$rc" -eq 1 ] || refuse "pkill -$1 -u $uid failed (exit $rc)" 1; }; }
-runs() { echo "$1" | awk -v u="$uid" '$3 == u && $4 !~ /^Z/ { f = 1 } END { exit !f }'; }
+# live counts the user's processes that still run. A zombie (state Z) has ended and runs nothing, unless it is a thread
+# group leader whose other threads still run (state Zl: multi-threaded): that one counts. The count is checked to be a
+# number, so an awk that fails is a refusal, never "none".
+live() {
+  n=$(printf '%s\n' "$1" | awk -v u="$uid" '$3 == u && ($4 !~ /^Z/ || $4 ~ /l/) { n++ } END { print n + 0 }') ||
+    refuse "the process list of $u could not be read (awk exit $?)" 1
+  case $n in '' | *[!0-9]*) refuse "the process list of $u could not be read (awk said '$n')" 1 ;; esac
+  printf '%s\n' "$n"
+}
+# killall: SIGKILL to every process of the user at once, sent as the user: kill(-1) as uid U signals every process U
+# may signal, in one pass the kernel makes with forks held off, so no child forked mid-kill escapes it (a kill pid by
+# pid, as pkill's, can miss a child forked onto a pid it has passed). kill exits 1 when there was nothing to signal;
+# setpriv or kill failing exits above 1, a refusal. Whether anything is left is the next snapshot's answer.
+killall() {
+  setpriv --reuid="$uid" --regid="$gid" --clear-groups -- kill -s KILL -- -1 2>/dev/null || {
+    rc=$?
+    [ "$rc" -eq 1 ] || refuse "the kill as $u failed (exit $rc)" 1
+  }
+}
 # stopped_parents: the parents, not the user's, of the user's processes that are stopped (state T), which could not
-# reap what the kill leaves; kill (not the shell's) is run from PATH.
+# reap what the kill leaves; kill (not the shell's) is run from PATH. A SIGCONT to a pid that has since passed to
+# another process resumes at most that process, so it is sent on the snapshot's word; nothing stronger is.
 stopped_parents() {
-  echo "$1" | awk -v u="$uid" '$3 == u { p[$2] = 1 } $3 != u { st[$1] = $4 } END { for (q in p) if (st[q] ~ /^T/) print q }'
+  printf '%s\n' "$1" | awk -v u="$uid" '$3 == u { p[$2] = 1 } $3 != u { st[$1] = $4 } END { for (q in p) if (st[q] ~ /^T/) print q }'
 }
 cont_parents() { for p in $(stopped_parents "$1"); do env kill -CONT "$p" 2>/dev/null || true; done; }
-# Each pass stops every process of the uid first, so none forks while the kill runs, continues a stopped parent so it
-# can reap, then kills them all; a process forked between a pass's scan and its signal is caught by the next one.
-# snap runs in a command substitution, so its refusal ends only that subshell: each call is checked by its status.
+# Each pass kills every process of the user at once, then continues a stopped parent so it can reap.
 passes=0
 while :; do
   s=$(snap) || exit 1
-  runs "$s" || break
+  n=$(live "$s") || exit 1
+  [ "$n" -gt 0 ] || break
   [ "$passes" -lt 50 ] || refuse "$u still runs processes after 50 passes" 1
-  signal STOP
+  killall
   cont_parents "$s"
-  signal KILL
   passes=$((passes + 1))
   sleep 0.1
 done
-# Zombies of the user left: their parents get a second to reap them, continued if stopped.
-zombies() { echo "$1" | awk -v u="$uid" '$3 == u && $4 ~ /^Z/ { print $1 }'; }
+# Zombies of the user left: their parents get a second to reap them, continued if stopped. A process of the user that
+# runs again here was started after the kill (a trial started during a reset), and is refused, never reported as done.
+zombies() { printf '%s\n' "$1" | awk -v u="$uid" '$3 == u && $4 ~ /^Z/ && $4 !~ /l/ { print $1 }'; }
 tries=0
 while :; do
   s=$(snap) || exit 1
+  n=$(live "$s") || exit 1
+  [ "$n" -eq 0 ] || refuse "$u runs $n process(es) again after the kill: a trial was started during the reset" 1
   [ -n "$(zombies "$s")" ] && [ "$tries" -lt 10 ] || break
   cont_parents "$s"
   tries=$((tries + 1))
@@ -73,10 +97,10 @@ done
 # on. No parent is killed: a pid read from a snapshot may be another process's by the time of the signal, and a command
 # line is whatever its process wrote there, so neither can tell root which process to kill.
 if [ -n "$(zombies "$s")" ]; then
-  for p in $(echo "$s" | awk -v u="$uid" '$3 == u && $4 ~ /^Z/ { print $2 }' | sort -u); do
-    line=$(echo "$s" | awk -v p="$p" '$1 == p { $1 = $1; print substr($0, 1, 200) }')
-    n=$(echo "$s" | awk -v u="$uid" -v p="$p" '$3 == u && $4 ~ /^Z/ && $2 == p { n++ } END { print n + 0 }')
-    echo "nova-trial-reset: $u leaves $n zombie(s) of parent $p, not killed (pid ppid uid state command: $line)" >&2
+  for p in $(printf '%s\n' "$s" | awk -v u="$uid" '$3 == u && $4 ~ /^Z/ { print $2 }' | sort -u); do
+    line=$(printf '%s\n' "$s" | awk -v p="$p" '$1 == p { $1 = $1; print substr($0, 1, 200) }')
+    n=$(printf '%s\n' "$s" | awk -v u="$uid" -v p="$p" '$3 == u && $4 ~ /^Z/ && $2 == p { n++ } END { print n + 0 }')
+    printf 'nova-trial-reset: %s leaves %s zombie(s) of parent %s, not killed (pid ppid uid state command: %s)\n' "$u" "$n" "$p" "$line" >&2
   done
 fi
 if [ "$kill_only" -eq 1 ]; then
