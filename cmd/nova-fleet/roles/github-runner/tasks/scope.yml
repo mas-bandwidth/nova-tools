@@ -138,9 +138,9 @@
 - name: the runners' receipt
   ansible.builtin.debug:
     msg: >-
-      RUNNERS {{ inventory_hostname }} want={{ github_runner_want | length }}
+      RUNNERS {{ inventory_hostname }} want={{ github_runner_want | length }} held={{ github_runner_want | length - github_runner_want_online | length }}
       {% if github_runner_listed.rc | default(1) != 0 %}verified=no reason={{ (github_runner_listed.stderr | default(github_runner_listed.msg | default('gh not run'))) | trim | replace('\n', ' ') }}
-      {% else %}online={{ github_runner_want_online | map('regex_replace', '^', github_runner_name_stem ~ '-') | map('regex_replace', '$', ' online') | intersect(github_runner_listed.stdout_lines) | length }}
+      {% else %}online={{ github_runner_want | map('string') | map('regex_replace', '^', github_runner_name_stem ~ '-') | map('regex_replace', '$', ' online') | intersect(github_runner_listed.stdout_lines) | length }}
       listed={{ github_runner_listed.stdout_lines | select('match', '^' ~ github_runner_name_stem ~ '-[0-9]+ ') | map('split') | map('first') | join(',') }}{% endif %}
       {{ '(check: nothing changed)' if ansible_check_mode else '' }}
   when: github_runner_verify | bool and github_runner_want | length > 0
