@@ -193,8 +193,10 @@ github_runner_state_dir: "{{ '/var/db/nova-runner' if ansible_facts['system'] ==
 github_runner_idle_delay: 15
 
 # Runner directories (basenames, e.g. mas-bandwidth-2) held this run: a runner busy with a job nothing can resume
-# (a multi-hour model check) is neither waited on nor restarted; its changed file is written and the run says
-# RUNNER-HELD, so the restart is owed to a later run. -e '{"github_runner_hold": ["mas-bandwidth-2"]}'
+# (a multi-hour model check), or one stopped and disabled by hand, is left as it is: neither waited on, restarted,
+# started nor enabled, nor waited for online; its changed file is written and the run says RUNNER-HELD, so the restart
+# is owed to a later run (ci-rules.yml can still restart a running, idle held runner whose hooks changed; a stopped
+# one it leaves stopped). -e '{"github_runner_hold": ["mas-bandwidth-2"]}'
 github_runner_hold: []
 
 # gh on the control node, logged in (gh auth login) with admin on the repository or organization:
