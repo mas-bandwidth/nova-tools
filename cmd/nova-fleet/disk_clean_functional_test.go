@@ -460,12 +460,12 @@ func TestFunctionalDiskReportSwapHasItsOwnThreshold(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	// the disk's threshold under the full swap, the swap's unset: swap warns
-	if out := run("DISK_WARN_PCT=85"); !strings.HasPrefix(out, "DISK-WARN ") || !strings.HasSuffix(out, " swap=100% over 85%: swap") {
+	// the disk's threshold under the full swap, the swap's unset: swap warns (root may be over too on a full CI disk)
+	if out := run("DISK_WARN_PCT=85"); !strings.HasPrefix(out, "DISK-WARN ") || !strings.Contains(out, " swap=100% over 85%:") || !strings.HasSuffix(out, " swap") {
 		t.Errorf("the disk's threshold, no swap threshold: %s", out)
 	}
-	// the swap's own 100: never warns on swap
-	if out := run("DISK_WARN_PCT=99", "DISK_SWAP_WARN_PCT=100"); !strings.HasPrefix(out, "DISK ") {
+	// the swap's own 100: never warns on swap (the disk's 100 never warns on a disk either)
+	if out := run("DISK_SWAP_WARN_PCT=100"); !strings.HasPrefix(out, "DISK ") {
 		t.Errorf("swap threshold 100: %s", out)
 	}
 	// the swap's own line under it, the disk's over the disk: warns on swap, naming the swap's limit

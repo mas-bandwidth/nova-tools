@@ -361,7 +361,7 @@
       content: |
         # managed by Ansible (fleet/health.yml)
         [Unit]
-        Description=one DISK line for /, the home filesystem and swap (DISK-WARN over {{ nova_health_disk_warn_pct }}%)
+        Description=one DISK line for /, the home filesystem and swap (DISK-WARN over {{ nova_health_disk_warn_pct }}%, swap over {{ nova_health_swap_warn_pct | int }}%)
         [Service]
         Type=oneshot
         Nice=19
