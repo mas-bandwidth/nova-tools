@@ -50,10 +50,10 @@ func TestFunctionalSDKDotnetMoreKeepsTheDotnetDirectoryOpen(t *testing.T) {
 	task := runnerTask(t, taskFileOf(t, sdkToolchainRole+"/tasks/dotnet.yml"), "each missing SDK unpacked beside the dotnet directory's own")
 	sh := asText(task["ansible.builtin.shell"].(map[string]any)["cmd"])
 	for k, v := range map[string]string{
-		"{{ sdk_dotnet_home | quote }}":                                                     "'" + home + "'",
-		"{{ (sdk_dir ~ '/.stage-dotnet-XXXXXX') | quote }}":                                 "'" + sdk + "/.stage-dotnet-XXXXXX'",
-		"{{ (sdk_dir ~ '/dl/' ~ (item[sdk_platform].url | basename)) | quote }}":            "'" + archive + "'",
-		"{{ item.version }}":                                                                "8.0.427",
+		"{{ sdk_dotnet_home | quote }}":                                          "'" + home + "'",
+		"{{ (sdk_dir ~ '/.stage-dotnet-XXXXXX') | quote }}":                      "'" + sdk + "/.stage-dotnet-XXXXXX'",
+		"{{ (sdk_dir ~ '/dl/' ~ (item[sdk_platform].url | basename)) | quote }}": "'" + archive + "'",
+		"{{ item.version }}":                                                     "8.0.427",
 	} {
 		require.Contains(t, sh, k)
 		sh = strings.ReplaceAll(sh, k, v)
@@ -96,7 +96,7 @@ func TestFunctionalSDKSharedOpensWhatOthersCannotRead(t *testing.T) {
 	for p, want := range map[string]fs.FileMode{
 		filepath.Join(sdk, "dotnet-10.0.403"):  0o705,
 		filepath.Join(sdk, "go1.26.10/bin/go"): 0o705,
-		nuget:                                   0o600,
+		nuget:                                  0o600,
 	} {
 		st, err := os.Stat(p)
 		require.NoError(t, err)

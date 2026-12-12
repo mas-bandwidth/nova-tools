@@ -46,4 +46,3 @@ func TestSDKToolchainSharedSDKIsOpenToOtherLogins(t *testing.T) {
 	unpack := asText(runnerTask(t, dotnet, "each missing SDK unpacked beside the dotnet directory's own")["ansible.builtin.shell"].(map[string]any)["cmd"])
 	assert.Less(t, strings.Index(unpack, `chmod 0755 "$stage"`), strings.Index(unpack, `cp -Rp "$stage/." "$home/"`), "the stage is opened before cp -p copies its mode")
 }
-
