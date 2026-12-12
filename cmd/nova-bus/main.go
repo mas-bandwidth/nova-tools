@@ -581,7 +581,6 @@ func idShape(id string) bool {
 	return ok && len(id) <= maxIDBytes && digits(ms) && digits(seq)
 }
 
-
 // describe names a Redis error, saying an unreachable or lost server plainly.
 func describe(err error, addr string) string {
 	msg := err.Error()

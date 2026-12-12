@@ -22,10 +22,10 @@ const (
 	maxIDBytes       = 64      // an id and an re (kLimits)
 	maxEnvelopeLine  = 1 << 20 // the sender and the subject (driver::kMaxLineBytes)
 	envelopeSenderOK = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-/"
-	sprintSender     = "sprint"  // kSprintBusName
-	maxSprintBody    = 64 << 10  // kMaxSprintBodyBytes
-	nexusTextLimit   = 32 << 10  // sync::Limits::text, the most one delivered prompt holds
-	nexusInlineBody  = 4096      // kBusInlineBytes: a longer body goes in a file
+	sprintSender     = "sprint"                                   // kSprintBusName
+	maxSprintBody    = 64 << 10                                   // kMaxSprintBodyBytes
+	nexusTextLimit   = 32 << 10                                   // sync::Limits::text, the most one delivered prompt holds
+	nexusInlineBody  = 4096                                       // kBusInlineBytes: a longer body goes in a file
 	nexusMark        = "--- 0123456789abcdef0123456789abcdef ---" // busPrompt's line, its length
 )
 
