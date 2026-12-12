@@ -336,8 +336,8 @@ func TestFunctionalPushGuardRefusals(t *testing.T) {
 	assert.True(t, os.IsNotExist(err), "a skipped machine was written")
 }
 
-// sha256Hex is the lower-case hex sha256 of b.
-func sha256Hex(b []byte) string {
+// gateSHA256 is the lower-case hex sha256 of b.
+func gateSHA256(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -375,17 +375,17 @@ func TestFunctionalPushGuardGates(t *testing.T) {
 	gates := func(sum string) string {
 		return fmt.Sprintf(`{"nova_push_guard_gates": [{"hook": "pre-commit", "root": %q, "src": %q, "sha256": %q}, `+
 			`{"hook": "commit-msg", "root": %q, "src": %q, "sha256": %q}]}`,
-			link, filepath.Join(src, "pre-commit"), sum, link, filepath.Join(src, "commit-msg"), sha256Hex(commitMsg))
+			link, filepath.Join(src, "pre-commit"), sum, link, filepath.Join(src, "commit-msg"), gateSHA256(commitMsg))
 	}
 
 	// A file that is not its pin: refused before anything is written.
 	out, err := runPushGuardPlay(t, home, bin, "-e", gates(strings.Repeat("0", 64)))
 	require.Error(t, err, out)
-	assert.Contains(t, out, "GATE-PIN: "+filepath.Join(src, "pre-commit")+" has sha256 "+sha256Hex(preCommit))
+	assert.Contains(t, out, "GATE-PIN: "+filepath.Join(src, "pre-commit")+" has sha256 "+gateSHA256(preCommit))
 	_, err = os.Stat(filepath.Join(home, ".config", "nova-fleet"))
 	assert.True(t, os.IsNotExist(err), "a refused run wrote the hooks")
 
-	out, err = runPushGuardPlay(t, home, bin, "-e", gates(sha256Hex(preCommit)))
+	out, err = runPushGuardPlay(t, home, bin, "-e", gates(gateSHA256(preCommit)))
 	require.NoError(t, err, out)
 	hooks := filepath.Join(home, ".config", "nova-fleet", "git-hooks")
 	names := func() []string {
@@ -398,7 +398,7 @@ func TestFunctionalPushGuardGates(t *testing.T) {
 		return got
 	}
 	assert.Equal(t, []string{"commit-msg", "gates", "gates.tsv", "pre-commit", "pre-push"}, names())
-	info, err := os.Stat(filepath.Join(hooks, "gates", sha256Hex(preCommit)))
+	info, err := os.Stat(filepath.Join(hooks, "gates", gateSHA256(preCommit)))
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o555), info.Mode().Perm())
 
@@ -427,12 +427,12 @@ func TestFunctionalPushGuardGates(t *testing.T) {
 	assert.Empty(t, ran, "a hook of a repository's own ran")
 
 	// A copy changed after install: refused, not run.
-	copyPath := filepath.Join(hooks, "gates", sha256Hex(preCommit))
+	copyPath := filepath.Join(hooks, "gates", gateSHA256(preCommit))
 	require.NoError(t, os.Chmod(copyPath, 0o755))
 	require.NoError(t, os.WriteFile(copyPath, []byte("#!/bin/sh\necho TAMPERED\n"), 0o755))
 	got, err = commit(gated, "more.md", "more")
 	require.Error(t, err, got)
-	assert.Contains(t, got, "is not the pinned one (sha256 "+sha256Hex(preCommit))
+	assert.Contains(t, got, "is not the pinned one (sha256 "+gateSHA256(preCommit))
 	assert.NotContains(t, got, "TAMPERED")
 	require.NoError(t, os.Remove(copyPath))
 	got, err = gitRun(t, gated, env, "commit", "-m", "more")
@@ -440,9 +440,9 @@ func TestFunctionalPushGuardGates(t *testing.T) {
 	assert.Contains(t, got, "its copy missing): refused")
 
 	// The run puts the copy back; a second run changes nothing; no gates removes the gate hooks and copies.
-	out, err = runPushGuardPlay(t, home, bin, "-e", gates(sha256Hex(preCommit)))
+	out, err = runPushGuardPlay(t, home, bin, "-e", gates(gateSHA256(preCommit)))
 	require.NoError(t, err, out)
-	out, err = runPushGuardPlay(t, home, bin, "-e", gates(sha256Hex(preCommit)))
+	out, err = runPushGuardPlay(t, home, bin, "-e", gates(gateSHA256(preCommit)))
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "changed=0", "a second run changed something")
 	out, err = runPushGuardPlay(t, home, bin)
