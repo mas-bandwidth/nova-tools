@@ -441,7 +441,12 @@ build_slot() {
 	log=$state/build-slot.log
 	: >"$log"
 	why=$(printf 'ci:%s:%s' "$repo" "${GITHUB_JOB:-job}" | tr -c 'A-Za-z0-9_./:=@%+,-' '_')
-	nohup "$rsv" --dir "${NOVA_CI_BUILD_DIR:-/var/tmp/nova-ci-builds}" --slots "$n" --why "$why" -- sh "$here/nova-ci-rules.sh" hold "$w" </dev/null >/dev/null 2>"$log" &
+	# not nohup: under a macOS LaunchDaemon runner it fails ("can't detach from console"); SIGHUP is ignored instead,
+	# which exec keeps
+	(
+		trap '' HUP
+		exec "$rsv" --dir "${NOVA_CI_BUILD_DIR:-/var/tmp/nova-ci-builds}" --slots "$n" --why "$why" -- sh "$here/nova-ci-rules.sh" hold "$w"
+	) </dev/null >/dev/null 2>"$log" &
 	r=$!
 	said=
 	t0=$(date +%s)
