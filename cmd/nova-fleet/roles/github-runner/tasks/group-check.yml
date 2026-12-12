@@ -32,10 +32,10 @@
   check_mode: false
   when: github_runner_group | length > 0
 
-# The fields are joined by "|", which no id or boolean holds; the workflows, last, keep any "|" of theirs (maxsplit 2). They were a tab (jq's @tsv) split with
-# '\t' inside this folded scalar, which the templar did not take for a tab: id was the whole line, restricted false and
-# workflows empty, so the assert below passed on nothing and group-members.yml asked for a URL with tabs in it (hulk,
-# 2026-12-12: "net/url: invalid control character in URL").
+# The fields are joined by "|", which no id or boolean holds; the workflows, last, keep any "|" of theirs (maxsplit 2).
+# They were a tab (jq's @tsv) split with '\t' inside this folded scalar, which the templar did not take for a tab: id
+# was the whole line, restricted false and workflows empty, so the assert below passed on nothing and group-members.yml
+# asked for a URL with tabs in it (hulk, 2026-12-12: "net/url: invalid control character in URL").
 - name: the group as GitHub has it
   ansible.builtin.set_fact:
     github_runner_group_main_only: "{{ github_runner_group_interop.stat.exists | default(false) }}"
