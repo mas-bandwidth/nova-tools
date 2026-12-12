@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -67,8 +68,12 @@ func TestRunnerDaemonRunsWithoutBackgroundLimits(t *testing.T) {
 	}
 }
 
-// On Linux, a runner unit carries high CPU and I/O weights and negative nice inside /system.slice, so CI wins
-// immediately under contention against background units.
+// a template line opening or closing a Jinja condition, whitespace control or indentation allowed
+var (
+	templateIf    = regexp.MustCompile(`^\s*\{%-?\s*if\s`)
+	templateEndif = regexp.MustCompile(`^\s*\{%-?\s*endif\b`)
+)
+
 // Every Linux runner unit hides other logins' processes from its jobs (hidepid=invisible on the unit's own /proc),
 // whatever its sandbox setting: never inside a conditional block, and never a weaker value.
 func TestRunnerServiceHidesOtherLoginsProcesses(t *testing.T) {
@@ -82,15 +87,17 @@ func TestRunnerServiceHidesOtherLoginsProcesses(t *testing.T) {
 	depth := 0
 	for _, l := range strings.Split(s[:at], "\n") {
 		switch {
-		case strings.HasPrefix(l, "{% if "):
+		case templateIf.MatchString(l):
 			depth++
-		case strings.HasPrefix(l, "{% endif"):
+		case templateEndif.MatchString(l):
 			depth--
 		}
 	}
 	assert.Equal(t, 0, depth, "ProtectProc is on every runner unit, never under a condition")
 }
 
+// On Linux, a runner unit carries high CPU and I/O weights and negative nice inside /system.slice, so CI wins
+// immediately under contention against background units.
 func TestRunnerServiceCarriesHighPriorityWeights(t *testing.T) {
 	t.Parallel()
 	b, err := os.ReadFile(runnerStopService)
