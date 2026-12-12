@@ -202,7 +202,7 @@ jobs:
         run: |
           [ -d "$HOME/.local/bin" ] && export PATH="$HOME/.local/bin:$PATH"
           export PATH="$RUNNER_TEMP/ansible/bin:$PATH"
-          go test -count=1 -tags functional,fleetplay -run '^TestFunctional(Seat(PQ|StopsOnACutOffSwap)|HealthHousekeeping|RunnerOnlyLabelsRender)' ./cmd/nova-fleet
+          go test -count=1 -tags functional,fleetplay -run '^TestFunctional(Seat(PQ|StopsOnACutOffSwap)|HealthHousekeeping|RunnerOnlyLabelsRender|Redis)' ./cmd/nova-fleet
 
   ci-ok:
     if: always()

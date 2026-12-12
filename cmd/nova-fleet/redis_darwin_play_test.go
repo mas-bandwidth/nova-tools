@@ -128,3 +128,21 @@ func TestRedisACLIsCheckedBeforeItIsUsed(t *testing.T) {
 	tasks := roleFileTasks(t, "roles/redis/tasks/checkpoint.yml")
 	assert.Contains(t, asText(tasks[0]["name"]), "scratch-server check", "a restart is preceded by the check")
 }
+
+// The scratch check cleans up however it ends (a killed task too), and a Linux server is not started from an unchecked
+// users.acl.
+func TestRedisScratchCheckCleansUpAndPrecedesAStart(t *testing.T) {
+	t.Parallel()
+	fn := roleTask(t, "roles/redis/tasks/acl.yml", "the scratch-server check")["ansible.builtin.set_fact"].(map[string]any)["redis_acl_check_fn"]
+	assert.Contains(t, asText(fn), "redis_acl_check() (", "a subshell, so its trap is its own")
+	assert.Contains(t, asText(fn), `trap 'kill "$pid" 2>/dev/null; rm -rf "$t"' EXIT INT TERM HUP`)
+	render := asText(roleTask(t, "roles/redis/tasks/acl.yml", "users.acl from the hashes")["ansible.builtin.shell"])
+	assert.Contains(t, render, `trap 'rm -f "$t"' EXIT INT TERM HUP`)
+	assert.Contains(t, render, `trap 'rm -rf "$c"' EXIT INT TERM HUP`)
+
+	tasks := roleFileTasks(t, "roles/redis/tasks/main.yml")
+	check := taskIndex(tasks, "users.acl passes the scratch-server check before the server starts")
+	require.GreaterOrEqual(t, check, 0)
+	assert.Less(t, check, taskIndex(tasks, "enabled and running"))
+	assert.Contains(t, asText(tasks[check]["ansible.builtin.shell"]), "redis_acl_check {{ nova_redis_dir }}/users.acl")
+}

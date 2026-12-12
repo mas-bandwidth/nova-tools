@@ -65,10 +65,14 @@
   changed_when: false
   check_mode: false
 
-- name: the running server reads this directory's config
+- name: the running server reads this directory's config and is the binary the scratch check runs
   ansible.builtin.shell: |
-    f=$({{ redis_cli }} INFO server | tr -d '\r' | sed -n 's/^config_file://p')
-    [ "$f" = {{ (nova_redis_dir ~ '/nova-redis.conf') | quote }} ] && echo same || echo "differs: the server runs ${f:-no config file}"
+    i=$({{ redis_cli }} INFO server | tr -d '\r')
+    f=$(printf '%s\n' "$i" | sed -n 's/^config_file://p'); x=$(printf '%s\n' "$i" | sed -n 's/^executable://p')
+    real() { realpath "$1" 2>/dev/null || echo "$1"; }
+    if [ "$f" != {{ (nova_redis_dir ~ '/nova-redis.conf') | quote }} ]; then echo "differs: the server runs ${f:-no config file}"
+    elif [ "$(real "$x")" != "$(real {{ nova_redis_server | quote }})" ]; then echo "differs: the server's binary is ${x:-unknown}, not {{ nova_redis_server }}"
+    else echo same; fi
   args: { executable: /bin/bash }
   register: redis_darwin_cfg
   changed_when: false
@@ -82,7 +86,7 @@
     set -u
     d={{ nova_redis_dir | quote }}
     r="$d/users.acl"; [ -s "$d/users.acl.next" ] && r="$d/users.acl.next"
-    live=$({{ redis_cli }} ACL LIST) || { echo "acl-list failed"; exit 0; }
+    live=$({{ redis_cli }} ACL LIST) || { echo "acl-list failed"; exit 0; }   # a stop below, whatever was meant
     names() { sed -n 's/^user \([^ ]*\) .*/\1/p' | sort | tr '\n' ' '; }
     hashes() { grep "^user $1 " | grep -oE '#[0-9a-f]{64}' | sort | tr '\n' ' '; }
     [ "$(printf '%s\n' "$live" | names)" = "$(names < "$r")" ] && echo "names same" || echo "names differ: live $(printf '%s\n' "$live" | names)| rendered $(names < "$r")"
@@ -105,6 +109,7 @@
 - name: a difference, or a server that is not live, stops the run (users.acl.next removed; nothing loaded)
   when: >-
     redis_probe.stdout != 'live' or (redis_darwin_cfg.stdout | default('')) != 'same'
+    or 'acl-list failed' in (redis_darwin_cmp.stdout_lines | default([]))
     or (redis_darwin_diff | length > 0 and not (nova_redis_darwin_change | bool))
   block:
     - name: users.acl.next removed
@@ -138,11 +143,16 @@
         {{ redis_acl_check_fn }}
         if [ -s "$d/users.acl.next" ]; then
           redis_acl_check "$d/users.acl.next" || { rm -f "$d/users.acl.next"; exit 1; }
+          # until the server has loaded the new file, any failure puts the old one back
+          cp -p "$d/users.acl" "$d/users.acl.prev"
+          trap 'mv -f "$d/users.acl.prev" "$d/users.acl" && echo "users.acl put back as it was" >&2' EXIT INT TERM HUP
           mv "$d/users.acl.next" "$d/users.acl"
+        else
+          redis_acl_check "$d/users.acl" || exit 1
         fi
-        redis_acl_check "$d/users.acl" || exit 1
         r=$({{ redis_cli }} ACL LOAD 2>&1)
         [ "$r" = OK ] || { echo "ACL LOAD refused: $(printf '%s' "$r" | sed -E 's/#[0-9a-f]{64}/#REDACTED/g') (the server keeps the ACL it had)" >&2; exit 1; }
+        trap - EXIT INT TERM HUP; rm -f "$d/users.acl.prev"   # loaded: the new file stays
         {{ redis_acl_applied }}
         {{ redis_cli }} ACL USERS | grep -c .
       args: { executable: /bin/bash }

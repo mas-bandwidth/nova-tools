@@ -80,6 +80,26 @@
   ansible.builtin.stat: { path: "/etc/systemd/system/{{ nova_redis_unit }}.service" }
   register: redis_unit_file
 
+- name: whether the unit is running now
+  ansible.builtin.command: "systemctl is-active {{ nova_redis_unit }}"
+  register: redis_active
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# a starting server reads users.acl, and one that cannot load it does not come up (or crashes): it is checked first
+# whenever the unit is not running or the file is not yet loaded (acl.yml checks a file it writes, not one it finds same)
+- name: users.acl passes the scratch-server check before the server starts from it
+  ansible.builtin.shell: |
+    {{ redis_acl_check_fn }}
+    redis_acl_check {{ nova_redis_dir }}/users.acl && echo ok
+  args: { executable: /bin/bash }
+  changed_when: false
+  check_mode: false
+  when: >-
+    (redis_active.stdout != 'active' or redis_acl_pending)
+    and not (ansible_check_mode and (redis_pkg is changed or redis_acl is changed))
+
 - name: enabled and running
   ansible.builtin.systemd_service: { name: "{{ nova_redis_unit }}", enabled: true, state: started, daemon_reload: true }
   register: redis_started   # a server this run started has read the new config and unit already: no restart for them
