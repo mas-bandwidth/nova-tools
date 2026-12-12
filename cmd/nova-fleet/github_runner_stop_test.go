@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -68,6 +69,28 @@ func TestRunnerDaemonRunsWithoutBackgroundLimits(t *testing.T) {
 
 // On Linux, a runner unit carries high CPU and I/O weights and negative nice inside /system.slice, so CI wins
 // immediately under contention against background units.
+// Every Linux runner unit hides other logins' processes from its jobs (hidepid=invisible on the unit's own /proc),
+// whatever its sandbox setting: never inside a conditional block, and never a weaker value.
+func TestRunnerServiceHidesOtherLoginsProcesses(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile(runnerStopService)
+	require.NoError(t, err)
+	s := string(b)
+	assert.Equal(t, 1, strings.Count(s, "\nProtectProc="), "one ProtectProc line")
+	require.Contains(t, s, "\nProtectProc=invisible\n")
+	at := strings.Index(s, "\nProtectProc=invisible\n")
+	depth := 0
+	for _, l := range strings.Split(s[:at], "\n") {
+		switch {
+		case strings.HasPrefix(l, "{% if "):
+			depth++
+		case strings.HasPrefix(l, "{% endif"):
+			depth--
+		}
+	}
+	assert.Equal(t, 0, depth, "ProtectProc is on every runner unit, never under a condition")
+}
+
 func TestRunnerServiceCarriesHighPriorityWeights(t *testing.T) {
 	t.Parallel()
 	b, err := os.ReadFile(runnerStopService)

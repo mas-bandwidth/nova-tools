@@ -53,6 +53,14 @@ Environment=RUNNER_MANUALLY_TRAP_SIG=1
 # one budget that grows with the runner count; systemd's default (8 MiB) refuses that. Only a limit: it lets the login
 # lock its own memory and gives it no privilege.
 LimitMEMLOCK=infinity
+# The unit's own /proc is mounted hidepid=invisible: a job sees no process of another login (root's, the fleet login's,
+# another runner login's), so their command lines, comm and status are no longer readable to it. What it does NOT do:
+# the kernel hides a process only when the reader fails ptrace_may_access(PTRACE_MODE_READ), which a reader of the same
+# uid passes, so every process of this unit's login, in any of its units, stays visible, and its environ readable and
+# its signals reachable (measured on amd-2, 2026-12-12). Jobs of two runners of one login are walled from each other
+# only by separate logins (or a PID namespace of their own); this is not that wall. ps, pgrep and rootless podman
+# (sub-uid containers included) work as before (amd-1, amd-2, 2026-12-12).
+ProtectProc=invisible
 {% if github_runner_deny_vsock | bool %}
 # No AF_VSOCK socket for any process of a job (seccomp filters its children inherit and cannot drop): in a WSL2 VM every
 # distro reaches the Windows host's services on fixed vsock ports (CID 2), drvfs's among them, which serves C:\ as the
