@@ -112,14 +112,8 @@ func TestRunnerServiceCarriesHighPriorityWeights(t *testing.T) {
 // disabled by hand stays so, and scope.yml waits online only for the runners not held (amd-1, 2026-12-12).
 func TestHeldRunnerIsLeftAsItIs(t *testing.T) {
 	t.Parallel()
-	u, err := os.ReadFile("roles/github-runner/tasks/unix-runner.yml")
-	require.NoError(t, err)
-	us := string(u)
-	at := strings.Index(us, "- name: the service is enabled at boot and running (Linux)")
-	require.GreaterOrEqual(t, at, 0)
-	end := strings.Index(us[at:], "\n\n")
-	require.Greater(t, end, 0)
-	assert.Contains(t, us[at:at+end], "and (github_runner_dir | basename) not in github_runner_hold\n")
+	start := runnerTask(t, roleTaskFile(t, "unix-runner.yml"), "the service is enabled at boot and running (Linux)")
+	assert.Contains(t, asText(start["when"]), "not in github_runner_hold", "a held runner is neither enabled nor started")
 	s, err := os.ReadFile("roles/github-runner/tasks/scope.yml")
 	require.NoError(t, err)
 	ss := string(s)
