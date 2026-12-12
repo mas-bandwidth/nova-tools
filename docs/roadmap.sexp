@@ -66,6 +66,7 @@
      ("fleet-amd1-root" "amd-1 root at 84% (~/johnny-reimplc-batch 121 GB, /home/ghrunner 165 GB) and /tmp tmpfs work dirs (/tmp/core-l1-rowan 5.7 GB) driving swap, 2026-12-04; left as the owners' work: their owners clear them, or the health clean ages them out")
      ("fleet-hulk-cups-writable" "github-runners on hulk stops at its lockdown guard: RUNNER-LOGIN-WRITABLE hulk ghrunner: /var/snap/cups/1277/tmp /var/snap/cups/common/run/cups.sock (2026-12-10); decide whether the cups snap goes or joins the snaps the runner login must not reach (hwctl), then run github-runners on hulk, whose units still lack ~/go/pkg/sumdb")
      ("fleet-space-runner-python" "github-runners on space fails at \"the runner login's ~/sdk names it\": ansible runs it as the runner login with the discovered interpreter /home/nova/sdk/bin/python3.15, which that login cannot execute (Permission denied, rc 126; 2026-12-10); bound up with fleet-space-home-sdk; then run github-runners on space, whose unit still lacks ~/go/pkg/sumdb")
+     ("sprint-own-os-user" "The nova-sprint run service runs as its own OS user, not the nexus login")
      )
    :columns (("done" "done"))
    :cells (
@@ -129,6 +130,7 @@
      ("fleet-amd1-root" "done" "t-fleet-amd1-root")
      ("fleet-hulk-cups-writable" "done" "t-fleet-hulk-cups-writable")
      ("fleet-space-runner-python" "done" "t-fleet-space-runner-python")
+     ("sprint-own-os-user" "done" "t-sprint-own-os-user")
      ))
   (:id "t-admin-login-msan-build" :type :task :title "Known gap: the MemorySanitizer libc++ installed as root from a login-owned build directory" :state :todo)
   (:id "t-admin-login-openssh-build" :type :task :title "Known gap: sshd built as the fleet login, installed and run as root" :state :todo)
@@ -202,6 +204,8 @@
   (:id "t-fleet-amd1-root" :type :task :title "amd-1 root at 84% (~/johnny-reimplc-batch 121 GB, /home/ghrunner 165 GB) and /tmp tmpfs work dirs (/tmp/core-l1-rowan 5.7 GB) driving swap, 2026-12-04; left as the owners' work: their owners clear them, or the health clean ages them out" :state :todo)
   (:id "t-fleet-hulk-cups-writable" :type :task :title "github-runners on hulk stops at its lockdown guard: RUNNER-LOGIN-WRITABLE hulk ghrunner: /var/snap/cups/1277/tmp /var/snap/cups/common/run/cups.sock (2026-12-10); decide whether the cups snap goes or joins the snaps the runner login must not reach (hwctl), then run github-runners on hulk, whose units still lack ~/go/pkg/sumdb" :state :todo)
   (:id "t-fleet-space-runner-python" :type :task :title "github-runners on space fails at \"the runner login's ~/sdk names it\": ansible runs it as the runner login with the discovered interpreter /home/nova/sdk/bin/python3.15, which that login cannot execute (Permission denied, rc 126; 2026-12-10); bound up with fleet-space-home-sdk; then run github-runners on space, whose unit still lacks ~/go/pkg/sumdb" :state :todo)
+  (:id "t-sprint-own-os-user" :type :task :title "The nova-sprint run service runs as its own OS user, not the nexus login" :state :todo
+   :note "Why: on the Studio `nova-sprint run` runs as a nexus service under the same OS login as the nexus server, so a compromised nexus server (or anything running as that login) can read the sprint's bus credential, send as \"sprint\" and make an AI take a card. Fix: run the sprint service as its own OS user (a launchd daemon with its own home and its own nova-secrets seat), with that seat's key unreadable by the nexus login and by every AI wall. Follow-up to the per-seat bus ACL design (residual risk 3). Not started. Source: Rowan tab 138, 2026-12-12.")
   ; The end state (Glenn, 2026-11-29): every nova-tools piece becomes a nexus verb, then nova-tools is frozen and archived.
   (:id "inside-nexus" :type :roadmap :title "End state: nova-tools moves into Nexus"
    :rows (
