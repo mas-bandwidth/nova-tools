@@ -19,9 +19,9 @@
 ;;   @@READS@@      read on each --read, and on the caller's symlink spellings
 ;;   @@WRITES@@     read+write on each --write, and network-outbound there: the only
 ;;                  unix-socket reach is a socket inside a --write
-;;   @@NET@@        IP-only outbound plus the DNS socket; under --net-deny only the
-;;                  --net-allow ports. Never (allow network*), which would grant every
-;;                  unix socket on the machine.
+;;   @@NET@@        IP-only outbound plus the DNS socket; under --net-deny only TCP to
+;;                  each --net-allow pair's loopback family and port. Never (allow
+;;                  network*), which would grant every unix socket on the machine.
 
 (version 1)
 ;; The default deny does not report: with a reporting deny a large walled binary was

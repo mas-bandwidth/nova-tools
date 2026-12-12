@@ -15,6 +15,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -316,6 +317,81 @@ func TestFunctionalNetAllowRelayKillsOtherArchitectures(t *testing.T) {
 	code, _, stderr = relayRun(t, job, srv.addr, "/usr/bin/python3", "-c", "import ctypes; ctypes.CDLL(None).syscall(0x40000000 | 39); print('survived')")
 	assert.Equal(t, 159, code, "an x32 syscall is killed: "+stderr)
 	assert.Contains(t, stderr, "killed by signal 31")
+}
+
+// procStat is a process's descriptor count and resident set, in KiB.
+func procStat(pid int) (fds, rssKiB int) {
+	if ents, err := os.ReadDir("/proc/" + strconv.Itoa(pid) + "/fd"); err == nil {
+		fds = len(ents)
+	}
+	b, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
+	for _, l := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(l); len(f) >= 2 && f[0] == "VmRSS:" {
+			rssKiB, _ = strconv.Atoi(f[1])
+		}
+	}
+	return
+}
+
+// TestFunctionalNetAllowRelayStaysBounded: a walled loop of 10,000 connects, then 300 connections
+// held open at once, against the relay. The parent's descriptors stay under the cap
+// (relayMaxConns, two each) and its resident set stays flat; the samples are logged.
+func TestFunctionalNetAllowRelayStaysBounded(t *testing.T) {
+	t.Parallel()
+	job, _ := scratch(t)
+	relayNotRun(t, job, "the relay's bound")
+	srv := echoServer(t, "tcp4", "127.0.0.1:0")
+	script := `
+import socket, sys, time
+host, port = sys.argv[1].rsplit(":", 1); port = int(port)
+for i in range(10000):
+    s = socket.socket(); s.settimeout(5)
+    try: s.connect((host, port))
+    except OSError: pass
+    s.close()
+print("loop done", flush=True)
+held = []
+for i in range(300):
+    s = socket.socket(); s.settimeout(0.05)
+    try: s.connect((host, port))
+    except OSError: pass
+    held.append(s)
+time.sleep(1)
+print("held", len(held), flush=True)
+`
+	cmd := exec.Command(bin(t), "--read", filepath.Dir(bin(t)), "--write", job, "--net-deny", "--net-allow", srv.addr, "--", "/usr/bin/python3", "-c", script, srv.addr)
+	cmd.Env, cmd.Dir = []string{"PATH=/usr/bin:/bin", "HOME=" + job, "TMPDIR=" + job}, job
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	require.NoError(t, cmd.Start())
+	time.Sleep(50 * time.Millisecond)
+	baseFds, baseRSS := procStat(cmd.Process.Pid)
+	maxFds, maxRSS := baseFds, baseRSS
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	var waitErr error
+	var series []string
+	n := 0
+sample:
+	for {
+		select {
+		case waitErr = <-done:
+			break sample
+		case <-time.After(50 * time.Millisecond):
+			f, r := procStat(cmd.Process.Pid)
+			maxFds, maxRSS = max(maxFds, f), max(maxRSS, r)
+			if n++; n%40 == 0 { // every 2 s: the series shows whether it grows with the connections made
+				series = append(series, strconv.Itoa(f)+"/"+strconv.Itoa(r))
+			}
+		}
+	}
+	t.Logf("relay parent every 2 s, fds/RSS KiB: %s", strings.Join(series, " "))
+	require.NoError(t, waitErr, errb.String())
+	assert.Contains(t, out.String(), "loop done")
+	assert.Contains(t, out.String(), "held 300")
+	t.Logf("relay parent: fds %d at start, %d at most; RSS %d KiB at start, %d KiB at most", baseFds, maxFds, baseRSS, maxRSS)
+	assert.LessOrEqual(t, maxFds, 2*relayMaxConns+32, "descriptors stay under the cap: two per connection, and the process's own")
+	assert.Less(t, maxRSS-baseRSS, 48*1024, "the resident set grows by less than 48 MiB, bounded by the cap, not the connections made")
 }
 
 // TestFunctionalNetAllowRelayAsRoot: run as root, the command still has every capability set empty,

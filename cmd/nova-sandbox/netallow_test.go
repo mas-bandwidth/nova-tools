@@ -131,3 +131,39 @@ func TestNetAllowHostsAreASCIIAndQuotesAreBounded(t *testing.T) {
 		assert.Contains(t, got, "bytes", "a cut value says how long it was")
 	}
 }
+
+// On Linux Landlock names a TCP port and no address: every allowed port, once, and
+// nothing else. The relay (netns.go) is what holds a pair to its own address.
+func TestLinuxNetAllowPorts(t *testing.T) {
+	t.Parallel()
+	w, bad := build(spec{netDeny: true, netAllow: []string{"127.0.0.1:80", "[::1]:80", "localhost:443", "[::1]:8443"},
+		argv: []string{"/bin/sh"}}, "linux")
+	require.Empty(t, bad)
+	rs := buildRuleset(w, 6, "")
+	assert.Equal(t, []uint16{80, 443, 8443}, rs.connectPorts)
+	assert.EqualValues(t, netBindTCP|netConnectTCP, rs.net, "an allowed port is connect only, never bind")
+	assert.Equal(t, filterOpts{net: netTCPOnly}, filterOptsOf(w), "UDP, listen, accept, Fast Open and namespaces stay closed")
+}
+
+// TestParseNetAllow: what each accepted spelling names, family and port.
+func TestParseNetAllow(t *testing.T) {
+	t.Parallel()
+	for entry, want := range map[string]loopbackPort{
+		"localhost:1":            {loopBoth, 1},
+		"LOCALHOST:65535":        {loopBoth, 65535},
+		"127.0.0.1:5432":         {loopV4, 5432},
+		"[::1]:5432":             {loopV6, 5432},
+		"[0:0:0:0:0:0:0:1]:8080": {loopV6, 8080},
+	} {
+		got, err := parseNetAllow(entry)
+		require.NoError(t, err, entry)
+		assert.Equal(t, want, got, entry)
+	}
+	var list []loopbackPort
+	for _, e := range []loopbackPort{{loopV4, 80}, {loopV4, 80}, {loopV6, 443}, {loopV6, 80}} {
+		list = addLoopback(list, e)
+	}
+	assert.Equal(t, []loopbackPort{{loopBoth, 80}, {loopV6, 443}}, list, "a port named twice is one pair, its families joined")
+	assert.Equal(t, []uint16{80, 443}, linuxConnectPorts(list))
+	assert.Empty(t, linuxConnectPorts(nil), "no --net-allow, no connect port")
+}

@@ -12,6 +12,7 @@ const (
 	// on kernels older than 4.14 too.
 	secRetKill       = 0x80000000 // SECCOMP_RET_KILL_PROCESS
 	secRetErrnoEPERM = 0x00050000 | 1
+	secRetErrnoNOSYS = 0x00050000 | 38 // ENOSYS, the same number on amd64 and arm64
 	secRetAllow      = 0x7fff0000
 	x32Bit           = 0x40000000
 )
@@ -50,6 +51,9 @@ const (
 	modeSpecial  = 0o7000 // S_ISUID | S_ISGID | S_ISVTX
 	sockTypeMsk  = 0xf    // SOCK_TYPE_MASK: drops SOCK_NONBLOCK and SOCK_CLOEXEC
 	ipprotoTCP   = 6
+	// CLONE_NEWNS, NEWCGROUP, NEWUTS, NEWIPC, NEWUSER, NEWPID, NEWNET and NEWTIME: every flag that makes a
+	// namespace. 0x80 is NEWTIME for unshare; in clone it lies in the exit signal byte, where no signal reaches it.
+	cloneNewMask = 0x7E020080
 )
 
 // archNums is one architecture's AUDIT_ARCH and the syscall numbers the filter names.
@@ -63,6 +67,8 @@ type archNums struct {
 	sendmmsg               uint32
 	listen, accept         uint32
 	accept4                uint32
+	unshare, setns         uint32
+	clone, clone3          uint32
 	// ipc is SysV shm*, msg* and sem* and POSIX mq_*, in that order. Neither 64-bit
 	// table has the multiplexed ipc(2); i386 and arm compat callers carry another
 	// audit arch and are killed by the arch check.
@@ -76,12 +82,14 @@ type archNums struct {
 var archTable = map[string]archNums{
 	"amd64": {audit: 0xc000003e, socket: 41, socketpair: 53, ptrace: 101, uringSetup: 425, uringEnter: 426, uringRegister: 427,
 		sendto: 44, sendmsg: 46, sendmmsg: 307, listen: 50, accept: 43, accept4: 288,
+		unshare: 272, setns: 308, clone: 56, clone3: 435,
 		ipc:       []uint32{29, 30, 31, 67, 68, 69, 70, 71, 64, 65, 66, 220, 240, 241, 242, 243, 244, 245},
 		keys:      []uint32{248, 249, 250},
 		owner:     []uint32{92, 93, 94, 260, 188, 189, 190, 463, 197, 198, 199, 466},
 		chmodArg1: []uint32{90, 91}, chmodArg2: []uint32{268, 452}},
 	"arm64": {audit: 0xc00000b7, socket: 198, socketpair: 199, ptrace: 117, uringSetup: 425, uringEnter: 426, uringRegister: 427,
 		sendto: 206, sendmsg: 211, sendmmsg: 269, listen: 201, accept: 202, accept4: 242,
+		unshare: 97, setns: 268, clone: 220, clone3: 435,
 		ipc:       []uint32{194, 196, 195, 197, 186, 189, 188, 187, 190, 193, 191, 192, 180, 181, 182, 183, 184, 185},
 		keys:      []uint32{217, 218, 219},
 		owner:     []uint32{55, 54, 5, 6, 7, 463, 14, 15, 16, 466},
@@ -106,7 +114,7 @@ type filterOpts struct {
 func filterOptsOf(w *wall) filterOpts {
 	o := filterOpts{minimal: w.minimalRoots}
 	switch {
-	case w.netDeny && len(w.netPorts) > 0:
+	case w.netDeny && len(w.netAllow) > 0:
 		o.net = netTCPOnly
 	case w.netDeny:
 		o.net = netClosed
@@ -211,8 +219,25 @@ func buildFilter(arch archNums, o filterOpts) ([]sockFilter, []string) {
 			insn{code: bpfJeqK, k: arch.accept4, jt: "eperm"})
 		names = append(names, "eperm: sendto, sendmsg, sendmmsg with MSG_FASTOPEN (a connect Landlock does not see)",
 			"eperm: listen, accept, accept4 on every socket, unix ones included (listen auto-binds a port Landlock does not see)")
+		// Under --net-allow the command lives in the relay's user and network namespace (netns.go) and makes or
+		// enters no other: the AppArmor profile a restricted Ubuntu needs for the relay is the command's too, and
+		// would give it every capability in a nested user namespace. clone3's flags are behind a pointer the
+		// filter cannot read: ENOSYS, and glibc and Go fall back to clone, whose flags it can.
+		p = append(p,
+			insn{code: bpfJeqK, k: arch.unshare, jt: "nsflags"},
+			insn{code: bpfJeqK, k: arch.clone, jt: "nsflags"},
+			insn{code: bpfJeqK, k: arch.setns, jt: "eperm"},
+			insn{code: bpfJeqK, k: arch.clone3, jt: "enosys"})
+		names = append(names, "eperm: unshare and clone with a namespace flag, and setns (no namespace but the relay's)",
+			"enosys: clone3 (its flags cannot be read; libc falls back to clone)")
 	}
 	p = append(p, insn{code: bpfJmpJA, jt: "allow"})
+	if o.net == netTCPOnly {
+		p = append(p,
+			insn{label: "nsflags", code: bpfLdWAbs, k: offArg0},
+			insn{code: bpfAndK, k: cloneNewMask},
+			insn{code: bpfJeqK, k: 0, jt: "allow", jf: "eperm"})
+	}
 	if o.minimal {
 		p = append(p,
 			insn{label: "mode1", code: bpfLdWAbs, k: offArg1},
@@ -278,5 +303,6 @@ func buildFilter(arch archNums, o filterOpts) ([]sockFilter, []string) {
 	return assemble(append(p,
 		insn{label: "allow", code: bpfRetK, k: secRetAllow},
 		insn{label: "eperm", code: bpfRetK, k: secRetErrnoEPERM},
+		insn{label: "enosys", code: bpfRetK, k: secRetErrnoNOSYS},
 		insn{label: "kill", code: bpfRetK, k: secRetKill})), names
 }

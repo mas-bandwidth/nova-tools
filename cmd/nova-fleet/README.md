@@ -3235,10 +3235,16 @@ Under sudo-rs a rule's listed arguments must be the command's first arguments, e
 after them; sudo-rs allows no other wildcard in arguments. So the login can run, as `trialK`, only
 `nova-sandbox --system-roots minimal --net-deny <more flags> -- <command>`: a second `--system-roots` that differs is
 refused by nova-sandbox, `--net-deny` cannot be taken back, and the verbs (`check`, `probe`, `roots`, `help`) cannot be
-reached. `--net-allow` can follow, and it opens TCP connect to its port on every address, not only loopback (Landlock's
-network rule names a port, never an address): a trial could reach a server of its own listening on that port anywhere
-it can route to. The worker passes exactly one, `--net-allow 127.0.0.1:<port>` for its key proxy's port, chosen at
-random for each run, and nothing else. The environment is reset: a wall's `--env NAME` is refused unless
+reached. `--net-allow` can follow, and it opens TCP connect to that one loopback pair and nothing wider: on Linux
+nova-sandbox runs the command in a user and network namespace of its own, whose only interface is `lo`, and relays the
+named pair to the same address and port outside, so a server of the trial's own listening on that port at any other
+address (the machine's LAN address, another host) is unreachable. The relay needs a user namespace: on Ubuntu with
+`kernel.apparmor_restrict_unprivileged_userns=1` the trial binary's root-owned path `/opt/nova/trial/bin/nova-sandbox`
+needs an AppArmor profile that allows it `userns` (nova-fleet's `sandbox-apparmor` play), and without one every
+`--net-allow` run is refused, `SANDBOX REFUSED reason=net_unenforceable` and exit 125, before the command starts; it
+never falls back to opening the port on every address. `/opt/nova/trial/bin/nova-sandbox check`, as any user, says
+which (`net-allow relayed from a network namespace of its own`, or `net-allow refused: ...`). The worker passes exactly one,
+`--net-allow 127.0.0.1:<port>` for its key proxy's port, chosen at random for each run, and nothing else. The environment is reset: a wall's `--env NAME` is refused unless
 `trial_users_env_keep` names it. PATH is sudo's and HOME the trial user's home: point HOME and TMPDIR inside a
 `--write`. While the login also holds a broader rule (`NOPASSWD: ALL`), that rule lets it run anything as `trialK` and
 as root, so these rules hold only once the broader one is gone; they are what the worker is held to.

@@ -181,11 +181,21 @@ func TestCheckAndProbe(t *testing.T) {
 	assert.Contains(t, out, "name=write_outside expect=deny got=deny")
 	assert.Contains(t, out, "name=read_named expect=allow got=allow")
 	assert.Contains(t, out, "name=unix_deny expect=deny got=deny")
-	steps := []string{"unix_control expect=allow got=allow", "net_deny expect=deny got=deny", "tcp_allow expect=allow got=allow",
-		"udp_control expect=allow got=allow", "udp_deny expect=deny got=deny", "tcp_other_deny expect=deny got=deny",
-		"udp_deny_allowmode expect=deny got=deny"}
+	steps := []string{"unix_control expect=allow got=allow", "net_deny expect=deny got=deny",
+		"udp_control expect=allow got=allow", "udp_deny expect=deny got=deny"}
+	allowMode := []string{"tcp_allow expect=allow got=allow", "tcp_other_deny expect=deny got=deny", "udp_deny_allowmode expect=deny got=deny"}
 	if runtime.GOOS == "linux" { // the macOS probe has no listen steps
-		steps = append(steps, "listen_control expect=allow got=allow", "listen_deny expect=deny got=deny")
+		steps = append(steps, "listen_control expect=allow got=allow")
+		allowMode = append(allowMode, "listen_deny expect=deny got=deny")
+	}
+	for _, step := range allowMode {
+		if relayRefused(t) { // every --net-allow step is the wall's refusal, said as such
+			t.Logf("not run here: probe step %s: --net-allow is refused on this host", strings.Fields(step)[0])
+			step = step[:strings.LastIndex(step, "got=")] + "got=wall_refused note=--net-allow is not enforceable"
+			assert.Contains(t, out, "name="+step)
+			continue
+		}
+		steps = append(steps, step)
 	}
 	for _, step := range steps {
 		assert.Contains(t, out, "name="+step+"\n")
@@ -520,6 +530,7 @@ func TestNetDenyRefusesAConnect(t *testing.T) {
 		t.Skip("--net-deny is not enforceable on this machine: " + stderr)
 	}
 	assert.Equal(t, 1, code, "the kernel refused the connect")
+	relayNotRun(t, job, "the --net-allow connect")
 	code, _, stderr = sandbox(t, job, args("--net-deny", "--net-allow", l.Addr().String())...)
 	assert.Equal(t, 0, code, "--net-allow opens the named loopback port back up: "+stderr)
 }
@@ -554,9 +565,7 @@ func TestNetDenyClosesUDP(t *testing.T) {
 	code, _, stderr = sandbox(t, job, args("--net-deny")...)
 	assert.Equal(t, 1, code, "socket(AF_INET, SOCK_DGRAM) is refused: "+stderr)
 	assert.False(t, got(500*time.Millisecond))
-	if runtime.GOOS != "linux" {
-		return // macOS --net-allow opens UDP to localhost on the port too (README)
-	}
+	relayNotRun(t, job, "UDP under --net-allow")
 	code, _, stderr = sandbox(t, job, args("--net-deny", "--net-allow", addr)...)
 	assert.Equal(t, 1, code, "--net-allow reopens TCP only, even on the datagram's own port: "+stderr)
 	assert.False(t, got(500*time.Millisecond))
@@ -594,6 +603,7 @@ for name, f, t, p in kinds:
 		assert.Contains(t, closed, k+" eperm\n", "--net-deny: "+closed)
 	}
 	assert.NotContains(t, closed, "netlink eperm", "netlink stays open: "+closed)
+	relayNotRun(t, job, "the socket kinds under --net-allow")
 	allow := run("--net-deny", "--net-allow", "127.0.0.1:1")
 	assert.Contains(t, allow, "tcp ok\n")
 	assert.Contains(t, allow, "tcp6 ok\n")
@@ -718,6 +728,7 @@ print("sent")`, port)
 	case <-time.After(3 * time.Second):
 		t.Fatal("the control's connection never arrived")
 	}
+	relayNotRun(t, job, "Fast Open and listen under --net-allow")
 	code, out, stderr = sandbox(t, job, append(allow, "--", "python3", "-c", tfo)...)
 	assert.NotEqual(t, 0, code, out)
 	assert.Contains(t, stderr, "PermissionError", "sendto with MSG_FASTOPEN is refused")

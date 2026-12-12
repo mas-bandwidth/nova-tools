@@ -18,7 +18,10 @@ import (
 // the command dies with the waiter, and the waiter is a child subreaper: when the
 // command exits, every process it left behind is killed and reaped before the waiter
 // returns, and one that cannot be killed is a refusal. Neither exists on other systems.
-func supervise(args []string, env []string, stderr io.Writer) int {
+// hook, when set, is the --net-allow relay (netns_linux.go): it puts the child in its own
+// namespaces, says why a start the kernel refused is refused, and relays while it runs;
+// its done closes what it holds once the command and every process it left are gone.
+func supervise(args []string, env []string, hook childHook, stderr io.Writer) int {
 	self, err := os.Executable()
 	if err != nil {
 		return report(stderr, "", []refusal{refuse("sandbox_failed", "this binary could not be found: %v", err)})
@@ -26,11 +29,21 @@ func supervise(args []string, env []string, stderr io.Writer) int {
 	cmd := exec.Command(self, append([]string{applyVerb}, args...)...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.Env = os.Stdin, os.Stdout, os.Stderr, env
 	cmd.SysProcAttr = procAttr()
+	if hook != nil {
+		hook.prepare(cmd)
+		defer hook.done()
+	}
 	if err := becomeSubreaper(); err != nil {
 		return report(stderr, "", []refusal{refuse("sandbox_failed", "this process could not become the reaper of the command's processes: %v", err)})
 	}
 	if err = cmd.Start(); err != nil {
+		if hook != nil {
+			return report(stderr, "", []refusal{hook.startFailed(err)})
+		}
 		return report(stderr, "", []refusal{refuse("sandbox_failed", "the command could not be started: %v", err)})
+	}
+	if hook != nil {
+		hook.started(stderr)
 	}
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)

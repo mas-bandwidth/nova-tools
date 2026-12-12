@@ -171,13 +171,16 @@ func TestFilterNames(t *testing.T) {
 	assert.Contains(t, closed, "eperm: socketpair(AF_UNIX) unless SOCK_STREAM or SOCK_SEQPACKET")
 	_, tcp := buildFilter(archTable["arm64"], filterOpts{net: netTCPOnly})
 	assert.Contains(t, tcp, "eperm: socket(AF_INET or AF_INET6) unless SOCK_STREAM with protocol 0 or IPPROTO_TCP (no UDP, raw, ICMP, SCTP or MPTCP)")
+	assert.Contains(t, tcp, "eperm: unshare and clone with a namespace flag, and setns (no namespace but the relay's)")
+	assert.Contains(t, tcp, "enosys: clone3 (its flags cannot be read; libc falls back to clone)")
+	assert.NotContains(t, closed, "enosys: clone3 (its flags cannot be read; libc falls back to clone)", "only --net-allow has the relay's namespace")
 }
 
 func TestFilterOptsOf(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, filterOpts{}, filterOptsOf(&wall{}))
 	assert.Equal(t, filterOpts{net: netClosed}, filterOptsOf(&wall{netDeny: true}))
-	assert.Equal(t, filterOpts{net: netTCPOnly}, filterOptsOf(&wall{netDeny: true, netPorts: []uint16{8080}}))
+	assert.Equal(t, filterOpts{net: netTCPOnly}, filterOptsOf(&wall{netDeny: true, netAllow: []loopbackPort{{loopV4, 8080}}}))
 	assert.Equal(t, filterOpts{minimal: true}, filterOptsOf(&wall{minimalRoots: true}))
 	assert.Equal(t, filterOpts{net: netClosed, minimal: true}, filterOptsOf(&wall{netDeny: true, minimalRoots: true}))
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -67,6 +68,13 @@ func wallCheck() (abi string, netOK bool, note string, err error) {
 		return strconv.Itoa(h.abi), false, "", fmt.Errorf("no seccomp filter mode in this kernel, so the unix-socket escape cannot be closed and every run is refused")
 	}
 	note = "landlock abi " + strconv.Itoa(h.abi) + "; seccomp available; net-deny landlock_tcp+seccomp; signals scoped to the wall at abi 6+"
+	if h.abi >= 4 {
+		if err := relayCheck(); err != nil {
+			note += "; net-allow refused: no usable user namespace for this program (" + strings.ReplaceAll(err.Error(), "\n", " ") + ")"
+		} else {
+			note += "; net-allow relayed from a network namespace of its own"
+		}
+	}
 	return strconv.Itoa(h.abi), h.abi >= 4, note, nil
 }
 
@@ -76,6 +84,15 @@ func execWall(w *wall, env []string) []refusal {
 	p, bad := planLinux(w, host())
 	if len(bad) > 0 {
 		return bad
+	}
+	// Restriction and capabilities are per thread and Go moves goroutines between threads:
+	// pin this one to the thread that the relay drops the namespace's capabilities on, that
+	// is restricted and that execs. It is never unlocked; the thread dies with the exec.
+	runtime.LockOSThread()
+	if w.netDeny && len(w.netAllow) > 0 {
+		if bad := enterRelay(w); len(bad) > 0 {
+			return bad
+		}
 	}
 	rs := p.rs
 	attr := rulesetAttr{rs.fs, rs.net, rs.scope}
@@ -98,10 +115,6 @@ func execWall(w *wall, env []string) []refusal {
 	if err := closeInheritedFDs(fdDir()); err != nil {
 		return fail("sandbox_failed", "inherited descriptors could not be closed: %v", err)
 	}
-	// Restriction is per thread and Go moves goroutines between threads: pin this one
-	// to the thread that is restricted, so the exec happens on it. It is never
-	// unlocked; the thread dies with the exec.
-	runtime.LockOSThread()
 	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, 38, 1, 0); errno != 0 { // PR_SET_NO_NEW_PRIVS
 		return fail("sandbox_failed", "no_new_privs: %v", errno)
 	}
