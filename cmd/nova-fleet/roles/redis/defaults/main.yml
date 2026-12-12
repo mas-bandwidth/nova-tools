@@ -18,6 +18,21 @@ nova_redis_group: redis
 nova_redis_unit: nova-redis
 nova_redis_maxmemory: 2gb
 
+# redis-cli, as the role runs it (as root: on macOS sudo's PATH has no Homebrew).
+nova_redis_brew_prefix: /opt/homebrew
+nova_redis_cli: "{{ (nova_redis_brew_prefix ~ '/bin/redis-cli') if ansible_facts['system'] == 'Darwin' else 'redis-cli' }}"
+# The server binary a scratch server checks each users.acl with before it is used: the
+# one the server runs (the unit's ExecStart on Linux; Homebrew's on macOS).
+nova_redis_server: "{{ (nova_redis_brew_prefix ~ '/bin/redis-server') if ansible_facts['system'] == 'Darwin' else '/usr/bin/redis-server' }}"
+
+# On macOS (tasks/darwin.yml) the role adopts a server another supervisor runs
+# from <nova_redis_dir>/nova-redis.conf (its aclfile must be <dir>/users.acl) and
+# owns its passwords and users.acl only; give that directory as nova_redis_dir.
+# The files keep the owner nova-redis.conf has; nova_redis_bind empty is
+# 127.0.0.1 there. A rendered ACL that differs from the one the server holds
+# stops the run unless nova_redis_darwin_change is true.
+nova_redis_darwin_change: false
+
 # The ACL users. `default` is always off, so a client must name its user.
 # bus: what nova-bus sends (streams and presence keys under bus:, two scripts
 # run through EVALSHA/EVAL); nothing in @dangerous. viewer: read only, INFO

@@ -1,0 +1,231 @@
+---
+# A Redis on macOS (cmd/nova-fleet/README.md, "redis"): the role adopts a server another supervisor already runs from
+# <nova_redis_dir>/nova-redis.conf, and owns its passwords and users.acl only. The config, the data, the supervisor and
+# the server's process are left as they are; the server is never restarted, saved or reconfigured here.
+#
+# users.acl is rendered beside the live file as users.acl.next. Before anything is moved or loaded, the running server's
+# ACL (its user names and each user's password hashes) is compared with the rendered one, and the rendered file with
+# users.acl. When all are equal nothing is loaded: users.acl.applied is seeded if it is missing. Any difference stops the
+# run, naming users only, unless -e nova_redis_darwin_change=true says the change is meant; then users.acl.next becomes
+# users.acl and the server loads it with ACL LOAD, with its clients counted before and after.
+- name: no seal on macOS
+  ansible.builtin.assert:
+    that: nova_seal_store is not defined
+    fail_msg: "REDIS STOP {{ inventory_hostname }}: on macOS redis.yml does not seal a password; run it without nova_seal_store"
+    quiet: true
+
+- name: the adopted server's config
+  ansible.builtin.stat: { path: "{{ nova_redis_dir }}/nova-redis.conf" }
+  register: redis_darwin_conf
+
+- name: a server to adopt is there
+  ansible.builtin.assert:
+    that: redis_darwin_conf.stat.exists
+    fail_msg: >-
+      REDIS STOP {{ inventory_hostname }}: no {{ nova_redis_dir }}/nova-redis.conf; on macOS redis.yml manages an existing
+      server's users.acl only. Give its directory as -e nova_redis_dir=<dir>
+    quiet: true
+
+- name: the config reads this directory's users.acl on this port, and the tools the role runs are there
+  ansible.builtin.shell: |
+    c={{ (nova_redis_dir ~ '/nova-redis.conf') | quote }}
+    grep -qx {{ ('aclfile ' ~ nova_redis_dir ~ '/users.acl') | quote }} "$c" || echo "its aclfile is not {{ nova_redis_dir }}/users.acl"
+    grep -qx 'port {{ nova_redis_port }}' "$c" || echo "its port is not {{ nova_redis_port }}"
+    command -v sha256sum >/dev/null || echo "no sha256sum on PATH"
+    [ -x {{ nova_redis_cli | quote }} ] || echo "no {{ nova_redis_cli }}"
+  args: { executable: /bin/bash }
+  register: redis_darwin_fit
+  changed_when: false
+  check_mode: false
+  failed_when: redis_darwin_fit.rc != 0 or redis_darwin_fit.stdout | trim | length > 0
+
+- name: the adopted server's owner and loopback address
+  ansible.builtin.set_fact:
+    nova_redis_owner: "{{ redis_darwin_conf.stat.pw_name }}"
+    nova_redis_group: "{{ redis_darwin_conf.stat.gr_name }}"
+    redis_bind: "{{ nova_redis_bind if nova_redis_bind | length > 0 else ['127.0.0.1'] }}"
+
+- name: no users.acl.next left from an earlier run
+  ansible.builtin.file: { path: "{{ nova_redis_dir }}/users.acl.next", state: absent }
+
+- name: the passwords, and users.acl rendered as users.acl.next when it differs (the live file is not touched)
+  ansible.builtin.include_tasks: acl.yml
+  vars: { redis_acl_out: users.acl.next }
+
+- name: the running server answers the admin user (live), refuses it (no-admin), or is not running (down)
+  ansible.builtin.shell: |
+    out=$({{ redis_cli }} PING 2>&1)
+    case "$out" in
+      PONG) echo live ;;
+      *"Connection refused"*|*"Could not connect"*|*"No such file"*) echo down ;;
+      *) echo no-admin ;;
+    esac
+  args: { executable: /bin/bash }
+  register: redis_probe
+  changed_when: false
+  check_mode: false
+
+- name: the running server reads this directory's config and is the binary the scratch check runs
+  ansible.builtin.shell: |
+    i=$({{ redis_cli }} INFO server | tr -d '\r')
+    f=$(printf '%s\n' "$i" | sed -n 's/^config_file://p'); x=$(printf '%s\n' "$i" | sed -n 's/^executable://p')
+    v=$(printf '%s\n' "$i" | sed -n 's/^redis_version://p')
+    sv=$({{ nova_redis_server | quote }} --version 2>/dev/null | sed -n 's/.*v=\([0-9][0-9.]*\).*/\1/p')
+    real() { realpath "$1" 2>/dev/null || echo "$1"; }
+    if [ "$f" != {{ (nova_redis_dir ~ '/nova-redis.conf') | quote }} ]; then echo "differs: the server runs ${f:-no config file}"
+    elif [ "$(real "$x")" != "$(real {{ nova_redis_server | quote }})" ]; then echo "differs: the server's binary is ${x:-unknown}, not {{ nova_redis_server }}"
+    elif [ "$v" != "$sv" ]; then echo "differs: the server runs ${v:-unknown} but {{ nova_redis_server }} is ${sv:-unknown} (an upgrade it has not been restarted into)"
+    else echo same; fi
+  args: { executable: /bin/bash }
+  register: redis_darwin_cfg
+  changed_when: false
+  check_mode: false
+  when: redis_probe.stdout == 'live'
+
+# Names and same/differ only: no hash or password is printed. The rendered ACL is users.acl.next when acl.yml wrote one,
+# else users.acl (acl.yml found them the same).
+- name: the running ACL against the rendered users.acl (user names, each user's password hashes), and the rendered file against users.acl
+  ansible.builtin.shell: |
+    set -u
+    d={{ nova_redis_dir | quote }}
+    r="$d/users.acl"; [ -s "$d/users.acl.next" ] && r="$d/users.acl.next"
+    live=$({{ redis_cli }} ACL LIST) || { echo "acl-list failed"; exit 0; }   # a stop below, whatever was meant
+    names() { sed -n 's/^user \([^ ]*\) .*/\1/p' | sort | tr '\n' ' '; }
+    hashes() { grep "^user $1 " | grep -oE '#[0-9a-f]{64}' | sort | tr '\n' ' '; }
+    [ "$(printf '%s\n' "$live" | names)" = "$(names < "$r")" ] && echo "names same" || echo "names differ: live $(printf '%s\n' "$live" | names)| rendered $(names < "$r")"
+    for u in $(names < "$r"); do
+      [ "$(printf '%s\n' "$live" | hashes "$u")" = "$(hashes "$u" < "$r")" ] && echo "$u hashes same" || echo "$u hashes differ"
+    done
+    cmp -s "$r" "$d/users.acl" && echo "file same" || echo "file differs"
+  args: { executable: /bin/bash }
+  register: redis_darwin_cmp
+  changed_when: false
+  check_mode: false
+  when: redis_probe.stdout == 'live'
+
+- name: what the comparison found
+  ansible.builtin.set_fact:
+    redis_darwin_diff: >-
+      {{ (redis_darwin_cmp.stdout_lines | default([]) | reject('match', '.* same$') | list)
+         + (['users.acl would change (check)'] if (ansible_check_mode and redis_acl is changed) else []) }}
+
+- name: a difference, or a server that is not live, stops the run (users.acl.next removed; nothing loaded)
+  when: >-
+    redis_probe.stdout != 'live' or (redis_darwin_cfg.stdout | default('')) != 'same'
+    or 'acl-list failed' in (redis_darwin_cmp.stdout_lines | default([]))
+    or (redis_darwin_diff | length > 0 and not (nova_redis_darwin_change | bool))
+  block:
+    - name: users.acl.next removed
+      ansible.builtin.file: { path: "{{ nova_redis_dir }}/users.acl.next", state: absent }
+
+    - name: stopped
+      ansible.builtin.fail:
+        msg: >-
+          REDIS STOP {{ inventory_hostname }}: server={{ redis_probe.stdout }}
+          {%- if redis_probe.stdout == 'live' %} config={{ redis_darwin_cfg.stdout }}{% endif %}
+          {%- if redis_darwin_diff %} acl: {{ redis_darwin_diff | join('; ') }}{% endif %}.
+          Nothing was moved or loaded. When the change is meant: -e nova_redis_darwin_change=true
+
+- name: the server's clients (INFO clients, and CLIENT LIST per user; names and counts only)
+  ansible.builtin.shell: &redis_clients |
+    n=$({{ redis_cli }} INFO clients | tr -d '\r' | sed -n 's/^connected_clients://p')
+    per=$({{ redis_cli }} CLIENT LIST | grep -oE ' user=[^ ]+' | cut -d= -f2 | sort | uniq -c | awk '{printf "%s%s:%s", (NR>1?",":""), $2, $1}')
+    echo "connected=$n users=$per"
+  args: { executable: /bin/bash }
+  register: redis_clients_before
+  changed_when: false
+  check_mode: false
+
+- name: the change, meant (-e nova_redis_darwin_change=true), users.acl.next becomes users.acl and the server loads it
+  when: redis_darwin_diff | length > 0 and (nova_redis_darwin_change | bool) and not ansible_check_mode
+  block:
+    - name: users.acl.next checked by a scratch server and moved in, then ACL LOAD (the server keeps running and every key)
+      ansible.builtin.shell: |
+        set -u
+        d={{ nova_redis_dir | quote }}
+        {{ redis_acl_check_fn }}
+        sig=
+        if [ -s "$d/users.acl.next" ]; then
+          redis_acl_check "$d/users.acl.next" || { rm -f "$d/users.acl.next"; exit 1; }
+          # From here a signal is only noted, and acted on where users.acl and the server agree: before the load it
+          # exits with the old file back and nothing loaded; during the load it lets the load finish, records it, and
+          # then exits non-zero. Until the load is done, any exit puts the old users.acl back.
+          trap 'sig=1' INT TERM HUP
+          cp -p "$d/users.acl" "$d/users.acl.prev" || { rm -f "$d/users.acl.next" "$d/users.acl.prev"; echo "users.acl could not be kept as users.acl.prev; nothing was moved or loaded" >&2; exit 1; }
+          trap 'mv -f "$d/users.acl.prev" "$d/users.acl" && echo "users.acl put back as it was" >&2' EXIT
+          mv "$d/users.acl.next" "$d/users.acl"
+        else
+          redis_acl_check "$d/users.acl" || exit 1
+          trap 'sig=1' INT TERM HUP
+        fi
+        [ -z "$sig" ] || { echo "interrupted before the ACL LOAD: nothing was loaded" >&2; exit 1; }
+        r=$(trap '' INT TERM HUP; {{ redis_cli }} ACL LOAD 2>&1)   # the load is never cut off half-way
+        [ "$r" = OK ] || { echo "ACL LOAD refused: $(printf '%s' "$r" | sed -E 's/#[0-9a-f]{64}/#REDACTED/g') (the server keeps the ACL it had)" >&2; exit 1; }
+        trap - EXIT; rm -f "$d/users.acl.prev"   # loaded: the new file stays
+        {{ redis_acl_applied }}
+        {{ redis_cli }} ACL USERS | grep -c .
+        [ -z "$sig" ] || { echo "interrupted during the ACL LOAD: it finished, and users.acl and users.acl.applied are the loaded file" >&2; exit 1; }
+      args: { executable: /bin/bash }
+      register: redis_acl_load
+
+    - name: the server's clients after the load
+      ansible.builtin.shell: *redis_clients
+      args: { executable: /bin/bash }
+      register: redis_clients_after
+      changed_when: false
+
+# the server already holds the rendered ACL: no ACL LOAD, only the record of what it has loaded
+- name: users.acl.applied seeded when the server already holds users.acl (no ACL LOAD)
+  ansible.builtin.shell: |
+    cmp -s {{ nova_redis_dir }}/users.acl {{ nova_redis_dir }}/users.acl.applied && echo already && exit 0
+    {% if ansible_check_mode %}
+    echo would-seed
+    {% else %}
+    {{ redis_acl_applied }} && echo seeded
+    {% endif %}
+  args: { executable: /bin/bash }
+  register: redis_darwin_seed
+  changed_when: "'seed' in redis_darwin_seed.stdout"
+  check_mode: false   # under --check it only compares and says would-seed
+  when: redis_darwin_diff | length == 0
+
+- name: the server's ACL is users.acl's (the same user names, and each user's password hashes match), and each user but admin logs in with its own password
+  ansible.builtin.shell: |
+    set -u
+    d={{ nova_redis_dir | quote }}
+    names() { sed -n 's/^user \([^ ]*\) .*/\1/p' | sort | tr '\n' ' '; }
+    hashes() { grep "^user $1 " | grep -oE '#[0-9a-f]{64}' | sort | tr '\n' ' '; }
+    live=$({{ redis_cli }} ACL LIST) || { echo "acl-list failed"; exit 1; }
+    bad=0
+    [ "$(printf '%s\n' "$live" | names)" = "$(names < "$d/users.acl")" ] && echo "names match" || { echo "names MISMATCH"; bad=1; }
+    {% for u in nova_redis_users %}
+    if [ "$(printf '%s\n' "$live" | hashes {{ u.name }})" = "$(hashes {{ u.name }} < "$d/users.acl")" ]; then echo "{{ u.name }} hashes match"; else echo "{{ u.name }} hashes MISMATCH"; bad=1; fi
+    {% if u.name != 'admin' %}
+    r=$(REDISCLI_AUTH="$(tr -d '\n' < "$d/{{ u.name }}.pass")" {{ nova_redis_cli }} --no-auth-warning --user {{ u.name }} -h {{ redis_bind[0] }} -p {{ nova_redis_port }} PING 2>&1)
+    if [ "$r" = PONG ]; then echo "{{ u.name }} login ok"; else echo "{{ u.name }} login REFUSED"; bad=1; fi
+    {% endif %}
+    {% endfor %}
+    echo "version $({{ redis_cli }} INFO server | tr -d '\r' | sed -n 's/^redis_version://p')"
+    exit $bad
+  args: { executable: /bin/bash }
+  register: redis_darwin_proof
+  changed_when: false
+  check_mode: false
+
+- name: what the ACL did
+  ansible.builtin.set_fact:
+    redis_darwin_note: >-
+      {{ ('loaded ' ~ redis_acl_load.stdout ~ ' users') if (redis_acl_load is defined and redis_acl_load is not skipped)
+         else ('WOULD-LOAD (meant change)' if redis_darwin_diff | length > 0
+         else ('same; applied=' ~ redis_darwin_seed.stdout ~ '; no ACL LOAD')) }}
+
+- name: the receipt
+  ansible.builtin.debug:
+    msg: >-
+      REDIS {{ inventory_hostname }} port={{ nova_redis_port }} owner={{ nova_redis_owner }}
+      version={{ (redis_darwin_proof.stdout_lines | select('match', '^version ') | first | default('version ?'))[8:] }}
+      acl={{ redis_darwin_note }}
+      clients-before={{ redis_clients_before.stdout | replace(' ', ';') }}
+      {%- if redis_clients_after is defined and redis_clients_after is not skipped %} clients-after={{ redis_clients_after.stdout | replace(' ', ';') }}{% endif %}
+      restarted=no seal=not-run (macOS: users.acl only)
+      proof={{ redis_darwin_proof.stdout_lines | reject('match', '^version ') | join(',') | replace(' ', '-') }}{{ ' (check: nothing changed)' if ansible_check_mode else '' }}
