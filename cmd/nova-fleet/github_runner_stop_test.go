@@ -107,3 +107,23 @@ func TestRunnerServiceCarriesHighPriorityWeights(t *testing.T) {
 	assert.Contains(t, s, "\nIOWeight=10000\n")
 	assert.Contains(t, s, "\nNice=-10\n")
 }
+
+// A held runner (github_runner_hold) is left as it is on Linux: the enable-and-start task skips it, so one stopped and
+// disabled by hand stays so, and scope.yml waits online only for the runners not held (amd-1, 2026-12-12).
+func TestHeldRunnerIsLeftAsItIs(t *testing.T) {
+	t.Parallel()
+	u, err := os.ReadFile("roles/github-runner/tasks/unix-runner.yml")
+	require.NoError(t, err)
+	us := string(u)
+	at := strings.Index(us, "- name: the service is enabled at boot and running (Linux)")
+	require.GreaterOrEqual(t, at, 0)
+	end := strings.Index(us[at:], "\n\n")
+	require.Greater(t, end, 0)
+	assert.Contains(t, us[at:at+end], "and (github_runner_dir | basename) not in github_runner_hold\n")
+	s, err := os.ReadFile("roles/github-runner/tasks/scope.yml")
+	require.NoError(t, err)
+	ss := string(s)
+	assert.Contains(t, ss, "- name: the wanted runners that must come online (the held ones left as they are)")
+	assert.Contains(t, ss, "      - github_runner_want_online | map('regex_replace', '^', github_runner_name_stem ~ '-')")
+	assert.NotContains(t, ss, "      - github_runner_want | map('regex_replace', '^', github_runner_name_stem ~ '-')")
+}
