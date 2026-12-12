@@ -1,11 +1,8 @@
 ---
-# The runners whose build directory holds a bwrap that needs a profile: the machine's own name with the runner's
-# number, as the github-runners play names them (the PR runners <machine>-1, <machine>-2, the nightly's
-# <machine>-nexus-nightly-1, -2). A runner that does not exist yet costs a profile for a path with no file in it.
-nova_nexus_bwrap_runners:
-  - "{{ inventory_hostname }}-1"
-  - "{{ inventory_hostname }}-2"
-  - "{{ inventory_hostname }}-nexus-nightly-1"
-  - "{{ inventory_hostname }}-nexus-nightly-2"
-# nexus's CI keeps each runner's sandbox build here (nightly.yml: $HOME/.cache/nexus-ci/<runner>/sandbox-build).
-nova_nexus_bwrap_cache: "{{ github_runner_home }}/.cache/nexus-ci"
+# The root-owned folder nexus's Claude sandbox programs are installed in, laid out as a nexus build's sandbox/ is
+# (bwrap/bwrap, socat/socat), so NEXUS_SANDBOX_BIN names it. Every folder above it is root's already; the play makes
+# the rest root's 0755 and refuses a chain anyone else could write.
+nova_nexus_bwrap_dir: /usr/local/libexec/nexus/sandbox
+# A folder on the control node holding bwrap/bwrap and socat/socat as nexus's build makes them (cmake/sandbox.cmake,
+# target nexus_sandbox_tools): required.
+nova_nexus_bwrap_src: ""

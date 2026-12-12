@@ -261,7 +261,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `github-runners` | GitHub Actions runners on every machine of the runner group, as its record's runner_scopes name them | the machine records' `runner_scopes` (or `github_runner_url`, `github_runner_scope` for one url); `gh` on the control node logged in with admin on each repository or organization |
 | `health` | guards that let a Linux machine get itself out of trouble, a disk report and clean, and a Mac's Go build cache trim (bench, runner and services groups); each machine's last housekeeping run, and the rented boxes past due and unattached volumes (the control node, read only) | nothing; `NOVA_PG_PASSWORD` and the AWS keys for the cost lines |
 | `install` | install one nova-tools release, by tag, on the machines named (bench, runner and services groups) | `nova_tools_version` (a tag `vX.Y.Z`; no default) |
-| `nexus-bwrap-apparmor` | an AppArmor profile for each runner's own nexus bubblewrap (`~ghrunner/.cache/nexus-ci/<runner>/sandbox-build/sandbox/bwrap/bwrap`), allowing user namespaces for that one path and nothing else, so the Claude driver's token wall runs on Ubuntu runners whose login has no sudo (runner group) | nothing; `-l` the machines |
+| `nexus-bwrap-apparmor` | one root-owned copy of nexus's bubblewrap and socat at `/usr/local/libexec/nexus/sandbox` (`NEXUS_SANDBOX_BIN`), an AppArmor profile that lets that bwrap make user namespaces and stacks a walled profile denying them onto everything it runs, and no other `nexus-bwrap` profile (runner group) | `nova_nexus_bwrap_src`: the built programs on the control node; `-l` the machines |
 | `netwatch` | a Linux machine that loses its network or the tailnet recovers by itself, and a hung one resets (bench, runner and services groups) | nothing; `-l` the machines |
 | `join` | a new machine joins the fleet: its row, its login, the tailnet, the tools a seat needs, its seat | the machine as the argument; its row's fields; `NOVA_PG_DSN` and `NOVA_PG_PASSWORD` in the environment, and `NOVA_FLEET_AUTHKEY` (`up` mints it) or `TAILSCALE_AUTHKEY` for a machine not on the tailnet |
 | `postgres` | the PostgreSQL nova-config keeps the fleet in, on each machine of the services group | `nova_seal_*` to seal its password |
@@ -3131,32 +3131,36 @@ machine (`would-change` and `(check: nothing changed)` under `--check`).
 ## nexus-bwrap-apparmor
 
 Ubuntu 24.04 and later restrict unprivileged user namespaces with AppArmor (`kernel.apparmor_restrict_unprivileged_userns
-= 1`). The bubblewrap nexus builds for its sandbox (`<runner home>/.cache/nexus-ci/<runner>/sandbox-build/sandbox/bwrap/bwrap`)
-is refused (`setting up uid map: Permission denied`) unless a profile attached to its path allows `userns`. nexus's
-driver loads that profile itself through passwordless sudo; a CI runner's login (`ghrunner`) has none, so the nightly's
-Claude driver token wall (`claude-driver-wall-linux`) failed on it from 2026-11-28. This play, as the fleet login, writes
-the same profile text, byte for byte (`drivers/claude/src/tools.ts` `appArmorProfile`), one per runner directory:
-`/etc/apparmor.d/nexus-bwrap-<first 16 hex of sha256 of the path>`, attached to that one quoted path, `userns,` and
-nothing else, then `apparmor_parser -r` loads it and the kernel's profile list is checked. It never changes the sysctl:
-the restriction stays for every other program (the system `/usr/bin/bwrap` is no way round it; its profile confines what
-it runs). `/etc/apparmor.d` must be a folder owned by root, not a link, mode 0755 or stricter, or the play refuses. A
-kernel with no such sysctl (WSL2) is reported `restrict=none` and left alone.
+= 1`), so the bubblewrap behind nexus's Claude sandbox is refused (`setting up uid map: Permission denied`) unless a
+profile attached to its path allows `userns`. A profile attached to a path a login can write (a runner's build cache, a
+work checkout) hands that login, and every job it runs, a user namespace with every capability in it: put any program
+at that path and run it. So this play keeps exactly one: it installs nexus's `bwrap` and `socat` (built from nexus's
+pinned sources, `cmake/sandbox.cmake` target `nexus_sandbox_tools`; `nova_nexus_bwrap_src` names the folder on the
+control node holding `bwrap/bwrap` and `socat/socat`) as root's, 0755, in `/usr/local/libexec/nexus/sandbox`, laid out
+as a build's `sandbox/` is so `NEXUS_SANDBOX_BIN` names it, and refuses the machine when any folder from `/` down to the
+bwrap is not root's or is writable by group or other. The profile, `/etc/apparmor.d/nexus-bwrap-<first 16 hex of
+sha256 of the path>`, allows `userns` to that one path and stacks `<name>-walled`, which denies `userns`, onto
+everything that bwrap runs: no command it sandboxes makes a namespace of its own. Every other `nexus-bwrap-*` file in
+`/etc/apparmor.d` is unloaded and removed, as is any `nexus-bwrap-*` profile still loaded with no file behind it; the
+programs they named are left where they are. It never changes the sysctl; it proves after that an unprivileged
+`unshare -Urn true` is still refused. `/etc/apparmor.d` must be root's and writable by no one else. A kernel with no
+such sysctl (WSL2) is reported `restrict=none` and left alone.
 
 ```
-nova-fleet nexus-bwrap-apparmor --check --diff -- -l amd-1,amd-2,amd-3
-nova-fleet nexus-bwrap-apparmor -- -l amd-1,amd-2,amd-3
+nova-fleet nexus-bwrap-apparmor --check --diff -- -l bench-1 -e nova_nexus_bwrap_src=/srv/nexus-sandbox
+nova-fleet nexus-bwrap-apparmor -- -l bench-1 -e nova_nexus_bwrap_src=/srv/nexus-sandbox
 ```
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `nova_nexus_bwrap_runners` | `<machine>-1`, `-2`, `-nexus-nightly-1`, `-nexus-nightly-2` | the runner directories to write a profile for (a name of letters, digits, `.`, `_`, `-`) |
-| `nova_nexus_bwrap_cache` | `<runner home>/.cache/nexus-ci` | where each runner's `sandbox-build` is |
+| `nova_nexus_bwrap_src` | none: required | the folder on the control node holding `bwrap/bwrap` and `socat/socat` from nexus's build |
+| `nova_nexus_bwrap_dir` | `/usr/local/libexec/nexus/sandbox` | where the root-owned copy goes; `NEXUS_SANDBOX_BIN` names it |
 
-**Check.** `NEXUS-BWRAP host=<machine> profiles=<n> changed=<n>`, one line per machine (`(check: nothing changed)` under
-`--check`).
-**Rollback.** For each file the run wrote (`nova-fleet nexus-bwrap-apparmor --check` lists the names; the files are the
-ones in `/etc/apparmor.d` whose first line says "nexus: lets nexus's own bubblewrap"): `sudo apparmor_parser -R
-/etc/apparmor.d/nexus-bwrap-<hash>`, then `sudo rm` it. The restriction then holds for that bwrap again.
+**Check.** `NEXUS-BWRAP host=<machine> path=<bwrap> profile=<name> changed=<0|1> removed=<n> unloaded=<n>
+loaded=<the nexus-bwrap profiles loaded> unprivileged_unshare=refused`, one line per machine (`(check: nothing
+changed)` under `--check`).
+**Rollback.** `sudo apparmor_parser -R /etc/apparmor.d/nexus-bwrap-<hash>`, `sudo rm` it, and `sudo rm -r
+/usr/local/libexec/nexus/sandbox`; nexus's Claude sandbox is then refused on that machine until a profile is loaded again.
 
 ## push-guard
 

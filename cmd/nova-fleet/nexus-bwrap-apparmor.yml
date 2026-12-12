@@ -1,18 +1,19 @@
-# purpose: an AppArmor profile for each runner's own nexus bubblewrap, so the token wall's sandbox can make user namespaces on Ubuntu (runner group)
+# purpose: one root-owned copy of nexus's bubblewrap and socat, and an AppArmor profile that lets that bwrap make user namespaces and nothing it runs (runner group)
 #
 # nexus-bwrap-apparmor.yml (cmd/nova-fleet/README.md, "nexus-bwrap-apparmor"). Ubuntu 24.04 and later restrict
-# unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1), so the bubblewrap nexus builds for
-# its sandbox is refused ("setting up uid map: Permission denied") unless a profile attached to that one path allows
-# userns. nexus's driver loads such a profile itself through passwordless sudo; a CI runner's login (ghrunner) has no
-# sudo, so this play, as the fleet login, writes the same profile text the driver would, one per runner directory:
-# /etc/apparmor.d/nexus-bwrap-<first 16 hex of sha256 of the path>, attached to
-# <runner home>/.cache/nexus-ci/<runner>/sandbox-build/sandbox/bwrap/bwrap, "userns," and nothing else. It never
-# touches the sysctl: the restriction stays for every other program. One line per machine:
-# NEXUS-BWRAP host=<machine> profiles=<n> changed=<n>; --check --diff shows each missing or different one.
+# unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns = 1), so the bubblewrap behind nexus's
+# Claude sandbox needs a profile attached to its path that allows userns. A profile attached to a path a login can
+# write hands that login a user namespace with every capability in it: put any program there and run it. So this play
+# installs nexus's bwrap and socat (built from nexus's pinned sources, given in nova_nexus_bwrap_src on the control
+# node) root's at one fixed path, /usr/local/libexec/nexus/sandbox/{bwrap/bwrap,socat/socat}, refuses a chain anyone
+# but root could write, attaches the profile there with a walled profile stacked onto everything that bwrap runs (it
+# denies userns), and unloads and removes every other nexus-bwrap profile, leaving the programs they named alone.
+# NEXUS_SANDBOX_BIN names the folder. It never touches the sysctl, and proves an unprivileged `unshare -Urn true` is
+# still refused. One line per machine: NEXUS-BWRAP host=<machine> ...; --check --diff shows what would change.
 #
-#   nova-fleet nexus-bwrap-apparmor --check --diff -- -l <machine>
-#   nova-fleet nexus-bwrap-apparmor -- -l <machine>
-- name: an AppArmor profile for each runner's own nexus bubblewrap
+#   nova-fleet nexus-bwrap-apparmor --check --diff -- -l <machine> -e nova_nexus_bwrap_src=<folder>
+#   nova-fleet nexus-bwrap-apparmor -- -l <machine> -e nova_nexus_bwrap_src=<folder>
+- name: one root-owned nexus bubblewrap and its AppArmor profile, and no other
   hosts: runner   # a machine whose kernel has no AppArmor userns restriction (WSL2, macOS) is reported and left alone
   gather_facts: true
   gather_subset: [min]

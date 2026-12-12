@@ -1,8 +1,38 @@
-# nexus: lets nexus's own bubblewrap make the user namespaces its sandbox needs, and nothing else
-# (docs/secrets.md, "The token wall"). Loaded by the Claude driver through passwordless sudo.
+# nexus: lets {{ nbw_path }}, root's own copy of nexus's bubblewrap, make the user namespaces its sandbox needs.
+# Everything it runs is stacked with {{ nbw_name }}-walled, which denies userns: no command it sandboxes makes one.
 abi <abi/4.0>,
 include <tunables/global>
 
-profile {{ nbw_name }} "{{ nbw_path }}" flags=(unconfined) {
-  userns,
+profile {{ nbw_name }} "{{ nbw_path }}" flags=(attach_disconnected,mediate_deleted) {
+  allow capability,
+  allow file rwlkm /{**,},
+  allow network,
+  allow unix,
+  allow ptrace,
+  allow signal,
+  allow mqueue,
+  allow io_uring,
+  allow userns,
+  allow mount,
+  allow umount,
+  allow pivot_root,
+  allow dbus,
+  allow pix /** -> &{{ nbw_name }}//&{{ nbw_name }}-walled,
+}
+
+profile {{ nbw_name }}-walled flags=(attach_disconnected,mediate_deleted) {
+  allow capability,
+  allow file rwlkm /{**,},
+  allow network,
+  allow unix,
+  allow ptrace,
+  allow signal,
+  allow mqueue,
+  allow io_uring,
+  allow mount,
+  allow umount,
+  allow pivot_root,
+  allow dbus,
+  allow pix /** -> &{{ nbw_name }}-walled,
+  audit deny userns,
 }
