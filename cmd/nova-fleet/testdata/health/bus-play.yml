@@ -1,0 +1,20 @@
+# The health play's bus steps (roles/health/tasks/bus.yml, then summary.yml, then bus_page.yml, in health.yml's order)
+# over a services machine and a bench on a local connection, with the nova-bus on PATH a stand-in that prints what
+# its test gives it. health_bus_play_functional_test.go runs it.
+- name: stand-ins for a health run with the bus read
+  hosts: fleet
+  gather_facts: false
+  tasks:
+    - name: the receipt and what is wrong, as the role registers them (healthy)
+      ansible.builtin.set_fact:
+        health_sshd: { stdout_lines: [] }
+        health_show: { stdout: "" }
+        health_wrong: []
+
+  post_tasks:
+    - name: the bus
+      ansible.builtin.include_role: { name: health, tasks_from: bus }
+    - name: the health summary for the fleet page
+      ansible.builtin.include_role: { name: health, tasks_from: summary }
+    - name: the bus page
+      ansible.builtin.include_role: { name: health, tasks_from: bus_page }

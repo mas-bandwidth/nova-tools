@@ -1,0 +1,39 @@
+---
+# The entries nova-bus hooks dropped unread (cmd/nova-bus/README.md, "Delivery"), read once on the control node with
+# its NOVA_BUS_REDIS, NOVA_BUS_USER and NOVA_BUS_PASSWORD (nova-bus dropped --since nova_health_bus_dropped_window):
+# health_bus_count (-1 when not read) and a BUS line, with a BUS-DROPPED line per record. The summary names a drop as a
+# HEALTH FAIL reason of nova_health_bus_host; bus_page.yml fails the run on it. A run without NOVA_BUS_REDIS says the
+# bus was not read, and fails nothing.
+- name: the bus entries hooks dropped unread (nova-bus dropped; once, on the control node)
+  ansible.builtin.command: nova-bus dropped --since {{ nova_health_bus_dropped_window }}
+  register: health_bus_dropped
+  delegate_to: localhost
+  run_once: true
+  tags: [housekeeping, bus]
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  when: lookup('env', 'NOVA_BUS_REDIS') | length > 0
+
+# Re-derived, never copied: the count, and per record its inbox, id and what was bad, each to its own shape.
+- name: the bus receipt
+  vars:
+    read: "{{ health_bus_dropped.rc is defined and health_bus_dropped.rc == 0 }}"
+    head: "{{ (health_bus_dropped.stdout_lines | default([''], true) | first) if read | bool else '' }}"
+    recs: "{{ health_bus_dropped.stdout_lines[1:] | default([]) | select('match', '^[0-9]+-[0-9]+\\t[A-Za-z0-9._/-]{1,128}\\t[0-9]+-[0-9]+\\t(missing|invalid)=[a-z,]{1,32}\\t') | list if read | bool else [] }}"
+  ansible.builtin.set_fact:
+    health_bus_count: "{{ (head | regex_replace('^DROPPED OK count=([0-9]+) .*$', '\\1')) | int if head is match('^DROPPED OK count=[0-9]+ ') else -1 }}"
+    health_bus_lines: "{{ recs | map('regex_replace', '^[0-9]+-[0-9]+\\t([^\\t]+)\\t([^\\t]+)\\t([^\\t]+)\\t.*$', 'BUS-DROPPED name=\\1 id=\\2 \\3') | list }}"
+    health_bus_why: "{{ ((health_bus_dropped.stderr | default(health_bus_dropped.msg | default(''))) | trim | truncate(200)) if health_bus_dropped.rc is defined else 'no NOVA_BUS_REDIS in the environment' }}"
+  delegate_to: localhost
+  delegate_facts: false
+  run_once: true
+  tags: [housekeeping, bus]
+
+- name: the bus lines
+  ansible.builtin.debug:
+    msg: "{{ health_bus_lines + ['BUS dropped=' ~ (health_bus_count if health_bus_count | int >= 0 else '?') ~ ' window=' ~ nova_health_bus_dropped_window
+      ~ ('' if health_bus_count | int >= 0 else ' | bus not read: ' ~ health_bus_why ~ '; run: nova-secrets exec --only NOVA_BUS_PASSWORD -- nova-fleet health -- --check --tags bus')] }}"
+  delegate_to: localhost
+  run_once: true
+  tags: [housekeeping, bus]

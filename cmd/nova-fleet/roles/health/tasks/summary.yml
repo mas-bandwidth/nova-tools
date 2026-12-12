@@ -8,7 +8,8 @@
 # Nothing a machine printed is copied: each field is re-derived from what the run registered, to the grammar the dash
 # reads (cmd/nova-config/dashview.go), so a line holds ASCII only and one machine's text cannot make another's line:
 #   HEALTH <machine> DISK <machine> <part=n% ...>     the receipt's disk report, or `HEALTH <machine> ok` without one
-#   HEALTH FAIL <machine>: <reason>; ...             each reason the play writes, else "another reason (read the health run)"
+#   HEALTH FAIL <machine>: <reason>; ...             each reason the play writes, else "another reason (read the health run)";
+#                                                    on the bus's machine, "bus entries dropped: <n> in the last <window> ..."
 #   HEALTH FAIL <machine>: the run failed on it before its receipt (read the health run)
 #   HOUSEKEEPING <machine> <when (why): removed n (size), ended when>, or none, or "unrecognised (read the health run)"
 #   fatal: [<machine>]: UNREACHABLE!                 the run registered nothing of it
@@ -31,9 +32,14 @@
           {%-   else -%}
           {%-     set reasons = (hv.health_sshd.stdout_lines | default([])) if darwin else (hv.health_wrong | default([])) -%}
           {%-     set why = [] -%}
+          {%-     if h == nova_health_bus_host and (health_bus_count | default(-1) | int) > 0 -%}
+          {%-       set reasons = reasons + ['bus entries dropped: ' ~ (health_bus_count | int) ~ ' in the last ' ~ nova_health_bus_dropped_window ~ ' (run: nova-bus dropped)'] -%}
+          {%-     elif h == nova_health_bus_host and health_bus_dropped.rc is defined and (health_bus_count | default(-1) | int) < 0 -%}
+          {%-       set reasons = reasons + ['the bus was not read (run: nova-bus dropped)'] -%}
+          {%-     endif -%}
           {%-     for r0 in reasons -%}
           {%-       set r = r0 | string | trim -%}
-          {%-       if r is match(re_fail_disk) or r is match(re_fail_panic) or r in fail_fixed -%}
+          {%-       if r is match(re_fail_disk) or r is match(re_fail_panic) or r is match(re_fail_bus) or r in fail_fixed -%}
           {%-         set _ = why.append(r) -%}
           {%-       elif r is match(re_fail_opener) -%}
           {%-         set _ = why.append(r | regex_search(re_fail_opener)) -%}
@@ -75,6 +81,7 @@
         re_host: '^[a-z0-9][a-z0-9-]*$'
         re_fail_disk: '^DISK-(WARN|CRIT) [a-z0-9-]+ ([a-z]+=[0-9?]+% ?)+((over|at or over) [0-9]+%: [a-z]+(, ?[a-z]+)*)?$'
         re_fail_panic: '^kernel[.]panic is not [0-9]+$'
+        re_fail_bus: '^(bus entries dropped: [0-9]+ in the last [0-9a-z]+|the bus was not read) [(]run: nova-bus dropped[)]$'
         re_fail_opener: '^(sshd -t refuses the live config|the crypto drop-in is set aside as /etc/ssh/00-nova-crypto[.]conf[.](disabled|invalid))'
         fail_fixed: ['journal not persistent', 'ssh sessions not killable (OOMScoreAdjust is not 0)', 'the user slice has no MemoryMax']
         re_disk: 'DISK(-WARN|-CRIT)? [a-z0-9-]+ ([a-z]+=[0-9?]+% ?)+'

@@ -23,7 +23,11 @@ func TestHealthPlayEndsWithTheSummaryForTheDash(t *testing.T) {
 	require.Len(t, plays, 1)
 	post := plays[0].PostTasks
 	require.NotEmpty(t, post)
-	last := post[len(post)-1]
+	require.GreaterOrEqual(t, len(post), 3)
+	// the bus page is last, so the summary before it is written whatever the bus found; the bus read is before both
+	page, last, read := post[len(post)-1], post[len(post)-2], post[len(post)-3]
+	assert.Equal(t, map[string]any{"name": "health", "tasks_from": "bus_page"}, page["ansible.builtin.include_role"])
+	assert.Equal(t, map[string]any{"name": "health", "tasks_from": "bus"}, read["ansible.builtin.include_role"])
 	assert.Equal(t, map[string]any{"name": "health", "tasks_from": "summary"}, last["ansible.builtin.include_role"])
 	assert.NotContains(t, last, "tags", "untagged: only a whole run writes the summary")
 
