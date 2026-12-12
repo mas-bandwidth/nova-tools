@@ -62,6 +62,11 @@ LimitMEMLOCK=infinity
 # from each other only by separate logins (or a PID namespace of their own); this is not that wall. ps, pgrep and
 # rootless podman (sub-uid containers included) work as before (amd-1, amd-2, 2026-12-12).
 ProtectProc=invisible
+{% if github_runner_private_pids | bool %}
+# a PID namespace of this runner's own (github_runner_private_pids): run.sh is its pid 1, and a job sees, signals and
+# reads the environ of no process outside this runner, its login's other runners' included
+PrivatePIDs=yes
+{% endif %}
 {% if github_runner_deny_vsock | bool %}
 # No AF_VSOCK socket for any process of a job (seccomp filters its children inherit and cannot drop): in a WSL2 VM every
 # distro reaches the Windows host's services on fixed vsock ports (CID 2), drvfs's among them, which serves C:\ as the

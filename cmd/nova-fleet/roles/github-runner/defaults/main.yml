@@ -386,6 +386,11 @@ github_runner_run_dir: "{{ ('/run/nova-runner/' if github_runner_user != ansible
 github_runner_podman_conf: /etc/nova-runner-containers.conf
 # The marker of the one podman reset onto github_runner_run_dir (a database keeps the run root it was made with)
 github_runner_podman_marker: "{{ 'nova-podman-runroot-reset-2' if github_runner_user != ansible_facts['user_id'] else 'nova-podman-runroot-reset' }}"
+# A PID namespace of the runner's own (runner.service.j2 PrivatePIDs=yes): a job's /proc and kill(2) reach only its own
+# runner's processes, so two runners of one login no longer read each other's environ (C3, design 1.4). Off until the
+# bench trial (FLEET-CHANGE 2026-12-12 C3) says it is harmless; it needs every runner unit of a login on the host to
+# carry it (a unit without it still reads one with it), and podman on the cgroupfs manager (github_runner_podman_conf).
+github_runner_private_pids: false
 # No AF_VSOCK socket in a job (runner.service.j2): on WSL2, where every distro reaches the Windows host's vsock services
 github_runner_deny_vsock: "{{ 'microsoft' in (ansible_facts['kernel'] | lower) }}"
 # The run root podman's database names before its one reset onto github_runner_run_dir (tasks/containers.yml): the
