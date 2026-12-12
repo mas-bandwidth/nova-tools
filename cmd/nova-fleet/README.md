@@ -749,7 +749,9 @@ casefold feature (`github_runner_casefold_image`, `/opt/nova/casefold.img`, at m
 so a missing image never stops a boot), and makes `scratch` in it root's, 1777 like `/tmp`, with the casefold
 attribute (`chattr +F`), which every directory made in it inherits. The scan of what the runner login can write
 leaves out `<dir>/scratch`, and only while `<dir>` is the image's own loop mount. A kernel without ext4 casefold
-(`/sys/fs/ext4/features/casefold`, read under `--check` too) fails the run with `CASEFOLD-KERNEL`, an image without
+(`/sys/fs/ext4/features/casefold`, read under `--check` too) gives the host no case-folding scratch, as an empty
+`github_runner_casefold_dir` would, unless `github_runner_casefold_required` holds (by default, when a runner of the host
+carries the `casefold` label): then it fails the run with `CASEFOLD-KERNEL`. An image without
 the feature fails it, and the run fails with `CASEFOLD-MISSING` unless a directory the runner login makes there folds
 `Probe` and `probe` to one entry. A host with no case-folding scratch sets `github_runner_casefold_dir: ''` in its
 `host_vars` file.

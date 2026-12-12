@@ -44,6 +44,23 @@
          | map(attribute='key') | list }}
   when: github_runner_other | bool
 
+# A Linux kernel without ext4 casefold (/sys/fs/ext4/features/casefold, read under --check too) gives the host no
+# case-folding scratch, as github_runner_casefold_dir: '' in its host_vars would, so such a host needs no -e to run;
+# github_runner_casefold_required (a host whose runners carry the casefold label) keeps the run failing by name
+# instead (CASEFOLD-KERNEL, casefold.yml).
+- name: the kernel's ext4 casefold support (Linux)
+  ansible.builtin.stat: { path: /sys/fs/ext4/features/casefold, get_checksum: false }
+  register: github_runner_casefold_kernel
+  check_mode: false
+  when: ansible_facts['system'] == 'Linux' and github_runner_casefold_dir | length > 0
+
+- name: a kernel without ext4 casefold gives the host no case-folding scratch (Linux)
+  ansible.builtin.set_fact:
+    github_runner_casefold_dir: ''
+  when: >-
+    ansible_facts['system'] == 'Linux' and github_runner_casefold_dir | length > 0
+    and not github_runner_casefold_required | bool and not github_runner_casefold_kernel.stat.exists
+
 # The case-folding directory is a mount point of its own, at least two levels down (/srv/casefold), never / or a
 # top-level directory: the scan of what the runner login can write prunes its scratch (lockdown.yml).
 - name: the case-folding directory is a path of its own (Linux)
