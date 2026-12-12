@@ -307,6 +307,14 @@ func TestCIRulesApplyWritesTheSettings(t *testing.T) {
 // A sandboxed Linux unit opens the machine's one build-slot pool when slots are on, and not otherwise: /var/tmp is
 // each runner's own there, so a pool under it would be one per runner.
 func TestRunnerUnitOpensTheBuildSlotPool(t *testing.T) {
+	// the template itself, with or without ansible: the entry is optional and only under the slots switch
+	b, err := os.ReadFile("roles/github-runner/templates/runner.service.j2")
+	require.NoError(t, err)
+	assert.Contains(t, string(b), "{% if github_runner_ci_build_slots | int > 0 %}")
+	assert.Contains(t, string(b), "ReadWritePaths=-{{ github_runner_ci_build_dir }}\n")
+	if _, err := exec.LookPath("ansible-playbook"); err != nil {
+		t.Skip("ansible-core is not installed on this machine; the template's text was checked above")
+	}
 	off, _, _ := renderRunnerUnits(t)
 	assert.NotContains(t, off, "nova-ci-builds")
 	on, _, _ := renderRunnerUnits(t, "-e", `{"github_runner_env": {"NOVA_CI_BUILD_SLOTS": "2"}}`)
