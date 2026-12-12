@@ -266,7 +266,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `join` | a new machine joins the fleet: its row, its login, the tailnet, the tools a seat needs, its seat | the machine as the argument; its row's fields; `NOVA_PG_DSN` and `NOVA_PG_PASSWORD` in the environment, and `NOVA_FLEET_AUTHKEY` (`up` mints it) or `TAILSCALE_AUTHKEY` for a machine not on the tailnet |
 | `postgres` | the PostgreSQL nova-config keeps the fleet in, on each machine of the services group | `nova_seal_*` to seal its password |
 | `prompt` | each login's shell prompt, the networknext relay prompt: `<machine> [<linux|mac|wsl2>]` in cyan, then the directory and `#`; a managed block in `~/.bashrc`, and `~/.zshrc` for a zsh login (all machines) | nothing |
-| `push-guard` | each seat login's git pre-push hook, so a push sending a commit an AI made under a guarded person's address is refused (`commit-guard`); the repository's own hooks still run (bench, runner and services groups, but `nova_push_guard_skip`) | `nova_push_guard_people`, `nova_push_guard_markers` (`-e @<vars file>`); `nova-fleet` with `commit-guard` on each machine (`install`) |
+| `push-guard` | each seat login's git pre-push hook, so a push sending a commit an AI made under a guarded person's address is refused (`commit-guard`); no repository's own hook runs, only the gates pinned in `nova_push_guard_gates` (bench, runner and services groups, but `nova_push_guard_skip`) | `nova_push_guard_people`, `nova_push_guard_markers` (`-e @<vars file>`); `nova-fleet` with `commit-guard` on each machine (`install`) |
 | `redis` | the Redis nova-bus talks to, on each machine of the services group | `nova_seal_*` to seal its password |
 | `runner-packages` | the packages a CI runner's tests need, from `nova_runner_packages` (a CI toolchain by default), on each machine of the bench and runner groups (a sprint card's gate needs what a CI job needs); packages only, nothing started. `join` runs it for a bench or runner | nothing; `-l` the machines |
 | `sdk-toolchain` | the pinned language toolchains in each bench and runner login's `~/sdk` (Go, Node, Dart, Erlang/Elixir, Java, .NET 10 and 8, linters, fuzzers, provers), Rust through a pinned rustup; as the login, only what is missing. `join` runs it for a bench or runner | nothing; `-l` the machines |
@@ -3136,8 +3136,10 @@ refused before it leaves the machine (`commit-guard`, above). On each machine of
 | Written | What |
 |---|---|
 | `~/.config/nova-fleet/commit-guard` | the rules: a `person` line for each of `nova_push_guard_people`, a `marker` line for each of `nova_push_guard_markers` |
-| `~/.config/nova-fleet/git-hooks/pre-push` | reads git's lines, runs `nova-fleet commit-guard --pre-push` from `nova_bin_dir` on them, and on a pass runs the repository's own `pre-push` with the same lines |
-| `~/.config/nova-fleet/git-hooks/<name>` | for each of `nova_push_guard_chain`, the repository's own hook of that name, when it has one: `core.hooksPath` hides `.git/hooks` |
+| `~/.config/nova-fleet/git-hooks/pre-push` | runs `nova-fleet commit-guard --pre-push` from `nova_bin_dir` on git's lines, and nothing else |
+| `~/.config/nova-fleet/git-hooks/gates/<sha256>` | each gate's copy of `nova_push_guard_gates`, read only (`0555`) |
+| `~/.config/nova-fleet/git-hooks/gates.tsv` | each gate's hook name, sha256 and repository top-level directory |
+| `~/.config/nova-fleet/git-hooks/<name>` | for each hook name a gate uses, the gate hook (`files/gate`): in the repository a gate names it runs that gate's copy while it hashes to the pin, and refuses when it does not; elsewhere nothing. Every other name of `nova_push_guard_hook_names` has no file (a chaining hook an earlier run left is removed) |
 | `git config --global core.hooksPath` | that directory |
 
 A machine in `nova_push_guard_skip` (one whose login is a person's own) is left as it is. Before anything is written,
@@ -3146,6 +3148,13 @@ whose `nova-fleet` has no `commit-guard` (`NO-VERB`, with the `install` line), s
 repository whose own config sets `core.hooksPath` (husky does) runs its own hooks and not these, and a tool that refuses
 a global `core.hooksPath` (`pre-commit install`) needs its hook put in the repository by hand; `git push --no-verify`
 skips any hook. The pull-request workflow is the check a hook cannot be. A second run changes nothing.
+
+No hook of these runs a repository's own `.git/hooks`: they run as the login, wherever git runs with this
+`core.hooksPath` (an AI's checkout included), and whoever can write a repository's `.git` can write its hooks. A check
+a repository needs (a pre-commit, a commit-msg) is a gate: its file on the controller, pinned by sha256, copied read
+only into `git-hooks/gates/` and run only in the one repository named by its top-level directory (`git rev-parse
+--show-toplevel`, links resolved; a worktree of it is another directory). A gate's file that does not hash to its pin
+fails the run before anything is written (`GATE-PIN`); a copy changed after is refused by the hook (exit 1), never run.
 
 ```
 nova-fleet push-guard --check --diff -- -e @<vars file>
@@ -3157,7 +3166,8 @@ nova-fleet push-guard -- -e @<vars file>
 | `nova_push_guard_people` | `[]` (required) | the guarded people's commit addresses |
 | `nova_push_guard_markers` | `[]` (required) | the AI markers, each one line |
 | `nova_push_guard_skip` | `[]` | machines left unhooked, by inventory name |
-| `nova_push_guard_chain` | the client hooks and `pre-receive`, `update`, `post-receive`, `post-update` | the hook names that run the repository's own; never `push-to-checkout` or `proc-receive`, whose presence alone changes what git does |
+| `nova_push_guard_gates` | `[]` | the gates: each `{hook, root, src, sha256}`, a hook name, a repository's top-level directory, the check's file on the controller and its sha256 |
+| `nova_push_guard_hook_names` | the client hooks and `pre-receive`, `update`, `post-receive`, `post-update` | the hook names a gate may use; never `pre-push` (the guard's), `push-to-checkout` or `proc-receive`, whose presence alone changes what git does |
 | `nova_push_guard_dir` | `~/.config/nova-fleet` | where the rules and `git-hooks` go |
 
 **Check.** `PUSH-GUARD host=<machine> login=<login> identity=<its user.email|unset> <changed|unchanged>`, one line per

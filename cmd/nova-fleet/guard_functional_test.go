@@ -5,6 +5,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -246,7 +248,7 @@ func runPushGuardPlay(t *testing.T, home, bin string, extra ...string) (string, 
 
 // The play hooks a login: a push sending an AI-marked commit under the guarded address is refused at the hook and
 // the remote is unchanged; the person's plain commit and the seat's own AI-marked commit push; the repository's own
-// pre-push and pre-commit hooks still run; a second run and --check change nothing.
+// pre-push and pre-commit hooks never run; a second run and --check change nothing.
 func TestFunctionalPushGuardRefusesAtPush(t *testing.T) {
 	t.Parallel()
 	bin := filepath.Dir(builtFleet(t))
@@ -273,12 +275,12 @@ func TestFunctionalPushGuardRefusesAtPush(t *testing.T) {
 	commitAs(t, repo, env, "bench-1", "bench-1@example.com", guardMarked)
 	commitAs(t, repo, env, "Alice", "alice@example.com", "docs: a typo")
 	got := gitOK(t, repo, env, "push", "origin", "main")
-	assert.Contains(t, got, "OWN-PRE-PUSH origin", "the repository's own pre-push still runs")
+	assert.NotContains(t, got, "OWN-PRE-PUSH", "the repository's own pre-push ran")
 	pushed := gitOK(t, repo, env, "rev-parse", "HEAD")
 
 	env2 := append(env, "GIT_AUTHOR_NAME=Alice", "GIT_AUTHOR_EMAIL=alice@example.com", "GIT_COMMITTER_NAME=Alice", "GIT_COMMITTER_EMAIL=alice@example.com")
 	got = gitOK(t, repo, env2, "commit", "--allow-empty", "-m", guardMarked)
-	assert.Contains(t, got, "OWN-PRE-COMMIT", "the repository's own pre-commit still runs")
+	assert.NotContains(t, got, "OWN-PRE-COMMIT", "the repository's own pre-commit ran")
 	marked := gitOK(t, repo, env, "rev-parse", "HEAD")
 	got, err = gitRun(t, repo, env, "push", "origin", "main")
 	require.Error(t, err, got)
@@ -332,4 +334,121 @@ func TestFunctionalPushGuardRefusals(t *testing.T) {
 	assert.Contains(t, out, "PUSH-GUARD host=localhost SKIPPED")
 	_, err = os.Stat(filepath.Join(fresh, ".config", "nova-fleet"))
 	assert.True(t, os.IsNotExist(err), "a skipped machine was written")
+}
+
+// sha256Hex is the lower-case hex sha256 of b.
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// The gates: a hook of a repository's own .git/hooks never runs, under any name, in any repository; a gate runs in the
+// repository it names (whose top-level directory is reached through a link here) and refuses there, and nowhere else;
+// a gate whose copy is changed after install is refused, never run; a gate whose file is not its pin fails the run
+// before anything is written; a second run changes nothing, and dropping the gates removes their hooks and copies.
+func TestFunctionalPushGuardGates(t *testing.T) {
+	t.Parallel()
+	bin := filepath.Dir(builtFleet(t))
+	home, work := t.TempDir(), t.TempDir()
+	env := append(gitEnv(home), "GIT_AUTHOR_NAME=bench-1", "GIT_AUTHOR_EMAIL=bench-1@example.com",
+		"GIT_COMMITTER_NAME=bench-1", "GIT_COMMITTER_EMAIL=bench-1@example.com")
+	markers := filepath.Join(work, "markers")
+	require.NoError(t, os.Mkdir(markers, 0o755))
+	gated, other := filepath.Join(work, "gated"), filepath.Join(work, "other")
+	for _, repo := range []string{gated, other} {
+		gitOK(t, work, env, "init", "-q", "-b", "main", repo)
+		for _, name := range []string{"applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit",
+			"prepare-commit-msg", "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge", "pre-push",
+			"post-rewrite", "pre-auto-gc", "reference-transaction", "post-index-change"} {
+			hook := "#!/bin/sh\ntouch '" + filepath.Join(markers, filepath.Base(repo)+"-"+name) + "'\nexit 0\n"
+			require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "hooks", name), []byte(hook), 0o755))
+		}
+	}
+	link := filepath.Join(work, "gated-link")
+	require.NoError(t, os.Symlink(gated, link))
+
+	preCommit := []byte("#!/bin/sh\nif git diff --cached --name-only | grep -q '\\.py$'; then echo GATE-REFUSED >&2; exit 1; fi\necho GATE-PRE-COMMIT\n")
+	commitMsg := []byte("#!/bin/sh\necho GATE-COMMIT-MSG \"$1\"\n")
+	src := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(src, "pre-commit"), preCommit, 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(src, "commit-msg"), commitMsg, 0o644))
+	gates := func(sum string) string {
+		return fmt.Sprintf(`{"nova_push_guard_gates": [{"hook": "pre-commit", "root": %q, "src": %q, "sha256": %q}, `+
+			`{"hook": "commit-msg", "root": %q, "src": %q, "sha256": %q}]}`,
+			link, filepath.Join(src, "pre-commit"), sum, link, filepath.Join(src, "commit-msg"), sha256Hex(commitMsg))
+	}
+
+	// A file that is not its pin: refused before anything is written.
+	out, err := runPushGuardPlay(t, home, bin, "-e", gates(strings.Repeat("0", 64)))
+	require.Error(t, err, out)
+	assert.Contains(t, out, "GATE-PIN: "+filepath.Join(src, "pre-commit")+" has sha256 "+sha256Hex(preCommit))
+	_, err = os.Stat(filepath.Join(home, ".config", "nova-fleet"))
+	assert.True(t, os.IsNotExist(err), "a refused run wrote the hooks")
+
+	out, err = runPushGuardPlay(t, home, bin, "-e", gates(sha256Hex(preCommit)))
+	require.NoError(t, err, out)
+	hooks := filepath.Join(home, ".config", "nova-fleet", "git-hooks")
+	names := func() []string {
+		entries, err := os.ReadDir(hooks)
+		require.NoError(t, err)
+		var got []string
+		for _, e := range entries {
+			got = append(got, e.Name())
+		}
+		return got
+	}
+	assert.Equal(t, []string{"commit-msg", "gates", "gates.tsv", "pre-commit", "pre-push"}, names())
+	info, err := os.Stat(filepath.Join(hooks, "gates", sha256Hex(preCommit)))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o555), info.Mode().Perm())
+
+	commit := func(repo, file, msg string) (string, error) {
+		require.NoError(t, os.WriteFile(filepath.Join(repo, file), []byte(file+"\n"), 0o644))
+		gitOK(t, repo, env, "add", file)
+		return gitRun(t, repo, env, "commit", "-m", msg)
+	}
+	got, err := commit(gated, "notes.md", "notes")
+	require.NoError(t, err, got)
+	assert.Contains(t, got, "GATE-PRE-COMMIT", "the gate ran in its repository")
+	assert.Contains(t, got, "GATE-COMMIT-MSG", "the commit-msg gate ran in its repository")
+	got, err = commit(gated, "tool.py", "a tool")
+	require.Error(t, err, got)
+	assert.Contains(t, got, "GATE-REFUSED", "the gate refused in its repository")
+	gitOK(t, gated, env, "reset", "-q", "HEAD", "--", "tool.py")
+	got, err = commit(other, "tool.py", "a tool")
+	require.NoError(t, err, got)
+	assert.NotContains(t, got, "GATE-", "a gate ran in a repository it does not name")
+	gitOK(t, other, env, "checkout", "-q", "-b", "side")
+	gitOK(t, other, env, "checkout", "-q", "main")
+	gitOK(t, other, env, "commit", "-q", "--amend", "--no-edit")
+
+	ran, err := os.ReadDir(markers)
+	require.NoError(t, err)
+	assert.Empty(t, ran, "a hook of a repository's own ran")
+
+	// A copy changed after install: refused, not run.
+	copyPath := filepath.Join(hooks, "gates", sha256Hex(preCommit))
+	require.NoError(t, os.Chmod(copyPath, 0o755))
+	require.NoError(t, os.WriteFile(copyPath, []byte("#!/bin/sh\necho TAMPERED\n"), 0o755))
+	got, err = commit(gated, "more.md", "more")
+	require.Error(t, err, got)
+	assert.Contains(t, got, "is not the pinned one (sha256 "+sha256Hex(preCommit))
+	assert.NotContains(t, got, "TAMPERED")
+	require.NoError(t, os.Remove(copyPath))
+	got, err = gitRun(t, gated, env, "commit", "-m", "more")
+	require.Error(t, err, got)
+	assert.Contains(t, got, "its copy missing): refused")
+
+	// The run puts the copy back; a second run changes nothing; no gates removes the gate hooks and copies.
+	out, err = runPushGuardPlay(t, home, bin, "-e", gates(sha256Hex(preCommit)))
+	require.NoError(t, err, out)
+	out, err = runPushGuardPlay(t, home, bin, "-e", gates(sha256Hex(preCommit)))
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "changed=0", "a second run changed something")
+	out, err = runPushGuardPlay(t, home, bin)
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{"gates", "gates.tsv", "pre-push"}, names())
+	left, err := os.ReadDir(filepath.Join(hooks, "gates"))
+	require.NoError(t, err)
+	assert.Empty(t, left, "a copy no gate names was left")
 }

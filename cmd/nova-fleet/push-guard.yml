@@ -4,9 +4,10 @@
 #
 #   ~/.config/nova-fleet/commit-guard    the rules nova-fleet commit-guard reads: a person line for each address of
 #                                        nova_push_guard_people, a marker line for each of nova_push_guard_markers
-#   ~/.config/nova-fleet/git-hooks/      pre-push runs nova-fleet commit-guard --pre-push on what the push sends,
-#                                        then the repository's own pre-push hook; each other hook name runs the
-#                                        repository's own hook of that name, so its hooks keep working
+#   ~/.config/nova-fleet/git-hooks/      pre-push runs nova-fleet commit-guard --pre-push on what the push sends;
+#                                        no hook runs a repository's own (.git/hooks), which whoever writes the
+#                                        repository could change: a hook name with a gate of nova_push_guard_gates
+#                                        runs that gate's pinned copy (gates/, gates.tsv), in its one repository alone
 #   git config --global core.hooksPath   that directory
 #
 # A machine named in nova_push_guard_skip (one whose login is a person's own) is left as it is. A login whose
