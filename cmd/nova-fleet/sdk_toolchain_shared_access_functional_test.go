@@ -68,40 +68,112 @@ func TestFunctionalSDKDotnetMoreKeepsTheDotnetDirectoryOpen(t *testing.T) {
 	assert.Equal(t, fs.FileMode(0o005), st.Mode().Perm()&0o005, "the dotnet directory stays readable and traversable by other logins (it is %v)", st.Mode().Perm())
 }
 
-// link.yml opens what an installer left closed to other logins, but never NuGet's user config; the check after it
-// then finds nothing.
+// checkModeExprs are link.yml's --check switches, rendered for a run (false) or a --check (true).
+func renderCheckMode(sh string, check bool) string {
+	for expr, vals := range map[string][2]string{
+		"{{ '' if ansible_check_mode else ' -exec chmod o+rX {} +' }}": {" -exec chmod o+rX {} +", ""},
+		"{{ 'WOULD-OPEN' if ansible_check_mode else 'OPENED' }}":       {"OPENED", "WOULD-OPEN"},
+		"{{ 'WOULD-REMOVE' if ansible_check_mode else 'REMOVED' }}":    {"REMOVED", "WOULD-REMOVE"},
+		"{{ '' if ansible_check_mode else 'rm -f \"$f\"' }}":           {`rm -f "$f"`, ""},
+	} {
+		v := vals[0]
+		if check {
+			v = vals[1]
+		}
+		sh = strings.ReplaceAll(sh, expr, v)
+	}
+	return sh
+}
+
+// linkScript is a link.yml task's script for the shared SDK at sdk, as a run or a --check renders it.
+func linkScript(t *testing.T, task, sdk string, check bool) string {
+	t.Helper()
+	sh := asText(runnerTask(t, taskFileOf(t, sdkToolchainRole+"/tasks/link.yml"), task)["ansible.builtin.shell"])
+	sh = renderCheckMode(sh, check)
+	sh = strings.ReplaceAll(sh, "{{ (nova_shared_dir ~ '/sdk/bin') | quote }}", "'"+sdk+"/bin'")
+	sh = strings.ReplaceAll(sh, "{{ (nova_shared_dir ~ '/sdk') | quote }}", "'"+sdk+"'")
+	require.NotContains(t, sh, "{{", "every variable of the script is given")
+	return sh
+}
+
+// link.yml opens what an installer left closed to other logins, naming each path, but never NuGet's user config or a
+// credential-like file; --check only names them; the check after a run then finds nothing.
 func TestFunctionalSDKSharedOpensWhatOthersCannotRead(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	sdk := filepath.Join(tmp, "sdk")
-	makeTree(t, sdk, []string{"dotnet-home/.nuget/NuGet", "dotnet-10.0.403/sdk", "go1.26.10/bin"},
-		[]string{"dotnet-home/.nuget/NuGet/NuGet.Config", "dotnet-10.0.403/dotnet", "go1.26.10/bin/go"}, nil)
-	require.NoError(t, filepath.WalkDir(sdk, func(p string, e fs.DirEntry, err error) error {
+	makeTree(t, sdk, []string{"dotnet-home/.nuget/NuGet", "dotnet-10.0.403/sdk", "go1.26.10/bin", "tool-1/etc"},
+		[]string{"dotnet-home/.nuget/NuGet/NuGet.Config", "dotnet-10.0.403/dotnet", "go1.26.10/bin/go", "tool-1/etc/credentials.json", "tool-1/etc/gh.token", "tool-1/.netrc"}, nil)
+	require.NoError(t, filepath.WalkDir(sdk, func(p string, _ fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if e.IsDir() {
-			return os.Chmod(p, 0o755)
-		}
 		return os.Chmod(p, 0o755)
 	}))
-	nuget := filepath.Join(sdk, "dotnet-home/.nuget/NuGet/NuGet.Config")
-	require.NoError(t, os.Chmod(nuget, 0o600))
-	require.NoError(t, os.Chmod(filepath.Join(sdk, "go1.26.10/bin/go"), 0o700))
-	require.NoError(t, os.Chmod(filepath.Join(sdk, "dotnet-10.0.403"), 0o700))
-	vars := map[string]string{"{{ (nova_shared_dir ~ '/sdk') | quote }}": sdk}
-
-	opened := runScript(t, sdkToolchainScript(t, "link.yml", "nothing in the shared SDK is closed to other logins", vars))
-	assert.ElementsMatch(t, []string{filepath.Join(sdk, "dotnet-10.0.403"), filepath.Join(sdk, "go1.26.10/bin/go")}, opened, "what was closed is named")
-	for p, want := range map[string]fs.FileMode{
-		filepath.Join(sdk, "dotnet-10.0.403"):  0o705,
-		filepath.Join(sdk, "go1.26.10/bin/go"): 0o705,
-		nuget:                                  0o600,
-	} {
-		st, err := os.Stat(p)
-		require.NoError(t, err)
-		assert.Equal(t, want, st.Mode().Perm(), p)
+	closed := map[string]fs.FileMode{
+		"dotnet-home/.nuget/NuGet/NuGet.Config": 0o600,
+		"tool-1/etc/credentials.json":           0o600,
+		"tool-1/etc/gh.token":                   0o600,
+		"tool-1/.netrc":                         0o600,
+		"go1.26.10/bin/go":                      0o700,
+		"dotnet-10.0.403":                       0o700,
 	}
-	assert.Empty(t, runScript(t, sdkToolchainScript(t, "link.yml", "everything in the shared SDK is readable by other logins", vars)), "the check then passes")
-	assert.Empty(t, runScript(t, sdkToolchainScript(t, "link.yml", "nothing in the shared SDK is closed to other logins", vars)), "a second run opens nothing")
+	for p, m := range closed {
+		require.NoError(t, os.Chmod(filepath.Join(sdk, p), m))
+	}
+	const opener = "nothing in the shared SDK is closed to other logins"
+	wantNamed := []string{filepath.Join(sdk, "dotnet-10.0.403"), filepath.Join(sdk, "go1.26.10/bin/go")}
+
+	would := runScript(t, linkScript(t, opener, sdk, true))
+	assert.ElementsMatch(t, prefixed("WOULD-OPEN ", wantNamed), would, "--check names what a run would open")
+	st, err := os.Stat(filepath.Join(sdk, "dotnet-10.0.403"))
+	require.NoError(t, err)
+	assert.Equal(t, fs.FileMode(0o700), st.Mode().Perm(), "--check changes nothing")
+
+	opened := runScript(t, linkScript(t, opener, sdk, false))
+	assert.ElementsMatch(t, prefixed("OPENED ", wantNamed), opened, "each path opened is named")
+	for p, want := range map[string]fs.FileMode{
+		"dotnet-10.0.403":                       0o705,
+		"go1.26.10/bin/go":                      0o705,
+		"dotnet-home/.nuget/NuGet/NuGet.Config": 0o600,
+		"tool-1/etc/credentials.json":           0o600,
+		"tool-1/etc/gh.token":                   0o600,
+		"tool-1/.netrc":                         0o600,
+	} {
+		st, err := os.Stat(filepath.Join(sdk, p))
+		require.NoError(t, err)
+		assert.Equal(t, want, st.Mode().Perm(), "%s: a credential-like file is never opened", p)
+	}
+	assert.Empty(t, runScript(t, linkScript(t, opener, sdk, false)), "a second run opens nothing")
+
+	// the check names the credential-like files it cannot read (the run fails on them by name); NuGet's is pruned
+	left := runScript(t, linkScript(t, "everything in the shared SDK is readable by other logins", sdk, false))
+	assert.ElementsMatch(t, []string{filepath.Join(sdk, "tool-1/etc/credentials.json"), filepath.Join(sdk, "tool-1/etc/gh.token"), filepath.Join(sdk, "tool-1/.netrc")}, left)
+}
+
+func prefixed(p string, xs []string) []string {
+	out := make([]string, len(xs))
+	for i, x := range xs {
+		out[i] = p + x
+	}
+	return out
+}
+
+// A dangling link in the shared SDK's bin is removed (named under --check, left there); a live one is kept.
+func TestFunctionalSDKSharedRemovesDanglingBinLinks(t *testing.T) {
+	t.Parallel()
+	sdk := filepath.Join(t.TempDir(), "sdk")
+	makeTree(t, sdk, []string{"bin", "go1.26.12/bin"}, []string{"go1.26.12/bin/go"},
+		map[string]string{"bin/go": "../go1.26.12/bin/go", "bin/old": "../go1.26.10/bin/go"})
+	const task = "no dangling link in the shared SDK's bin"
+	old := filepath.Join(sdk, "bin/old")
+	assert.Equal(t, []string{"WOULD-REMOVE " + old + " -> ../go1.26.10/bin/go"}, runScript(t, linkScript(t, task, sdk, true)))
+	_, err := os.Lstat(old)
+	require.NoError(t, err, "--check removes nothing")
+	assert.Equal(t, []string{"REMOVED " + old + " -> ../go1.26.10/bin/go"}, runScript(t, linkScript(t, task, sdk, false)))
+	_, err = os.Lstat(old)
+	assert.True(t, os.IsNotExist(err), "the dangling link is gone")
+	_, err = os.Stat(filepath.Join(sdk, "bin/go"))
+	require.NoError(t, err, "a live link stays")
+	assert.Empty(t, runScript(t, linkScript(t, task, sdk, false)))
 }

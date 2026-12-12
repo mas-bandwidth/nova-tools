@@ -21,18 +21,38 @@
   changed_when: sdk_shared_others_write.stdout | length > 0
   when: not ansible_check_mode
 
+# A link in the shared SDK's bin whose target is gone (a tool's version bumped, its old directory deleted) is removed,
+# so every command there names a tool (the runner login's check, github-runner's login tasks, fails on a dangling one).
+- name: no dangling link in the shared SDK's bin
+  ansible.builtin.shell: |
+    set -eu
+    b={{ (nova_shared_dir ~ '/sdk/bin') | quote }}
+    [ -d "$b" ] || exit 0
+    for f in "$b"/*; do
+      [ -L "$f" ] && [ ! -e "$f" ] || continue
+      echo "{{ 'WOULD-REMOVE' if ansible_check_mode else 'REMOVED' }} $f -> $(readlink "$f")"
+      {{ '' if ansible_check_mode else 'rm -f "$f"' }}
+    done
+  args: { executable: /bin/sh }
+  register: sdk_shared_dangling
+  changed_when: sdk_shared_dangling.stdout | length > 0
+  check_mode: false
+
 # And nothing in it closed to them: an installer that leaves a directory 0700 or a file 0600 (a mktemp stage moved or
-# copied into place) is opened, as the step above closes what others may write. The same paths as the check below,
-# which then proves it.
+# copied into place) is opened, as the step above closes what others may write; each path opened is named. Never what
+# looks like a credential (NuGet's user config, a .netrc, credentials*, *.token), which stays as it is and, if
+# unreadable, fails the check below by name. Under --check it only names what a run would open.
 - name: nothing in the shared SDK is closed to other logins
   ansible.builtin.shell: |
     set -eu
     d={{ (nova_shared_dir ~ '/sdk') | quote }}
-    find "$d" -xdev -path "$d/dotnet-home/.nuget" -prune -o ! -type l \( ! -perm -o+r -o \( -type d ! -perm -o+x \) \) -print -exec chmod o+rX {} +
+    find "$d" -xdev -path "$d/dotnet-home/.nuget" -prune -o ! -type l \( -name NuGet.Config -o -name .netrc -o -name 'credentials*' -o -name '*.token' \) -prune -o \
+      ! -type l \( ! -perm -o+r -o \( -type d ! -perm -o+x \) \) -print{{ '' if ansible_check_mode else ' -exec chmod o+rX {} +' }} \
+      | sed 's/^/{{ 'WOULD-OPEN' if ansible_check_mode else 'OPENED' }} /'
   args: { executable: /bin/sh }
   register: sdk_shared_others_read
   changed_when: sdk_shared_others_read.stdout | length > 0
-  when: not ansible_check_mode
+  check_mode: false
 
 # dotnet-home/.nuget is not read: it is NuGet's user config (mode 0600 by design), which main.yml removes before this
 # runs, and which a runner whose DOTNET_CLI_HOME still names the shared SDK's dotnet-home writes again until its unit
@@ -45,7 +65,7 @@
   args: { executable: /bin/sh }
   register: sdk_shared_unreadable
   changed_when: false
-  failed_when: sdk_shared_unreadable.rc != 0 or sdk_shared_unreadable.stdout | length > 0
+  failed_when: sdk_shared_unreadable.rc != 0 or (sdk_shared_unreadable.stdout | length > 0 and not ansible_check_mode)
   check_mode: false
 
 - name: what nova_sdk_dir is now

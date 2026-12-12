@@ -98,12 +98,20 @@
 - name: the runner login can run each command in the shared SDK, as that login
   ansible.builtin.shell: |
     set -eu
+    bin={{ (nova_shared_dir ~ '/sdk/bin') | quote }}
+    # the directory itself first: one this login cannot read or enter would leave the loop nothing to check
+    if [ ! -r "$bin" ] || [ ! -x "$bin" ]; then echo "CLOSED $bin"; exit 0; fi
     n=0
-    for f in {{ (nova_shared_dir ~ '/sdk/bin') | quote }}/*; do
+    for f in "$bin"/*; do
       [ -e "$f" ] || [ -L "$f" ] || continue
       n=$((n + 1))
-      if [ ! -r "$f" ] || [ ! -x "$f" ]; then echo "CLOSED $f -> $(readlink "$f" 2>/dev/null || echo "$f")"; fi
+      # a link whose target this login cannot find: gone, or behind a directory closed to it
+      if [ -L "$f" ] && [ ! -e "$f" ]; then echo "DANGLING $f -> $(readlink "$f") (gone, or closed to this login)"; continue; fi
+      if [ ! -r "$f" ] || [ ! -x "$f" ]; then
+        if [ -L "$f" ]; then echo "CLOSED $f -> $(readlink "$f")"; else echo "CLOSED $f"; fi
+      fi
     done
+    [ "$n" -gt 0 ] || echo "EMPTY $bin"
     echo "CHECKED $n"
   args: { executable: /bin/sh }
   become: true
@@ -111,7 +119,7 @@
   vars: { ansible_pipelining: true }
   register: github_runner_sdk_runs
   changed_when: false
-  failed_when: github_runner_sdk_runs.rc != 0 or github_runner_sdk_runs.stdout_lines | select('match', '^CLOSED ') | list | length > 0
+  failed_when: github_runner_sdk_runs.rc != 0 or github_runner_sdk_runs.stdout_lines | select('match', '^(CLOSED|DANGLING|EMPTY) ') | list | length > 0
   check_mode: false
   when: github_runner_shared_sdk.stat.isdir | default(false) and not (ansible_check_mode and 'ABSENT' in github_runner_existing.stdout)
 
