@@ -15,7 +15,8 @@
 # PrivatePIDs (github_runner_private_pids) is a wall only for a runner login of its own on systemd 257 or later: older
 # systemd ignores the key (no namespace, no error), and the fleet login keeps a user manager a job can reach with
 # systemd-run --user (outside the namespace) and has no cgroupfs podman conf (crun's systemd cgroup call fails in a PID
-# namespace). So the flag is refused there, before anything is changed.
+# namespace). That conf is also only written and named in the unit with the sandbox on (containers.yml, runner.service.j2),
+# so the flag needs github_runner_sandbox too. It is refused otherwise, before anything is changed.
 - name: systemd's version, where PrivatePIDs is asked for (Linux)
   when: github_runner_private_pids | bool and ansible_facts['system'] == 'Linux'
   ansible.builtin.command:
@@ -24,16 +25,18 @@
   changed_when: false
   check_mode: false
 
-- name: PrivatePIDs only for a runner login of its own, on systemd 257 or later
+- name: PrivatePIDs only for a runner login of its own, in the sandbox, on systemd 257 or later
   when: github_runner_private_pids | bool and ansible_facts['system'] == 'Linux'
   ansible.builtin.assert:
     quiet: true
     that:
       - github_runner_other | bool
+      - github_runner_sandbox | bool
       - (github_runner_systemd_version.stdout_lines[0].split()[1] | int) >= 257
     fail_msg: >-
       RUNNER-PRIVATE-PIDS {{ inventory_hostname }}: github_runner_private_pids needs a runner login of its own (not the
-      fleet login {{ ansible_facts['user_id'] }}) and systemd 257 or later ({{ github_runner_systemd_version.stdout_lines[0] }})
+      fleet login {{ ansible_facts['user_id'] }}), the runner sandbox (github_runner_sandbox, for podman's cgroupfs conf)
+      and systemd 257 or later ({{ github_runner_systemd_version.stdout_lines[0] }})
 
 # A WSL guest distro (record wsl_host) is WSL, and its interop is off: so is that of any WSL distro whose runners run as a
 # login of their own (wsl-guest-check.yml), before anything is changed.
