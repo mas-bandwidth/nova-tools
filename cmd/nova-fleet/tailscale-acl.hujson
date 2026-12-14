@@ -17,7 +17,8 @@
 	// People are named once, in groups; no rule names a person.
 	"groups": {
 		// Patrick, Glenn's cofounder at Robot Game Developers (Glenn, 2026-12-14): git-robot, hetzner1 and hetzner2, nothing else.
-		"group:cofounders": ["patrick@robotgamedevelopers.ai"],
+		// The invite went to patrick@robotgamedevelopers.ai; he signed in with Google as this login.
+		"group:cofounders": ["pdoane2@gmail.com"],
 	},
 	"tagOwners": {
 		"tag:nova":      ["autogroup:admin"],
@@ -75,7 +76,7 @@
 	// Checked on every save: a policy that lets a runner move sideways is refused.
 	"tests": [
 		{
-			"src": "patrick@robotgamedevelopers.ai",
+			"src": "pdoane2@gmail.com",
 			"accept": ["tag:git-robot:22", "tag:git-robot:443", "tag:git-robot:2222", "tag:cofounders:22", "tag:cofounders:443", "tag:cofounders:40000"],
 			"deny": [
 				"tag:control:22", "tag:control:443", "tag:control:5432", "tag:control:6379",
