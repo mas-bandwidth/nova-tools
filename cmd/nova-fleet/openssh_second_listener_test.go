@@ -125,9 +125,12 @@ func TestOpenSSHSecondListenerConfig(t *testing.T) {
 		assert.Contains(t, conf, want)
 	}
 	that := listText(anyList(secondMap(secondTask(t, "second listener, only the post-quantum user key type and kex, only its logins, no password")["ansible.builtin.assert"])["that"]))
-	for _, want := range []string{"pubkeyacceptedalgorithms ", "kexalgorithms ", "allowusers ", "'port 22' not in", "passwordauthentication no"} {
+	for _, want := range []string{"pubkeyacceptedalgorithms ", "kexalgorithms ", "allowusers ", "openssh_second_listen | reject('match', '^listenaddress \\\\S+:' ~ nova_openssh_second_port ~ '$')", "passwordauthentication no"} {
 		assert.Contains(t, that, want)
 	}
+	// sshd -T prints the default "port 22" even when every ListenAddress names its own port (git-robot, first run):
+	// the check is on the addresses, never on a port line
+	assert.NotContains(t, that, "'port ")
 }
 
 // Check mode is a preview: the build block, the unpack, the start and the scan from the control node do not run in it,
