@@ -1626,8 +1626,10 @@ one. On a Mac machine, open the Tailscale app once at its console and approve it
    we did not write: CI runners, benches, sprint workers), `tag:git` (the git hosts), `tag:infra` (managed hosts that
    never run work), `tag:robot` (a robotgamedevelopers-only worker: git-robot, never git-mas; the role never sets
    it), and the legacy `tag:nova` (the owner's laptop alone, kept as it is: `nova_tailscale_keep`). A device may add
-   service tags that name what it serves (`tag:git-robot`, `tag:git-mas`, `tag:monitor`, `tag:inky`:
-   `nova_tailscale_service_tags`), so the policy holds no addresses and no user. `up` and the `tailscale` role read
+   service tags that name what it serves (`tag:git-robot`, `tag:git-mas`, `tag:monitor`, `tag:inky`,
+   `tag:web-publish`, `tag:cofounders`: `nova_tailscale_service_tags`), so the policy holds no addresses. A person
+   other than the owner is named once, in `groups` (`group:cofounders`: Patrick, who reaches git-robot, hetzner1 and
+   hetzner2 on every port and nothing else), and only a group appears in a rule. `up` and the `tailscale` role read
    both lists from `roles/tailscale/defaults/main.yml`. The control node is found as the node the run comes from (its
    own `tailscale status` Self.ID), never by its current tag. A replace prints one `UP TAILNET REMOVED <section>
    <rule>` line for each rule of the live policy the file does not hold (`WOULD-REMOVE` under `--check`). A read with

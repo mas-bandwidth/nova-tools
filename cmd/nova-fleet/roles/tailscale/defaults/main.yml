@@ -17,7 +17,8 @@ nova_tailscale_keep: [macbook]   # the owner's laptop: tagged tag:nova, no runne
 nova_tailscale_service_tags:
   git-robot: [tag:git-robot]
   git-mas: [tag:git-mas]
-  hetzner2: [tag:monitor]        # Prometheus, Loki, the sprint dashboard
+  hetzner1: [tag:cofounders]     # the cofounders' group reaches it whole (tailscale-acl.hujson)
+  hetzner2: [tag:monitor, tag:cofounders]   # Prometheus, Loki, the sprint dashboard; the cofounders' group reaches it whole
   mini-m5: [tag:inky]            # serves inky to the sprint workers
   web: [tag:web-publish]         # the publish sshd (:2201) for CI site publishing (sovereign web/publish.yml)
 nova_tailscale_tags: >-
