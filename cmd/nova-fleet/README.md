@@ -1865,6 +1865,36 @@ nova-fleet openssh
 sudo /usr/local/sbin/nova-sshd-revert      # undo, on a machine
 ```
 
+### openssh: a second listener
+
+A machine on an older fleet build whose clients hold keys of both spellings (10.5's `@openssh.com` keys, which the
+pinned build no longer loads, and 10.6's, which the older build does not know) can keep its sshd on port 22 as it is
+and serve the new spelling beside it: `-e nova_openssh_second_listener=true`, on machines named with `-l` (the play
+stops without one). The pinned build is built (on `nova_openssh_build_host` when the control node holds none, as
+above) and unpacked under `nova_openssh_prefix`, then run as a standing second sshd:
+
+- its own post-quantum host key, `/etc/ssh/nova-sshd-<port>_host_mldsa44_ed25519_key`, made on the machine;
+- its own whole config, `/etc/ssh/nova-sshd-<port>.conf` (no `Include`): the tailnet addresses only, port
+  `nova_openssh_second_port` (2206), the post-quantum host key, key exchanges and user key type only, `AllowUsers`
+  `nova_openssh_second_users` (`git`), the same `AuthorizedKeysFile`, publickey only, no root, no forwarding or tty;
+  checked with `sshd -t` before it is written and `sshd -T` after;
+- its own unit, `nova-sshd-<port>.service`, enabled, restarting until the tailnet address is up after a boot. It makes
+  the privilege-separation directory `/run/sshd` and does not own it, so stopping it never removes it from under the
+  running sshd.
+
+The running sshd's config, unit, post-quantum host key and revert, `sshd_config`, the first login's
+`authorized_keys`, and nova-sshd's pid and binary are hashed before and after: a run that changed any of them
+stops (`OPENSSH STOP`). The control node's `ssh-keyscan` must get the pinned version's banner and the host key made
+there. In check mode nothing is built, unpacked, started or scanned: the run previews the packages the build would add,
+the host key, config and unit. A later plain run still moves port 22 as above. The receipt:
+`OPENSSH-SECOND <machine> <version> listen=<addresses>:<port> users=<logins> hostkey=<type> untouched=nova-sshd pid=<pid> exe=<binary>`.
+
+```
+nova-fleet openssh --check --diff -- -l <machine> -e nova_openssh_second_listener=true
+nova-fleet openssh -- -l <machine> -e nova_openssh_second_listener=true
+sudo systemctl disable --now nova-sshd-2206.service    # undo, on a machine; then remove its unit and config
+```
+
 ## sshd
 
 sshd's key exchange post-quantum only and logins by key only, on every machine but the control node: two drop-ins,
