@@ -72,6 +72,7 @@ func TestFleetPolicyGuardsRootAndTheControlNode(t *testing.T) {
 	isTag := func(v any) bool { s, _ := v.(string); return strings.HasPrefix(s, "tag:") }
 	p := fleetPolicy()
 	hosts, _ := p["hosts"].(map[string]any)
+	groups, _ := p["groups"].(map[string]any)
 	if _, ok := p["acls"]; ok {
 		t.Error(`the policy has "acls": the fleet's rules are grants only`)
 	}
@@ -85,18 +86,23 @@ func TestFleetPolicyGuardsRootAndTheControlNode(t *testing.T) {
 			t.Errorf("grant %s: a wildcard source or destination", canon(g))
 		}
 		for _, s := range src {
-			if _, host := hosts[s.(string)]; !isTag(s) && s != "autogroup:admin" && s != "autogroup:member" && !host {
-				t.Errorf("grant %s: source %v is neither a fleet tag, a named host, the members nor the admins", canon(g), s)
+			_, host := hosts[s.(string)]
+			_, group := groups[s.(string)]
+			if !isTag(s) && s != "autogroup:admin" && s != "autogroup:member" && !host && !group {
+				t.Errorf("grant %s: source %v is neither a fleet tag, a named host, a declared group, the members nor the admins", canon(g), s)
 			}
 		}
 		for _, d := range dst {
 			if _, host := hosts[d.(string)]; !isTag(d) && !host {
-				t.Errorf("grant %s: destination %v is neither a fleet tag nor a named host", canon(g), d)
+				t.Errorf("grant %s: destination %v is neither a fleet tag nor a named host (nothing reaches a person's devices)", canon(g), d)
 			}
 		}
 		admin, control, nova := has(src, "autogroup:admin"), canon(src) == `["tag:control"]`, canon(src) == `["tag:nova"]`
 		gitOnly := !slices.ContainsFunc(dst, func(d any) bool { return d != "tag:git" && d != "tag:git-robot" })
-		if !admin && !control && !nova && (has(g["ip"], "*") || (has(g["ip"], "tcp:22") && !gitOnly)) {
+		// The cofounders' group (Glenn, 2026-12-14) reaches git-robot, hetzner1 and hetzner2 whole, and nothing else whole.
+		cofounders := canon(src) == `["group:cofounders"]` &&
+			!slices.ContainsFunc(dst, func(d any) bool { return d != "tag:git-robot" && d != "tag:cofounders" })
+		if !admin && !control && !nova && !cofounders && (has(g["ip"], "*") || (has(g["ip"], "tcp:22") && !gitOnly)) {
 			t.Errorf("grant %s: a source other than the admins, the control node or Glenn's laptop gets every port, or sshd beyond the git hosts (git-gate)", canon(g))
 		}
 		if has(src, "tag:runner") && has(dst, "tag:runner") {
@@ -340,8 +346,11 @@ func TestUpTagRules(t *testing.T) {
 	if !slices.Contains(r.Keep, "macbook") {
 		t.Errorf("nova_tailscale_keep = %v, want macbook kept", r.Keep)
 	}
-	if got := workerTags(r, "hetzner2"); !slices.Equal(got, []string{"tag:monitor", "tag:runner"}) {
+	if got := workerTags(r, "hetzner2"); !slices.Equal(got, []string{"tag:cofounders", "tag:monitor", "tag:runner"}) {
 		t.Errorf("hetzner2 = %v", got)
+	}
+	if got := workerTags(r, "hetzner1"); !slices.Equal(got, []string{"tag:cofounders", "tag:runner"}) {
+		t.Errorf("hetzner1 = %v", got)
 	}
 	if got := workerTags(r, "amd-1"); !slices.Equal(got, []string{"tag:runner"}) {
 		t.Errorf("amd-1 = %v", got)
