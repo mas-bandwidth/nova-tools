@@ -12,6 +12,7 @@
 	//   tag:git-robot, tag:git-mas  which git host (per-org caches and forges)
 	//   tag:monitor  the monitoring host: Prometheus, Loki, the sprint dashboard
 	//   tag:inky     a runner that serves inky to the sprint workers
+	//   tag:web-publish  the web host's publish sshd (:2201), CI's one way to put a site live
 	"tagOwners": {
 		"tag:nova":      ["autogroup:admin"],
 		"tag:runner":    ["autogroup:admin"],
@@ -23,6 +24,7 @@
 		"tag:git-mas":   ["autogroup:admin"],
 		"tag:monitor":   ["autogroup:admin"],
 		"tag:inky":      ["autogroup:admin"],
+		"tag:web-publish": ["autogroup:admin"],
 	},
 
 	"grants": [
@@ -48,6 +50,9 @@
 		{"src": ["tag:monitor"], "dst": ["tag:runner"], "ip": ["tcp:9100"]},
 		// Hosts push logs to Loki on the monitoring host.
 		{"src": ["tag:runner"], "dst": ["tag:monitor"], "ip": ["tcp:3100"]},
+		// CI publishes a site (sovereign web/publish.yml): the web host's publish sshd, which knows only the publish logins,
+		// each key forced to upload its one site and switch its release (as git-gate is on the git hosts). Never web:22.
+		{"src": ["tag:runner"], "dst": ["tag:web-publish"], "ip": ["tcp:2201"]},
 	],
 
 	// Tailscale SSH is off on every node (sshd is used); these rules only matter if it is turned back on.
@@ -62,7 +67,7 @@
 	"tests": [
 		{
 			"src": "tag:runner",
-			"accept": ["tag:control:6379", "tag:control:5432", "tag:git:22", "tag:git:443", "tag:nova:8096", "tag:inky:8097", "tag:monitor:3100"],
+			"accept": ["tag:control:6379", "tag:control:5432", "tag:git:22", "tag:git:443", "tag:nova:8096", "tag:inky:8097", "tag:monitor:3100", "tag:web-publish:2201"],
 			"deny": [
 				"tag:control:22", "tag:control:8080", "tag:control:9100", "tag:control:5000", "tag:control:7000",
 				"tag:runner:22", "tag:runner:2022", "tag:runner:5432", "tag:runner:6379", "tag:runner:8080", "tag:runner:9100",
@@ -70,6 +75,7 @@
 				"tag:nova:22",
 				"tag:git:2222", "tag:git:3000", "tag:git:3443",
 				"tag:infra:22", "tag:infra:25", "tag:infra:80", "tag:infra:443", "tag:infra:465", "tag:infra:587", "tag:infra:993",
+				"tag:web-publish:22", "tag:web-publish:80", "tag:web-publish:443",
 			],
 		},
 		{
