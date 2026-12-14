@@ -562,8 +562,9 @@
             that:
               - openssh_second_scan.rc == 0
               - ((openssh_second_pub.content | b64decode).split()[:2] | join(' ')) in openssh_second_scan.stdout
-              - ('SSH-2.0-' ~ openssh_banner) in openssh_second_scan.stderr
-            fail_msg: "OPENSSH STOP {{ inventory_hostname }}: port {{ nova_openssh_second_port }} answered rc={{ openssh_second_scan.rc }} {{ openssh_second_scan.stderr_lines | default([]) | join(' ') }}; the unit is left as it is for a look"
+              # ssh-keyscan 10.6 prints its '# host:port SSH-2.0-...' line on stdout; older ones on stderr
+              - ('SSH-2.0-' ~ openssh_banner) in (openssh_second_scan.stdout ~ '\n' ~ openssh_second_scan.stderr)
+            fail_msg: "OPENSSH STOP {{ inventory_hostname }}: port {{ nova_openssh_second_port }} answered rc={{ openssh_second_scan.rc }} {{ (openssh_second_scan.stdout_lines | default([]) | select('match', '^#') | list + openssh_second_scan.stderr_lines | default([])) | join(' ') }}; the unit is left as it is for a look"
             quiet: true
           when: not ansible_check_mode
 

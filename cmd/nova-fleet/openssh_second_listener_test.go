@@ -207,3 +207,12 @@ func secondMap(v any) map[string]any {
 	}
 	return m
 }
+
+// ssh-keyscan 10.6 (the control node's) prints the banner line on stdout, older ones on stderr: the banner check reads
+// both (git-robot's first run stopped on a listener that answered right).
+func TestOpenSSHSecondListenerBannerFromEitherStream(t *testing.T) {
+	t.Parallel()
+	that := listText(anyList(secondMap(secondTask(t, "second listener, the banner and host key it answered with")["ansible.builtin.assert"])["that"]))
+	assert.Contains(t, that, "in (openssh_second_scan.stdout ~ '\\n' ~ openssh_second_scan.stderr)")
+	assert.NotContains(t, that, "in openssh_second_scan.stderr")
+}
