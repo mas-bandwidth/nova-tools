@@ -98,7 +98,7 @@ func TestFleetPolicyGuardsRootAndTheControlNode(t *testing.T) {
 			}
 		}
 		admin, control, nova := has(src, "autogroup:admin"), canon(src) == `["tag:control"]`, canon(src) == `["tag:nova"]`
-		gitOnly := !slices.ContainsFunc(dst, func(d any) bool { return d != "tag:git" && d != "tag:git-robot" })
+		gitOnly := !slices.ContainsFunc(dst, func(d any) bool { return d != "tag:git" && d != "tag:git-robot" && d != "tag:git-mas" })
 		// The cofounders' group (Glenn, 2026-12-14) reaches git-robot, hetzner1 and hetzner2 whole, and nothing else whole.
 		cofounders := canon(src) == `["group:cofounders"]` &&
 			!slices.ContainsFunc(dst, func(d any) bool { return d != "tag:git-robot" && d != "tag:cofounders" })
