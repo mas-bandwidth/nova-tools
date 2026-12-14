@@ -352,6 +352,12 @@ nova_openssh_release_key_fpr: 7168B983815A5EEF59A4ADFD2A3F414E736060BA
 nova_openssh_prefix: "/opt/nova/openssh-{{ nova_openssh_version }}"
 nova_openssh_cache: "{{ lookup('ansible.builtin.env', 'HOME') }}/.cache/nova-fleet/openssh"
 nova_openssh_probe_port: 2222
+# openssh.yml's second-listener mode (-e nova_openssh_second_listener=true, machines named with -l): the pinned build as
+# a second, standing sshd beside a running one it never touches, on the machine's tailnet addresses and this port, for
+# these logins only, by post-quantum user key only (cmd/nova-fleet/README.md, "openssh: a second listener"). For a
+# machine on an older fleet build whose clients hold keys of both spellings: 10.5's on port 22, 10.6's here.
+nova_openssh_second_port: 2206
+nova_openssh_second_users: [git]
 nova_openssh_deadman: 300
 nova_openssh_proof_secret: ID_ROWAN
 nova_openssh_proof_seat: ai-rowan
