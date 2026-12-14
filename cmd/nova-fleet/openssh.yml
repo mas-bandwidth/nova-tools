@@ -483,12 +483,15 @@
               - "'kbdinteractiveauthentication no' in openssh_second_t_lines"
               - "'authenticationmethods publickey' in openssh_second_t_lines"
               - "'permitrootlogin no' in openssh_second_t_lines"
-              - ('port ' ~ nova_openssh_second_port) in openssh_second_t_lines
-              - "'port 22' not in openssh_second_t_lines"
+              # every address it listens on carries the mode's port (sshd -T still prints the default Port 22, which
+              # a ListenAddress with its own port overrides)
+              - openssh_second_listen | length > 0
+              - openssh_second_listen | reject('match', '^listenaddress \\S+:' ~ nova_openssh_second_port ~ '$') | list | length == 0
             fail_msg: "OPENSSH STOP {{ inventory_hostname }}: the second sshd reads {{ openssh_second_t.stdout_lines | select('match', '(?i)^(port|listenaddress|kexalgorithms|pubkeyacceptedalgorithms|allowusers|hostkey|passwordauthentication|authenticationmethods) ') | join('; ') }}; not started"
             quiet: true
           vars:
             openssh_second_t_lines: "{{ openssh_second_t.stdout_lines | map('lower') | list }}"
+            openssh_second_listen: "{{ openssh_second_t_lines | select('match', '^listenaddress ') | list }}"
           when: not ansible_check_mode or openssh_second_installed | bool
 
         # /run/sshd (the privsep directory) is made, never owned: a RuntimeDirectory here would be removed when this
