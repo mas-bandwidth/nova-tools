@@ -27,6 +27,20 @@ func TestRentedRowKeepsItsRecord(t *testing.T) {
 	assert.Empty(t, h.st.rows["machine"], "a rented box is no machine row")
 }
 
+// A hetzner box (Hetzner Cloud, hourly up to a monthly cap) is a rented record with no market, and a standing one has
+// no return_by; a market on one is refused as on a latitude box.
+func TestRentedHetznerRow(t *testing.T) {
+	t.Parallel()
+	h := newHarness()
+	h.ok(t, "rented", "add", "virtualgo", "--provider", "hetzner", "--provider_id", "12345678", "--price", "0.016",
+		"--price_from", "recalled", "--purpose", "Virtual Go game backend", "--rented_by", "alice", "--rented_at", "2026-12-14T15:00:00Z", "--actor", "t")
+	out := h.ok(t, "rented", "show", "virtualgo")
+	assert.Contains(t, out, "RENTED name=virtualgo provider=hetzner provider_id=12345678 market=- spot_request=- address=- user=- price=0.016 price_from=recalled purpose=\"Virtual Go game backend\" rented_by=alice rented_at=2026-12-14T15:00:00Z return_by=- ")
+	code, _, errs := h.run(t, rentArgs("hz-1", "--provider", "hetzner")...)
+	assert.NotEqual(t, 0, code)
+	assert.Contains(t, errs, "rented hz-1: --market is an aws box's, and its --provider is hetzner; set --market ''")
+}
+
 // Every rented field that does not fit is refused, all of them in one line, and nothing is written.
 func TestRentedRowRefusals(t *testing.T) {
 	t.Parallel()
@@ -41,7 +55,7 @@ func TestRentedRowRefusals(t *testing.T) {
 		{rentArgs("r4", "--market", "on-demand"), "rented r4: --spot_request is a spot box's, and its --market is \"on-demand\"; set --market spot or --spot_request ''"},
 		{rentArgs("r5", "--price", "4,06"), `--price "4,06": want US dollars per hour, such as 4.06`},
 		{rentArgs("r6", "--rented_at", "yesterday"), `--rented_at "yesterday": want an RFC 3339 time, such as 2026-11-13T04:00:00Z`},
-		{rentArgs("r7", "--provider", "owned"), `--provider "owned": want one of latitude|aws`},
+		{rentArgs("r7", "--provider", "owned"), `--provider "owned": want one of latitude|aws|hetzner`},
 		{rentArgs("r8", "--market", "reserved"), `--market "reserved": want one of on-demand|spot`},
 		{rentArgs("r9", "--price_from", "guess"), `--price_from "guess": want one of provider|recalled`},
 		{rentArgs("r10", "--return_by", "2026-11-12T00:00:00Z"), "rented r10: --return_by 2026-11-12T00:00:00Z is before --rented_at 2026-11-13T05:00:00Z; give a later --return_by"},

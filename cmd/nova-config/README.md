@@ -232,9 +232,9 @@ Same verbs as machines. Rented boxes are kept in a table of their own,
 `config.rented`, which no release before this one reads: a box no play may
 reach (one at `aws`, which is reached by ssh from the control node only and has
 no tailnet, seat or secrets; or one asked for and not yet created) is in no
-inventory, whichever release builds it. A `latitude` box that joins the fleet
-also gets a machine row, as an owned machine does. `nova-fleet rented` lists
-them with what each has cost.
+inventory, whichever release builds it. A `latitude` or `hetzner` box that joins
+the fleet also gets a machine row, as an owned machine does. `nova-fleet rented`
+lists them with what each has cost.
 
 The store holds the rules that keep a box from billing unseen or being reached by
 a play, whoever writes, a release before this one included: a rented record that
@@ -248,8 +248,8 @@ record first, then makes the box.
 
 | Field | Meaning |
 |---|---|
-| `provider` | `latitude` or `aws`; required. |
-| `provider_id` | The box's id at its provider (a Latitude server id, an AWS instance id). A rented box is not removed while it has a `provider_id` or a `spot_request` (a spot request with no box yet, or one left after its box went, can still fulfil a billing box); once each is gone at the provider, clear it, then `remove`. |
+| `provider` | `latitude`, `aws` or `hetzner` (Hetzner Cloud: billed by the hour up to a monthly cap; `price` is still its US dollars an hour, and a box kept standing may have no `return_by`); required. A store made before `hetzner` takes it once `nova-config schema` is applied again: the provider check, `rented_provider_check`, is replaced. |
+| `provider_id` | The box's id at its provider (a Latitude server id, an AWS instance id, a Hetzner Cloud server id). A rented box is not removed while it has a `provider_id` or a `spot_request` (a spot request with no box yet, or one left after its box went, can still fulfil a billing box); once each is gone at the provider, clear it, then `remove`. |
 | `market`, `spot_request` | `aws` only, and an `aws` box needs `market`: `on-demand` or `spot`, and a spot box's spot request id (refused unless `market` is `spot`). |
 | `address`, `user` | What ssh reaches it at, and as whom. |
 | `price`, `price_from` | US dollars an hour, a decimal such as `4.06`, and where it came from: `provider` (read from the provider) or `recalled` (not read: given by hand). One without the other is refused. |
@@ -258,6 +258,7 @@ record first, then makes the box.
 
 ```text
 nova-config rented add spill-1 --provider aws --provider_id i-0abc --market spot --spot_request sir-1 --address 203.0.113.7 --user ubuntu --price 0.59 --price_from provider --purpose 'load pair rows' --rented_by alice --rented_at 2026-11-13T05:00:00Z --return_by 2026-11-13T09:00:00Z --actor ops
+nova-config rented add virtualgo --provider hetzner --provider_id 12345678 --price 0.016 --price_from recalled --purpose 'Virtual Go game backend' --rented_by alice --rented_at 2026-12-14T15:00:00Z --actor ops
 ```
 
 ## Reading the rows from Go

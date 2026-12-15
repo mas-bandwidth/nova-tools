@@ -26,12 +26,13 @@ const hkInventory = `bench:
       ansible_python_interpreter: "{{ ansible_playbook_python }}"
 `
 
-// The rented stand-in: one box past its return_by, one not.
+// The rented stand-in: one box past its return_by, one not, and a standing hetzner box with none.
 const hkRented = `#!/bin/sh
 [ "$1" = rented ] || exit 2
 echo 'RENTED spill-1 provider=aws id=i-1 market=spot age=1h00m rate=0.60 price_from=provider cost=0.60 return_by=2026-11-13T09:00:00Z PAST purpose="load"'
 echo 'RENTED bench-x provider=latitude id=sv_1 market=- age=1h00m rate=4.06 price_from=provider cost=4.06 return_by=2026-12-30T00:00:00Z purpose="xdp"'
-echo 'RENTED TOTAL machines=2 rate=4.66 cost=4.66 unknown=0 past=1'
+echo 'RENTED virtualgo provider=hetzner id=12345678 market=- age=1h00m rate=0.016 price_from=recalled cost=0.02 return_by=- purpose="Virtual Go game backend"'
+echo 'RENTED TOTAL machines=3 rate=4.676 cost=4.68 unknown=0 past=1'
 `
 
 // The aws stand-in: two regions; r-1 holds one unattached volume, r-2 does not answer.
@@ -78,6 +79,7 @@ func TestFunctionalHealthHousekeepingReadsTheLastRunAndWhatBills(t *testing.T) {
 	assert.Contains(t, out, "HOUSEKEEPING localhost last run at 2026-12-04 08:00:00 UTC (timer): removed 2 (3.0 GiB), ended 2026-12-04 08:00:09 UTC")
 	assert.Contains(t, out, `RENTED-PAST spill-1 provider=aws`)
 	assert.NotContains(t, out, "RENTED-PAST bench-x")
+	assert.NotContains(t, out, "RENTED-PAST virtualgo", "a standing hetzner box, with no return_by, is not past")
 	assert.Contains(t, out, "VOLUME-UNATTACHED provider=aws region=r-1 id=vol-1 size=30GiB created=2026-11-25T00:00:00Z")
 	assert.Contains(t, out, "VOLUME-UNREAD provider=aws region=r-2: Connect timeout on endpoint URL")
 	assert.Contains(t, out, "COST past=1 unattached=1")

@@ -191,12 +191,15 @@ nova-secrets exec --only NOVA_PG_PASSWORD -- nova-fleet rented
 ```text
 RENTED spill-1 provider=aws id=i-0abc market=spot age=1h30m rate=0.60 price_from=provider cost=0.90 return_by=2026-11-13T09:00:00Z purpose="load rows"
 RENTED bench-x provider=latitude id=sv_1 market=- age=3h00m rate=4.06 price_from=recalled cost=12.18 return_by=2026-11-13T04:00:00Z PAST purpose="XDP pair"
-RENTED TOTAL machines=2 rate=4.66 cost=13.08 unknown=0 past=1
+RENTED virtualgo provider=hetzner id=12345678 market=- age=2h00m rate=0.016 price_from=recalled cost=0.03 return_by=- purpose="Virtual Go game backend"
+RENTED TOTAL machines=3 rate=4.676 cost=13.11 unknown=0 past=1
 ```
 
 `cost` is the hourly price times the hours since `rented_at` (a stopped box bills less: its disk only); `cost=unknown`
 is a box with no price or no `rented_at`, left out of the total and counted in `unknown`; `price_from=recalled` is a price not read from the provider; `PAST`
-marks a box kept beyond its `return_by`. `--json` prints the same as one object, `{"machines": [...], "total":
+marks a box kept beyond its `return_by`. A `hetzner` box (Hetzner Cloud, billed by the hour up to a monthly cap, its
+`rate` still dollars an hour) kept standing has no `return_by` (`return_by=-`) and is never `PAST`, here or in the
+`health` play's `RENTED-PAST` lines. `--json` prints the same as one object, `{"machines": [...], "total":
 {...}}`. A record that cannot be read is one line naming nova-config's own error; a nova-config on PATH older than the
 rented rows has no `rented` verb, and its refusal is passed on, never read as a fleet with none rented.
 
