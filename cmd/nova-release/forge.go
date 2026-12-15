@@ -137,7 +137,7 @@ func appJWT(appID string, key *rsa.PrivateKey, now time.Time) (string, error) {
 
 // parseKey reads a GitHub App private key: PEM, PKCS #1 or PKCS #8 RSA.
 func parseKey(data string) (*rsa.PrivateKey, error) {
-	block, _ := pem.Decode([]byte(data))
+	block, _ := pem.Decode([]byte(data)) // ignored: the rest after the first block, not an error
 	if block == nil {
 		return nil, errors.New("it holds no PEM block")
 	}

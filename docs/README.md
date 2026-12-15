@@ -26,6 +26,7 @@ and [how our team uses the message bus for reviews across models](https://rowans
 | Let AI sessions on different models or harnesses exchange messages | [nova-bus](../cmd/nova-bus/README.md) | Redis 6.2+. A receiving harness needs its documented hook to wake a session; storing a message is not proof an AI read it. |
 | Keep and search notes across sessions | [nova-cairn](../cmd/nova-cairn/README.md) | Local files; no server. Search matches keywords, not semantic similarity. It publishes nothing. |
 | Keep a project's roadmap as data, with tables that show only what tests and commits prove | [nova-roadmap](../cmd/nova-roadmap/README.md) | Local files; no server. Writes only the tables between its markers in ROADMAP.md; `check` is the CI gate. |
+| Push point releases to GitHub from a private git server, and hear when GitHub changes any other way | [nova-release](../cmd/nova-release/README.md) | git, a gate repository, and a GitHub App key or token. Writes only GitHub's main, fast-forward, and the release tag, after CI, secret-scan and notes checks; `watch` mails what it did not write. |
 | Share a machine without running too many jobs at once | [nova-reserve](../cmd/nova-reserve/README.md) | Local file locks; no server. Only jobs using the same reservation directory share the limit. |
 | Restrict the files and network a command can access | [nova-sandbox](../cmd/nova-sandbox/README.md) | Linux with Landlock (5.13+) or macOS. Run `probe` on the host; CPU, memory, process count and disk use are not limited. |
 | Give a command only the secrets it needs | [nova-secrets](../cmd/nova-secrets/README.md) | sops, age and git, with a key and encrypted store. Secret values go through stdin or the command's environment. |
@@ -44,7 +45,7 @@ the tag. In a Bash shell, choose a tool and make a temporary installation:
 
 ```sh
 NOVA_TOOLS_VERSION=v2.0.133
-tool=bus  # bus, cairn, config, fleet, reserve, roadmap, sandbox or secrets
+tool=bus  # bus, cairn, config, fleet, release, reserve, roadmap, sandbox or secrets
 work=$(mktemp -d)
 mkdir -p "$work/bin"
 ```
@@ -149,7 +150,7 @@ for readers that accept a documentation index.
 
 Skip this section if you are trying just one tool. For the full walkthrough,
 use the same Bash session, `$work` and release pin from installation. This
-builds all eight tools and needs Go and git even if you downloaded your first
+builds all nine tools and needs Go and git even if you downloaded your first
 binary. The later sections name their additional dependencies. Only the
 terminal receiver demonstration requires a plain terminal; Codex skips that
 block while keeping the shared walkthrough setup.
@@ -161,10 +162,10 @@ block while keeping the shared walkthrough setup.
   if [ ! -d nova-tools ]; then
     git clone -q --depth 1 --branch "$NOVA_TOOLS_VERSION" https://github.com/mas-bandwidth/nova-tools
   fi
-  for t in bus cairn config fleet reserve roadmap sandbox secrets; do
+  for t in bus cairn config fleet release reserve roadmap sandbox secrets; do
     go build -C nova-tools -o "$work/bin/nova-$t" "./cmd/nova-$t"
   done
-  for t in bus cairn config fleet reserve roadmap sandbox secrets; do
+  for t in bus cairn config fleet release reserve roadmap sandbox secrets; do
     "$work/bin/nova-$t" -h > /dev/null
     printf 'nova-%s ok\n' "$t"
   done
@@ -892,6 +893,20 @@ refusal prints the lines to paste. The others are in
 
 The whole tool: [cmd/nova-roadmap/README.md](../cmd/nova-roadmap/README.md).
 
+## Release to GitHub from a private git server
+
+When a public repository's home is your own git server, nova-release is how a
+release reaches GitHub: `publish` checks that the tag is annotated and on main,
+that CI is green on Forgejo, that GitHub's main fast-forwards, that no added
+line holds a credential and that release notes exist, then pushes main and the
+tag and makes the release. Every ref it writes goes in a ledger, and `watch`
+mails when GitHub holds a ref the ledger did not write. `intake` brings an
+outside pull request in unchanged for private review. Each needs a real gate
+and GitHub repository, so it is not part of this walkthrough; `nova-release help publish`
+prints the checks.
+
+The whole tool: [cmd/nova-release/README.md](../cmd/nova-release/README.md).
+
 ## Is it working?
 
 Paste this in the session above, before you clean up. Elsewhere, set
@@ -909,6 +924,7 @@ first nova-secrets -h       # nova-secrets: sops-encrypted secrets in a git stor
 first nova-reserve status   # capacity=<n> set_by_pid=<pid> set_at=<time>
 first nova-sandbox check    # CHECK OK backend=landlock ... (Linux) or backend=sandbox-exec ... (macOS)
 first nova-cairn version    # nova-cairn <version> (dev when built from a clone)
+first nova-release -h       # nova-release: GitHub gets point releases from a private git gate, and nothing else.
 first nova-roadmap -h       # nova-roadmap: writes the feature tables in ROADMAP.md from docs/roadmap.sexp, and checks them for drift
 first nova-bus who          # WHO OK present=0 once the demo hooks are stopped
 first nova-config machine list                                   # MACHINE name=here address=localhost public=- user=<you> ...

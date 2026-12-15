@@ -201,7 +201,8 @@ func (s execScratch) resolve(rev string) (string, error) {
 }
 
 func (s execScratch) objectType(rev string) (string, error) {
-	sha, err := s.resolve(rev)
+	// A full sha resolves to itself whether or not the object is here; peeling it needs the object.
+	sha, err := s.resolve(rev + "^{object}")
 	if err != nil || sha == "" {
 		return "", err
 	}
