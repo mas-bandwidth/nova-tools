@@ -1,0 +1,12 @@
+# The load watch's thresholds (roles/load-watch, files/nova-load-watch says each); a machine's own in
+# nova_load_watch_overrides[<machine>] (a map of the same names), e.g. a low one for a minute to prove a mail.
+nova_load_watch:
+  LW_CPU_PSI: 80          # % of the last minute some task waited for a CPU (sustained, so CPU saturated)
+  LW_MEM_PSI: 10          # % of the last minute every task stalled on memory
+  LW_MEM_AVAIL_PCT: 10    # MemAvailable under this % of MemTotal
+  LW_SWAP_MB: 512
+  LW_DISK_PCT: 90
+  LW_NET_MBPS: 800
+  LW_SUSTAIN_MIN: 5       # minutes a condition holds before the first mail
+  LW_REMAIL_MIN: 60       # at most one mail per condition per this many minutes
+nova_load_watch_overrides: {}

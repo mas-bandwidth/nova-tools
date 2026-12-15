@@ -1,0 +1,103 @@
+#!/bin/bash
+# nova-load-watch: a machine watches itself for overload and mails (nova-fleet mail-relay.yml, roles/load-watch).
+# Run every minute (nova-load-watch.timer), as a dynamic user with no privilege: it reads /proc and /sys and mails
+# through /usr/sbin/sendmail (the send-only relay). The conditions, each from /etc/nova/load-watch.conf:
+#   cpu     CPU pressure, /proc/pressure/cpu "some" avg60, at or over LW_CPU_PSI percent (no PSI: load1 per core)
+#   memory  memory pressure "full" avg60 at or over LW_MEM_PSI percent, or MemAvailable under LW_MEM_AVAIL_PCT percent
+#   swap    swap in use at or over LW_SWAP_MB MiB
+#   disk    / at or over LW_DISK_PCT percent used
+#   network the busier direction of LW_IFACE (default: the default route's) at or over LW_NET_MBPS Mbit/s
+# A condition held for LW_SUSTAIN_MIN minutes mails once (ALERT); while it holds, again at most every LW_REMAIL_MIN
+# minutes (STILL); when it clears after a mail, one RECOVERED mail. One journal line per condition per run.
+#   nova-load-watch                 one run (the timer's)
+#   nova-load-watch --dry-run       read and say what it would mail now, as if every condition were sustained;
+#                                   mails nothing and keeps no state
+set -u
+CONF=${LW_CONF:-/etc/nova/load-watch.conf}
+[ -r "$CONF" ] && . "$CONF"
+: "${LW_TO:?LW_TO names no recipient ($CONF)}"
+LW_CPU_PSI=${LW_CPU_PSI:-80}; LW_MEM_PSI=${LW_MEM_PSI:-10}; LW_MEM_AVAIL_PCT=${LW_MEM_AVAIL_PCT:-10}
+LW_SWAP_MB=${LW_SWAP_MB:-512}; LW_DISK_PCT=${LW_DISK_PCT:-90}; LW_NET_MBPS=${LW_NET_MBPS:-800}
+LW_SUSTAIN_MIN=${LW_SUSTAIN_MIN:-5}; LW_REMAIL_MIN=${LW_REMAIL_MIN:-60}
+STATE=${STATE_DIRECTORY:-${LW_STATE:-/var/lib/nova-load-watch}}
+SENDMAIL=${LW_SENDMAIL:-/usr/sbin/sendmail}
+HOST=${LW_HOST:-$(hostname -s)}
+DRY=0; [ "${1:-}" = --dry-run ] && DRY=1
+now=${LW_NOW:-$(date +%s)}
+mkdir -p "$STATE"
+
+ge() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a + 0 >= b + 0) }'; }
+lt() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a + 0 < b + 0) }'; }
+psi() { awk -v k="$2" '$1 == k { for (i = 2; i <= NF; i++) if ($i ~ /^avg60=/) { sub("avg60=", "", $i); print $i } }' "/proc/pressure/$1" 2>/dev/null; }
+
+# each check sets bad (0/1) and detail
+check_cpu() {
+  local p; p=$(psi cpu some)
+  if [ -n "$p" ]; then detail="cpu pressure some avg60=${p}% (alert at ${LW_CPU_PSI}%)"; ge "$p" "$LW_CPU_PSI" && bad=1 || bad=0
+  else
+    local l c; l=$(cut -d' ' -f1 /proc/loadavg); c=$(nproc); p=$(awk -v l="$l" -v c="$c" 'BEGIN { printf "%.0f", 100 * l / c }')
+    detail="load1=$l on $c cores = ${p}% (no PSI; alert at ${LW_CPU_PSI}%)"; ge "$p" "$LW_CPU_PSI" && bad=1 || bad=0
+  fi
+}
+check_memory() {
+  local p a; p=$(psi memory full); a=$(awk '/^MemTotal:/ { t = $2 } /^MemAvailable:/ { m = $2 } END { printf "%.1f", 100 * m / t }' /proc/meminfo)
+  detail="memory available=${a}% (alert under ${LW_MEM_AVAIL_PCT}%), pressure full avg60=${p:-n/a}% (alert at ${LW_MEM_PSI}%)"
+  bad=0; lt "$a" "$LW_MEM_AVAIL_PCT" && bad=1; [ -n "$p" ] && ge "$p" "$LW_MEM_PSI" && bad=1; :
+}
+check_swap() {
+  local u; u=$(awk '/^SwapTotal:/ { t = $2 } /^SwapFree:/ { f = $2 } END { printf "%d", (t - f) / 1024 }' /proc/meminfo)
+  detail="swap used=${u} MiB (alert at ${LW_SWAP_MB} MiB)"; ge "$u" "$LW_SWAP_MB" && bad=1 || bad=0
+}
+check_disk() {
+  local p; p=$(df -P / | awk 'NR == 2 { sub("%", "", $5); print $5 }')
+  detail="/ used=${p}% (alert at ${LW_DISK_PCT}%)"; ge "${p:-0}" "$LW_DISK_PCT" && bad=1 || bad=0
+}
+check_network() {
+  local i=${LW_IFACE:-$(awk '$2 == "00000000" { print $1; exit }' /proc/net/route)} rx tx last
+  rx=$(cat "/sys/class/net/$i/statistics/rx_bytes" 2>/dev/null || echo 0); tx=$(cat "/sys/class/net/$i/statistics/tx_bytes" 2>/dev/null || echo 0)
+  last=$(cat "$STATE/network.counters" 2>/dev/null || true)
+  [ "$DRY" = 1 ] || echo "$now $rx $tx" > "$STATE/network.counters"
+  set -- $last
+  if [ $# -eq 3 ] && [ "$now" -gt "$1" ]; then
+    local m; m=$(awk -v dt=$((now - $1)) -v r=$((rx - $2)) -v t=$((tx - $3)) 'BEGIN { x = (r > t ? r : t); printf "%.0f", x * 8 / dt / 1000000 }')
+    detail="$i busier direction=${m} Mbit/s (alert at ${LW_NET_MBPS} Mbit/s)"; ge "$m" "$LW_NET_MBPS" && bad=1 || bad=0
+  else detail="$i first sample"; bad=0; fi
+}
+
+mail() { # kind cond detail
+  local subj="[$HOST] $1 $2: $3"
+  local body
+  body=$(printf '%s on %s at %s UTC.\n\n%s\n\nHeld %s minutes before the first mail; mailed again at most every %s minutes while it holds; one RECOVERED mail when it clears.\n\nNow:\n%s\n%s\n%s\n' \
+    "$1 $2" "$HOST" "$(date -u -d "@$now" '+%Y-%m-%d %H:%M')" "$3" "$LW_SUSTAIN_MIN" "$LW_REMAIL_MIN" \
+    "$(cat /proc/loadavg)" "$(grep -E '^(MemAvailable|SwapTotal|SwapFree):' /proc/meminfo | tr -s ' ' | paste -sd' ' -)" "$(df -hP / | tail -1)")
+  if [ "$DRY" = 1 ]; then echo "LOAD-WATCH DRY-RUN WOULD-MAIL to=$(echo $LW_TO | tr ' ' ,) subject=\"$subj\""; return 0; fi
+  # no From and no -f: the relay sets both (mail-relay)
+  { printf 'To: %s\nSubject: %s\nAuto-Submitted: auto-generated\n\n%s\n' "$(echo $LW_TO | sed 's/ /, /g')" "$subj" "$body"; } \
+    | "$SENDMAIL" -i -- $LW_TO && echo "LOAD-WATCH MAILED $1 $2 to=$(echo $LW_TO | tr ' ' ,)" || { echo "LOAD-WATCH MAIL-FAILED $1 $2 (sendmail exit $?)"; return 1; }
+}
+
+rc=0
+for c in cpu memory swap disk network; do
+  bad=0; detail=; "check_$c"
+  f="$STATE/$c"; since=0; alerted=0; last=0
+  [ -r "$f" ] && read -r since alerted last < "$f"
+  if [ "$DRY" = 1 ]; then
+    echo "LOAD-WATCH DRY-RUN $c $([ $bad = 1 ] && echo OVER || echo ok) $detail"
+    mail ALERT "$c" "$detail"; continue
+  fi
+  if [ "$bad" = 1 ]; then
+    [ "$since" = 0 ] && since=$now
+    held=$(( (now - since) / 60 ))
+    if [ "$held" -ge "$LW_SUSTAIN_MIN" ]; then
+      if [ "$alerted" = 0 ]; then mail ALERT "$c" "$detail (held ${held} min)" && { alerted=1; last=$now; } || rc=1
+      elif [ $((now - last)) -ge $((LW_REMAIL_MIN * 60)) ]; then mail STILL "$c" "$detail (held ${held} min)" && last=$now || rc=1; fi
+    fi
+    echo "LOAD-WATCH $c OVER held=${held}m alerted=$alerted $detail"
+  else
+    if [ "$alerted" = 1 ]; then mail RECOVERED "$c" "$detail" || { rc=1; echo "$since $alerted $last" > "$f"; continue; }; fi
+    since=0; alerted=0; last=0
+    echo "LOAD-WATCH $c ok $detail"
+  fi
+  echo "$since $alerted $last" > "$f"
+done
+exit $rc

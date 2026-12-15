@@ -1,0 +1,136 @@
+# roles/mail-relay: the send-only relay (mail-relay.yml's header says what and why). Debian and Ubuntu.
+- name: the entry names what the relay needs
+  ansible.builtin.assert:
+    that:
+      - mail_relay.sender is match('^[^@\s]+@[A-Za-z0-9.-]+$')
+      - mail_relay.secret is match('^[A-Z][A-Z0-9_]*$')
+      - mail_relay.relay_host is match('^[A-Za-z0-9.-]+$')
+      - (mail_relay.domains | default([])) | length > 0
+      - (mail_relay.domains | select('match', '^[A-Za-z0-9.-]+$') | list | length) == (mail_relay.domains | length)
+      - (mail_relay.alert_to | default([]) | reject('match', '^[^@\s]+@(' ~ (mail_relay.domains | map('regex_escape') | join('|')) ~ ')$') | list | length) == 0
+    fail_msg: "MAIL-RELAY STOP {{ inventory_hostname }}: the nova_mail_relay entry needs sender, secret (a variable name), relay_host and domains, and alert_to only within domains"
+    quiet: true
+
+- name: the password is in the control node's environment, one line with no space (nova-secrets exec --only {{ mail_relay.secret }})
+  ansible.builtin.assert:
+    that:
+      - lookup('env', mail_relay.secret) | length > 0
+      - lookup('env', mail_relay.secret) is not search('\s')
+    fail_msg: "MAIL-RELAY STOP {{ inventory_hostname }}: {{ mail_relay.secret }} is not in the environment (or holds whitespace); run: nova-secrets exec --only {{ mail_relay.secret }} -- nova-fleet mail-relay -- -l {{ inventory_hostname }}"
+    quiet: true
+  no_log: true
+
+- name: a Debian or Ubuntu machine
+  ansible.builtin.assert:
+    that: ansible_facts.os_family == 'Debian'
+    fail_msg: "MAIL-RELAY STOP {{ inventory_hostname }}: only Debian and Ubuntu are built for ({{ ansible_facts.os_family }})"
+    quiet: true
+
+- name: postfix asks nothing at install (No configuration; this role writes main.cf)
+  ansible.builtin.debconf:
+    name: postfix
+    question: postfix/main_mailer_type
+    value: No configuration
+    vtype: select
+
+- name: postfix and the SASL client mechanisms
+  ansible.builtin.apt:
+    name: [postfix, libsasl2-modules, ca-certificates]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: main.cf
+  ansible.builtin.template:
+    src: main.cf.j2
+    dest: "{{ nova_mail_relay_dir }}/main.cf"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: postfix restarted
+
+- name: the recipient domains (transport) and the forced sender (canonical)
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "{{ nova_mail_relay_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [nova-relay-transport, nova-relay-sender]
+  notify: postfix restarted
+
+- name: no smtpd in master.cf (nothing listens; sendmail's local submission is the only way in)
+  ansible.builtin.replace:
+    path: "{{ nova_mail_relay_dir }}/master.cf"
+    regexp: '^(smtp|submission|smtps|submissions)(\s+inet\s.*)$'
+    replace: '#\1\2  # nova-fleet mail-relay: no listener'
+  notify: postfix restarted
+
+- name: the SASL login (root 0600; the password never in a variable, diff or log)
+  ansible.builtin.copy:
+    content: "[{{ mail_relay.relay_host }}]:{{ mail_relay.relay_port | default(587) }} {{ mail_relay.login | default(mail_relay.sender) }}:{{ lookup('env', mail_relay.secret) }}\n"
+    dest: "{{ nova_mail_relay_dir }}/nova-relay-sasl"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  diff: false
+  register: mail_relay_sasl
+
+- name: the SASL map built (root 0600)
+  ansible.builtin.shell: |
+    set -eu
+    umask 077
+    postmap hash:{{ nova_mail_relay_dir }}/nova-relay-sasl
+    chown root:root {{ nova_mail_relay_dir }}/nova-relay-sasl.db
+    chmod 0600 {{ nova_mail_relay_dir }}/nova-relay-sasl.db
+  when: mail_relay_sasl.changed
+  notify: postfix restarted
+
+- name: the SASL map exists (a run after a failed postmap)
+  ansible.builtin.stat:
+    path: "{{ nova_mail_relay_dir }}/nova-relay-sasl.db"
+  register: mail_relay_db
+
+- name: the SASL map built when missing
+  ansible.builtin.shell: |
+    set -eu
+    umask 077
+    postmap hash:{{ nova_mail_relay_dir }}/nova-relay-sasl
+    chmod 0600 {{ nova_mail_relay_dir }}/nova-relay-sasl.db
+  when: not mail_relay_db.stat.exists and not ansible_check_mode
+  notify: postfix restarted
+
+- name: postfix enabled and running
+  ansible.builtin.systemd_service:
+    name: postfix
+    enabled: true
+    state: started
+
+- name: the handlers now (the checks below read the running postfix)
+  ansible.builtin.meta: flush_handlers
+
+- name: postfix's own check, what it listens on, and the map's mode
+  ansible.builtin.shell: |
+    set -u
+    postfix check 2>&1 && echo check=ok || echo check=FAILED
+    n=$(ss -Hltnp 2>/dev/null | grep -c '"master"' || true); echo listeners=$n
+    stat -c 'sasl=%U:%G:%a' {{ nova_mail_relay_dir }}/nova-relay-sasl {{ nova_mail_relay_dir }}/nova-relay-sasl.db 2>/dev/null | paste -sd' ' -
+    postconf -h smtp_destination_recipient_limit | sed 's/^/per-message=/'
+  register: mail_relay_state
+  changed_when: false
+  check_mode: false
+
+- name: the receipt
+  ansible.builtin.debug:
+    msg: "MAIL-RELAY {{ inventory_hostname }} sender={{ mail_relay.sender }} via={{ mail_relay.relay_host }}:{{ mail_relay.relay_port | default(587) }} domains={{ mail_relay.domains | join(',') }} {{ mail_relay_state.stdout_lines | join(' ') }}"
+
+- name: postfix is valid, listens on nothing, and the password is root's alone
+  ansible.builtin.assert:
+    that:
+      - "'check=ok' in mail_relay_state.stdout"
+      - "'listeners=0' in mail_relay_state.stdout"
+      - mail_relay_state.stdout is not search('sasl=(?!root:root:600)')
+    fail_msg: "MAIL-RELAY FAIL {{ inventory_hostname }}: {{ mail_relay_state.stdout_lines | join('; ') }}"
+    quiet: true
+  when: not ansible_check_mode

@@ -1,0 +1,5 @@
+# managed by nova-fleet (mail-relay.yml, roles/load-watch): nova-load-watch's settings
+LW_TO="{{ mail_relay.alert_to | join(' ') }}"
+{% for k, v in (nova_load_watch | combine(nova_load_watch_overrides[inventory_hostname] | default({}))).items() %}
+{{ k }}={{ v | int }}
+{% endfor %}

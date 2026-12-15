@@ -1,0 +1,14 @@
+# managed by nova-fleet (mail-relay.yml, roles/load-watch)
+[Unit]
+Description=nova load watch: overload mails through the send-only relay
+After=postfix.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nova-load-watch
+DynamicUser=yes
+StateDirectory=nova-load-watch
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/spool/postfix/maildrop /var/spool/postfix/public
