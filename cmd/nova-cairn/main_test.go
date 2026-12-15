@@ -623,6 +623,16 @@ func TestARuntimeFailureNamesTheNextCommand(t *testing.T) {
 	assertRefusal(t, errs, nil)
 }
 
+// TestABadBooleanIsRefusedInTheToolsWords: a boolean flag given a value that is not one is refused
+// as any bad value is, naming the flag and what it wants, never in the flag package's words.
+func TestABadBooleanIsRefusedInTheToolsWords(t *testing.T) {
+	t.Parallel()
+	code, out, errs := do(t, "", "receipt", "--store", "x", "--session", "s", "--entry", "e", "--text=maybe")
+	assert.Equal(t, 2, code)
+	assert.Empty(t, out)
+	assert.Equal(t, "nova-cairn receipt: --text does not take \"maybe\": it wants true or false; run: nova-cairn receipt -h\n", errs)
+}
+
 // TestEveryVerbHelpsAndRefusesUnknownFlags: -h, --help and help <verb> exit 0 with
 // the verb's help on stdout; a flag the verb does not take is refused in one line.
 func TestEveryVerbHelpsAndRefusesUnknownFlags(t *testing.T) {
