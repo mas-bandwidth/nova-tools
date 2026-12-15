@@ -41,13 +41,49 @@
 
 - name: what this machine gets
   ansible.builtin.set_fact:
-    # WSL's interop runs wsl.exe -u root for any login: there a login is root, so only a sudo login is made
-    ai_logins_here: "{{ (nova_ai_logins | selectattr('sudo', 'defined') | selectattr('sudo') | list) if 'microsoft' in (ansible_facts['kernel'] | lower) else nova_ai_logins }}"
+    # a machine of nova_ai_logins_never gets no login at all; WSL's interop runs wsl.exe -u root for any login: there a
+    # login is root, so only a sudo login is made
+    ai_logins_never: "{{ inventory_hostname in nova_ai_logins_never }}"
+    ai_logins_here: "{{ [] if inventory_hostname in nova_ai_logins_never else ((nova_ai_logins | selectattr('sudo', 'defined') | selectattr('sudo') | list) if 'microsoft' in (ansible_facts['kernel'] | lower) else nova_ai_logins) }}"
     ai_logins_sudo: "{{ nova_ai_logins | selectattr('sudo', 'defined') | selectattr('sudo') | map(attribute='name') | list }}"
+
+# A machine where no AI login may ever exist (nova_ai_logins_never): the play makes nothing there, and reads, before
+# anything is written, whether a login of the list, a login this play made (its comment) or a 90-nova-ai-* drop-in is
+# there. One is never removed here: the run fails naming each, and the admin decides.
+- name: a machine where no AI login may exist, what is there
+  ansible.builtin.shell: |
+    {
+      for u in $NAMES; do getent passwd "$u" >/dev/null && echo "PRESENT login $u"; done
+      getent passwd | awk -F: -v c="$COMMENT" '$5 == c { print "PRESENT login " $1 }'
+      for f in "$DROPIN"*; do [ -e "$f" ] && echo "PRESENT $f"; done
+    } | sort -u
+  environment:
+    NAMES: "{{ nova_ai_logins | map(attribute='name') | join(' ') }}"
+    COMMENT: "{{ nova_ai_logins_comment }}"
+    DROPIN: "{{ nova_ai_logins_sudoers }}"
+  become: true
+  register: ai_logins_never_read
+  changed_when: false
+  check_mode: false
+  when: ai_logins_never | bool
+
+- name: no AI login on a machine where none may exist
+  ansible.builtin.assert:
+    that: ai_logins_present | length == 0
+    fail_msg: >-
+      AI-LOGINS NEVER {{ inventory_hostname }}: present {{ ai_logins_present | join(', ') }}; this machine is in
+      nova_ai_logins_never, where no AI login may exist; nothing was removed: remove each (userdel -r <login>, rm
+      <drop-in>) or take the machine out of nova_ai_logins_never, then run: nova-fleet ai-logins -- -e @<vars file>
+      -l {{ inventory_hostname }}
+    quiet: true
+  vars:
+    ai_logins_present: "{{ ai_logins_never_read.stdout_lines | select('match', 'PRESENT ') | map('regex_replace', '^PRESENT ', '') | list }}"
+  when: ai_logins_never | bool
 
 - name: the AIs' group (sshd lets its members forward an agent, and gives it nothing else)
   ansible.builtin.group: { name: "{{ nova_ai_logins_group }}", system: true }
   become: true
+  when: not (ai_logins_never | bool)
 
 - name: the login (bash, its own group and the AIs', password locked)
   ansible.builtin.user:
@@ -107,6 +143,7 @@
   ansible.builtin.file: { path: "{{ item }}", state: absent }
   loop: "{{ ai_logins_dropins.files | map(attribute='path') | reject('in', ai_logins_sudo | map('regex_replace', '^', nova_ai_logins_sudoers) | list) | list }}"
   become: true
+  when: not (ai_logins_never | bool)   # there one is named above, never removed
 
 # An AI without sudo holds root through no other login: a line of any other login's authorized_keys (root, the fleet
 # login, a person's, a provider's) whose key is one of those AIs' keys (any of its keys), or whose comment is that AI's name or starts
@@ -318,3 +355,15 @@
     ai_logins_removed: "{{ ai_logins_foreign.stdout_lines | select('match', 'FOREIGN ') | map('regex_replace', '^FOREIGN (\\S+) (\\S+) .*$', '\\2-key-from-\\1') | list }}"
     ai_logins_pq_types: "{{ (ai_logins_pq.stdout | trim).split(',') | select('in', nova_sshd_pubkey_spellings) | list }}"
     ai_logins_stale: "{{ ai_logins_read.stdout_lines | select('match', 'MADE ') | map('regex_replace', '^MADE ', '') | reject('in', nova_ai_logins | map(attribute='name') | list) | list }}"
+  when: not (ai_logins_never | bool)
+
+- name: the receipt of a machine where no AI login may exist
+  ansible.builtin.debug:
+    msg: >-
+      AI-LOGINS {{ inventory_hostname }} NEVER none present
+      removed={{ ai_logins_removed | join(',') or '-' }}
+      unrecorded={{ ai_logins_unrecorded | length }}{{ (' ' ~ ('would-remove=' if ansible_check_mode else 'pruned=') ~ (ai_logins_pruned_names | join(',') or '-')) if nova_authorized_keys_exclusive | bool else '' }}
+  vars:
+    ai_logins_pruned_names: "{{ ai_logins_pruned.results | default([]) | selectattr('changed', 'defined') | selectattr('changed') | map(attribute='item') | map(attribute='login') | list }}"
+    ai_logins_removed: "{{ ai_logins_foreign.stdout_lines | select('match', 'FOREIGN ') | map('regex_replace', '^FOREIGN (\\S+) (\\S+) .*$', '\\2-key-from-\\1') | list }}"
+  when: ai_logins_never | bool

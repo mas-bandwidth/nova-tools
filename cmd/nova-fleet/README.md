@@ -191,12 +191,15 @@ nova-secrets exec --only NOVA_PG_PASSWORD -- nova-fleet rented
 ```text
 RENTED spill-1 provider=aws id=i-0abc market=spot age=1h30m rate=0.60 price_from=provider cost=0.90 return_by=2026-11-13T09:00:00Z purpose="load rows"
 RENTED bench-x provider=latitude id=sv_1 market=- age=3h00m rate=4.06 price_from=recalled cost=12.18 return_by=2026-11-13T04:00:00Z PAST purpose="XDP pair"
-RENTED TOTAL machines=2 rate=4.66 cost=13.08 unknown=0 past=1
+RENTED virtualgo provider=hetzner id=12345678 market=- age=2h00m rate=0.016 price_from=recalled cost=0.03 return_by=- purpose="Virtual Go game backend"
+RENTED TOTAL machines=3 rate=4.676 cost=13.11 unknown=0 past=1
 ```
 
 `cost` is the hourly price times the hours since `rented_at` (a stopped box bills less: its disk only); `cost=unknown`
 is a box with no price or no `rented_at`, left out of the total and counted in `unknown`; `price_from=recalled` is a price not read from the provider; `PAST`
-marks a box kept beyond its `return_by`. `--json` prints the same as one object, `{"machines": [...], "total":
+marks a box kept beyond its `return_by`. A `hetzner` box (Hetzner Cloud, billed by the hour up to a monthly cap, its
+`rate` still dollars an hour) kept standing has no `return_by` (`return_by=-`) and is never `PAST`, here or in the
+`health` play's `RENTED-PAST` lines. `--json` prints the same as one object, `{"machines": [...], "total":
 {...}}`. A record that cannot be read is one line naming nova-config's own error; a nova-config on PATH older than the
 rented rows has no `rented` verb, and its refusal is passed on, never read as a fleet with none rented.
 
@@ -255,7 +258,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | Play | Purpose | Needs |
 |---|---|---|
 | `admin-login` | the record's login loses root: proven first that the machine's admin login (its row's `admin`) reaches root from the control node, then every sudoers rule and privileged group that lets the login act as root without a password is removed, each kept for the rollback (Linux machines whose row names an admin login; a runner still running as the login stops it, WSL with interop on is left) | `nova_admin_strip_logins` (default the row's user; `<login>:nopasswd`), `nova_admin_login_rollback`, `nova_admin_login_runners_ok` |
-| `ai-logins` | one login per AI on every Linux machine: its own group, a 0700 home, its own public keys alone; `NOPASSWD` sudo only for the entries marked `sudo`, every other login in no privileged group and refused by sudo (all Linux machines; on WSL only the sudo logins) | `nova_ai_logins` (`-e @<vars file>`) |
+| `ai-logins` | one login per AI on every Linux machine: its own group, a 0700 home, its own public keys alone; `NOPASSWD` sudo only for the entries marked `sudo`, every other login in no privileged group and refused by sudo (all Linux machines but those of `nova_ai_logins_never`, default `virtualgo`, where any AI login present fails the run; on WSL only the sudo logins) | `nova_ai_logins` (`-e @<vars file>`), `nova_ai_logins_never` |
 | `audit` | every Linux bench and runner checked against `runner-requirements.tsv`, as the login CI jobs run as; read-only, a machine with a gap fails naming it | nothing; `-l` the machines |
 | `ci-rules` | the CI rules on every GitHub Actions runner a machine runs, whoever registered it (bench, runner and services groups) | nothing; `-l` the machines |
 | `github-runners` | GitHub Actions runners on every machine of the runner group, as its record's runner_scopes name them | the machine records' `runner_scopes` (or `github_runner_url`, `github_runner_scope` for one url); `gh` on the control node logged in with admin on each repository or organization |
@@ -2005,7 +2008,7 @@ nova-fleet sshd -- -l <one machine> -e nova_ssh_identity_dir=<dir> -e '{"nova_ss
 ## ai-logins
 
 One login per AI on every Linux machine (`all:!windows`; Macs and an offline machine are left, `AI-LOGINS <machine>
-OFFLINE`). The AIs are `nova_ai_logins`, from a vars file beside the inventory (`-e @<vars file>`), one entry each:
+OFFLINE`), but a machine of `nova_ai_logins_never` (below), where none may exist. The AIs are `nova_ai_logins`, from a vars file beside the inventory (`-e @<vars file>`), one entry each:
 
 ```
 # ai-logins.vars.yml
@@ -2045,6 +2048,32 @@ AI-LOGINS <machine> logins=<names> sudo=<names> withheld=<names (WSL: interop is
 
 `pq-keys` is whether the running sshd (nova-sshd where `openssh` switched the machine, else the distro's) takes a
 post-quantum user key; `no` names the run that changes it (`nova-fleet openssh -- -l <machine>`).
+
+A machine in `nova_ai_logins_never` (roles/ai-logins/defaults/main.yml, by inventory name; default `[virtualgo]`, a
+managed infra host serving the Virtual Go game backend) never carries an AI's login: the play makes no login, no
+`nova-ai` group and no drop-in there, and before anything is written it reads whether a login of `nova_ai_logins`, a
+login whose comment is `nova-fleet ai-logins` or a `/etc/sudoers.d/90-nova-ai-*` drop-in is there. One found fails the
+run naming each, and none is removed (the admin decides: `userdel -r <login>`, `rm <drop-in>`, or take the machine out
+of the list):
+
+```
+AI-LOGINS NEVER <machine>: present login alice, /etc/sudoers.d/90-nova-ai-alice; this machine is in nova_ai_logins_never, where no AI login may exist; nothing was removed: ...
+```
+
+The AI keys in other logins and every key on record (below) are held there as on any machine. Its line is:
+
+```
+AI-LOGINS <machine> NEVER none present removed=<name-key-from-login,...|-> unrecorded=<n>
+```
+
+| Variable | Default | |
+|---|---|---|
+| `nova_ai_logins` | `[]` (refused) | the AIs, from the vars file |
+| `nova_ai_logins_never` | `[virtualgo]` | machines on which no AI login may exist; `-e '{"nova_ai_logins_never": [...]}'` replaces the list |
+| `nova_ai_logins_comment` | `nova-fleet ai-logins` | the logins' comment: how a run knows the logins it made |
+| `nova_ai_logins_sudoers` | `/etc/sudoers.d/90-nova-ai-` | a sudo login's drop-in, `<prefix><name>` |
+| `nova_authorized_keys` | `{}` | every other login's keys on record (below) |
+| `nova_authorized_keys_exclusive` | `false` | remove an unrecorded key instead of failing on it |
 
 ```
 nova-fleet ai-logins --check --diff -- -e @ai-logins.vars.yml

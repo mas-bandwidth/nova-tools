@@ -175,3 +175,46 @@ func TestAILoginsHoldEveryLoginsKeysToTheRecord(t *testing.T) {
 	require.NoError(t, err)
 	assert.Less(t, strings.Index(string(b), "name: controlkey"), strings.Index(string(b), "name: ai-logins }"))
 }
+
+// A machine of nova_ai_logins_never (virtualgo by default) gets no AI login: nothing is made there (no login, no group,
+// no drop-in, and no drop-in removed), whatever is there of an AI's is read before the first write and fails the run
+// by name, and its keys are still held to the record, with a receipt line of its own.
+func TestAILoginsNeverOnAMachineThatMayHaveNone(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, []any{"virtualgo"}, aiLoginsDefaults(t)["nova_ai_logins_never"])
+	all, order := aiLoginsTasks(t)
+	gets := all["what this machine gets"]["ansible.builtin.set_fact"].(map[string]any)
+	assert.Equal(t, "{{ inventory_hostname in nova_ai_logins_never }}", gets["ai_logins_never"])
+	assert.True(t, strings.HasPrefix(asText(gets["ai_logins_here"]), "{{ [] if inventory_hostname in nova_ai_logins_never else "), "no login is made there")
+
+	read := all["a machine where no AI login may exist, what is there"]
+	assert.Equal(t, "ai_logins_never | bool", read["when"])
+	assert.Equal(t, false, read["check_mode"], "read in --check too")
+	sh := asText(read["ansible.builtin.shell"])
+	for _, want := range []string{`getent passwd "$u"`, `$5 == c { print "PRESENT login " $1 }`, `for f in "$DROPIN"*`} {
+		assert.Contains(t, sh, want)
+	}
+	env := read["environment"].(map[string]any)
+	assert.Equal(t, "{{ nova_ai_logins | map(attribute='name') | join(' ') }}", env["NAMES"])
+	assert.Equal(t, "{{ nova_ai_logins_comment }}", env["COMMENT"])
+	assert.Equal(t, "{{ nova_ai_logins_sudoers }}", env["DROPIN"])
+	check := all["no AI login on a machine where none may exist"]
+	assert.Contains(t, asText(check["ansible.builtin.assert"].(map[string]any)["fail_msg"]), "AI-LOGINS NEVER {{ inventory_hostname }}: present")
+	assert.Contains(t, asText(check["ansible.builtin.assert"].(map[string]any)["fail_msg"]), "nothing was removed")
+
+	never := indexOf(t, order, "no AI login on a machine where none may exist")
+	for _, write := range []string{"the AIs' group", "the login (bash", "a sudo login's drop-in", "the drop-in of a name that has no sudo now, removed", "that line, removed by its exact key", "an unrecorded key, removed"} {
+		assert.Less(t, never, indexOf(t, order, write), "read before %q", write)
+	}
+	for _, w := range []string{"the AIs' group (sshd lets its members forward an agent, and gives it nothing else)", "the drop-in of a name that has no sudo now, removed", "the receipt"} {
+		assert.Equal(t, "not (ai_logins_never | bool)", all[w]["when"], w)
+	}
+	for _, w := range []string{"every key of every other login (authorized_keys and authorized_keys2)", "the keys on record, and those that are not", "every key of every login is on record"} {
+		assert.NotContains(t, asText(all[w]["when"]), "ai_logins_never", "%s runs there too", w)
+	}
+	receipt := all["the receipt of a machine where no AI login may exist"]
+	assert.Equal(t, "ai_logins_never | bool", receipt["when"])
+	msg := asText(receipt["ansible.builtin.debug"].(map[string]any)["msg"])
+	assert.Contains(t, msg, "AI-LOGINS {{ inventory_hostname }} NEVER none present")
+	assert.Contains(t, msg, "unrecorded={{ ai_logins_unrecorded | length }}")
+}
