@@ -63,7 +63,7 @@ var toolSpecs = []toolSpec{
 			{[]string{"watch"}, []string{"--ledger", "--state", "--switched"}},
 			{[]string{"intake"}, []string{"<owner>/<repo>", "<pr>", "--gate", "--forgejo", "--forgejo-token-env", "--intake-ledger"}},
 			{[]string{"app-create"}, []string{"--org", "--name", "--listen"}}}},
-	{dir: "reserve", verbs: [][]string{{"set"}, {"status"}}, extra: []int{126, 127},
+	{dir: "reserve", verbs: [][]string{{"set"}, {"status"}, {"follow"}}, extra: []int{126, 127},
 		missing: []missingCase{{[]string{"status", "--dir", "@tmp/no-such-dir"}, []string{"--dir"}}}},
 	{dir: "sandbox", verbs: [][]string{{"check"}, {"probe"}, {"roots"}}, extra: []int{125, 126, 127},
 		missing: []missingCase{{[]string{"--read", "@tmp/no-such-dir"}, []string{"--read|command"}}}},

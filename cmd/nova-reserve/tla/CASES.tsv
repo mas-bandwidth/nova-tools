@@ -30,3 +30,6 @@ SlotCountTrace.cfg	SlotCountTrace.tla	pass	-	ignore-terminal
 SlotCountTraceBrokenNoLock.cfg	SlotCountTrace.tla	invariant	TraceAccepted	ignore-terminal
 CapacityTrace.cfg	CapacityTrace.tla	pass	-	ignore-terminal
 CapacityTraceBrokenAllOver.cfg	CapacityTrace.tla	invariant	TraceAccepted	ignore-terminal
+Follow.cfg	Follow.tla	pass	-	check
+FollowBrokenNoAll.cfg	Follow.tla	invariant	FollowerAlone	check
+FollowBrokenNoRelease.cfg	Follow.tla	temporal	QuietReleases	check
