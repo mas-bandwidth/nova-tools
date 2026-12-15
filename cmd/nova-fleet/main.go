@@ -38,6 +38,7 @@ const banner = `nova-fleet: the fleet's Ansible plays, in one binary
   nova-fleet up [--check] --tools TAG|DIR [--runners URL] <name>=<address>...
                                     from nothing to a fleet, in a fixed order
   nova-fleet rented [--json]        the machines rented by the hour: age, cost, purpose, return-by
+  nova-fleet rented check|reap|renew  what bills with no record, overdue boxes; return at return_by; renew
   nova-fleet commit-guard [--rules FILE] [--repo DIR] <revision>... | --pre-push <remote>
                                     refuse a commit an AI made under a guarded person's address
   nova-fleet <play> [<argument>] [--inventory FILE|SCRIPT] [--check] [--diff] [-- ansible-playbook args]

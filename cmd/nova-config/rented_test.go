@@ -33,7 +33,7 @@ func TestRentedHetznerRow(t *testing.T) {
 	t.Parallel()
 	h := newHarness()
 	h.ok(t, "rented", "add", "virtualgo", "--provider", "hetzner", "--provider_id", "12345678", "--price", "0.016",
-		"--price_from", "recalled", "--purpose", "Virtual Go game backend", "--rented_by", "alice", "--rented_at", "2026-12-14T15:00:00Z", "--actor", "t")
+		"--price_from", "recalled", "--purpose", "Virtual Go game backend", "--rented_by", "alice", "--rented_at", "2026-12-14T15:00:00Z", "--standing", "the game backend", "--actor", "t")
 	out := h.ok(t, "rented", "show", "virtualgo")
 	assert.Contains(t, out, "RENTED name=virtualgo provider=hetzner provider_id=12345678 market=- spot_request=- address=- user=- price=0.016 price_from=recalled purpose=\"Virtual Go game backend\" rented_by=alice rented_at=2026-12-14T15:00:00Z return_by=- ")
 	code, _, errs := h.run(t, rentArgs("hz-1", "--provider", "hetzner")...)
@@ -61,6 +61,8 @@ func TestRentedRowRefusals(t *testing.T) {
 		{rentArgs("r10", "--return_by", "2026-11-12T00:00:00Z"), "rented r10: --return_by 2026-11-12T00:00:00Z is before --rented_at 2026-11-13T05:00:00Z; give a later --return_by"},
 		{rentArgs("r11", "--market", "", "--spot_request", ""), "rented r11 is at aws and has no --market; give --market on-demand|spot"},
 		{rentArgs("r12", "--purpose", ""), "rented r12 has no --purpose; give --purpose <value>"},
+		{rentArgs("r13", "--return_by", ""), "rented r13 has no --return_by; give --return_by <time> (it is returned then unless renewed: nova-fleet rented renew), or --standing <reason> for a box kept on purpose"},
+		{rentArgs("r14", "--resources", "eipalloc-1,vol 2;"), `--resources "2;": want a comma list of words matching`},
 	} {
 		code, out, errs := h.run(t, c.args...)
 		assert.NotEqual(t, 0, code, "%v", c.args)
@@ -120,7 +122,7 @@ func TestRentedHandleIdentityIsFixed(t *testing.T) {
 	t.Parallel()
 	h := newHarness()
 	h.ok(t, rentArgs("spill-1")...)
-	h.ok(t, "rented", "add", "lat-1", "--provider", "latitude", "--provider_id", "sv_1", "--purpose", "xdp", "--rented_by", "a", "--rented_at", "2026-11-13T00:00:00Z", "--actor", "t")
+	h.ok(t, "rented", "add", "lat-1", "--provider", "latitude", "--provider_id", "sv_1", "--purpose", "xdp", "--rented_by", "a", "--rented_at", "2026-11-13T00:00:00Z", "--return_by", "2026-11-14T00:00:00Z", "--actor", "t")
 	for _, c := range []struct {
 		args []string
 		want string
@@ -139,4 +141,29 @@ func TestRentedHandleIdentityIsFixed(t *testing.T) {
 	h.ok(t, "rented", "set", "spill-1", "--provider_id", "i-0new", "--actor", "t") // given from '': a new box of the same request
 	h.ok(t, "rented", "set", "lat-1", "--provider_id", "", "--actor", "t")
 	h.ok(t, "rented", "set", "lat-1", "--provider", "aws", "--market", "on-demand", "--actor", "t") // nothing held: free
+}
+
+// A box with no return_by is returned by no clock, so it is refused unless it stands on purpose; a standing record
+// needs none.
+func TestRentedStandingNeedsNoReturnBy(t *testing.T) {
+	t.Parallel()
+	h := newHarness()
+	h.ok(t, rentArgs("bench-ami", "--return_by", "", "--standing", "the bench image, kept for the next bench", "--provider_id", "", "--spot_request", "", "--market", "on-demand", "--resources", "snap-1,ami-1", "--region", "us-east-1")...)
+	out := h.ok(t, "rented", "show", "bench-ami")
+	assert.Contains(t, out, `region=us-east-1 resources=ami-1,snap-1 standing="the bench image, kept for the next bench"`)
+	code, _, errs := h.run(t, "rented", "set", "bench-ami", "--standing", "", "--actor", "t")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, errs, "rented bench-ami has no --return_by")
+}
+
+// A record that still names resources (an Elastic IP, a volume) is not removed: they bill after the box is gone.
+func TestRentedRowWithResourcesIsNotRemoved(t *testing.T) {
+	t.Parallel()
+	h := newHarness()
+	h.ok(t, rentArgs("spill-1", "--provider_id", "", "--spot_request", "", "--resources", "eipalloc-1")...)
+	code, _, errs := h.run(t, "rented", "remove", "spill-1", "--actor", "t")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, errs, "rented spill-1 still has resources eipalloc-1 at aws, which may bill;")
+	h.ok(t, "rented", "set", "spill-1", "--resources", "", "--actor", "t")
+	h.ok(t, "rented", "remove", "spill-1", "--actor", "t")
 }

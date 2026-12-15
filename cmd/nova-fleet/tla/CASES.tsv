@@ -42,3 +42,7 @@ WslWatchTraceBrokenWedgedWorker.cfg	WslWatchTrace.tla	invariant	TraceMatches	che
 WslWatchTraceBrokenOldClassify.cfg	WslWatchTrace.tla	invariant	TraceMatches	check
 WslWatchTraceBrokenAnyReply.cfg	WslWatchTrace.tla	invariant	TraceMatches	check
 WslWatchTraceBrokenHostOnly.cfg	WslWatchTrace.tla	invariant	TraceMatches	check
+RentedReap.cfg	RentedReap.tla	pass	-	ignore-terminal
+RentedReapBrokenNoDeadline.cfg	RentedReap.tla	invariant	NotBeforeDeadline	ignore-terminal
+RentedReapBrokenStanding.cfg	RentedReap.tla	invariant	NeverStanding	ignore-terminal
+RentedReapBrokenUnmatched.cfg	RentedReap.tla	invariant	OnlyExact	ignore-terminal

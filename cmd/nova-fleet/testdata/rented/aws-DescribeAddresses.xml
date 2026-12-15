@@ -1,0 +1,4 @@
+<DescribeAddressesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>r3</requestId><addressesSet>
+<item><publicIp>198.51.100.9</publicIp><allocationId>eipalloc-0orphan</allocationId><domain>vpc</domain></item>
+<item><publicIp>198.51.100.4</publicIp><allocationId>eipalloc-0bench</allocationId><domain>vpc</domain><instanceId>i-0bench</instanceId><associationId>eipassoc-0bench</associationId></item>
+</addressesSet></DescribeAddressesResponse>

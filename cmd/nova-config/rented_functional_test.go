@@ -75,7 +75,7 @@ func TestFunctionalOldStore(t *testing.T) {
 	assert.Contains(t, errs, "cannot share its name with machine old-1")
 
 	_, err = c.Exec(ctx, `DELETE FROM config.rented WHERE name = 'spill-1'`)
-	assert.ErrorContains(t, err, "still has a box or spot request", "the store keeps a record that holds a handle, whoever deletes it")
+	assert.ErrorContains(t, err, "still has a box, spot request or resources", "the store keeps a record that holds a handle, whoever deletes it")
 	_, err = c.Exec(ctx, `UPDATE config.rented SET provider_id = '', spot_request = '' WHERE name = 'spill-1'`)
 	require.NoError(t, err)
 	_, err = c.Exec(ctx, `DELETE FROM config.rented WHERE name = 'spill-1'`)
@@ -107,7 +107,7 @@ func TestFunctionalRentedRace(t *testing.T) {
 		done := make(chan error, 1)
 		_, errA := ta.Exec(ctx, `INSERT INTO config.machines (name, "user") VALUES ($1, 'nova')`, name)
 		go func() {
-			_, err := tb.Exec(ctx, `INSERT INTO config.rented (name, provider, market, purpose, rented_by, rented_at) VALUES ($1, 'aws', 'on-demand', 'p', 'a', '2026-11-13T00:00:00Z')`, name)
+			_, err := tb.Exec(ctx, `INSERT INTO config.rented (name, provider, market, purpose, rented_by, rented_at, return_by) VALUES ($1, 'aws', 'on-demand', 'p', 'a', '2026-11-13T00:00:00Z', '2026-11-14T00:00:00Z')`, name)
 			if err == nil {
 				err = tb.Commit(ctx)
 			}
@@ -135,7 +135,7 @@ func TestFunctionalRentedFixed(t *testing.T) {
 	c, err := pgx.Connect(ctx, dsn)
 	require.NoError(t, err)
 	defer func() { _ = c.Close(ctx) }() // ignored: closing the check connection
-	_, err = c.Exec(ctx, `INSERT INTO config.rented (name, provider, provider_id, purpose, rented_by, rented_at) VALUES ('lat-1', 'latitude', 'sv_1', 'p', 'a', '2026-11-13T00:00:00Z')`)
+	_, err = c.Exec(ctx, `INSERT INTO config.rented (name, provider, provider_id, purpose, rented_by, rented_at, return_by) VALUES ('lat-1', 'latitude', 'sv_1', 'p', 'a', '2026-11-13T00:00:00Z', '2026-11-14T00:00:00Z')`)
 	require.NoError(t, err)
 	for _, set := range []string{`provider = 'aws', market = 'on-demand'`, `provider_id = 'sv_2'`, `name = 'lat-2'`} {
 		_, err = c.Exec(ctx, `UPDATE config.rented SET `+set+` WHERE name = 'lat-1'`)
@@ -146,9 +146,9 @@ func TestFunctionalRentedFixed(t *testing.T) {
 	_, err = c.Exec(ctx, `UPDATE config.rented SET provider = 'aws', market = 'on-demand' WHERE name = 'lat-1'`)
 	assert.NoError(t, err, "with nothing held it is free")
 
-	_, err = c.Exec(ctx, `INSERT INTO config.rented (name, provider, provider_id, purpose, rented_by, rented_at) VALUES ('lat-3', 'latitude', 'sv_3', 'p', 'a', '2026-11-13T00:00:00Z')`)
+	_, err = c.Exec(ctx, `INSERT INTO config.rented (name, provider, provider_id, purpose, rented_by, rented_at, return_by) VALUES ('lat-3', 'latitude', 'sv_3', 'p', 'a', '2026-11-13T00:00:00Z', '2026-11-14T00:00:00Z')`)
 	require.NoError(t, err)
-	_, err = c.Exec(ctx, `INSERT INTO config.rented (name, provider, provider_id, purpose, rented_by, rented_at) VALUES ('lat-4', 'latitude', 'sv_3', 'p', 'a', '2026-11-13T00:00:00Z')`)
+	_, err = c.Exec(ctx, `INSERT INTO config.rented (name, provider, provider_id, purpose, rented_by, rented_at, return_by) VALUES ('lat-4', 'latitude', 'sv_3', 'p', 'a', '2026-11-13T00:00:00Z', '2026-11-14T00:00:00Z')`)
 	assert.ErrorContains(t, err, "rented_box", "one record per box")
 	_, err = c.Exec(ctx, `TRUNCATE config.rented`)
 	assert.ErrorContains(t, err, "never emptied at once", "a truncate, which fires no row trigger, is refused")
@@ -158,6 +158,13 @@ func TestFunctionalRentedFixed(t *testing.T) {
 	require.NoError(t, err)
 	_, err = c.Exec(ctx, `TRUNCATE config.rented`)
 	assert.ErrorContains(t, err, "never emptied at once", "and refused when empty too")
+
+	_, err = c.Exec(ctx, `INSERT INTO config.rented (name, provider, purpose, rented_by, rented_at) VALUES ('h-1', 'hetzner', 'p', 'a', '2026-11-13T00:00:00Z')`)
+	assert.ErrorContains(t, err, "rented_returned", "a box no clock returns is refused, whoever writes")
+	_, err = c.Exec(ctx, `INSERT INTO config.rented (name, provider, purpose, rented_by, rented_at, standing, resources) VALUES ('h-1', 'hetzner', 'p', 'a', '2026-11-13T00:00:00Z', 'kept on purpose', 'primary_ip:1')`)
+	require.NoError(t, err, "a standing one needs no return_by")
+	_, err = c.Exec(ctx, `DELETE FROM config.rented WHERE name = 'h-1'`)
+	assert.ErrorContains(t, err, "still has a box, spot request or resources", "a record still naming resources is kept")
 
 	// The ordered case: A, serializable, takes its snapshot; B, read committed, adds machine m-ser and commits; A
 	// then adds an aws box m-ser. A's snapshot cannot see B's row, so A is refused for its isolation.
@@ -170,7 +177,7 @@ func TestFunctionalRentedFixed(t *testing.T) {
 	require.NoError(t, tx.QueryRow(ctx, `SELECT count(*) FROM config.machines`).Scan(&n)) // takes the snapshot
 	_, err = b.Exec(ctx, `INSERT INTO config.machines (name, "user") VALUES ('m-ser', 'nova')`)
 	require.NoError(t, err)
-	_, err = tx.Exec(ctx, `INSERT INTO config.rented (name, provider, market, purpose, rented_by, rented_at) VALUES ('m-ser', 'aws', 'on-demand', 'p', 'a', '2026-11-13T00:00:00Z')`)
+	_, err = tx.Exec(ctx, `INSERT INTO config.rented (name, provider, market, purpose, rented_by, rented_at, return_by) VALUES ('m-ser', 'aws', 'on-demand', 'p', 'a', '2026-11-13T00:00:00Z', '2026-11-14T00:00:00Z')`)
 	assert.ErrorContains(t, err, "runs at read committed", "a write whose snapshot predates the lock is refused")
 	_ = tx.Rollback(ctx) // ignored: the transaction failed
 }

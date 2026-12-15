@@ -203,6 +203,65 @@ marks a box kept beyond its `return_by`. A `hetzner` box (Hetzner Cloud, billed 
 {...}}`. A record that cannot be read is one line naming nova-config's own error; a nova-config on PATH older than the
 rented rows has no `rented` verb, and its refusal is passed on, never read as a fleet with none rented.
 
+### Return by the clock: check, reap, renew
+
+A rented box is a lease: `reap` returns it at its `return_by` unless someone `renew`s it first, and `check` finds
+what bills with no record. Both read the record and the machine rows through nova-config, and list the vendors whose
+key is in the environment: `aws` (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`; every region EC2 says is enabled:
+instances, Elastic IPs attached or not, volumes, the account's snapshots and images, spot fleets and spot requests),
+`hetzner` (`HETZNER_CLOUD_TOKEN`: Hetzner Cloud servers and primary IPs) and `latitude` (`LATITUDE_API_KEY`:
+servers). `check` only reads; give it read-only keys where the vendor has them.
+
+```sh
+nova-secrets exec --only NOVA_PG_PASSWORD,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,HETZNER_CLOUD_TOKEN -- nova-fleet rented check
+nova-secrets exec --only NOVA_PG_PASSWORD,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,HETZNER_CLOUD_TOKEN -- nova-fleet rented reap --dry-run
+nova-secrets exec --only NOVA_PG_PASSWORD -- nova-fleet rented renew bench-1 --until +12h --why 'the load test runs overnight'
+```
+
+```text
+RENTED PAST bench-1 provider=aws id=i-0bench overdue=1h30m return_by=2026-11-13T09:00:00Z rate=0.5 usd/h cost=1.00 cost_past_due=0.75 purpose="bench"
+RENTED DUE spill-h provider=hetzner id=101 in=3h00m return_by=2026-11-13T12:00:00Z rate=0.008 usd/h: it is returned then unless renewed: nova-fleet rented renew spill-h --until <time> --why <reason>
+RENTED ORPHAN aws eip eipalloc-0orphan region=us-east-1 name=- state=unattached rate=0.005 usd/h (3.65 usd/mo) age=-: no record names it; name it in its record (nova-config rented set <name> --resources <ids>) or delete it at aws
+RENTED GONE gone-1 aws i-0dead region=us-east-1: the record names it and aws lists none; once it is returned, clear it from the record: nova-config rented set gone-1 (--provider_id '' | --spot_request '' | --resources <the rest>)
+RENTED STANDING bench-image aws image ami-0bench region=us-east-1 rate=0 usd/h (0.00 usd/mo) reason="the bench image, kept for the next bench"
+RENTED CHECK findings=4 records=5 resources=14 standing=1 vendors=aws,hetzner at=2026-11-13T10:30:00Z
+```
+
+- **check** finds, on the record's clock: a box past its `return_by` (`PAST`: how far, its cost since), one due within
+  12 hours and again within one (`DUE`, naming the renew command), and one with neither `return_by` nor `standing`
+  (`NO-RETURN-BY`). At the vendors: whatever bills and no record accounts for (`ORPHAN`, with its rate an hour and a
+  month and its age), a record's handle the vendor lists no more (`GONE`), a listing that failed (`UNLISTED`: nothing
+  there is proven clean) and a record at a vendor whose key was not given (`UNVERIFIED`). A resource is accounted for
+  when a record names it (`provider_id`, `spot_request`, `resources`), when it is a fleet machine (a server whose name
+  or public address is a machine row's), or when it belongs to one that is: a volume on a named instance, an instance
+  of a named spot fleet, a primary IP on a matched server, a snapshot of a named image. An Elastic IP is accounted for
+  only by name: it bills alone once its instance goes. A resource kept on purpose is a record with `standing` (a
+  bench image and its snapshot); its lines are `STANDING`, never findings. AWS's rates are its us-east-1 list prices
+  (an instance's is the record's `price`); Hetzner's are its own, in euros.
+- **reap** returns every record past its `return_by` that is not `standing`: exactly the handles the record names,
+  each matched to one listed resource by id, by the record's `region` and by name (a server's name, an instance's
+  `Name` tag, is the record's), never a fleet machine's or one another record names. An instance is terminated, an
+  Elastic IP disassociated and released, a volume or snapshot deleted, an image deregistered, a spot fleet cancelled
+  with its instances, a spot request cancelled, a Hetzner server or primary IP and a Latitude server deleted. A volume
+  or primary IP still on the record's own box waits for it to let go: the run lists again every 30 seconds, ten
+  times at most, and the next run goes on. Once nothing the record names is listed, its `closed` line (when, and the
+  final cost) is written, its handles cleared and the record removed; the history keeps it. A handle it cannot match
+  exactly is `UNMATCHED` and never touched; a refused return is `RETURN-FAILED`; both keep the record. `--dry-run`
+  returns nothing and prints `WOULD-RETURN`.
+- **renew** moves `return_by` later (`--until` an RFC 3339 time, or `+12h`) and writes `renewal`: who (`--by`, default
+  `NOVA_ACTOR`, else the login), when, why, and the old and new times; a standing record, a time not after now and a
+  record that does not exist are refused.
+
+**Alerts.** `--mail-to a,b --mail-from <address> --smtp <host:port> --smtp-password-env <NAME> --state <file>` (all
+or none) mails the findings through a submission server, STARTTLS required, logged in as `--mail-from`: each finding
+when first seen and again every 6 hours while it lasts, then one `CLEARED` mail once it is gone; a reap's `RETURNED`
+lines are mailed once. `--state` is where what was mailed is kept between runs. A mail that cannot be sent exits 2
+and keeps the state, so the next run sends it.
+
+**Scheduled.** A `service` row with `every 3600` on an always-on machine runs both each hour, its keys handed by its
+seat (`services`): `nova-fleet rented reap <mail flags> --state <reap state>; nova-fleet rented check <mail flags>
+--state <check state>`. Exit: 0 clean, 1 findings, 2 could not run.
+
 ## Commit guard
 
 `commit-guard` refuses a commit an AI made under a person's identity: its author or committer address is one the

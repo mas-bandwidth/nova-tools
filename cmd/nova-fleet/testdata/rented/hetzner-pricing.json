@@ -1,0 +1,1 @@
+{"pricing":{"currency":"EUR","vat_rate":"19.000000","primary_ips":[{"type":"ipv4","prices":[{"location":"fsn1","price_hourly":{"net":"0.0006722689","gross":"0.0008000000000000"},"price_monthly":{"net":"0.50","gross":"0.5950000000000000"}}]},{"type":"ipv6","prices":[{"location":"fsn1","price_hourly":{"net":"0","gross":"0"},"price_monthly":{"net":"0","gross":"0"}}]}]}}
