@@ -555,8 +555,8 @@ func TestRefusals(t *testing.T) {
 		{[]string{"set", "--slots", "2", "--exclusive"}, "nova-reserve set: set takes no --exclusive; it takes --slots, --dir; run: nova-reserve set -h"},
 		{[]string{"status", "extra"}, `nova-reserve status: unexpected "extra"; a command goes after --; run: nova-reserve status -h`},
 		{[]string{"--why", "", "--", "x"}, `nova-reserve: --why wants text, not ""; run: nova-reserve -h`},
-		{[]string{"help", "nope"}, `nova-reserve help: help takes one of run, status, set, not "nope"; run: nova-reserve -h`},
-		{[]string{"no-such-verb"}, "nova-reserve: unknown verb \"no-such-verb\"; verbs: run, status, set, help; a command goes after --: nova-reserve -- no-such-verb; run: nova-reserve help"},
+		{[]string{"help", "nope"}, `nova-reserve help: help takes one of run, status, set, follow, not "nope"; run: nova-reserve -h`},
+		{[]string{"no-such-verb"}, "nova-reserve: unknown verb \"no-such-verb\"; verbs: run, status, set, follow, help; a command goes after --: nova-reserve -- no-such-verb; run: nova-reserve help"},
 		{[]string{"--card", "x", "--", "true"}, "nova-reserve: unknown flag --card; run: nova-reserve -h"},
 	} {
 		h := newHarness(t)
