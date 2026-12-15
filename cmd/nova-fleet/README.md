@@ -488,8 +488,8 @@ nova_service_path: "{{ nova_bin_dir }}:/usr/local/bin:/usr/bin:/bin"
 
 ## install
 
-A release is a git tag `v*` on this repository: eight binaries (nova-bus, nova-cairn, nova-config, nova-sandbox,
-nova-secrets, nova-reserve, nova-fleet, nova-roadmap) for linux/amd64, linux/arm64 and darwin/arm64, each asset
+A release is a git tag `v*` on this repository: nine binaries (nova-bus, nova-cairn, nova-config, nova-sandbox,
+nova-secrets, nova-reserve, nova-fleet, nova-roadmap, nova-release) for linux/amd64, linux/arm64 and darwin/arm64, each asset
 `<tool>_<tag>_<os>_<arch>`, with one `SHA256SUMS`. The play reads `SHA256SUMS`, downloads each asset and checks
 its digest before putting it in place. A binary that already holds the digest is left alone, so a second run changes
 nothing and `--check --diff` is clean. There is no default version, and a platform the release does not ship is
@@ -498,7 +498,7 @@ refused before anything is written.
 | Variable | Default | |
 |---|---|---|
 | `nova_tools_version` | none, required | the tag, `vX.Y.Z` |
-| `nova_tools_names` | the eight tools | which tools to install (and which `argv[0]` services prefixes) |
+| `nova_tools_names` | every tool but nova-release, which goes only where releases are made (name it) | which tools to install (and which `argv[0]` services prefixes) |
 | `nova_bin_dir` | `~/.local/bin` | where they go; v2 binaries replace v1's of the same name there, so a v1 sprint still running from it stops working after `up` (accepted) |
 | `nova_tools_repo` | `mas-bandwidth/nova-tools` | whose release (`--repo`); `--names` is `nova_tools_names`, empty for every binary listed |
 | `nova_tools_release_url` | `nova_tools_repo`'s GitHub releases | `<base>/<tag>/<asset>` |
@@ -521,7 +521,7 @@ before it is copied):
 
 ```
 v=local; mkdir -p dist
-for t in bus cairn config fleet reserve roadmap sandbox secrets; do
+for t in bus cairn config fleet release reserve roadmap sandbox secrets; do
   for p in linux/amd64 linux/arm64 darwin/arm64; do
     GOOS=${p%/*} GOARCH=${p#*/} CGO_ENABLED=0 go build -trimpath -o dist/nova-${t}_${v}_${p%/*}_${p#*/} ./cmd/nova-$t
   done

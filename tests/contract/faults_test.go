@@ -105,7 +105,7 @@ func buildTools() error {
 	os.MkdirAll(binDir, 0o755)
 	var wg sync.WaitGroup
 	errs := make(chan error, 16)
-	for _, tool := range []string{"bus", "cairn", "config", "fleet", "reserve", "roadmap", "sandbox", "secrets"} {
+	for _, tool := range []string{"bus", "cairn", "config", "fleet", "release", "reserve", "roadmap", "sandbox", "secrets"} {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -342,7 +342,7 @@ func (e *Env) command(ctx context.Context, tool string, args []string, sys bool)
 var remedyRe = regexp.MustCompile(`.*\brun: (\S.*)$`)
 
 var pasteable = map[string]bool{"git": true, "psql": true, "ssh": true, "ls": true, "file": true, "iconv": true, "mkdir": true, "chmod": true,
-	"age-keygen": true, "sops": true, "cd": true, "sudo": true}
+	"age-keygen": true, "sops": true, "cd": true, "sudo": true, "sed": true}
 
 func TestFaults(t *testing.T) {
 	tools := make([]string, 0, len(tables))

@@ -56,6 +56,13 @@ var toolSpecs = []toolSpec{
 		missing: []missingCase{{[]string{"machine", "list"}, []string{"--pg"}}, {[]string{"dash"}, []string{"--listen", "--index-listen", "--pg"}}}},
 	{dir: "fleet", verbs: [][]string{{"plays"}, {"show"}, {"check"}, {"up"}, {"rented"}, {"commit-guard"}, {"help"}},
 		missing: []missingCase{{[]string{"show"}, []string{"play or file name"}}, {[]string{"up"}, []string{"<name>=<address>", "--tools"}}}},
+	{dir: "release", verbs: [][]string{{"publish"}, {"baseline"}, {"watch"}, {"intake"}, {"app-create"}},
+		missing: []missingCase{
+			{[]string{"publish"}, []string{"<owner>/<repo>", "<tag>", "--gate", "--ledger", "--token-env"}},
+			{[]string{"baseline"}, []string{"<owner>/<repo>", "--ledger"}},
+			{[]string{"watch"}, []string{"--ledger", "--state", "--switched"}},
+			{[]string{"intake"}, []string{"<owner>/<repo>", "<pr>", "--gate", "--forgejo", "--forgejo-token-env", "--intake-ledger"}},
+			{[]string{"app-create"}, []string{"--org", "--name", "--listen"}}}},
 	{dir: "reserve", verbs: [][]string{{"set"}, {"status"}}, extra: []int{126, 127},
 		missing: []missingCase{{[]string{"status", "--dir", "@tmp/no-such-dir"}, []string{"--dir"}}}},
 	{dir: "sandbox", verbs: [][]string{{"check"}, {"probe"}, {"roots"}}, extra: []int{125, 126, 127},

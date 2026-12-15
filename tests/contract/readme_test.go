@@ -30,8 +30,8 @@ import (
 )
 
 var (
-	docTool    = regexp.MustCompile(`^nova-(bus|cairn|config|fleet|reserve|roadmap|sandbox|secrets)$`)
-	docRefusal = regexp.MustCompile(`^(nova-(?:bus|cairn|config|fleet|reserve|roadmap|sandbox|secrets))((?: [a-z][a-z-]*)*): (.*)$`)
+	docTool    = regexp.MustCompile(`^nova-(bus|cairn|config|fleet|release|reserve|roadmap|sandbox|secrets)$`)
+	docRefusal = regexp.MustCompile(`^(nova-(?:bus|cairn|config|fleet|release|reserve|roadmap|sandbox|secrets))((?: [a-z][a-z-]*)*): (.*)$`)
 	docReceipt = regexp.MustCompile(`^[A-Z]+ [a-z_]+=`) // nova-reserve: HELD mode=... is a receipt, not a refusal
 	shellLangs = map[string]bool{"sh": true, "bash": true, "shell": true, "console": true}
 	notAVerb   = regexp.MustCompile(`[<>\[\]{}|*$]|\.\.\.|^[A-Z_]+$`)
@@ -59,6 +59,7 @@ const (
 	needsHeld  = "a machine whose slots another process holds"
 	needsSeat  = "a secrets store sealed by sops"
 	needsData  = "a roadmap data file with that problem; the unit tests in cmd/nova-roadmap reach it"
+	needsGate  = "a git gate and a GitHub repository in that state; cmd/nova-release's unit and functional tests reach it"
 )
 
 // docRefusals is every refusal the docs quote, by its quoted text. A new one in a doc fails
@@ -73,6 +74,17 @@ var docRefusals = map[string]refusalCase{
 	`area "<id>" carries :text; prose lives in ROADMAP.md, written by hand, never in the data`: {tool: "roadmap", why: needsData},
 	`the page carries marker pairs for [...]; ...`:                                             {tool: "roadmap", why: needsData},
 	`nova-roadmap: REFUSED: OTHER.md: the page carries marker pairs for []; the data's :page :roadmaps are ["protocol" "clients"]. Each area needs its own pair of marker lines, each on a line of its own, in this order, wherever its table belongs on the page:`: {tool: "roadmap", why: needsData},
+	`nova-release publish: missing <owner>/<repo>, <tag>, --gate, --ledger, a GitHub writer (--token-env, or --app-id with --app-key-env); run: nova-release publish -h`:                                                                                            {tool: "release", argv: []string{"publish"}},
+	`nova-release publish: <tag> on the gate is a lightweight tag (it names commit <sha>); a release tag is annotated; run: ...`:                                                                                                                                    {tool: "release", why: needsGate},
+	`nova-release publish: GitHub's main (<sha>) is not an ancestor of <tag> (<sha>): publish only fast-forwards and never forces; run: ...`:                                                                                                                        {tool: "release", why: needsGate},
+	`nova-release publish: Forgejo's combined status for <sha> is "<state>" with <n> statuses; a release needs success with at least one; run: ...`:                                                                                                                 {tool: "release", why: needsGate},
+	`nova-release publish: the secret scan matched <n> added lines in <base>..<sha> (listed above, without their text); nothing was pushed; run: git show <commit> -- <file>`:                                                                                       {tool: "release", why: needsGate},
+	`nova-release publish: no release notes for <tag>: ...; run: nova-release help publish`:                                                                                                                                                                         {tool: "release", why: needsGate},
+	`nova-release publish: the notes (<file>) do not credit <credits>, brought in by intake and in this release; name each @login and #<pr>; run: ...`:                                                                                                              {tool: "release", why: needsGate},
+	`nova-release publish: <file> line <n> is malformed (<why>); a ledger is appended by nova-release only; run: sed -n '<n>p' <file>`:                                                                                                                              {tool: "release", why: "a ledger holding a malformed line; the fault contract's release rows reach it"},
+	`nova-release watch: <n> findings (listed on stdout); run: nova-release help watch`:                                                                                                                                                                             {tool: "release", why: needsGate},
+	`nova-release intake: the gate holds intake/gh-<pr> at <sha>, not the pull request's head <sha>; intake never forces; run: ...`:                                                                                                                                 {tool: "release", why: needsGate},
+	`nova-release app-create: stdout is a terminal, and the app's private key is written to stdout; pipe it into a secret store; run: ...`:                                                                                                                          {tool: "release", why: "a terminal on stdout, which the test's pipe is not; cmd/nova-release's unit tests reach it"},
 	`nova-sandbox: bad_read: ...`: {tool: "sandbox", argv: []string{"--read", "@tmp/none", "--", "true"}},
 	`nova-cairn append: store "<dir>" does not exist; open it first, or fix --store`: {tool: "cairn",
 		argv: []string{"append", "--store", "@tmp/none", "--session", "s", "--entry", "e", "--text", "t"}},
@@ -257,7 +269,7 @@ func TestFunctionalGuideBuildLines(t *testing.T) {
 			continue
 		}
 		found++
-		for _, tool := range []string{"bus", "cairn", "config", "fleet", "reserve", "roadmap", "sandbox", "secrets"} {
+		for _, tool := range []string{"bus", "cairn", "config", "fleet", "release", "reserve", "roadmap", "sandbox", "secrets"} {
 			t.Run("line"+itoa(i+1)+"/"+tool, func(t *testing.T) {
 				t.Parallel()
 				work := t.TempDir()
