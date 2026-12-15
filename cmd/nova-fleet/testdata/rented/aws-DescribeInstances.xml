@@ -1,0 +1,5 @@
+<DescribeInstancesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>r2</requestId><reservationSet>
+<item><instancesSet><item><instanceId>i-0bench</instanceId><instanceType>m7i.large</instanceType><instanceState><code>16</code><name>running</name></instanceState><launchTime>1969-12-31T22:16:40.000Z</launchTime><ipAddress>198.51.100.4</ipAddress><tagSet><item><key>Name</key><value>bench-1</value></item></tagSet></item>
+<item><instanceId>i-0dead</instanceId><instanceType>t3.micro</instanceType><instanceState><code>48</code><name>terminated</name></instanceState></item></instancesSet></item>
+<item><instancesSet><item><instanceId>i-0fleet</instanceId><instanceType>c7i.large</instanceType><instanceState><code>16</code><name>running</name></instanceState><tagSet><item><key>aws:ec2spot:fleet-request-id</key><value>sfr-0fleet</value></item></tagSet></item></instancesSet></item>
+</reservationSet></DescribeInstancesResponse>

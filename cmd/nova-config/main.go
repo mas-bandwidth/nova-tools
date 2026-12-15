@@ -285,7 +285,7 @@ func runKind(ctx context.Context, k *kind, verb string, args []string, d deps, s
 	// A rented record goes only once nothing at the provider can bill: no box, and no spot request that could still
 	// fulfil one. An empty instance id alone proves nothing.
 	if handles := rentHandles(cur); k.name == "rented" && op == "remove" && handles != "" {
-		return refused("rented %s still has %s at %s, which may bill; return it, which removes this record once each is gone at the provider (or, once each is gone, clear it: nova-config rented set %s --provider_id '' --spot_request ''); run: nova-fleet rented", name, handles, cur.F["provider"], name)
+		return refused("rented %s still has %s at %s, which may bill; return it, which removes this record once each is gone at the provider (or, once each is gone, clear it: nova-config rented set %s --provider_id '' --spot_request '' --resources ''); run: nova-fleet rented", name, handles, cur.F["provider"], name)
 	}
 	if op == "add" {
 		before = Row{}

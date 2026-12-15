@@ -1,0 +1,3 @@
+<DescribeImagesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>r6</requestId><imagesSet>
+<item><imageId>ami-0bench</imageId><name>bench-image</name><imageState>available</imageState><creationDate>1969-12-30T00:00:00.000Z</creationDate><blockDeviceMapping><item><deviceName>/dev/sda1</deviceName><ebs><snapshotId>snap-0ami</snapshotId><volumeSize>30</volumeSize></ebs></item></blockDeviceMapping></item>
+</imagesSet></DescribeImagesResponse>

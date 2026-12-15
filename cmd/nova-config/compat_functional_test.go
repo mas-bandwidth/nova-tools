@@ -229,7 +229,7 @@ func TestFunctionalHetzner(t *testing.T) {
 
 	env := map[string]string{"NOVA_PG_DSN": dsn}
 	code, _, errs := realRun(t, env, "rented", "add", "virtualgo", "--provider", "hetzner", "--provider_id", "12345678", "--price", "0.016", "--price_from", "recalled",
-		"--purpose", "Virtual Go game backend", "--rented_by", "alice", "--rented_at", "2026-12-14T15:00:00Z", "--actor", "a")
+		"--purpose", "Virtual Go game backend", "--rented_by", "alice", "--rented_at", "2026-12-14T15:00:00Z", "--standing", "the game backend", "--actor", "a")
 	require.Equal(t, 0, code, errs)
 	_, err = c.Exec(ctx, `INSERT INTO config.rented (name, provider, market, purpose, rented_by, rented_at) VALUES ('hz-spot', 'hetzner', 'spot', 'p', 'alice', '2026-12-14T15:00:00Z')`)
 	assert.Error(t, err, "a market is an aws box's (rented_market)")

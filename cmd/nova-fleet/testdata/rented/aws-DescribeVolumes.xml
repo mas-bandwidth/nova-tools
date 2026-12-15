@@ -1,0 +1,4 @@
+<DescribeVolumesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>r4</requestId><volumeSet>
+<item><volumeId>vol-0root</volumeId><size>30</size><volumeType>gp3</volumeType><status>in-use</status><createTime>1969-12-31T22:16:40.000Z</createTime><attachmentSet><item><volumeId>vol-0root</volumeId><instanceId>i-0bench</instanceId><deleteOnTermination>true</deleteOnTermination></item></attachmentSet></item>
+<item><volumeId>vol-0fleet</volumeId><size>8</size><volumeType>gp3</volumeType><status>in-use</status><attachmentSet><item><volumeId>vol-0fleet</volumeId><instanceId>i-0fleet</instanceId></item></attachmentSet></item>
+</volumeSet></DescribeVolumesResponse>

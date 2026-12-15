@@ -248,13 +248,18 @@ record first, then makes the box.
 
 | Field | Meaning |
 |---|---|
-| `provider` | `latitude`, `aws` or `hetzner` (Hetzner Cloud: billed by the hour up to a monthly cap; `price` is still its US dollars an hour, and a box kept standing may have no `return_by`); required. A store made before `hetzner` takes it once `nova-config schema` is applied again: the provider check, `rented_provider_check`, is replaced. |
+| `provider` | `latitude`, `aws` or `hetzner` (Hetzner Cloud: billed by the hour up to a monthly cap; `price` is still its US dollars an hour, and a box kept on purpose has `standing` and no `return_by`); required. A store made before `hetzner` takes it once `nova-config schema` is applied again: the provider check, `rented_provider_check`, is replaced. |
 | `provider_id` | The box's id at its provider (a Latitude server id, an AWS instance id, a Hetzner Cloud server id). A rented box is not removed while it has a `provider_id` or a `spot_request` (a spot request with no box yet, or one left after its box went, can still fulfil a billing box); once each is gone at the provider, clear it, then `remove`. |
 | `market`, `spot_request` | `aws` only, and an `aws` box needs `market`: `on-demand` or `spot`, and a spot box's spot request id (refused unless `market` is `spot`). |
 | `address`, `user` | What ssh reaches it at, and as whom. |
 | `price`, `price_from` | US dollars an hour, a decimal such as `4.06`, and where it came from: `provider` (read from the provider) or `recalled` (not read: given by hand). One without the other is refused. |
 | `purpose` | One line: what the box is rented for; required. |
-| `rented_by`, `rented_at`, `return_by` | Who rented it, when, and when it is to be returned: RFC 3339 times, written back in UTC; `rented_by` and `rented_at` are required, and a `return_by` before `rented_at` is refused. |
+| `rented_by`, `rented_at`, `return_by` | Who rented it, when, and when it is to be returned: RFC 3339 times, written back in UTC; `rented_by` and `rented_at` are required, and a `return_by` before `rented_at` is refused. A record with neither `return_by` nor `standing` is refused: `nova-fleet rented reap` returns the box at `return_by` unless `nova-fleet rented renew` moved it. |
+| `region` | Where its handles live: the AWS region, or the provider's location. |
+| `resources` | The other handles the box holds that can bill, a comma list: AWS ids (`eipalloc-`, `vol-`, `snap-`, `ami-`, `sfr-`), or `primary_ip:<id>` at `hetzner`. A record that holds any is not removed, like one with a `provider_id`. `nova-fleet rented reap` returns exactly these, the `provider_id` and the `spot_request`, and nothing else. |
+| `standing` | One line: why the box is kept on purpose (a standing box, an image kept for benches). A standing record is never returned by the clock and needs no `return_by`; `nova-fleet rented check` still matches its handles at the provider. |
+| `renewal` | One line written by `nova-fleet rented renew`: who moved `return_by`, when, and why. |
+| `closed` | One line written by `nova-fleet rented reap` as it returns the box, just before the record is removed: when, and the final cost. |
 
 ```text
 nova-config rented add spill-1 --provider aws --provider_id i-0abc --market spot --spot_request sir-1 --address 203.0.113.7 --user ubuntu --price 0.59 --price_from provider --purpose 'load pair rows' --rented_by alice --rented_at 2026-11-13T05:00:00Z --return_by 2026-11-13T09:00:00Z --actor ops

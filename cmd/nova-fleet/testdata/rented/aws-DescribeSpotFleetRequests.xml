@@ -1,0 +1,4 @@
+<DescribeSpotFleetRequestsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>r7</requestId><spotFleetRequestConfigSet>
+<item><spotFleetRequestId>sfr-0fleet</spotFleetRequestId><spotFleetRequestState>active</spotFleetRequestState></item>
+<item><spotFleetRequestId>sfr-0old</spotFleetRequestId><spotFleetRequestState>cancelled</spotFleetRequestState></item>
+</spotFleetRequestConfigSet></DescribeSpotFleetRequestsResponse>
