@@ -66,12 +66,20 @@
       run: dscl . -read /Users/<name> (or /Groups/<name>) to see who holds it, then choose free ids in
       -e '{"ai_users_macos_users": [...]}' on every Mac, or remove an AI from admin with dseditgroup -o edit -d <name> admin
 
+- name: each AI's git identity, checked before the first write
+  ansible.builtin.include_tasks: "{{ role_path }}/../ai-logins/tasks/git-identity-check.yml"
+  vars: { ai_git_names: "{{ ai_users_macos_users | map(attribute='name') | list }}" }
+
 - name: the users, their groups, their homes and the shared group
   ansible.builtin.script: { cmd: "ai-users.sh {{ 'plan' if ansible_check_mode else 'apply' }} {{ ai_users_macos_args }}", executable: /bin/sh }
   become: true
   register: ai_users_macos_apply
   changed_when: ai_users_macos_apply.stdout_lines | select('match', '^CHANGE ') | list | length > 0
   check_mode: false
+
+- name: each AI's own git identity
+  ansible.builtin.include_tasks: "{{ role_path }}/../ai-logins/tasks/git-identity.yml"
+  vars: { ai_git_home_root: /Users }
 
 # The Nexus server runs as its person and starts each AI's harness as that AI's own user: one sudo rule per AI, the
 # AI the run-as user (never root, never ALL), the whole argv fixed (templates/nexus-ai.sudoers.j2, the fleet's copy
@@ -432,6 +440,7 @@
       created={{ ai_users_macos_created | join(',') or 'none' }} changes={{ ai_users_macos_changes | length }}
       {{ ai_users_macos_group }}={{ ai_users_macos_gid }}
       ssh-config={{ (ai_users_macos_ssh_config.results + ai_users_macos_names_copy.results) | selectattr('changed', 'defined') | selectattr('changed') | list | length }}
+      git={{ ai_git_receipt | default('-') }}
       sshd-forwarding={{ 'written' if ai_users_macos_sshd_dropin_write.changed else 'ok' }}
       authorized_keys={{ ai_users_macos_authorized.results | selectattr('changed', 'defined') | selectattr('changed') | list | length }}
       keys={{ ('copied:' ~ (ai_users_macos_keys.results | selectattr('changed', 'defined') | selectattr('changed') | list | length)) if inventory_hostname == ai_users_macos_keys_host else 'none-here' }}

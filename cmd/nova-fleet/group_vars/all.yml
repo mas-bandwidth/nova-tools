@@ -381,3 +381,7 @@ nova_ssh_names_ai_key: "{{ lookup('ansible.builtin.env', 'HOME') }}/.config/nova
 nova_ssh_names_ai_secret: "ID_{NAME}"
 # The groups an AI's login (ai-logins.yml) is never in: each is root in effect or reads what only root should.
 nova_ssh_privileged_groups: [root, sudo, admin, wheel, adm, docker, lxd, libvirt, kvm, disk, shadow]
+
+# Each AI login's git address, <name>@<this>, unless its nova_ai_logins entry gives git_email (README "ai-logins",
+# "Git identity"): every commit an AI makes is its own, never a person's.
+nova_ai_git_domain: robotgamedevelopers.ai

@@ -2025,6 +2025,17 @@ Per machine, as root:
 | `/home/<name>`, `~/.ssh` | `<name>:<name>` `0700` |
 | `~/.ssh/authorized_keys` | `0600`, its own keys and nothing else (the whole file) |
 | `/etc/sudoers.d/90-nova-ai-<name>` | only for `sudo: true`: `<name> ALL=(ALL:ALL) NOPASSWD: ALL`, `root:root` `0440`, read by `visudo -cf` before it is installed |
+| `~/.gitconfig` `user.name`, `user.email` | the AI's own git identity (below); every other line of the file is left |
+
+**Git identity.** Every commit an AI makes is its own, never a person's (`commit-guard` refuses an AI-marked commit
+under a guarded person's address, and the cause is a login that commits as one): each login's `~/.gitconfig` gets
+`user.name` and `user.email`, the entry's `git_name` and `git_email`, or by default the name capitalised and
+`<name>@<nova_ai_git_domain>` (`robotgamedevelopers.ai`, `group_vars/all.yml`), as in
+`{ name: rowan, key: ..., git_email: rowan@mas-bandwidth.com }`. A name that is not plain, an address that is not one,
+two AIs with one address, or an address of `nova_push_guard_people` (when the run is given them) refuses the run before
+anything is written (`AI-GIT-IDENTITY REFUSED`). `ai-users-macos` gives each AI user the same, in `/Users/<name>`. The
+receipt's `git=<login>=<address> <unchanged|changed|would-change>...` names each. **Rollback:** `git config --file
+~<name>/.gitconfig --unset user.name` and `--unset user.email`.
 
 A `90-nova-ai-*` drop-in whose name has no sudo in the list is removed. An AI without sudo is root through no other login: a line of any
 other login's `~/.ssh/authorized_keys` (root, the fleet login, a person's, a provider's) that holds any of those AIs'
@@ -2038,7 +2049,7 @@ or a sudo login that sudo does not let run all, stops the run (`AI-LOGINS STOP <
 nothing. A login of a name the list no longer has is left as it is and named `stale`. One line per machine:
 
 ```
-AI-LOGINS <machine> logins=<names> sudo=<names> withheld=<names (WSL: interop is root)|-> pq-keys=<yes|no (...)> stale=<names|-> removed=<name-key-from-login,...|->
+AI-LOGINS <machine> logins=<names> sudo=<names> withheld=<names (WSL: interop is root)|-> pq-keys=<yes|no (...)> stale=<names|-> git=<login>=<address> <state>... removed=<name-key-from-login,...|->
 ```
 
 `pq-keys` is whether the running sshd (nova-sshd where `openssh` switched the machine, else the distro's) takes a
@@ -3438,6 +3449,7 @@ It runs on every machine whose row's `os` is `darwin` (others end before anythin
 | group `<name>` | `PrimaryGroupID` the uid, `Password *`, `RealName` "AI `<name>`": a private group, never `staff` |
 | user `<name>` | `UniqueID` and `PrimaryGroupID` the uid, `UserShell` `/bin/zsh`, `NFSHomeDirectory` `/Users/<name>`, `IsHidden 1`, `Password *`, no `AuthenticationAuthority`; in no group `admin`, so no sudo |
 | `/Users/<name>` | `<name>:<name>` `0700`, made with `mkdir` (no template) |
+| `/Users/<name>/.gitconfig` `user.name`, `user.email` | the AI's own git identity, as `ai-logins` gives it ("Git identity" there), from the same `nova_ai_logins` |
 
 | AI | uid = gid |
 |---|---|

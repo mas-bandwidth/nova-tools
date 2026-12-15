@@ -1,0 +1,31 @@
+---
+# Each AI login's own git identity (README "ai-logins", "Git identity"): resolved and checked before the role's first
+# write. Included by ai-logins and ai-users-macos with ai_git_names, the logins the role makes here. From
+# nova_ai_logins: an entry's git_name and git_email, or the login's name capitalised and <name>@nova_ai_git_domain.
+
+- name: each AI login's git identity
+  ansible.builtin.set_fact:
+    ai_git_identities: >-
+      {%- set out = [] -%}
+      {%- for n in ai_git_names -%}
+      {%-   set e = (nova_ai_logins | default([]) | selectattr('name', 'equalto', n) | list + [{}]) | first -%}
+      {%-   set _ = out.append({'login': n, 'name': (e.git_name | default(n | capitalize)) | string,
+                                'email': (e.git_email | default(n ~ '@' ~ nova_ai_git_domain)) | string}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: every git identity is an AI's own, never a person's
+  ansible.builtin.assert:
+    that: ai_git_refused | length == 0
+    quiet: true
+    fail_msg: "AI-GIT-IDENTITY REFUSED {{ ai_git_refused | join('; ') }}; nothing was changed; set git_name and git_email on the entry in the vars file"
+  vars:
+    ai_git_refused: >-
+      {%- set bad = [] -%}
+      {%- for i in ai_git_identities -%}
+      {%-   if i.name is not match('^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}\Z') -%}{%- set _ = bad.append(i.login ~ ': git_name ' ~ (i.name | to_json) ~ ' is not a plain name') -%}{%- endif -%}
+      {%-   if i.email is not match('^[a-z0-9][a-z0-9._+-]{0,63}@[a-z0-9-]+(\.[a-z0-9-]+)+\Z') -%}{%- set _ = bad.append(i.login ~ ': git_email ' ~ (i.email | to_json) ~ ' is not an address') -%}{%- endif -%}
+      {%-   if i.email | lower in (nova_push_guard_people | default([]) | map('lower') | list) -%}{%- set _ = bad.append(i.login ~ ': ' ~ i.email ~ ' is a guarded person\'s address (commit-guard)') -%}{%- endif -%}
+      {%- endfor -%}
+      {%- if ai_git_identities | map(attribute='email') | map('lower') | unique | list | length != ai_git_identities | length -%}{%- set _ = bad.append('two AIs share one git_email') -%}{%- endif -%}
+      {{ bad }}
