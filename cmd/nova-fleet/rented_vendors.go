@@ -35,6 +35,8 @@ type vendors struct {
 	// the base URLs; unit tests keep them, the transport answers
 	hetznerURL, latitudeURL string
 	awsURL                  func(region string) string
+	// awsSkip are AWS regions not listed (--aws-skip-region): an enabled region whose endpoint cannot be reached
+	awsSkip map[string]bool
 }
 
 func newVendors(hc *http.Client, getenv func(string) string, now func() time.Time) *vendors {
@@ -424,6 +426,10 @@ func (v *vendors) awsList(ctx context.Context) ([]resource, []listFailure) {
 	var out []resource
 	var fails []listFailure
 	for _, region := range regions.Names {
+		if v.awsSkip[region] {
+			fails = append(fails, listFailure{Vendor: "aws", Region: region, Err: fmt.Errorf("skipped"), Skipped: true})
+			continue
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

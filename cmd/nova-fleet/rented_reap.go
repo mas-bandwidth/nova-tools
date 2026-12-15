@@ -45,7 +45,7 @@ func match(r rentedRow, h string, inv inventory, own map[string][]rentedRow, ms 
 		return res, false, "no key for " + r.Provider + " was given, so nothing there is matched"
 	}
 	if f := inv.failed(r.Provider, r.Region); f != nil {
-		return res, false, "the listing at " + r.Provider + " failed (" + oneLine(f.Err.Error()) + ")"
+		return res, false, "the listing at " + r.Provider + " " + dash(f.Region) + " failed (" + oneLine(f.Err.Error()) + ")"
 	}
 	var all, here []resource
 	for _, x := range inv.Resources {

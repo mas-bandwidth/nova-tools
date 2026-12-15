@@ -23,20 +23,34 @@ type rentedDeps struct {
 	send   func(addr, from, password string, to []string, msg []byte) error
 }
 
-// mailFlags are the alert flags check and reap share.
-type mailFlags struct {
+// guardFlags are the flags check and reap share: the alert mail and the regions skipped.
+type guardFlags struct {
 	to, from, smtp, passwordEnv, state string
+	skip                               string
 }
 
-func (m *mailFlags) bind(fs *flag.FlagSet) {
+func (m *guardFlags) bind(fs *flag.FlagSet) {
 	fs.StringVar(&m.to, "mail-to", "", "mail findings to these addresses, comma-separated")
 	fs.StringVar(&m.from, "mail-from", "", "the address mail is sent from, and logged in as")
 	fs.StringVar(&m.smtp, "smtp", "", "the submission server, host:port, with STARTTLS")
 	fs.StringVar(&m.passwordEnv, "smtp-password-env", "", "the environment variable holding the login's password")
 	fs.StringVar(&m.state, "state", "", "the file the alerts remember what they mailed in")
+	fs.StringVar(&m.skip, "aws-skip-region", "", "AWS regions not listed, comma-separated: an enabled region whose endpoint cannot be reached")
 }
 
-func (m *mailFlags) check() error {
+// vendorsFor is the vendors with the regions m skips.
+func (d rentedDeps) vendorsFor(m guardFlags) *vendors {
+	v := newVendors(d.hc, d.getenv, d.now)
+	v.awsSkip = map[string]bool{}
+	for _, r := range strings.Split(m.skip, ",") {
+		if r = strings.TrimSpace(r); r != "" {
+			v.awsSkip[r] = true
+		}
+	}
+	return v
+}
+
+func (m *guardFlags) check() error {
 	if m.to == "" && m.from == "" && m.smtp == "" && m.passwordEnv == "" && m.state == "" {
 		return nil
 	}
@@ -48,7 +62,7 @@ func (m *mailFlags) check() error {
 
 // alert mails what is due of fs and events, and the cleared, through d.send, and then keeps the new state. Without
 // --mail-to it does nothing.
-func (m *mailFlags) alert(d rentedDeps, what string, fs []finding, events []string, at time.Time) error {
+func (m *guardFlags) alert(d rentedDeps, what string, fs []finding, events []string, at time.Time) error {
 	if m.to == "" {
 		return nil
 	}
@@ -86,12 +100,10 @@ func (d rentedDeps) records() ([]rentedRow, []machineRow, error) {
 	return rows, ms, err
 }
 
-func (d rentedDeps) vendors() *vendors { return newVendors(d.hc, d.getenv, d.now) }
-
 // runRentedCheck is rented check: the clock's findings and the vendors' against the record.
 func runRentedCheck(d rentedDeps, args []string, stdout, stderr io.Writer) int {
 	fs := newFlags("check")
-	var m mailFlags
+	var m guardFlags
 	m.bind(fs)
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "nova-fleet rented check: %s; run: nova-fleet rented -h\n", cmp.Or(errText(err), "unexpected argument "+strings.Join(fs.Args(), " ")))
@@ -107,7 +119,7 @@ func runRentedCheck(d rentedDeps, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	at := d.now().UTC()
-	inv := d.vendors().list(context.Background())
+	inv := d.vendorsFor(m).list(context.Background())
 	found, lines := check(rows, ms, inv, at)
 	for _, f := range found {
 		fmt.Fprintln(stdout, f.Line)
@@ -129,7 +141,7 @@ func runRentedCheck(d rentedDeps, args []string, stdout, stderr io.Writer) int {
 // runRentedReap is rented reap: every record past its return_by returned, exactly what it names.
 func runRentedReap(d rentedDeps, args []string, stdout, stderr io.Writer) int {
 	fs := newFlags("reap")
-	var m mailFlags
+	var m guardFlags
 	m.bind(fs)
 	dry := fs.Bool("dry-run", false, "return nothing; name what would be returned")
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
@@ -146,7 +158,7 @@ func runRentedReap(d rentedDeps, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	at := d.now().UTC()
-	v := d.vendors()
+	v := d.vendorsFor(m)
 	actor := cmp.Or(d.getenv("NOVA_ACTOR"), "nova-fleet-reap")
 	rp := reaper{
 		list:  func() inventory { return v.list(context.Background()) },

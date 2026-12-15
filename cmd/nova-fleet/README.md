@@ -210,7 +210,9 @@ what bills with no record. Both read the record and the machine rows through nov
 key is in the environment: `aws` (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`; every region EC2 says is enabled:
 instances, Elastic IPs attached or not, volumes, the account's snapshots and images, spot fleets and spot requests),
 `hetzner` (`HETZNER_CLOUD_TOKEN`: Hetzner Cloud servers and primary IPs) and `latitude` (`LATITUDE_API_KEY`:
-servers). `check` only reads; give it read-only keys where the vendor has them.
+servers). `check` only reads; give it read-only keys where the vendor has them. `--aws-skip-region <r,r>` leaves out an
+enabled region whose endpoint cannot be reached: each is a `RENTED SKIPPED` line on every run, nothing there is proven
+clean, and a record naming a handle there is not matched.
 
 ```sh
 nova-secrets exec --only NOVA_PG_PASSWORD,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,HETZNER_CLOUD_TOKEN -- nova-fleet rented check

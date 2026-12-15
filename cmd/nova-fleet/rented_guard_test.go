@@ -413,3 +413,24 @@ func TestRentedRenew(t *testing.T) {
 	}
 	assert.Len(t, writes, 1, "a refused renew writes nothing")
 }
+
+// A skipped AWS region is a line, never a finding, and a record there is not matched (so never reaped).
+func TestRentedAWSSkipRegion(t *testing.T) {
+	t.Parallel()
+	var calls []string
+	v := newVendors(vendorFixtures(t, &calls), allKeys, func() time.Time { return at })
+	v.awsSkip = map[string]bool{"us-east-1": true}
+	inv := v.list(context.Background())
+	for _, c := range calls {
+		assert.NotEqual(t, "aws DescribeInstances", c, "a skipped region is not listed")
+	}
+	fs, lines := check([]rentedRow{guardRows()[0]}, nil, inv, at)
+	assert.Contains(t, lines, "RENTED SKIPPED aws region=us-east-1: not listed (--aws-skip-region); nothing there is proven clean")
+	for _, f := range fs {
+		assert.NotContains(t, f.Key, "gone/", "a handle in a skipped region is not gone")
+		assert.NotContains(t, f.Key, "unlisted/")
+	}
+	_, found, why := match(guardRows()[0], "i-0bench", inv, owners(guardRows()), nil)
+	assert.False(t, found)
+	assert.Equal(t, "the listing at aws us-east-1 failed (skipped)", why)
+}

@@ -39,6 +39,8 @@ type inventory struct {
 type listFailure struct {
 	Vendor, Region string
 	Err            error
+	// Skipped is a region left out on purpose (--aws-skip-region): unproven like a failure, a line and no finding
+	Skipped bool
 }
 
 // failed is the listing failure that leaves a handle of vendor in region unproven, if any: one in that region, or in
@@ -222,6 +224,9 @@ func reconcile(rows []rentedRow, ms []machineRow, inv inventory) (out []finding,
 		out = append(out, finding{"orphan/" + k, fmt.Sprintf("RENTED ORPHAN %s %s %s region=%s name=%s state=%s rate=%s: no record names it; name it in its record (nova-config rented set <name> --resources <ids>) or delete it at %s", r.Vendor, r.Kind, r.ID, dash(r.Region), dash(r.Name), dash(r.State), rateText(r), r.Vendor)})
 	}
 	for _, f := range inv.Failed {
+		if f.Skipped {
+			continue
+		}
 		out = append(out, finding{"unlisted/" + f.Vendor + "/" + f.Region, fmt.Sprintf("RENTED UNLISTED %s region=%s: %s; nothing there is proven clean", f.Vendor, dash(f.Region), oneLine(f.Err.Error()))})
 	}
 	for _, r := range rows {
@@ -272,6 +277,11 @@ func check(rows []rentedRow, ms []machineRow, inv inventory, at time.Time) (fs [
 	}
 	slices.Sort(vendors)
 	lines = append(lines, standing...)
+	for _, f := range inv.Failed {
+		if f.Skipped {
+			lines = append(lines, fmt.Sprintf("RENTED SKIPPED %s region=%s: not listed (--aws-skip-region); nothing there is proven clean", f.Vendor, f.Region))
+		}
+	}
 	lines = append(lines, fmt.Sprintf("RENTED CHECK findings=%d records=%d resources=%d standing=%d vendors=%s at=%s", len(fs), len(rows), len(inv.Resources), len(standing), cmp.Or(strings.Join(vendors, ","), "-"), at.UTC().Format(time.RFC3339)))
 	return fs, lines
 }

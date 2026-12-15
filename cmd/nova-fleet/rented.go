@@ -13,8 +13,8 @@ import (
 )
 
 const rentedHelp = `nova-fleet rented [--json]
-nova-fleet rented check [<mail flags>]
-nova-fleet rented reap [--dry-run] [<mail flags>]
+nova-fleet rented check [--aws-skip-region <r,r>] [<mail flags>]
+nova-fleet rented reap [--dry-run] [--aws-skip-region <r,r>] [<mail flags>]
 nova-fleet rented renew <name> --until <time|+duration> --why <reason> [--by <who>]
 
 The boxes rented by the hour, from the record (nova-config rented rows), so none bills unseen: one
@@ -46,7 +46,8 @@ reap: every record past its return_by and not standing is returned: exactly the 
   RENTED WOULD-RETURN.
 renew: moves return_by later (an RFC 3339 time, or +12h from now) and writes the renewal: who, when, why.
 mail flags (all or none): --mail-to <a,b> --mail-from <address> --smtp <host:port> (STARTTLS required,
-  logged in as --mail-from) --smtp-password-env <NAME> --state <file>. Each finding is mailed when first
+  logged in as --mail-from) --smtp-password-env <NAME> --state <file>. Both take --aws-skip-region <r,r>:
+  regions not listed (an enabled region whose endpoint cannot be reached), each a RENTED SKIPPED line. Each finding is mailed when first
   seen and again every 6h while it lasts; a CLEARED mail follows once it is gone; RENTED RETURNED is
   mailed once.
 Reads the store through nova-config, so run it as the plays run:
