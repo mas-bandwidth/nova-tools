@@ -3,7 +3,9 @@
    the unit's environment is service_env (HOME, PATH and the record's env) and its
    log is service_log.
    A word of ExecStart is double-quoted, with systemd's specifiers (%) and
-   variables ($) doubled so the record's text reaches the program as written.
+   variables ($) doubled and a line break written as the C escape \n systemd
+   unquotes, so the record's text (a multi-line sh -c script too) reaches the
+   program as written; an environment value the same.
    A kept-alive service is this service, restarted whenever it ends; a service that
    runs every n seconds is a oneshot started by nova-service-<name>.timer. #}
 # {{ service_system_dir if service_user | default('') else service_dir }}/nova-service-{{ l.name }}.service: written by fleet/services.yml from the service record {{ l.name }}
@@ -32,9 +34,9 @@ CPUWeight=1
 IOWeight=1
 {% endif %}
 {% for k, v in service_env | dictsort %}
-Environment="{{ k }}={{ v | string | replace('\\', '\\\\') | replace('"', '\\"') | replace('%', '%%') }}"
+Environment="{{ k }}={{ v | string | replace('\\', '\\\\') | replace('"', '\\"') | replace('\n', '\\n') | replace('%', '%%') }}"
 {% endfor %}
-ExecStart={% for w in service_exec %}"{{ w | replace('\\', '\\\\') | replace('"', '\\"') | replace('%', '%%') | replace('$', '$$') }}"{{ ' ' if not loop.last else '' }}{% endfor %}
+ExecStart={% for w in service_exec %}"{{ w | replace('\\', '\\\\') | replace('"', '\\"') | replace('\n', '\\n') | replace('%', '%%') | replace('$', '$$') }}"{{ ' ' if not loop.last else '' }}{% endfor %}
 
 {% if service_user | default('') or not service_log %}
 StandardOutput=journal
