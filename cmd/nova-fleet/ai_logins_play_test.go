@@ -176,12 +176,12 @@ func TestAILoginsHoldEveryLoginsKeysToTheRecord(t *testing.T) {
 	assert.Less(t, strings.Index(string(b), "name: controlkey"), strings.Index(string(b), "name: ai-logins }"))
 }
 
-// A machine of nova_ai_logins_never (virtualgo by default) gets no AI login: nothing is made there (no login, no group,
+// A machine of nova_ai_logins_never (virtualgo and uptime by default) gets no AI login: nothing is made there (no login, no group,
 // no drop-in, and no drop-in removed), whatever is there of an AI's is read before the first write and fails the run
 // by name, and its keys are still held to the record, with a receipt line of its own.
 func TestAILoginsNeverOnAMachineThatMayHaveNone(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, []any{"virtualgo"}, aiLoginsDefaults(t)["nova_ai_logins_never"])
+	assert.Equal(t, []any{"virtualgo", "uptime"}, aiLoginsDefaults(t)["nova_ai_logins_never"])
 	all, order := aiLoginsTasks(t)
 	gets := all["what this machine gets"]["ansible.builtin.set_fact"].(map[string]any)
 	assert.Equal(t, "{{ inventory_hostname in nova_ai_logins_never }}", gets["ai_logins_never"])

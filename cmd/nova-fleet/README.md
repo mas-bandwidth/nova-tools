@@ -319,7 +319,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | Play | Purpose | Needs |
 |---|---|---|
 | `admin-login` | the record's login loses root: proven first that the machine's admin login (its row's `admin`) reaches root from the control node, then every sudoers rule and privileged group that lets the login act as root without a password is removed, each kept for the rollback (Linux machines whose row names an admin login; a runner still running as the login stops it, WSL with interop on is left) | `nova_admin_strip_logins` (default the row's user; `<login>:nopasswd`), `nova_admin_login_rollback`, `nova_admin_login_runners_ok` |
-| `ai-logins` | one login per AI on every Linux machine: its own group, a 0700 home, its own public keys alone; `NOPASSWD` sudo only for the entries marked `sudo`, every other login in no privileged group and refused by sudo (all Linux machines but those of `nova_ai_logins_never`, default `virtualgo`, where any AI login present fails the run; on WSL only the sudo logins) | `nova_ai_logins` (`-e @<vars file>`), `nova_ai_logins_never` |
+| `ai-logins` | one login per AI on every Linux machine: its own group, a 0700 home, its own public keys alone; `NOPASSWD` sudo only for the entries marked `sudo`, every other login in no privileged group and refused by sudo (all Linux machines but those of `nova_ai_logins_never`, default `virtualgo` and `uptime`, where any AI login present fails the run; on WSL only the sudo logins) | `nova_ai_logins` (`-e @<vars file>`), `nova_ai_logins_never` |
 | `audit` | every Linux bench and runner checked against `runner-requirements.tsv`, as the login CI jobs run as; read-only, a machine with a gap fails naming it | nothing; `-l` the machines |
 | `ci-rules` | the CI rules on every GitHub Actions runner a machine runs, whoever registered it (bench, runner and services groups) | nothing; `-l` the machines |
 | `github-runners` | GitHub Actions runners on every machine of the runner group, as its record's runner_scopes name them | the machine records' `runner_scopes` (or `github_runner_url`, `github_runner_scope` for one url); `gh` on the control node logged in with admin on each repository or organization |
@@ -2141,7 +2141,7 @@ AI-LOGINS <machine> NEVER none present removed=<name-key-from-login,...|-> unrec
 | Variable | Default | |
 |---|---|---|
 | `nova_ai_logins` | `[]` (refused) | the AIs, from the vars file |
-| `nova_ai_logins_never` | `[virtualgo]` | machines on which no AI login may exist; `-e '{"nova_ai_logins_never": [...]}'` replaces the list |
+| `nova_ai_logins_never` | `[virtualgo, uptime]` | machines on which no AI login may exist; `-e '{"nova_ai_logins_never": [...]}'` replaces the list |
 | `nova_ai_logins_comment` | `nova-fleet ai-logins` | the logins' comment: how a run knows the logins it made |
 | `nova_ai_logins_sudoers` | `/etc/sudoers.d/90-nova-ai-` | a sudo login's drop-in, `<prefix><name>` |
 | `nova_authorized_keys` | `{}` | every other login's keys on record (below) |

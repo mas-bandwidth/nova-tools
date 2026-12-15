@@ -12,7 +12,8 @@ nova_ai_logins: []
 # and fails the run naming any login of nova_ai_logins, any login whose comment is nova_ai_logins_comment and any
 # <nova_ai_logins_sudoers>* drop-in it finds (AI-LOGINS NEVER <machine>: present ...), removing none; the keys are
 # still held to nova_authorized_keys. virtualgo: a managed infra host, the Virtual Go game backend (the owner, 2026-12-14).
-nova_ai_logins_never: [virtualgo]
+# uptime: the uptime monitor (Gatus and ntfy), a managed infra host that reaches only what it checks.
+nova_ai_logins_never: [virtualgo, uptime]
 # The login's comment: how a run knows the logins it made (stale=).
 nova_ai_logins_comment: nova-fleet ai-logins
 # Where a sudo login's drop-in goes: <prefix><name>.
