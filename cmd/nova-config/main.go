@@ -117,7 +117,7 @@ func fail(stderr io.Writer, verb string, err error) int {
 	return map[bool]int{true: 1, false: 2}[errors.As(err, &r)]
 }
 
-var invalidValue = regexp.MustCompile(`^(?:invalid|parse) .*?(?:value )?("[^"]*") for flag -(\S+):`)
+var invalidValue = regexp.MustCompile(`^(?:invalid|parse) .*?(?:value )?("[^"]*") for (?:flag )?-(\S+):`)
 
 // flags parses a verb's flags around the words before them. A flag it does not
 // have is a usage error that names the flag and, as hint, what the verb takes.

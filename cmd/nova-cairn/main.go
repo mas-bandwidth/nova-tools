@@ -244,7 +244,7 @@ func flags() *flag.FlagSet {
 var (
 	undefined = regexp.MustCompile(`^flag provided but not defined: -+(.*)$`)
 	noValue   = regexp.MustCompile(`^flag needs an argument: -+(.*)$`)
-	badValue  = regexp.MustCompile(`^invalid (?:boolean )?value (".*") for flag -+([^:]*):`)
+	badValue  = regexp.MustCompile(`^invalid (?:boolean )?value (".*") for (?:flag )?-+([^:]*):`)
 )
 
 // parse parses args for the verb: flags, then positionals (fs.Args). It returns
