@@ -12,7 +12,8 @@
 	//   tag:git-robot, tag:git-mas  which git host (per-org caches and forges)
 	//   tag:monitor  the monitoring host: Prometheus, Loki, the sprint dashboard
 	//   tag:inky     a runner that serves inky to the sprint workers
-	//   tag:web-publish  the web host's publish sshd (:2201), CI's one way to put a site live
+	//   tag:web-publish  the web host: its publish sshd (:2201), CI's one way to put a site live; and its deploy fetch
+	//                    from git-mas (sovereign web/deploy.yml: one read-only key, sovereign alone, by git-gate)
 	//   tag:cofounders   a host the cofounders' group reaches whole (hetzner1, hetzner2; git-robot by tag:git-robot)
 	// People are named once, in groups; no rule names a person.
 	"groups": {
@@ -61,6 +62,9 @@
 		// CI publishes a site (sovereign web/publish.yml): the web host's publish sshd, which knows only the publish logins,
 		// each key forced to upload its one site and switch its release (as git-gate is on the git hosts). Never web:22.
 		{"src": ["tag:runner"], "dst": ["tag:web-publish"], "ip": ["tcp:2201"]},
+		// The web host fetches sovereign from git-mas for deploys by an AI (sovereign web/deploy.yml; Glenn, 2026-12-14:
+		// "enable Stella to also deploy websites"): git-gate over sshd, its one key read-only on sovereign alone.
+		{"src": ["tag:web-publish"], "dst": ["tag:git-mas"], "ip": ["tcp:22"]},
 		// The cofounders' devices reach git-robot, hetzner1 and hetzner2 on every port, and nothing else; nothing reaches theirs.
 		{"src": ["group:cofounders"], "dst": ["tag:git-robot", "tag:cofounders"], "ip": ["*"]},
 	],
@@ -103,6 +107,11 @@
 			"src": "tag:robot",
 			"accept": ["tag:git-robot:22", "tag:git-robot:443", "tag:control:6379"],
 			"deny": ["tag:git-mas:22", "tag:git-mas:443", "tag:git-mas:2222", "tag:control:22", "tag:runner:22"],
+		},
+		{
+			"src": "tag:web-publish",
+			"accept": ["tag:git-mas:22"],
+			"deny": ["tag:git-mas:443", "tag:git-mas:2222", "tag:git-robot:22", "tag:control:22", "tag:control:5432", "tag:control:6379", "tag:runner:22", "tag:infra:22", "tag:nova:22"],
 		},
 		{
 			"src": "tag:git",
