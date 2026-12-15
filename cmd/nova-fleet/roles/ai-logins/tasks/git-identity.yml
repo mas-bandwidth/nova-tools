@@ -1,0 +1,19 @@
+---
+# Each AI login's ~/.gitconfig user.name and user.email, its own (README "ai-logins", "Git identity"); every other line
+# of the file is left as it is. Included with ai_git_home_root (/home or /Users) after git-identity-check.yml.
+
+- name: each AI login's own git identity (~/.gitconfig user.name and user.email)
+  ansible.builtin.script:
+    cmd: "{{ role_path }}/../ai-logins/files/git-identity.sh {{ (ai_git_home_root ~ '/' ~ item.login) | quote }} {{ item.login | quote }} {{ item.name | quote }} {{ item.email | quote }} {{ 'check' if ansible_check_mode else 'write' }}"
+    executable: /bin/sh
+  loop: "{{ ai_git_identities }}"
+  loop_control: { label: "{{ item.login }}" }
+  become: true
+  check_mode: false
+  register: ai_git_written
+  changed_when: ai_git_written.stdout is search('^GIT-IDENTITY \S+ (changed|would-change)', multiline=true)
+  failed_when: ai_git_written.rc != 0 or ai_git_written.stdout is not search('^GIT-IDENTITY ', multiline=true)
+
+- name: the git identities, as the receipt says them
+  ansible.builtin.set_fact:
+    ai_git_receipt: "{{ ai_git_written.results | map(attribute='stdout') | map('regex_search', 'GIT-IDENTITY .*') | map('regex_replace', '^GIT-IDENTITY ', '') | join(' ') }}"
