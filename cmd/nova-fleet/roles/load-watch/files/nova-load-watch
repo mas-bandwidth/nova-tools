@@ -1,6 +1,6 @@
 #!/bin/bash
 # nova-load-watch: a machine watches itself for overload and mails (nova-fleet mail-relay.yml, roles/load-watch).
-# Run every minute (nova-load-watch.timer), as a dynamic user with no privilege: it reads /proc and /sys and mails
+# Run every minute (nova-load-watch.timer), as its own system login with no privilege: it reads /proc and /sys and mails
 # through /usr/sbin/sendmail (the send-only relay). The conditions, each from /etc/nova/load-watch.conf:
 #   cpu     CPU pressure, /proc/pressure/cpu "some" avg60, at or over LW_CPU_PSI percent (no PSI: load1 per core)
 #   memory  memory pressure "full" avg60 at or over LW_MEM_PSI percent, or MemAvailable under LW_MEM_AVAIL_PCT percent

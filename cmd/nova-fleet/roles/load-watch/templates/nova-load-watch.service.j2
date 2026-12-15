@@ -1,4 +1,5 @@
-# managed by nova-fleet (mail-relay.yml, roles/load-watch)
+# managed by nova-fleet (mail-relay.yml, roles/load-watch). A system login of its own, not DynamicUser: DynamicUser
+# turns setgid off, and sendmail's postdrop is setgid postdrop (it could not write maildrop and retried forever).
 [Unit]
 Description=nova load watch: overload mails through the send-only relay
 After=postfix.service
@@ -6,9 +7,12 @@ After=postfix.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/nova-load-watch
-DynamicUser=yes
+User=nova-load-watch
+Group=nova-load-watch
 StateDirectory=nova-load-watch
-ProtectSystem=strict
+StateDirectoryMode=0700
+ProtectSystem=full
 ProtectHome=yes
 PrivateTmp=yes
-ReadWritePaths=/var/spool/postfix/maildrop /var/spool/postfix/public
+NoNewPrivileges=no
+TimeoutStartSec=50

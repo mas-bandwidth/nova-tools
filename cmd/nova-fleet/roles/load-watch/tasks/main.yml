@@ -1,4 +1,13 @@
 # roles/load-watch: the machine mails when it is overloaded, through the relay (mail-relay.yml says what and why).
+- name: the load watch's own system login (no shell, no home, no privilege)
+  ansible.builtin.user:
+    name: nova-load-watch
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: false
+    home: /nonexistent
+    comment: nova-fleet load-watch
+
 - name: the load watch's program
   ansible.builtin.copy:
     src: nova-load-watch
