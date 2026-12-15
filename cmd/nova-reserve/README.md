@@ -115,6 +115,11 @@ nova-reserve follow: HELD at=2026-11-05T22:10:07Z mode=exclusive slot=all pid=81
 nova-reserve follow: RELEASED at=2026-11-05T22:31:12Z last_busy=2026-11-05T22:29:12Z
 ```
 
+Name only fields that count work: requests running and requests queued. A
+gauge that stays above 0 while the server is idle (warm workers, allocated
+lanes, cached sessions) keeps the machine held for ever. Check the fields on
+the idle server first: each must read 0.
+
 It runs until stopped, so run it under the service manager beside the server.
 Each change is one stderr line: `HELD`, `RELEASED`, `WAITING`, `GAVE-UP`,
 `PROBE-FAILED` and `PROBE-OK`. A probe that fails (the server is down or too

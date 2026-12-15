@@ -15,6 +15,17 @@
 \* most Flips times, so a run ends in a steady load and the liveness below
 \* is about that steady load.
 \*
+\* Not modelled, and why it is safe to leave out:
+\*   - Another exclusive taker (a benchmark under run --exclusive) holding the
+\*     gate. The follower's step then takes nothing and fpc stays "free" (the
+\*     code's waiting flag only quiets the log), so it is the shared-taker case
+\*     with no lock held by the follower: SlotFiles.tla checks that two
+\*     exclusive takers never overlap, and once the other lets go the
+\*     follower's next tick is a tick from "free".
+\*   - A probe that keeps failing. The code counts a failed probe as a quiet
+\*     read, so a failing probe is load = "quiet" here: QuietReleases covers it,
+\*     and the hold ends Idle ticks after the last busy read.
+\*
 \* Broken = "none" is the design. Reversed witnesses, each must fail:
 \*   "noall"      the follower counts itself held once it has the gate, without
 \*                taking all: FollowerAlone fails

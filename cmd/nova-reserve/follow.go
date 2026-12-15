@@ -77,12 +77,9 @@ func busyFrom(body []byte, fields []string) (bool, string, error) {
 		if dec.Decode(&v0) == nil {
 			n, isNum = v0.(json.Number)
 		}
-		if !isNum {
-			return false, "", fmt.Errorf("the probe's field %q is not a number: %s", f, raw)
-		}
 		v, err := strconv.ParseFloat(n.String(), 64)
-		if err != nil {
-			return false, "", fmt.Errorf("the probe's field %q is not a number: %s", f, raw)
+		if !isNum || err != nil {
+			return false, "", fmt.Errorf("the probe's field %q is not a number: %s", f, clip(raw))
 		}
 		sum += v
 		parts = append(parts, f+"="+n.String())
@@ -90,12 +87,28 @@ func busyFrom(body []byte, fields []string) (bool, string, error) {
 	return sum > 0, strings.Join(parts, " "), nil
 }
 
+// clipAt is how much of a probe's bad value a log line quotes.
+const clipAt = 64
+
+// clip is raw for a log line: at most clipAt bytes, "..." marking a cut.
+func clip(raw []byte) string {
+	if len(raw) <= clipAt {
+		return string(raw)
+	}
+	return string(raw[:clipAt]) + "..."
+}
+
 // httpProbe is one GET of a loopback URL: no redirects, no proxy, a bounded
 // time and body; anything but 200 is an error.
 func httpProbe(raw string) ([]byte, error) {
+	return probeVia(&http.Transport{Proxy: nil, DisableKeepAlives: true}, raw)
+}
+
+// probeVia is httpProbe over a given transport.
+func probeVia(rt http.RoundTripper, raw string) ([]byte, error) {
 	c := &http.Client{
 		Timeout:       probeTimeout,
-		Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true},
+		Transport:     rt,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	resp, err := c.Get(raw)
@@ -119,6 +132,7 @@ func httpProbe(raw string) ([]byte, error) {
 type follower struct {
 	t        *taker
 	full     bool      // gate and all held, all.holder written
+	waiting  bool      // WAITING said and no hold yet: said once per wait
 	lastBusy time.Time // the last busy probe; zero: none yet
 	probeErr string    // the last probe failure, "" when it answered
 }
@@ -169,14 +183,14 @@ func (f *follower) tick() error {
 	want := holdWanted(busy, f.full, f.lastBusy, now, f.t.o.idle)
 	switch {
 	case want && !f.full:
-		waiting := len(f.t.held) > 0
 		ok, err := f.t.step()
 		if err != nil {
 			f.t.release()
 			return err
 		}
 		if !ok {
-			if !waiting {
+			if !f.waiting {
+				f.waiting = true
 				f.say("WAITING", "%s; every other holder ends first: %s", detail, strings.Join(holders(f.t.w, f.t.o.dir, 0), ", "))
 			}
 			return nil
@@ -185,16 +199,16 @@ func (f *follower) tick() error {
 			f.t.release()
 			return err
 		}
-		f.full = true
+		f.full, f.waiting = true, false
 		f.say("HELD", "mode=exclusive slot=all pid=%d %s", f.t.w.pid, detail)
-	case !want && len(f.t.held) > 0:
+	case !want && (len(f.t.held) > 0 || f.waiting):
 		f.t.release()
 		if f.full {
 			f.say("RELEASED", "last_busy=%s", f.lastBusy.UTC().Format(time.RFC3339))
 		} else {
 			f.say("GAVE-UP", "not busy while waiting")
 		}
-		f.full = false
+		f.full, f.waiting = false, false
 	}
 	return nil
 }

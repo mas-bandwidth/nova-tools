@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"io"
+	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -217,9 +219,85 @@ func TestFollowLeavesAnExclusiveRunAlone(t *testing.T) {
 	line, held := holderOf(h.w, h.dir, "gate")
 	assert.True(t, held)
 	assert.NotContains(t, line, "server\\sbusy")
+	for range 4 {
+		h.advance(probeEvery)
+		require.NoError(t, f.tick())
+	}
+	assert.Equal(t, 1, strings.Count(h.err.String(), "WAITING"), "WAITING is said once per wait, not per tick")
 	bench.release()
 	require.NoError(t, f.tick())
 	assert.True(t, f.full, "busy after the bench ends: the follower holds")
+	assert.False(t, f.waiting)
+
+	// a second wait behind a second bench is said again, once
+	l.busy(0, 0)
+	h.advance(time.Hour)
+	require.NoError(t, f.tick())
+	require.False(t, f.full)
+	bench = h.take(t, h.opts(0, true, 0))
+	l.busy(1, 0)
+	for range 3 {
+		h.advance(probeEvery)
+		require.NoError(t, f.tick())
+	}
+	assert.Equal(t, 2, strings.Count(h.err.String(), "WAITING"))
+	l.busy(0, 0)
+	require.NoError(t, f.tick())
+	assert.False(t, f.waiting, "not wanted: the wait ends")
+	assert.Contains(t, h.err.String(), "GAVE-UP")
+	bench.release()
+}
+
+func TestBusyFromClipsALongBadValue(t *testing.T) {
+	t.Parallel()
+	long := `"` + strings.Repeat("x", 500) + `"`
+	_, _, err := busyFrom([]byte(`{"active":`+long+`}`), []string{"active"})
+	require.Error(t, err)
+	assert.Less(t, len(err.Error()), 140, err.Error())
+	assert.True(t, strings.HasSuffix(err.Error(), "..."), err.Error())
+}
+
+// fakeTransport answers every request with one canned response and counts them.
+type fakeTransport struct {
+	status   int
+	location string
+	body     string
+	reqs     int
+}
+
+func (f *fakeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	f.reqs++
+	h := http.Header{}
+	if f.location != "" {
+		h.Set("Location", f.location)
+	}
+	return &http.Response{StatusCode: f.status, Status: strconv.Itoa(f.status) + " " + http.StatusText(f.status),
+		Header: h, Body: io.NopCloser(strings.NewReader(f.body)), Request: r}, nil
+}
+
+func TestProbeAnswersTheBodyOf200(t *testing.T) {
+	t.Parallel()
+	rt := &fakeTransport{status: 200, body: `{"active":1}`}
+	body, err := probeVia(rt, health)
+	require.NoError(t, err)
+	assert.Equal(t, `{"active":1}`, string(body))
+}
+
+func TestProbeRefusesNon200(t *testing.T) {
+	t.Parallel()
+	rt := &fakeTransport{status: 503, body: `{"active":0}`}
+	_, err := probeVia(rt, health)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "the probe answered 503 Service Unavailable")
+}
+
+func TestProbeFollowsNoRedirect(t *testing.T) {
+	t.Parallel()
+	rt := &fakeTransport{status: 302, location: "http://bench-1.example:8080/health"}
+	_, err := probeVia(rt, health)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "the probe answered 302 Found")
+	assert.Equal(t, 1, rt.reqs, "the redirect is not followed")
 }
 
 func TestStatusShowsTheFollower(t *testing.T) {
@@ -257,11 +335,13 @@ func TestFollowParse(t *testing.T) {
 	for args, want := range map[string]string{
 		"follow":                   "follow wants --probe URL and --fields A,B",
 		"follow --probe " + health: "follow wants --probe URL and --fields A,B",
-		"follow --probe http://10.0.0.1/health --fields a":  "--probe wants an http URL on a loopback address",
-		"follow --probe " + health + " --fields a,,b":       "--fields wants comma-separated JSON field names",
-		"follow --probe " + health + " --fields a -- x":     "follow takes no command",
-		"follow --probe " + health + " --fields a --idle 0": "--idle wants a duration above 0",
-		"follow --exclusive":                                "follow takes no --exclusive",
+		"follow --probe http://10.0.0.1/health --fields a":    "--probe wants an http URL on a loopback address",
+		"follow --probe " + health + " --fields a,,b":         "--fields wants comma-separated JSON field names",
+		"follow --probe " + health + " --fields a -- x":       "follow takes no command",
+		"follow --probe " + health + " --fields a --idle 0":   "--idle wants a duration above 0",
+		"follow --probe " + health + " --fields a --idle abc": "--idle wants a duration above 0",
+		"follow --slots 4":   "follow takes no --slots",
+		"follow --exclusive": "follow takes no --exclusive",
 	} {
 		_, err := parse(strings.Fields(args), env)
 		var e *exitError
