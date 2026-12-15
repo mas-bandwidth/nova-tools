@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -77,8 +78,10 @@ func TestPublishFastForwardsMainPushesTheTagAndWritesTheLedger(t *testing.T) {
 	assert.Equal(t, &auth{"tok-1"}, p.a)
 	assert.Equal(t, c3, r.w.remotes[ghURL]["refs/heads/main"])
 	assert.Equal(t, t1, r.w.remotes[ghURL]["refs/tags/v1.0.0"])
-	assert.Equal(t, "1970-01-01T00:16:40Z\texample-org/widget\trefs/heads/main\t"+c3+"\tpublish v1.0.0\n"+
-		"1970-01-01T00:16:40Z\texample-org/widget\trefs/tags/v1.0.0\t"+t1+"\tpublish v1.0.0\n", r.readFile("ledger.tsv"))
+	assert.Equal(t, "1970-01-01T00:16:40Z\texample-org/widget\trefs/heads/main\t"+c3+"\tpublish v1.0.0 pending\n"+
+		"1970-01-01T00:16:40Z\texample-org/widget\trefs/tags/v1.0.0\t"+t1+"\tpublish v1.0.0 pending\n"+
+		"1970-01-01T00:16:40Z\texample-org/widget\trefs/heads/main\t"+c3+"\tpublish v1.0.0\n"+
+		"1970-01-01T00:16:40Z\texample-org/widget\trefs/tags/v1.0.0\t"+t1+"\tpublish v1.0.0\n", r.readFile("ledger.tsv"), "pending lines before the push, confirmations after")
 	out := r.out.String()
 	assert.Contains(t, out, "CI none: the tree at v1.0.0 defines no workflow")
 	assert.Contains(t, out, "MAIN old="+c1+" new="+c3+"\n")
@@ -319,7 +322,7 @@ func TestPublishRerunAfterAPartialRunFinishesWithoutPushingAgain(t *testing.T) {
 	assert.Contains(t, r.err.String(), "creating the release: POST /repos/example-org/widget/releases: HTTP 502 Bad Gateway; run publish again to finish; run: nova-release publish example-org/widget v1.0.0")
 	require.Len(t, r.w.pushes, 1)
 	ledger := r.readFile("ledger.tsv")
-	require.Equal(t, 2, strings.Count(ledger, "\n"))
+	require.Equal(t, 4, strings.Count(ledger, "\n"))
 
 	r.h.routes["POST /repos/example-org/widget/releases"] = func(call) (int, string) {
 		r.h.on("GET "+relPath, 200, `{"html_url":"`+relURL+`"}`)
@@ -328,7 +331,8 @@ func TestPublishRerunAfterAPartialRunFinishesWithoutPushingAgain(t *testing.T) {
 	require.Equal(t, 0, r.run(publishArgs(r)...), r.err.String())
 	assert.Len(t, r.w.pushes, 1, "the second run pushes nothing")
 	assert.Contains(t, r.out.String(), "PUSHED none: GitHub holds main at "+c3[:12]+" and v1.0.0 already\n")
-	assert.Contains(t, r.out.String(), "LEDGER wrote=0")
+	assert.Contains(t, r.out.String(), "LEDGER pending=0")
+	assert.Contains(t, r.out.String(), "LEDGER confirmed=0")
 	assert.Equal(t, ledger, r.readFile("ledger.tsv"))
 	assert.Contains(t, r.out.String(), "RELEASE created url="+relURL)
 
@@ -553,4 +557,73 @@ func TestGitHubBases(t *testing.T) {
 	assert.Equal(t, "https://api.github.com", githubAPI("https://github.com/"))
 	assert.Equal(t, "https://ghe.example.com/api/v3", githubAPI("https://ghe.example.com"))
 	assert.Equal(t, "https://github.com/example-org/widget.git", githubGit("https://github.com", "example-org/widget"))
+}
+
+func TestPublishWritesItsIntentBeforeThePushAndConfirmsAfter(t *testing.T) {
+	t.Parallel()
+	r := publishRig(t)
+	var steps []publishStep
+	r.e.tracePublish = func(s publishStep) { steps = append(steps, s) }
+	require.Equal(t, 0, r.run(publishArgs(r)...), r.err.String())
+	require.Len(t, steps, 2)
+	assert.Equal(t, "plan", steps[0].stage)
+	assert.Equal(t, []target{{"refs/heads/main", c3}, {"refs/tags/v1.0.0", t1}}, steps[0].push)
+	assert.Len(t, steps[0].wrote, 2)
+	assert.Equal(t, "confirm", steps[1].stage)
+	assert.Equal(t, "publish v1.0.0 pending", steps[1].newest["refs/heads/main"].source)
+	assert.Len(t, steps[1].wrote, 2)
+	out := r.out.String()
+	assert.Less(t, strings.Index(out, "LEDGER pending=2"), strings.Index(out, "PUSHED "), "the intent is on disk before the push")
+	assert.Less(t, strings.Index(out, "PUSHED "), strings.Index(out, "LEDGER confirmed=2"))
+}
+
+func TestPublishAfterACrashBetweenThePushAndTheConfirmation(t *testing.T) {
+	t.Parallel()
+	r := publishRig(t)
+	// What a run that died right after its push leaves: GitHub holds both refs, the ledger only the intent.
+	r.w.remotes[ghURL]["refs/heads/main"] = c3
+	r.w.remotes[ghURL]["refs/tags/v1.0.0"] = t1
+	r.write("ledger.tsv", "1970-01-01T00:00:01Z\texample-org/widget\trefs/heads/main\t"+c1+"\tbaseline\n"+
+		"1970-01-01T00:00:02Z\texample-org/widget\trefs/heads/main\t"+c3+"\tpublish v1.0.0 pending\n"+
+		"1970-01-01T00:00:02Z\texample-org/widget\trefs/tags/v1.0.0\t"+t1+"\tpublish v1.0.0 pending\n")
+	require.Equal(t, 0, r.run(publishArgs(r)...), r.err.String())
+	assert.Empty(t, r.w.pushes, "GitHub holds the refs: no second push")
+	assert.Contains(t, r.out.String(), "LEDGER pending=0")
+	assert.Contains(t, r.out.String(), "LEDGER confirmed=2")
+	assert.True(t, strings.HasSuffix(r.readFile("ledger.tsv"), "refs/heads/main\t"+c3+"\tpublish v1.0.0\n"+
+		"1970-01-01T00:16:40Z\texample-org/widget\trefs/tags/v1.0.0\t"+t1+"\tpublish v1.0.0\n"))
+	assert.Contains(t, r.out.String(), "NOTES from=", "the range is the ledger's confirmed main..commit")
+}
+
+func TestPublishAfterARefusedPushReusesItsIntent(t *testing.T) {
+	t.Parallel()
+	r := publishRig(t)
+	r.w.pushErr = errors.New("remote rejected")
+	assert.Equal(t, 1, r.run(publishArgs(r)...))
+	assert.Contains(t, r.err.String(), "GitHub refused the push: remote rejected; GitHub is unchanged, and the ledger's pending lines are reused by the next run")
+	assert.Equal(t, 2, strings.Count(r.readFile("ledger.tsv"), "pending\n"))
+	require.Equal(t, 0, r.run(publishArgs(r)...), r.err.String())
+	assert.Len(t, r.w.pushes, 2, "the refused push landed nothing, so the second run pushes once")
+	assert.Equal(t, 2, strings.Count(r.readFile("ledger.tsv"), "pending\n"), "the intent is not written twice")
+	assert.Equal(t, 4, strings.Count(r.readFile("ledger.tsv"), "\n"))
+}
+
+func TestIntentAndConfirmLines(t *testing.T) {
+	t.Parallel()
+	at := time.Unix(1000, 0).UTC()
+	main := target{"refs/heads/main", c3}
+	tag := target{"refs/tags/v1.0.0", t1}
+	l := func(ref, sha, source string) ledgerLine {
+		return ledgerLine{at, "example-org/widget", ref, sha, source}
+	}
+	base := []ledgerLine{l("refs/heads/main", c1, "baseline")}
+	assert.Equal(t, []ledgerLine{l(main.ref, c3, "publish v1.0.0 pending"), l(tag.ref, t1, "publish v1.0.0 pending")},
+		intentLines(base, "example-org/widget", "v1.0.0", []target{main, tag}, at))
+	pend := append(append([]ledgerLine{}, base...), l(main.ref, c3, "publish v1.0.0 pending"))
+	assert.Equal(t, []ledgerLine{l(tag.ref, t1, "publish v1.0.0 pending")}, intentLines(pend, "example-org/widget", "v1.0.0", []target{main, tag}, at))
+	gh := map[string]string{main.ref: c3}
+	assert.Equal(t, []ledgerLine{l(main.ref, c3, "publish v1.0.0")}, confirmLines(pend, "example-org/widget", "v1.0.0", []target{main, tag}, gh, at),
+		"only what GitHub holds is confirmed")
+	done := append(pend, l(main.ref, c3, "publish v1.0.0"))
+	assert.Empty(t, confirmLines(done, "example-org/widget", "v1.0.0", []target{main}, gh, at))
 }

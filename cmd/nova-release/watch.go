@@ -54,7 +54,7 @@ func runBaseline(e *env, args []string) int {
 	if err != nil {
 		return refused(e.stderr, verb, "reading GitHub: "+err.Error(), "git ls-remote "+quote(url))
 	}
-	have := known(ledger, repo)
+	_, have := accounted(ledger, repo)
 	var wrote []ledgerLine
 	for _, ref := range sortedKeys(refs) {
 		if have[ref] != refs[ref] {
@@ -251,7 +251,7 @@ func runWatch(e *env, args []string) int {
 	}
 
 	var alarms []alarm
-	var unread, unreadFix []string
+	var unread, unreadFix, stuckKeys, tried, sentKeys []string
 	next := watchState{differ: map[string]bool{}, mailed: map[string]bool{}}
 	for _, repo := range switched {
 		url := githubGit(*github, repo)
@@ -260,7 +260,8 @@ func runWatch(e *env, args []string) int {
 			unread, unreadFix = append(unread, repo+" on GitHub ("+err.Error()+")"), append(unreadFix, "git ls-remote "+quote(url))
 			continue
 		}
-		alarms = append(alarms, drift(repo, refs, known(ledger, repo))...)
+		knownShas, confirmed := accounted(ledger, repo)
+		alarms = append(alarms, drift(repo, refs, knownShas, confirmed)...)
 	}
 	for _, m := range mirs {
 		url := githubGit(*github, m.repo)
@@ -282,6 +283,7 @@ func runWatch(e *env, args []string) int {
 			next.differ[k] = true
 			if st.differ[k] {
 				alarms = append(alarms, stuck(m.repo, ref, gh[ref], gate[ref]))
+				stuckKeys = append(stuckKeys, k)
 			}
 		}
 	}
@@ -296,14 +298,24 @@ func runWatch(e *env, args []string) int {
 				next.mailed[k] = true
 				continue
 			}
+			tried = append(tried, k)
 			msg := message(*from, rcpt, a.subject, a.body, e.now())
 			if err := e.mail(outgoing{addr: *smtpAddr, user: *smtpUser, password: password, from: *from, to: rcpt, msg: msg}); err != nil {
 				mailErrs = append(mailErrs, rcpt+": "+err.Error())
 				continue
 			}
 			next.mailed[k] = true
+			sentKeys = append(sentKeys, k)
 			sent++
 		}
+	}
+	if e.traceWatch != nil {
+		var current []string
+		for _, a := range alarms {
+			current = append(current, a.key)
+		}
+		e.traceWatch(watchStep{differBefore: setKeys(st.differ), differNow: setKeys(next.differ), stuck: stuckKeys, current: current,
+			recipients: to, mailedBefore: setKeys(st.mailed), tried: tried, sent: sentKeys, mailedAfter: setKeys(next.mailed)})
 	}
 	if err := writeState(*statePath, next); err != nil {
 		return refused(e.stderr, verb, "writing the state file: "+err.Error()+"; a finding may be mailed again next run", "ls -l "+quote(*statePath))
@@ -321,26 +333,36 @@ func runWatch(e *env, args []string) int {
 	return 0
 }
 
+func setKeys(m map[string]bool) []string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
 func hostOf(addr string) string { h, _, _ := strings.Cut(addr, ":"); return h }
 
 func portOf(addr string) string { _, p, _ := strings.Cut(addr, ":"); return p }
 
-// drift is each of GitHub's branches and tags the ledger did not write at that sha, and each
-// ref the ledger wrote that GitHub no longer holds.
-func drift(repo string, gh, ledger map[string]string) []alarm {
+// drift is each of GitHub's branches and tags at a sha the ledger does not account for (its
+// newest confirmed line's, or a pending line's after it), and each ref the ledger confirmed that
+// GitHub no longer holds.
+func drift(repo string, gh map[string]string, known map[string]map[string]bool, confirmed map[string]string) []alarm {
 	var out []alarm
 	for _, ref := range sortedKeys(gh) {
 		if !strings.HasPrefix(ref, "refs/heads/") && !strings.HasPrefix(ref, "refs/tags/") {
 			continue
 		}
-		if ledger[ref] == gh[ref] {
+		if known[ref][gh[ref]] {
 			continue
 		}
-		out = append(out, driftAlarm(repo, ref, gh[ref], ledger[ref]))
+		out = append(out, driftAlarm(repo, ref, gh[ref], confirmed[ref]))
 	}
-	for _, ref := range sortedKeys(ledger) {
+	for _, ref := range sortedKeys(confirmed) {
 		if _, ok := gh[ref]; !ok {
-			out = append(out, driftAlarm(repo, ref, "", ledger[ref]))
+			out = append(out, driftAlarm(repo, ref, "", confirmed[ref]))
 		}
 	}
 	return out

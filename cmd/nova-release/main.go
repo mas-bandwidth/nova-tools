@@ -127,6 +127,29 @@ type env struct {
 	terminal func() bool // stdout is a terminal
 	listen   func(addr string) (net.Listener, error)
 	random   io.Reader
+	// Test-only hooks binding the code to tla/: nil in the tool.
+	tracePublish func(publishStep)
+	traceWatch   func(watchStep)
+}
+
+// publishStep is one ledger decision of publish: at "plan", GitHub's refs as read, the newest
+// line per ref, the refs it pushes and the pending lines it writes; at "confirm", GitHub's refs
+// after the push and the lines that confirm them.
+type publishStep struct {
+	stage   string
+	targets []target
+	github  map[string]string
+	newest  map[string]ledgerLine
+	wrote   []ledgerLine
+	push    []target
+}
+
+// watchStep is one watch run's mirror and mail decisions, by finding key and recipient.
+type watchStep struct {
+	differBefore, differNow, stuck []string // "<repo> <ref> <github sha>"
+	current, recipients            []string
+	mailedBefore, tried, sent      []string // "<key>\t<recipient>"
+	mailedAfter                    []string
 }
 
 func main() {

@@ -51,7 +51,8 @@ if [ "${1:-}" = "--case" ]; then
 	temporal) [ "$code" -eq 13 ] && ok=1 ;;
 	esac
 	if [ "$ok" -eq 1 ]; then
-		echo "ok   $dir/$cfg ($expected)"
+		states=$(grep -oE '[0-9,]+ distinct states found' <<<"$out" | tail -n 1 || true)
+		echo "ok   $dir/$cfg ($expected${states:+, $states})"
 		exit 0
 	fi
 	echo "FAIL $dir/$cfg: expected $expected $property, TLC exit $code"

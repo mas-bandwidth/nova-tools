@@ -319,9 +319,23 @@ func (p *publisher) run() int {
 			return p.refuse("minting a write token for "+o.repo+": "+err.Error(), "")
 		}
 	}
+	targets := []target{{"refs/heads/main", commit}, {"refs/tags/" + o.tag, tagObj}}
+	var push []target
+	for _, t := range targets {
+		if ghRefs[t.ref] != t.sha {
+			push = append(push, t)
+		}
+	}
+	intent := intentLines(ledger, o.repo, o.tag, push, e.now())
+	p.trace("plan", targets, ghRefs, ledger, intent, push)
+	if err := appendLedger(o.ledger, intent); err != nil {
+		return p.refuse("writing the ledger's pending lines: "+err.Error()+"; nothing was pushed", "ls -l "+quote(o.ledger))
+	}
+	ledger = append(ledger, intent...)
+	p.out("LEDGER pending=%d file=%s", len(intent), quote(o.ledger))
 	if len(refspecs) > 0 {
 		if err := repo.push(ghURL, &auth{writeToken}, true, refspecs...); err != nil {
-			return p.decline("GitHub refused the push: "+err.Error()+"; nothing was written", "git ls-remote "+quote(ghURL)+" refs/heads/main refs/tags/"+o.tag)
+			return p.decline("GitHub refused the push: "+err.Error()+"; GitHub is unchanged, and the ledger's pending lines are reused by the next run", "git ls-remote "+quote(ghURL)+" refs/heads/main refs/tags/"+o.tag)
 		}
 		p.out("PUSHED %s", strings.Join(refspecs, " "))
 	} else {
@@ -335,16 +349,12 @@ func (p *publisher) run() int {
 		return p.decline(fmt.Sprintf("after the push GitHub shows main %s and %s %s, not %s and %s", short(after["refs/heads/main"]), o.tag, short(after["refs/tags/"+o.tag]), short(commit), short(tagObj)),
 			"git ls-remote "+quote(ghURL)+" refs/heads/main refs/tags/"+o.tag)
 	}
-	var wrote []ledgerLine
-	for _, r := range [][2]string{{"refs/heads/main", commit}, {"refs/tags/" + o.tag, tagObj}} {
-		if n, ok := newest(ledger, o.repo, r[0]); !ok || n.sha != r[1] {
-			wrote = append(wrote, ledgerLine{e.now(), o.repo, r[0], r[1], "publish " + o.tag})
-		}
-	}
+	wrote := confirmLines(ledger, o.repo, o.tag, targets, after, e.now())
+	p.trace("confirm", targets, after, ledger, wrote, nil)
 	if err := appendLedger(o.ledger, wrote); err != nil {
-		return p.refuse("GitHub holds the push, but the ledger was not written: "+err.Error()+"; run publish again to write it", o.rerun)
+		return p.refuse("GitHub holds the push, but the ledger's confirmation was not written: "+err.Error()+"; run publish again to write it", o.rerun)
 	}
-	p.out("LEDGER wrote=%d file=%s", len(wrote), quote(o.ledger))
+	p.out("LEDGER confirmed=%d file=%s", len(wrote), quote(o.ledger))
 
 	gh := newGitHub(e, o.github, writeToken)
 	url, code := p.release(gh, notes)
@@ -358,6 +368,21 @@ func (p *publisher) run() int {
 	}
 	p.out("PUBLISH OK repo=%s tag=%s sha=%s release=%s", o.repo, o.tag, commit, url)
 	return 0
+}
+
+// trace hands a test the ledger decision just made; nil outside tests.
+func (p *publisher) trace(stage string, targets []target, github map[string]string, ledger, wrote []ledgerLine, push []target) {
+	if p.e.tracePublish == nil {
+		return
+	}
+	step := publishStep{stage: stage, github: map[string]string{}, newest: map[string]ledgerLine{}, wrote: wrote, push: push, targets: targets}
+	for _, t := range targets {
+		step.github[t.ref] = github[t.ref]
+		if n, ok := newest(ledger, p.o.repo, t.ref); ok {
+			step.newest[t.ref] = n
+		}
+	}
+	p.e.tracePublish(step)
 }
 
 func firstErr(errs ...error) error {
@@ -423,7 +448,7 @@ func (p *publisher) rangeBase(repo scratchRepo, ledger []ledgerLine, ghMain, com
 	}
 	var mains []ledgerLine
 	for _, l := range ledger {
-		if l.repo == p.o.repo && l.ref == "refs/heads/main" {
+		if l.repo == p.o.repo && l.ref == "refs/heads/main" && !isPending(l.source) {
 			mains = append(mains, l)
 		}
 	}
