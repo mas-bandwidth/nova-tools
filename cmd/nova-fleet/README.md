@@ -562,6 +562,8 @@ nova-fleet services -- -e nova_service_restart=reader
   `nova_bin_dir`. `{"argv":["nova-bus","hook","--as","reader"],"env":{"NOVA_BUS_REDIS":"redis-host:6379"}}` runs
   `<nova_bin_dir>/nova-bus hook --as reader` with that variable set. `PATH` includes `nova_bin_dir`; a row's `env`
   wins over `HOME` and `PATH`. Env values are strings: write the string you mean. Output appends to the row's `log`.
+- On Linux a line break in an `argv` word or an env value (a multi-line `sh -c` script) is written as systemd's C
+  escape `\n` inside the quoted word, which systemd unquotes, so the program gets the text as written.
 - launchd does not search `PATH`, so on macOS a bare `argv[0]` is resolved with `command -v` against the unit's
   `PATH`; not found fails the play before anything is written.
 - A Linux unit sets `LimitMEMLOCK=` `nova_service_memlock` (`1G`): the kernel charges io_uring's locked pages to the
