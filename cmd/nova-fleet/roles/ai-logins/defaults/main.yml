@@ -8,6 +8,11 @@
 #     - { name: alice, key: "ssh-ed25519 AAAA... alice", sudo: true }
 #     - { name: bob, key: ["ssh-ed25519 AAAA... bob", "ssh-ed25519 AAAA... bob-mas"] }
 nova_ai_logins: []
+# The machines on which no AI login may ever exist, by inventory name: the play makes no login, group or drop-in there,
+# and fails the run naming any login of nova_ai_logins, any login whose comment is nova_ai_logins_comment and any
+# <nova_ai_logins_sudoers>* drop-in it finds (AI-LOGINS NEVER <machine>: present ...), removing none; the keys are
+# still held to nova_authorized_keys. virtualgo: a managed infra host, the Virtual Go game backend (the owner, 2026-12-14).
+nova_ai_logins_never: [virtualgo]
 # The login's comment: how a run knows the logins it made (stale=).
 nova_ai_logins_comment: nova-fleet ai-logins
 # Where a sudo login's drop-in goes: <prefix><name>.

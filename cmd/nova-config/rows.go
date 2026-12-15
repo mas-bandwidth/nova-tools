@@ -70,8 +70,9 @@ var (
 	harnessWord = regexp.MustCompile(`^(opencode|claude|codex)$`)
 	// a model's name: its provider's name, a slash, then the model id as its harness names it
 	modelName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*/[A-Za-z0-9_.:-]+(/[A-Za-z0-9_.:-]+)*$`)
-	// a box rented by the hour comes from a provider; one at AWS is on demand or spot
-	providerWord  = regexp.MustCompile(`^(latitude|aws)$`)
+	// a box rented by the hour comes from a provider (hetzner: Hetzner Cloud, hourly up to a monthly cap); one at AWS
+	// is on demand or spot
+	providerWord  = regexp.MustCompile(`^(latitude|aws|hetzner)$`)
 	marketWord    = regexp.MustCompile(`^(on-demand|spot)$`)
 	priceFromWord = regexp.MustCompile(`^(provider|recalled)$`)
 	priceText     = regexp.MustCompile(`^[0-9]{1,6}(\.[0-9]{1,4})?$`)
@@ -152,7 +153,7 @@ var kinds = map[string]*kind{
 			{name: "enabled", typ: "bool", def: "true"},
 		}},
 	// A box rented by the hour, in its own table: a binary that predates it never reads the table, so a box no play may
-	// reach (an aws one, or one not yet created) is in no inventory any nova-config builds. A latitude box also gets a
+	// reach (an aws one, or one not yet created) is in no inventory any nova-config builds. A latitude or hetzner box also gets a
 	// machine row when it joins the fleet, as owned machines do.
 	"rented": {name: "rented", table: "rented", check: checkRented,
 		fields: []field{

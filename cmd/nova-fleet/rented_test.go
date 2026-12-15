@@ -104,3 +104,18 @@ func TestRentedArguments(t *testing.T) {
 	assert.Equal(t, 0, runRented([]string{"-h"}, &o, &e))
 	assert.Equal(t, rentedHelp, o.String())
 }
+
+// A hetzner box kept standing has no return_by: it is listed with its cost like any box, and is never PAST.
+func TestRentedHetznerWithoutReturnBy(t *testing.T) {
+	t.Parallel()
+	rows := []rentedRow{{Name: "virtualgo", Provider: "hetzner", ProviderID: "12345678", Price: "0.016", PriceFrom: "recalled",
+		Purpose: "Virtual Go game backend", RentedBy: "alice", RentedAt: stamp(-2 * time.Hour)}}
+	var out bytes.Buffer
+	require.NoError(t, listRented(rows, at, false, &out))
+	assert.Equal(t, `RENTED virtualgo provider=hetzner id=12345678 market=- age=2h00m rate=0.016 price_from=recalled cost=0.03 return_by=- purpose="Virtual Go game backend"
+RENTED TOTAL machines=1 rate=0.016 cost=0.03 unknown=0 past=0
+`, out.String())
+	b := billOf(rows[0], at.Add(24*365*time.Hour))
+	assert.False(t, b.Past, "a year on, still not past")
+	assert.True(t, b.Known)
+}
