@@ -18,6 +18,7 @@ default_transport = error:5.7.1 this relay sends only to {{ mail_relay.domains |
 sender_canonical_maps = regexp:{{ nova_mail_relay_dir }}/nova-relay-sender
 sender_canonical_classes = envelope_sender, header_sender
 local_header_rewrite_clients = static:all
+smtp_header_checks = regexp:{{ nova_mail_relay_dir }}/nova-relay-headers
 always_add_missing_headers = yes
 smtp_sasl_auth_enable = yes
 smtp_sasl_password_maps = hash:{{ nova_mail_relay_dir }}/nova-relay-sasl

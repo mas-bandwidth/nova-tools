@@ -49,14 +49,14 @@
     mode: "0644"
   notify: postfix restarted
 
-- name: the recipient domains (transport) and the forced sender (canonical)
+- name: the recipient domains (transport), the forced sender (canonical) and From header (header checks)
   ansible.builtin.template:
     src: "{{ item }}.j2"
     dest: "{{ nova_mail_relay_dir }}/{{ item }}"
     owner: root
     group: root
     mode: "0644"
-  loop: [nova-relay-transport, nova-relay-sender]
+  loop: [nova-relay-transport, nova-relay-sender, nova-relay-headers]
   notify: postfix restarted
 
 - name: no smtpd in master.cf (nothing listens; sendmail's local submission is the only way in)

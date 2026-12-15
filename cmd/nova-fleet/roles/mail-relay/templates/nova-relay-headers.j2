@@ -1,0 +1,5 @@
+# managed by nova-fleet (mail-relay.yml): the From header is exactly {{ mail_relay.sender }} on every message that
+# leaves (sender_canonical rewrites the address; this drops a display name the caller gave, or the submitting
+# login's name postfix adds), and no Sender header
+/^From:/	REPLACE From: {{ mail_relay.sender }}
+/^Sender:/	IGNORE
