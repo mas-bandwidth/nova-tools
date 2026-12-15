@@ -145,7 +145,9 @@ func TestFunctionalPublishFastForwardsMainAndWritesTheLedger(t *testing.T) {
 	assert.Equal(t, "tag", f.git("", "--git-dir", f.gh, "cat-file", "-t", tagObj), "the tag object itself reached GitHub")
 	assert.Contains(t, f.r.out.String(), "MAIN old="+a+" new="+b+"\n")
 	assert.Contains(t, f.r.out.String(), "PUSHED "+b+":refs/heads/main refs/tags/v1.0.0:refs/tags/v1.0.0\n")
-	assert.Equal(t, "1970-01-01T00:16:40Z\texample-org/widget\trefs/heads/main\t"+b+"\tpublish v1.0.0\n"+
+	assert.Equal(t, "1970-01-01T00:16:40Z\texample-org/widget\trefs/heads/main\t"+b+"\tpublish v1.0.0 pending\n"+
+		"1970-01-01T00:16:40Z\texample-org/widget\trefs/tags/v1.0.0\t"+tagObj+"\tpublish v1.0.0 pending\n"+
+		"1970-01-01T00:16:40Z\texample-org/widget\trefs/heads/main\t"+b+"\tpublish v1.0.0\n"+
 		"1970-01-01T00:16:40Z\texample-org/widget\trefs/tags/v1.0.0\t"+tagObj+"\tpublish v1.0.0\n", f.r.readFile("ledger.tsv"))
 	assert.Equal(t, "", f.git("", "--git-dir", f.gh, "for-each-ref", "--format=%(refname)", "refs/heads/", "--exclude=refs/heads/main"), "nothing but main and the tag")
 }
@@ -219,7 +221,7 @@ func TestFunctionalPublishRerunAfterPartialSuccessDoesNotPushAgain(t *testing.T)
 	assert.Equal(t, 2, f.publish())
 	assert.Equal(t, b, f.ref(f.gh, "refs/heads/main"))
 	ledger := f.r.readFile("ledger.tsv")
-	require.Equal(t, 2, strings.Count(ledger, "\n"))
+	require.Equal(t, 4, strings.Count(ledger, "\n"))
 
 	// From here GitHub refuses every push: a second run that pushed would fail.
 	hook := filepath.Join(f.gh, "hooks", "pre-receive")

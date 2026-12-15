@@ -156,3 +156,19 @@ func TestWatchReportsARepositoryItCouldNotRead(t *testing.T) {
 	assert.Len(t, r.sent, 2)
 	assert.Equal(t, "nova-release watch: could not read example-org/gone on GitHub (repository https://github.com/example-org/gone.git not found); run: git ls-remote https://github.com/example-org/gone.git\n", r.err.String())
 }
+
+func TestWatchCountsAPendingLineAsKnown(t *testing.T) {
+	t.Parallel()
+	r, args := watchRig(t)
+	// A publish of v1.1.0 wrote its intent; whether or not its push landed, GitHub holds a sha the ledger accounts for.
+	r.write("ledger.tsv", r.readFile("ledger.tsv")+
+		"1970-01-01T00:00:03Z\texample-org/widget\trefs/heads/main\t"+sha(0x9)+"\tpublish v1.1.0 pending\n"+
+		"1970-01-01T00:00:03Z\texample-org/widget\trefs/tags/v1.1.0\t"+sha(0x72)+"\tpublish v1.1.0 pending\n")
+	require.Equal(t, 0, r.run(args...), "the push did not land: GitHub holds the confirmed main, and lacks the pending tag")
+	r.w.remotes[ghURL]["refs/heads/main"] = sha(0x9)
+	r.w.remotes[ghURL]["refs/tags/v1.1.0"] = sha(0x72)
+	require.Equal(t, 0, r.run(args...), "the push landed and the run stopped before it confirmed: still accounted for")
+	r.w.remotes[ghURL]["refs/heads/main"] = sha(0x10)
+	assert.Equal(t, 1, r.run(args...))
+	assert.Contains(t, r.out.String(), "DRIFT repo=example-org/widget ref=refs/heads/main github="+sha(0x10)+" ledger="+c3+"\n")
+}

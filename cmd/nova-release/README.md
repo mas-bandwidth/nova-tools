@@ -65,9 +65,10 @@ It refuses, and writes nothing, unless all of these hold:
    `--intake-ledger`, every pull request `intake` brought in whose head is in
    the release is credited in the notes by `@login` and `#<pr>`.
 
-Then it pushes exactly `<commit>:refs/heads/main` and `refs/tags/v1.4.0` to
+Then it appends a pending line to the ledger for each ref it is about to
+write, pushes exactly `<commit>:refs/heads/main` and `refs/tags/v1.4.0` to
 GitHub in one `git push --atomic`, never forced, reads them back with
-`git ls-remote`, appends one ledger line per ref it wrote, and creates the
+`git ls-remote`, appends a confirming line for each, and creates the
 GitHub release (name and tag `v1.4.0`, the notes as its body, `--prerelease`
 when given). With `--release-by-workflow` the repository's own tag workflow
 makes the release, and publish waits for it, asking every 15 seconds for up to
@@ -78,8 +79,9 @@ request, once. `--dry-run` runs every check and stops before the first write.
 CI success sha=3f2a9c4b7d10 statuses=4
 NOTES from=docs/releases/v1.4.0.md credits=1
 MAIN old=9b1c...e04 new=3f2a...c41
+LEDGER pending=2 file=/home/alice/release/ledger.tsv
 PUSHED 3f2a...c41:refs/heads/main refs/tags/v1.4.0:refs/tags/v1.4.0
-LEDGER wrote=2 file=/home/alice/release/ledger.tsv
+LEDGER confirmed=2 file=/home/alice/release/ledger.tsv
 RELEASE created url=https://github.com/example-org/widget/releases/tag/v1.4.0
 COMMENTED pr=#12
 PUBLISH OK repo=example-org/widget tag=v1.4.0 sha=3f2a...c41 release=https://github.com/example-org/widget/releases/tag/v1.4.0
@@ -205,15 +207,22 @@ bounds the wait for the owner.
 
 ## Ledgers
 
-The ledger is a tab-separated file, one line per ref written to GitHub, in the
-order written:
+The ledger is a tab-separated file of the refs written to GitHub, in the order
+written:
 
 ```text
+2026-12-01T18:04:10Z	example-org/widget	refs/heads/main	3f2a...c41	publish v1.4.0 pending
 2026-12-01T18:04:11Z	example-org/widget	refs/heads/main	3f2a...c41	publish v1.4.0
 ```
 
 time (UTC), repository, ref, sha (for a tag, the tag object), and the source:
-`baseline` or `publish <tag>`. The intake ledger is the same shape: time,
+`baseline`, `publish <tag> pending` (written before the push) or
+`publish <tag>` (written once GitHub holds it). So a run that stops between its
+push and its confirmation leaves no ref on GitHub that the ledger does not
+account for: watch counts a ref's newest confirmed sha and every pending sha
+after it as known, and the next run of the same publish confirms what landed
+without pushing it again. `cmd/nova-release/tla/` holds the model of this, and of
+watch's mail, with the checks that bind the code to it. The intake ledger is the same shape: time,
 repository, pull request number, author login, head sha. Both are only ever
 appended. A line that does not parse is refused, with the line's number, never
 skipped: a ledger the watch cannot read is a guard that cannot see. Keep both

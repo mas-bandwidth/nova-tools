@@ -14,7 +14,8 @@ import (
 //
 //	<UTC time RFC 3339>\t<owner>/<repo>\t<ref>\t<sha>\t<source>
 //
-// source is "baseline" or "publish <tag>". The intake ledger is a TSV file, one line per pull
+// source is "baseline", "publish <tag> pending" (written before the push: what publish means to
+// write) or "publish <tag>" (written once GitHub holds it). The intake ledger is a TSV file, one line per pull
 // request brought in:
 //
 //	<UTC time RFC 3339>\t<owner>/<repo>\t<pr>\t<login>\t<head sha>
@@ -95,8 +96,8 @@ func readLedger(path string) ([]ledgerLine, bool, error) {
 			return "the ref is not under refs/heads/ or refs/tags/"
 		case !shaHex.MatchString(f[3]):
 			return "the sha is not 40 or 64 hex digits"
-		case f[4] != "baseline" && !(strings.HasPrefix(f[4], "publish ") && validTag(strings.TrimPrefix(f[4], "publish "))):
-			return "the source is not baseline or publish <tag>"
+		case f[4] != "baseline" && !(strings.HasPrefix(f[4], "publish ") && validTag(strings.TrimSuffix(strings.TrimPrefix(f[4], "publish "), " pending"))):
+			return "the source is not baseline, publish <tag> or publish <tag> pending"
 		}
 		return ""
 	})
@@ -139,12 +140,55 @@ func newest(lines []ledgerLine, repo, ref string) (ledgerLine, bool) {
 	return ledgerLine{}, false
 }
 
-// known is each ref of a repository at the sha of its newest ledger line.
-func known(lines []ledgerLine, repo string) map[string]string {
-	out := map[string]string{}
+func pendingSource(tag string) string { return "publish " + tag + " pending" }
+
+func isPending(source string) bool { return strings.HasSuffix(source, " pending") }
+
+// accounted is, for each ref of a repository, the shas the ledger accounts for (its newest
+// confirmed line's, baseline or publish <tag>, and each pending line's after it: a publish that
+// may have pushed and stopped before it confirmed), and the newest confirmed sha.
+func accounted(lines []ledgerLine, repo string) (known map[string]map[string]bool, confirmed map[string]string) {
+	known, confirmed = map[string]map[string]bool{}, map[string]string{}
 	for _, l := range lines {
-		if l.repo == repo {
-			out[l.ref] = l.sha
+		if l.repo != repo {
+			continue
+		}
+		if !isPending(l.source) {
+			known[l.ref], confirmed[l.ref] = map[string]bool{}, l.sha
+		} else if known[l.ref] == nil {
+			known[l.ref] = map[string]bool{}
+		}
+		known[l.ref][l.sha] = true
+	}
+	return known, confirmed
+}
+
+// target is a ref publish writes and the sha it writes there.
+type target struct{ ref, sha string }
+
+// intentLines are the pending lines publish writes before its push: one for each ref it pushes
+// whose newest line is not already this tag's pending line at that sha. NoUnledgeredRef in
+// tla/Publish.tla is why they come first.
+func intentLines(ledger []ledgerLine, repo, tag string, push []target, now time.Time) []ledgerLine {
+	var out []ledgerLine
+	for _, t := range push {
+		if n, ok := newest(ledger, repo, t.ref); !ok || n.sha != t.sha || n.source != pendingSource(tag) {
+			out = append(out, ledgerLine{now, repo, t.ref, t.sha, pendingSource(tag)})
+		}
+	}
+	return out
+}
+
+// confirmLines are the lines publish writes once GitHub holds its refs: one for each target
+// GitHub holds whose newest line is not a confirmed line at that sha.
+func confirmLines(ledger []ledgerLine, repo, tag string, targets []target, github map[string]string, now time.Time) []ledgerLine {
+	var out []ledgerLine
+	for _, t := range targets {
+		if github[t.ref] != t.sha {
+			continue
+		}
+		if n, ok := newest(ledger, repo, t.ref); !ok || n.sha != t.sha || isPending(n.source) {
+			out = append(out, ledgerLine{now, repo, t.ref, t.sha, "publish " + tag})
 		}
 	}
 	return out
