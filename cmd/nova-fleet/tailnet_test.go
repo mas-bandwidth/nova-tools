@@ -127,6 +127,36 @@ func TestFleetPolicyGuardsRootAndTheControlNode(t *testing.T) {
 	}
 }
 
+// The uptime monitor reaches only what it checks: each grant from tag:uptime is one of these, and every one is there.
+func TestUptimeMonitorReachesOnlyWhatItChecks(t *testing.T) {
+	t.Parallel()
+	want := map[string]bool{
+		`["tag:git"] ["tcp:22","tcp:443"]`:                              true,
+		`["tag:monitor"] ["tcp:443"]`:                                   true,
+		`["tag:infra"] ["tcp:80","tcp:443"]`:                            true,
+		`["tag:control"] ["tcp:6379","tcp:5432"]`:                       true,
+		`["tag:control","tag:runner","tag:git","tag:infra"] ["icmp:*"]`: true,
+	}
+	got := map[string]bool{}
+	for _, r := range fleetPolicy()["grants"].([]any) {
+		g := r.(map[string]any)
+		src, _ := g["src"].([]any)
+		if !slices.Contains(src, any("tag:uptime")) {
+			continue
+		}
+		k := canon(g["dst"]) + " " + canon(g["ip"])
+		if len(src) != 1 || !want[k] {
+			t.Errorf("grant %s: the uptime monitor reaches more than it checks", canon(g))
+		}
+		got[k] = true
+	}
+	for k := range want {
+		if !got[k] {
+			t.Errorf("no uptime grant %s", k)
+		}
+	}
+}
+
 // policy replaces the live policy with the file, whole, never merging: the default allow-all is gone after a run.
 func TestPolicyReplaces(t *testing.T) {
 	a := &fakeAPI{policy: allowAll, conflict: 1}

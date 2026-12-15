@@ -1627,7 +1627,7 @@ one. On a Mac machine, open the Tailscale app once at its console and approve it
    never run work), `tag:robot` (a robotgamedevelopers-only worker: git-robot, never git-mas; the role never sets
    it), and the legacy `tag:nova` (the owner's laptop alone, kept as it is: `nova_tailscale_keep`). A device may add
    service tags that name what it serves (`tag:git-robot`, `tag:git-mas`, `tag:monitor`, `tag:inky`,
-   `tag:web-publish`, `tag:cofounders`: `nova_tailscale_service_tags`), so the policy holds no addresses. A person
+   `tag:web-publish`, `tag:cofounders`, `tag:uptime`: `nova_tailscale_service_tags`), so the policy holds no addresses. A person
    other than the owner is named once, in `groups` (`group:cofounders`: Patrick, who reaches git-robot, hetzner1 and
    hetzner2 on every port and nothing else), and only a group appears in a rule. `up` and the `tailscale` role read
    both lists from `roles/tailscale/defaults/main.yml`. The control node is found as the node the run comes from (its
@@ -1636,7 +1636,9 @@ one. On a Mac machine, open the Tailscale app once at its console and approve it
    no ETag is refused: the write is always conditional. Your own devices (`autogroup:admin`) and the control node reach everything;
    a runner reaches the bus and the store on the control node (`tcp:6379`, `tcp:5432`), git-gate and Forgejo on the git
    hosts (`tcp:22`, `tcp:443`), the inky servers, and the monitoring host's Loki; nothing on another runner, nothing on
-   the managed hosts, and no sshd but the git hosts'. Each grant names the flow it serves. Its `tests` run on every
+   the managed hosts, and no sshd but the git hosts'. The uptime monitor (`tag:uptime`: Gatus and ntfy) reaches only what it
+   checks: the git hosts' `tcp:22` and `tcp:443`, the monitoring host's `tcp:443`, the managed hosts' `tcp:80` and `tcp:443`, the
+   control node's `tcp:6379` and `tcp:5432` (a connect check), and ICMP echo to the control node, runners, git and managed hosts. Each grant names the flow it serves. Its `tests` run on every
    save, so a policy that lets a runner move sideways is refused by the API itself. No `nodeAttrs`: Funnel is granted
    to no one. Tailscale SSH rules are non-root only, `check` for people.
 
