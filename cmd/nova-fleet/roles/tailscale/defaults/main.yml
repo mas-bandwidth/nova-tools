@@ -22,6 +22,7 @@ nova_tailscale_service_tags:
   mini-m5: [tag:inky]            # serves inky to the sprint workers
   web: [tag:web-publish]         # the publish sshd (:2201) for CI site publishing (sovereign web/publish.yml)
   uptime: [tag:uptime]           # the uptime monitor (Gatus, ntfy): reaches only what it checks
+  virtualgo: [tag:virtualgo]     # the Virtual Go gateway's tailnet listener (:40201), for web's forwarder and uptime
 nova_tailscale_tags: >-
   {{ (['tag:git'] if inventory_hostname in nova_tailscale_git_hosts
       else (['tag:infra'] if inventory_hostname in (groups['managed'] | default([])) else ['tag:runner']))
