@@ -185,7 +185,7 @@ func (v *vendors) hetznerList(ctx context.Context) ([]resource, []listFailure) {
 					Name   string
 					Prices []hetznerPrice
 				} `json:"server_type"`
-				Datacenter struct{ Location struct{ Name string } }
+				Location struct{ Name string }
 			}
 			Meta struct {
 				Pagination struct {
@@ -197,7 +197,7 @@ func (v *vendors) hetznerList(ctx context.Context) ([]resource, []listFailure) {
 			return fail(err)
 		}
 		for _, sv := range s.Servers {
-			r := resource{Vendor: "hetzner", Kind: "server", ID: "server:" + strconv.FormatInt(sv.ID, 10), Region: sv.Datacenter.Location.Name,
+			r := resource{Vendor: "hetzner", Kind: "server", ID: "server:" + strconv.FormatInt(sv.ID, 10), Region: sv.Location.Name,
 				Name: sv.Name, State: sv.Status, Since: sv.Created, Currency: pricing.Pricing.Currency}
 			if sv.PublicNet.IPv4 != nil {
 				r.Public = sv.PublicNet.IPv4.IP
@@ -223,7 +223,7 @@ func (v *vendors) hetznerList(ctx context.Context) ([]resource, []listFailure) {
 				AssigneeID   *int64 `json:"assignee_id"`
 				AssigneeType string `json:"assignee_type"`
 				Created      time.Time
-				Datacenter   struct{ Location struct{ Name string } }
+				Location     struct{ Name string }
 			} `json:"primary_ips"`
 			Meta struct {
 				Pagination struct {
@@ -235,7 +235,7 @@ func (v *vendors) hetznerList(ctx context.Context) ([]resource, []listFailure) {
 			return fail(err)
 		}
 		for _, ip := range s.PrimaryIPs {
-			r := resource{Vendor: "hetzner", Kind: "primary-ip", ID: "primary_ip:" + strconv.FormatInt(ip.ID, 10), Region: ip.Datacenter.Location.Name,
+			r := resource{Vendor: "hetzner", Kind: "primary-ip", ID: "primary_ip:" + strconv.FormatInt(ip.ID, 10), Region: ip.Location.Name,
 				Name: ip.Name, Public: ip.IP, State: "unassigned", Since: ip.Created, Currency: pricing.Pricing.Currency}
 			if ip.AssigneeID != nil && *ip.AssigneeID != 0 {
 				r.State, r.Attached = "assigned", "server:"+strconv.FormatInt(*ip.AssigneeID, 10)
