@@ -223,9 +223,11 @@ CREATE INDEX IF NOT EXISTS models_machine ON config.models (machine, name);
 -- spot request; address and user what ssh reaches it at; price US dollars an hour and price_from provider (read
 -- from the provider) or recalled (not read); purpose what it is for, rented_by who rented it, rented_at and return_by
 -- RFC 3339 UTC times; '' is unset. A latitude box that joins the fleet also has a machine row, as owned ones do.
+-- hetzner is Hetzner Cloud, billed by the hour up to a monthly cap (price is still US dollars an hour); a standing
+-- box there may have no return_by.
 CREATE TABLE IF NOT EXISTS config.rented (
     name       text PRIMARY KEY CONSTRAINT rented_name_pattern CHECK (name ~ '^[a-z0-9][a-z0-9-]*$'),
-    provider   text NOT NULL CHECK (provider IN ('latitude', 'aws')),
+    provider   text NOT NULL CONSTRAINT rented_provider_check CHECK (provider IN ('latitude', 'aws', 'hetzner')),
     provider_id text NOT NULL DEFAULT '',
     market     text NOT NULL DEFAULT '' CHECK (market IN ('', 'on-demand', 'spot')),
     spot_request text NOT NULL DEFAULT '',
@@ -243,6 +245,18 @@ CREATE TABLE IF NOT EXISTS config.rented (
     CONSTRAINT rented_spot CHECK (spot_request = '' OR market = 'spot'),
     CONSTRAINT rented_return CHECK (return_by = '' OR return_by >= rented_at)
 );
+-- A rented table made before the provider hetzner checks provider against latitude and aws only (its inline check,
+-- which PostgreSQL named rented_provider_check): its check is replaced by the one above; on one that has it this does
+-- nothing.
+DO $$
+BEGIN
+    IF pg_get_constraintdef((SELECT oid FROM pg_constraint WHERE conrelid = 'config.rented'::regclass AND conname = 'rented_provider_check')) !~ 'hetzner' THEN
+        ALTER TABLE config.rented DROP CONSTRAINT rented_provider_check;
+        ALTER TABLE config.rented ADD CONSTRAINT rented_provider_check
+            CHECK (provider IN ('latitude', 'aws', 'hetzner'));
+    END IF;
+END
+$$;
 
 -- The store holds these whoever writes, a release before config.rented included:
 -- - a rented record that still holds a box id or a spot request id is not deleted (either may still bill; clear it
