@@ -18,8 +18,6 @@
 	//   tag:uptime   the uptime monitor: Gatus and ntfy; reaches only what it checks
 	//   tag:virtualgo  the Virtual Go game backend (virtualgo): its gateway's tailnet listener (:40201), which only
 	//                  the web host's nginx forwarder and the uptime monitor reach
-	//   tag:virtualgo-check  TEMPORARY (2026-12-15): amd-1 alone, for Stella's private browser check of the Virtual Go
-	//                  site; removed with its grant once her check is done
 	// People are named once, in groups; no rule names a person.
 	"groups": {
 		// Patrick, Glenn's cofounder at Robot Game Developers (Glenn, 2026-12-14): git-robot, hetzner1 and hetzner2, nothing else.
@@ -41,7 +39,6 @@
 		"tag:cofounders": ["autogroup:admin"],
 		"tag:uptime":    ["autogroup:admin"],
 		"tag:virtualgo": ["autogroup:admin"],
-		"tag:virtualgo-check": ["autogroup:admin"],
 	},
 
 	"grants": [
@@ -76,10 +73,6 @@
 		// The web host forwards virtualgo.net's game routes (/config, /connect, /ws, /exchange) to the Virtual Go gateway:
 		// its tailnet-only listener on virtualgo (:40201, to the gateway on virtualgo's loopback :40200), nothing else there.
 		{"src": ["tag:web-publish"], "dst": ["tag:virtualgo"], "ip": ["tcp:40201"]},
-		// TEMPORARY, 2026-12-15, for a private check: amd-1 (tagged tag:virtualgo-check by hand for the check) reaches the
-		// same listener, so Stella's browser check runs against the real gateway; on amd-1 only her login may use it
-		// (sovereign virtualgo/check-amd1.yml). Remove this grant and the tag when her check is done.
-		{"src": ["tag:virtualgo-check"], "dst": ["tag:virtualgo"], "ip": ["tcp:40201"]},
 		// The cofounders' devices reach git-robot, hetzner1 and hetzner2 on every port, and nothing else; nothing reaches theirs.
 		{"src": ["group:cofounders"], "dst": ["tag:git-robot", "tag:cofounders"], "ip": ["*"]},
 		// The uptime monitor's checks, and nothing else: git-gate's ssh banner and Forgejo's web on the git hosts;
@@ -106,12 +99,6 @@
 	// No nodeAttrs: Funnel is granted to no one.
 	// Checked on every save: a policy that lets a runner move sideways is refused.
 	"tests": [
-		// TEMPORARY, 2026-12-15 (with the grant above): the check host reaches the gateway's listener and nothing else there.
-		{
-			"src": "tag:virtualgo-check",
-			"accept": ["tag:virtualgo:40201"],
-			"deny": ["tag:virtualgo:22", "tag:virtualgo:40200", "tag:infra:22", "tag:control:22"],
-		},
 		{
 			"src": "pdoane2@gmail.com",
 			"accept": ["tag:git-robot:22", "tag:git-robot:443", "tag:git-robot:2222", "tag:cofounders:22", "tag:cofounders:443", "tag:cofounders:40000"],
