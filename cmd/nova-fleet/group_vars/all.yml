@@ -395,6 +395,7 @@ nova_ai_git_domain: robotgamedevelopers.ai
 #   relay_port  587
 #   domains     the recipient domains the relay sends to; every other recipient is refused (error transport)
 #   alert_to    the load watch's recipients (roles/load-watch); none: no load watch
+#   loopback_smtp  true: smtpd on loopback only, for a program that submits by SMTP (default false: nothing listens)
 nova_mail_relay:
   virtualgo:
     sender: alerts@virtualgo.net
@@ -403,3 +404,12 @@ nova_mail_relay:
     relay_port: 587
     domains: [virtualgo.net, robotgamedevelopers.ai]
     alert_to: [glenn@virtualgo.net, rowan@virtualgo.net, stella@virtualgo.net]
+  # The uptime monitor: Gatus submits its alert mail by SMTP (it cannot call sendmail), so loopback smtp is on.
+  uptime:
+    sender: alerts@virtualgo.net
+    secret: MOX_ALERTS_PASSWORD
+    relay_host: mail.robotgamedevelopers.ai
+    relay_port: 587
+    domains: [virtualgo.net, robotgamedevelopers.ai]
+    loopback_smtp: true
+    alert_to: [glenn@virtualgo.net, rowan@virtualgo.net]
