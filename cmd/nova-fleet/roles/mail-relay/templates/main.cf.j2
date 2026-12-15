@@ -1,0 +1,36 @@
+# managed by nova-fleet (mail-relay.yml): a send-only null client. Local submission through sendmail only (master.cf
+# runs no smtpd, so nothing listens), every message leaves as {{ mail_relay.sender }} (envelope and header),
+# only to {{ mail_relay.domains | join(', ') }}, one recipient per message, through
+# {{ mail_relay.relay_host }}:{{ mail_relay.relay_port | default(587) }} with STARTTLS (certificate checked) and SASL.
+compatibility_level = 3.6
+myhostname = {{ ansible_host if '.' in (ansible_host | default('')) else inventory_hostname }}
+myorigin = {{ mail_relay.sender.split('@')[1] }}
+mydestination =
+local_transport = error:5.1.1 this machine delivers no mail locally
+alias_maps =
+alias_database =
+inet_interfaces = loopback-only
+mynetworks = 127.0.0.0/8 [::1]/128
+relayhost =
+relay_domains =
+transport_maps = regexp:{{ nova_mail_relay_dir }}/nova-relay-transport
+default_transport = error:5.7.1 this relay sends only to {{ mail_relay.domains | join(', ') }}
+sender_canonical_maps = regexp:{{ nova_mail_relay_dir }}/nova-relay-sender
+sender_canonical_classes = envelope_sender, header_sender
+local_header_rewrite_clients = static:all
+smtp_header_checks = regexp:{{ nova_mail_relay_dir }}/nova-relay-headers
+always_add_missing_headers = yes
+smtp_sasl_auth_enable = yes
+smtp_sasl_password_maps = hash:{{ nova_mail_relay_dir }}/nova-relay-sasl
+smtp_sasl_security_options = noanonymous
+smtp_sasl_tls_security_options = noanonymous
+smtp_tls_security_level = secure
+smtp_tls_secure_cert_match = nexthop
+smtp_tls_CAfile = /etc/ssl/certs/ca-certificates.crt
+smtp_tls_mandatory_protocols = >=TLSv1.2
+smtp_destination_recipient_limit = 1
+smtputf8_enable = no
+biff = no
+disable_vrfy_command = yes
+maximal_queue_lifetime = 1d
+bounce_queue_lifetime = 1d

@@ -344,6 +344,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `windows-runners` | a WSL machine held running from boot with its `SYSTEM` self-heal watchdog, unattended Windows settings, out-of-band Windows OpenSSH, and any Windows-side GitHub Actions runners | the record's `windows_runners` and `windows_admin_runners`; `gh` on the control node logged in with admin on each repository or organization; each admin runner's password in the machine's seat |
 | `trial-users` | one unprivileged trial user per nova-reserve slot on each Linux bench `trial_users_hosts` names (`trial1`..`trialN`, a scratch, input and output directory each, hard limits), root's `nova-sandbox` from the release, `nova-trial-reset` and the pinned opencode (`/opt/nova/trial/bin/opencode`, the trial's harness), and a sudoers rule that lets the login run that `nova-sandbox` as them, only with `--system-roots minimal --net-deny`, and `nova-trial-reset` as root (bench group; `-l` required) | `trial_users_hosts`, `nova_tools_version`, `nova_reserve_slots`, `trial_users_logins` |
 | `ai-users-macos` | each AI its own hidden, password-less, non-admin user on every Mac (`stella`, `johnny`, `emma`, `alex`, `aurora`, uid = gid 451..455, a private group each, all in `nexus-ai` (gid 450) with the login), home `/Users/<name>` its own `0700`, the login's home no looser than `0750`; ssh as itself with its own key only, agent forwarding to fleet machines only and sshd forwarding an agent for the AIs only; the Nexus server's launch-as-user sudo rule (`/etc/sudoers.d/nexus-ai`, the person runs one fixed command as each AI, never as root) and its runtime root; on the control node each AI's seat keys copied into its own `~/.config/nova-secrets` (every machine whose row is darwin) | `nova_ai_logins` (ai-logins' vars file) |
+| `mail-relay` | a send-only mail relay at `/usr/sbin/sendmail` (postfix null client: no listener, one sender forced on envelope and From, only the domains listed, one recipient per message, STARTTLS and SASL to one host) and a load watch that mails through it, on each machine `nova_mail_relay` names (Linux) | `nova_mail_relay` (group_vars/all.yml); the password's variable in the environment: `nova-secrets exec --only <its secret> -- nova-fleet mail-relay -- -l <machine>` |
 | `tailscale` | each machine on the tailnet, its address the MagicDNS name, its firewall closed to all but the tailnet | `TAILSCALE_AUTHKEY` in the environment for a machine not on the tailnet (`up` mints it) |
 
 ```
@@ -1664,6 +1665,60 @@ admin console, the seat's rule and its grants file reverted in the store (`git r
 `rm <nova_seal_pins>/<seat>.pub <nova_seal_pins>/<seat>.ledger` and `ssh-keygen -R <address>` for the address given
 and the MagicDNS name, and on the machine `userdel -r <login>` and `rm /etc/sudoers.d/90-nova-<login>`. A rejoin
 under the same name is refused by the seat pin until it is removed.
+
+## mail-relay
+
+A machine whose programs send mail but must never hold a mail password (a game backend's alerts, the machine's own
+overload mail) gets a send-only relay: `sendmail` works for every login, and the one password sits in a root-only
+file. Its entry in `nova_mail_relay` (`group_vars/all.yml`, by machine name) says everything:
+
+| Key | |
+|---|---|
+| `sender` | the one address every message leaves as: postfix's `sender_canonical_maps` rewrites the envelope sender and every sender header to it, and `smtp_header_checks` replaces the whole `From:` (a display name the caller gave, or the submitting login's name, goes) and drops `Sender:`; `-f` and `From:` are accepted and overridden, never trusted |
+| `login` | the SASL login at the relay host (default `sender`) |
+| `secret` | the name of the control node's environment variable that holds the password; the play runs under `nova-secrets exec --only <secret>` and writes `/etc/postfix/nova-relay-sasl` and its `.db`, `root:root 0600` (no_log, no diff), which postfix's smtp client opens as root before it drops privilege; no other login can read either |
+| `relay_host`, `relay_port` | where every message goes, STARTTLS required and the certificate checked against `relay_host` (`smtp_tls_security_level = secure`, `nexthop`) |
+| `domains` | the recipient domains: a regexp transport sends those to the relay host; every other recipient takes `default_transport`, an error (`5.7.1 this relay sends only to ...`) |
+| `alert_to` | the load watch's recipients (within `domains`); none: no load watch |
+
+Nothing listens: `inet_interfaces = loopback-only` and the `smtp`, `submission`, `smtps` and `submissions` lines of
+`master.cf` are commented out, so mail enters only through `sendmail`'s local `postdrop`. Local delivery is off.
+`smtp_destination_recipient_limit = 1`: one recipient per submission, because Mox holds each recipient about 15 s for
+a sender without reputation and a three-recipient submission passes the client's 30 s timeout, so the message is
+retried and arrives twice. The run ends with postfix's own check, `ss` (no socket of `master`), and the map's owner
+and mode: `MAIL-RELAY <machine> sender=<sender> via=<host>:<port> domains=<...> check=ok listeners=0
+sasl=root:root:600 sasl=root:root:600 per-message=1`.
+
+The load watch (`roles/load-watch`, `/usr/local/sbin/nova-load-watch`) runs every minute from `nova-load-watch.timer`
+as its own system login `nova-load-watch` (no shell, no home, no group but its own; not `DynamicUser`, which turns setgid
+off and so leaves `sendmail`'s setgid `postdrop` unable to queue), and reads `/etc/nova/load-watch.conf` (`nova_load_watch`, and a machine's own in
+`nova_load_watch_overrides[<machine>]`):
+
+| Condition | Over when (defaults) |
+|---|---|
+| cpu | `/proc/pressure/cpu` some avg60 at or over `LW_CPU_PSI` (80 %); with no PSI, load1 per core |
+| memory | `/proc/pressure/memory` full avg60 at or over `LW_MEM_PSI` (10 %), or MemAvailable under `LW_MEM_AVAIL_PCT` (10 %) |
+| swap | swap in use at or over `LW_SWAP_MB` (512 MiB) |
+| disk | `/` at or over `LW_DISK_PCT` (90 %) used |
+| network | the busier direction of the default route's interface (or `LW_IFACE`) at or over `LW_NET_MBPS` (800 Mbit/s) over the last minute |
+
+A condition held `LW_SUSTAIN_MIN` (5) minutes mails `[<machine>] ALERT <condition>: <what was read>` to `alert_to`; while
+it holds, `STILL` at most every `LW_REMAIL_MIN` (60) minutes; when it clears after a mail, one `RECOVERED`. Each run
+writes one journal line per condition (`journalctl -u nova-load-watch`). `nova-load-watch --dry-run` reads every
+condition and logs the mail it would send for each, sending nothing and keeping no state.
+
+```
+nova-secrets exec --only MOX_ALERTS_PASSWORD -- nova-fleet mail-relay --check --diff -- -l virtualgo
+nova-secrets exec --only MOX_ALERTS_PASSWORD -- nova-fleet mail-relay -- -l virtualgo
+nova-secrets exec --only MOX_ALERTS_PASSWORD -- nova-fleet mail-relay -- -l virtualgo \
+  -e '{"nova_load_watch_overrides": {"virtualgo": {"LW_DISK_PCT": 1, "LW_SUSTAIN_MIN": 1}}}'   # prove a mail; run again without it
+```
+
+**Check.** As an unprivileged login: `printf 'Subject: t\n\nx\n' | sendmail -i <a recipient>` arrives with `From:` and
+the envelope sender exactly `sender`, DKIM signed by its domain where the relay host signs; `-f someone@else` arrives
+the same; a recipient outside `domains` is bounced at once; `cat /etc/postfix/nova-relay-sasl` is refused.
+**Rollback.** `systemctl disable --now nova-load-watch.timer postfix`, `apt-get purge postfix`, and remove
+`/etc/postfix/nova-relay-*`, `/usr/local/sbin/nova-load-watch`, `/etc/nova/load-watch.conf` and the two units.
 
 ## tailscale
 

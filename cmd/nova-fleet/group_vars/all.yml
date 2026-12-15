@@ -385,3 +385,21 @@ nova_ssh_privileged_groups: [root, sudo, admin, wheel, adm, docker, lxd, libvirt
 # Each AI login's git address, <name>@<this>, unless its nova_ai_logins entry gives git_email (README "ai-logins",
 # "Git identity"): every commit an AI makes is its own, never a person's.
 nova_ai_git_domain: robotgamedevelopers.ai
+
+# mail-relay.yml: The machines with a send-only relay (mail-relay.yml), by name. Each entry:
+#   sender      the one address every message leaves as: envelope sender and From header, whatever the caller gives
+#   login       the SASL login at the relay host (default: sender)
+#   secret      the name of the environment variable on the control node that holds the login's password (run the
+#               play under nova-secrets exec --only <secret>); never the password
+#   relay_host  the host submitted to with STARTTLS, its certificate checked against this name
+#   relay_port  587
+#   domains     the recipient domains the relay sends to; every other recipient is refused (error transport)
+#   alert_to    the load watch's recipients (roles/load-watch); none: no load watch
+nova_mail_relay:
+  virtualgo:
+    sender: alerts@virtualgo.net
+    secret: MOX_ALERTS_PASSWORD
+    relay_host: mail.robotgamedevelopers.ai
+    relay_port: 587
+    domains: [virtualgo.net, robotgamedevelopers.ai]
+    alert_to: [glenn@virtualgo.net, rowan@virtualgo.net, stella@virtualgo.net]

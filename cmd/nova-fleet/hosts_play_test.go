@@ -49,6 +49,7 @@ func TestPlaysTargetTheirGroups(t *testing.T) {
 		"trial-users":          {"bench"},                 // the benches, where trial walls run
 		"ai-users-macos":       {"all:!windows:!managed"}, // every Mac; a row not darwin ends before it connects
 		"windows-runners":      {workers + ":windows"},    // and plain Windows hosts, which are in group windows only
+		"mail-relay":           {"all:!windows"},          // only the machines nova_mail_relay names; every other ends at its first task
 	}
 	for _, name := range plays(tree) {
 		allowed, ok := want[name]

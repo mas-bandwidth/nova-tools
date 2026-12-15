@@ -1,0 +1,2 @@
+# nova_mail_relay, the machines and their entries, is in group_vars/all.yml (the play reads it before any role).
+nova_mail_relay_dir: /etc/postfix

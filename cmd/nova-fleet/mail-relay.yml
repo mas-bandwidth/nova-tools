@@ -1,0 +1,43 @@
+# purpose: a send-only mail relay at /usr/sbin/sendmail, and a load watch that mails through it, on each machine nova_mail_relay names (Linux; -l the machines)
+#
+# mail-relay.yml (cmd/nova-fleet/README.md, "mail-relay"). For a machine whose programs send mail and must never hold
+# a mail password: a postfix null client that listens on no port (local submission through sendmail only), submits
+# to one host with STARTTLS and SASL as one account, forces the envelope sender and the From header to that account
+# whatever the caller gives (-f, From:, none), sends only to the domains it lists (every other recipient is refused
+# by an error transport), and submits one recipient per message (Mox's per-recipient hold for an unknown sender
+# passes a client's timeout when one submission carries several, and the message arrives twice). The password comes
+# from the control node's environment, named by the machine's entry (run under nova-secrets exec --only <it>), into
+# a root-only 0600 map no other login can read; it is never a variable, in a diff or in a log.
+# Then, where the entry names alert recipients, the load watch (roles/load-watch): every minute, sustained CPU
+# pressure, memory pressure or little memory left, swap in use, a full disk or a saturated network, mailed through
+# the relay at most once per condition per hour, and a recovery mail when it clears.
+#
+#   nova-secrets exec --only MOX_ALERTS_PASSWORD -- nova-fleet mail-relay --check --diff -- -l virtualgo
+#   nova-secrets exec --only MOX_ALERTS_PASSWORD -- nova-fleet mail-relay -- -l virtualgo
+- name: a send-only mail relay and the load watch
+  hosts: all:!windows
+  gather_facts: false   # a machine nova_mail_relay does not name ends before anything reaches it
+  become: false
+  tasks:
+    - name: the machine's relay entry (nova_mail_relay)
+      ansible.builtin.set_fact:
+        mail_relay: "{{ nova_mail_relay[inventory_hostname] | default({}) }}"
+
+    - name: a machine nova_mail_relay does not name ends here
+      ansible.builtin.meta: end_host
+      when: mail_relay | length == 0
+
+    - name: the machine's facts
+      ansible.builtin.setup:
+        gather_subset: [min]
+
+    - name: the relay
+      ansible.builtin.include_role:
+        name: mail-relay
+        apply: { become: true }
+
+    - name: the load watch
+      ansible.builtin.include_role:
+        name: load-watch
+        apply: { become: true }
+      when: mail_relay.alert_to | default([]) | length > 0
