@@ -11,14 +11,19 @@
     fail_msg: "MAIL-RELAY STOP {{ inventory_hostname }}: the nova_mail_relay entry needs sender, secret (a variable name), relay_host and domains, and alert_to only within domains"
     quiet: true
 
-- name: the password is in the control node's environment, one line with no space (nova-secrets exec --only {{ mail_relay.secret }})
-  ansible.builtin.assert:
-    that:
-      - lookup('env', mail_relay.secret) | length > 0
-      - lookup('env', mail_relay.secret) is not search('\s')
-    fail_msg: "MAIL-RELAY STOP {{ inventory_hostname }}: {{ mail_relay.secret }} is not in the environment (or holds whitespace); run: nova-secrets exec --only {{ mail_relay.secret }} -- nova-fleet mail-relay -- -l {{ inventory_hostname }}"
-    quiet: true
+- name: the password is in the control node's environment, one line with no space (read, never shown)
+  ansible.builtin.set_fact:
+    mail_relay_pw_state: >-
+      {{ 'missing' if lookup('env', mail_relay.secret) | length == 0
+         else ('whitespace' if lookup('env', mail_relay.secret) is search('\\s') else 'ok') }}
+  register: mail_relay_pw
   no_log: true
+
+- name: the password is there (nova-secrets exec --only {{ mail_relay.secret }})
+  ansible.builtin.assert:
+    that: mail_relay_pw.ansible_facts.mail_relay_pw_state == 'ok'
+    fail_msg: "MAIL-RELAY STOP {{ inventory_hostname }}: {{ mail_relay.secret }} is {{ mail_relay_pw.ansible_facts.mail_relay_pw_state | default('unread') }} in the environment; run: nova-secrets exec --only {{ mail_relay.secret }} -- nova-fleet mail-relay -- -l {{ inventory_hostname }}"
+    quiet: true
 
 - name: a Debian or Ubuntu machine
   ansible.builtin.assert:
@@ -76,6 +81,13 @@
   no_log: true
   diff: false
   register: mail_relay_sasl
+  failed_when: false
+
+- name: the SASL login was written (its error, never its content)
+  ansible.builtin.assert:
+    that: not (mail_relay_sasl.failed | default(false))
+    fail_msg: "MAIL-RELAY STOP {{ inventory_hostname }}: {{ mail_relay.relay_host }}'s login not written to {{ nova_mail_relay_dir }}/nova-relay-sasl: {{ mail_relay_sasl.msg | default('?') | regex_replace(':[^ ]*$', '') }}"
+    quiet: true
 
 - name: the SASL map built (root 0600)
   ansible.builtin.shell: |
