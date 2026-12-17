@@ -58,7 +58,7 @@
         msg: >-
           {% if github_runner_win_sshd_port | int > 0 %}WINSSH-PLAN {{ inventory_hostname }} port={{ github_runner_win_sshd_port }} auth=key-only
           keys={{ github_runner_win_ssh_keys | length }} firewall=100.64.0.0/10,fd7a:115c:a1e0::/48 (check: nothing changed){% else %}WINSSH-PLAN
-          {{ inventory_hostname }} off service=disabled firewall=closed dsa=deleted-if-present (check: nothing changed){% endif %}
+          {{ inventory_hostname }} off service=disabled firewall=closed dsa=deleted-if-present keys=deleted-if-present (check: nothing changed){% endif %}
       when: ansible_check_mode
 
     - name: the scripts, staged (watchdog)

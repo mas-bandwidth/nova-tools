@@ -282,3 +282,92 @@ func TestFunctionalOpenSSHValidateFailurePutsTheHostKeyBack(t *testing.T) {
 	_, err = os.Stat(hk + ".unreadable")
 	assert.True(t, os.IsNotExist(err), "nothing is left set aside")
 }
+
+// Both a WSL host distro (captain, port 22) and a WSL guest distro (captain-ci, interop off, nova_wsl_host=captain,
+// ansible_port=2022) are left by default and eligible with -e nova_openssh_wsl=true, each resolving its own port,
+// known-hosts alias and login destination.
+func TestFunctionalOpenSSHWslAndPortDecisions(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("ansible-playbook"); err != nil {
+		t.Skip("ansible-core is not installed on this machine; openssh_play_test.go still runs")
+	}
+	playVars := opensshPlay(t)["vars"].(map[string]any)
+	leftTask := opensshTask(t, "why this machine is left")
+	for _, tc := range []struct {
+		name     string
+		host     string
+		extra    map[string]any
+		wslFlag  bool
+		wantLeft string
+		wantLine string
+	}{
+		{
+			name:     "wsl host left by default",
+			host:     "captain",
+			extra:    map[string]any{"ansible_host": "captain.ts.net"},
+			wslFlag:  false,
+			wantLeft: "WSL: run with -e nova_openssh_wsl=true",
+		},
+		{
+			name:     "wsl guest left by default even without microsoft kernel string",
+			host:     "captain-ci",
+			extra:    map[string]any{"ansible_host": "captain.ts.net", "ansible_port": 2022, "nova_wsl_host": "captain"},
+			wslFlag:  false,
+			wantLeft: "WSL: run with -e nova_openssh_wsl=true",
+		},
+		{
+			name:     "wsl host eligible with nova_openssh_wsl on port 22",
+			host:     "captain",
+			extra:    map[string]any{"ansible_host": "captain.ts.net"},
+			wslFlag:  true,
+			wantLeft: "",
+			wantLine: "PORT=22 ALIAS=captain.ts.net DEST=['captain.ts.net']",
+		},
+		{
+			name:     "wsl guest eligible with nova_openssh_wsl on port 2022",
+			host:     "captain-ci",
+			extra:    map[string]any{"ansible_host": "captain.ts.net", "ansible_port": 2022, "nova_wsl_host": "captain"},
+			wslFlag:  true,
+			wantLeft: "",
+			wantLine: "PORT=2022 ALIAS=[captain.ts.net]:2022 DEST=['-o', 'HostName=captain.ts.net', 'captain-ci']",
+		},
+	} {
+		dir := t.TempDir()
+		v := map[string]any{
+			"openssh_is_control":    false,
+			"openssh_target":        playVars["openssh_target"],
+			"openssh_port":          playVars["openssh_port"],
+			"openssh_hostkey_alias": playVars["openssh_hostkey_alias"],
+			"openssh_login_dest":    playVars["openssh_login_dest"],
+			"nova_openssh_wsl":      tc.wslFlag,
+			"ansible_facts":         map[string]any{"system": "Linux", "kernel": "6.6.87.2-microsoft-standard-WSL2"},
+		}
+		if tc.name == "wsl guest left by default even without microsoft kernel string" {
+			v["ansible_facts"] = map[string]any{"system": "Linux", "kernel": "6.6.87-custom"}
+		}
+		for k, val := range tc.extra {
+			v[k] = val
+		}
+		tasks := []map[string]any{
+			leftTask,
+			{"ansible.builtin.debug": map[string]any{
+				"msg": "LEFT={{ openssh_left }} PORT={{ openssh_port }} ALIAS={{ openssh_hostkey_alias }} DEST={{ openssh_login_dest }}",
+			}},
+		}
+		play := []map[string]any{{"hosts": tc.host, "gather_facts": false, "vars": v, "tasks": tasks}}
+		b, err := yaml.Marshal(play)
+		require.NoError(t, err)
+		pb := filepath.Join(dir, "wsl_port.yml")
+		require.NoError(t, os.WriteFile(pb, b, 0o644))
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		cmd := exec.CommandContext(ctx, "ansible-playbook", "-i", tc.host+",", "-c", "local", pb)
+		cmd.Env = append(os.Environ(), "ANSIBLE_NOCOLOR=1", "ANSIBLE_LOCAL_TEMP="+filepath.Join(dir, "tmp"))
+		out, err := cmd.CombinedOutput()
+		cancel()
+		require.NoError(t, err, "%s: %s", tc.name, out)
+		assert.Contains(t, string(out), "LEFT="+tc.wantLeft+" ", tc.name)
+		if tc.wantLine != "" {
+			assert.Contains(t, string(out), tc.wantLine, tc.name)
+		}
+	}
+}

@@ -509,3 +509,48 @@ func TestKexIsWhatEachSSHDKnows(t *testing.T) {
 		"Include /etc/ssh/sshd_config\n", "nova-sshd's list before the distro's config")
 	assert.Contains(t, conf, "| split(' ') | last | split(',')) == nova_sshd_kex")
 }
+
+// openssh.yml switches a machine on its own ansible_port (22 by default, or a WSL guest distro's port such as 2022 when
+// -e nova_openssh_wsl=true), checks that nova-sshd's resolved config listens on that port without colliding with the
+// probe or second listener, avoids starting ssh.socket in the revert when ssh.socket was not enabled (its hardcoded
+// port 22 belongs to the WSL host distro in their shared network), and keeps a non-22 guest's login proofs under its
+// own inventory name and [host]:port known-hosts alias so the host distro's port-22 ssh_config block cannot poison it.
+func TestOpenSSHParameterizedOnAnsiblePortForHostAndWSLGuest(t *testing.T) {
+	t.Parallel()
+	vars := opensshPlay(t)["vars"].(map[string]any)
+	assert.Equal(t, "{{ ansible_port | default(22) | int }}", vars["openssh_port"])
+	assert.Equal(t, "{{ openssh_target if (openssh_port | int) == 22 else '[' ~ openssh_target ~ ']:' ~ (openssh_port | string) }}", vars["openssh_hostkey_alias"])
+	assert.Equal(t, "{{ ['-o', 'HostName=' ~ openssh_target, inventory_hostname] if (openssh_port | int) != 22 else [openssh_target] }}", vars["openssh_login_dest"])
+
+	_, byName, _ := opensshOrder(t)
+	left := asText(byName["why this machine is left"]["ansible.builtin.set_fact"].(map[string]any)["openssh_left"])
+	assert.NotContains(t, left, "WSL guest of ", "WSL guests take 10.6p2 on their own ansible_port under nova_openssh_wsl=true")
+	assert.Contains(t, left, "(nova_wsl_host is defined or 'microsoft' in (ansible_facts['kernel'] | lower)) and not (nova_openssh_wsl | default(false) | bool)")
+
+	secondGate := listText(byName["the second-listener mode runs only on machines named with -l, never with the witness"]["ansible.builtin.assert"].(map[string]any)["that"])
+	assert.Contains(t, secondGate, "openssh_port | int")
+
+	tGate := listText(byName["it takes the post-quantum key type and only the post-quantum kex"]["ansible.builtin.assert"].(map[string]any)["that"])
+	assert.Contains(t, tGate, "(nova_openssh_probe_port | int) != (openssh_port | int)")
+	assert.Contains(t, tGate, "'port ' ~ (openssh_port | string)")
+
+	rev := asText(byName["the revert, recording the distro units as they are before the switch"]["ansible.builtin.copy"].(map[string]any)["content"])
+	assert.NotContains(t, rev, "\nsystemctl start ssh.socket\n", "a guest with ssh.socket disabled must not start ssh.socket on the host distro's port 22")
+	assert.Contains(t, rev, "{{ 'systemctl start ssh.socket' if openssh_was_socket == 'enabled' else ")
+
+	probeLogin := asText(byName["a new connection to it with the login's key"]["ansible.builtin.command"].(map[string]any)["argv"])
+	assert.Contains(t, probeLogin, "'HostKeyAlias=' ~ openssh_hostkey_alias")
+	assert.Contains(t, probeLogin, "openssh_login_dest")
+
+	p22Login := asText(byName["a new connection on port 22 with the login's key"]["ansible.builtin.command"].(map[string]any)["argv"])
+	assert.Contains(t, p22Login, "'-p', openssh_port | string")
+	assert.Contains(t, p22Login, "openssh_login_dest")
+
+	p22PQ := asText(byName["a new connection on port 22 as root with only the post-quantum identity"]["ansible.builtin.command"].(map[string]any)["argv"])
+	assert.Contains(t, p22PQ, "openssh_pq_cmd + [openssh_port | string,")
+	assert.NotContains(t, p22PQ, "['22'")
+
+	witLogin := asText(byName["a new connection on port 22 after it fired (witness)"]["ansible.builtin.command"].(map[string]any)["argv"])
+	assert.Contains(t, witLogin, "'-p', openssh_port | string")
+	assert.Contains(t, witLogin, "openssh_login_dest")
+}
