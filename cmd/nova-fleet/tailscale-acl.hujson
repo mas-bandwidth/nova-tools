@@ -85,6 +85,9 @@
 		{"src": ["tag:uptime"], "dst": ["tag:control"], "ip": ["tcp:6379", "tcp:5432"]},
 		// the Virtual Go gateway's /config through its tailnet listener;
 		{"src": ["tag:uptime"], "dst": ["tag:virtualgo"], "ip": ["tcp:40201"]},
+		// the Virtual Go stats page's two CSV sources on hetzner1's tailnet-only nginx listener (the origin of virtualgo.net since
+		// 2026-12-17): hetzner1's tailnet address alone, port 80 alone. Not tag:cofounders, which would also reach hetzner2.
+		{"src": ["tag:uptime"], "dst": ["100.64.75.86"], "ip": ["tcp:80"]},
 		// and ICMP echo to every host it watches.
 		{"src": ["tag:uptime"], "dst": ["tag:control", "tag:runner", "tag:git", "tag:infra"], "ip": ["icmp:*"]},
 	],
@@ -148,8 +151,8 @@
 		},
 		{
 			"src": "tag:uptime",
-			"accept": ["tag:git:22", "tag:git:443", "tag:monitor:443", "tag:infra:80", "tag:infra:443", "tag:control:6379", "tag:control:5432"],
-			"deny": ["tag:control:22", "tag:runner:22", "tag:infra:22", "tag:git:2222", "tag:runner:9100", "tag:nova:22", "tag:nova:8096", "tag:infra:25"],
+			"accept": ["tag:git:22", "tag:git:443", "tag:monitor:443", "tag:infra:80", "tag:infra:443", "tag:control:6379", "tag:control:5432", "100.64.75.86:80"],
+			"deny": ["tag:control:22", "tag:runner:22", "tag:infra:22", "tag:git:2222", "tag:runner:9100", "tag:nova:22", "tag:nova:8096", "tag:infra:25", "100.64.75.86:22", "100.64.75.86:443", "100.64.75.86:40100"],
 		},
 		{
 			"src": "tag:monitor",
