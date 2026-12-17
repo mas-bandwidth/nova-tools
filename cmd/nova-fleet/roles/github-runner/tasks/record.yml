@@ -76,7 +76,7 @@
 - name: the runner services on the host
   ansible.builtin.find:
     paths: "{{ github_runner_unit_dir }}"
-    patterns: "{{ '^github-runner[.][A-Za-z0-9._-]+-[0-9]+[.]plist$' if ansible_facts['system'] == 'Darwin' else '^github-runner-[A-Za-z0-9._-]+-[0-9]+[.]service$' }}"
+    patterns: "{{ '^github-runner[.][A-Za-z0-9._-]+-[0-9]+[.]plist$' if ansible_facts['system'] == 'Darwin' else '^(github-runner|nova-runner-dirs)-[A-Za-z0-9._-]+-[0-9]+[.]service$' }}"
     use_regex: true
     file_type: file
     recurse: false
@@ -89,7 +89,7 @@
           + (github_runner_record_registered.files | default([]) | map(attribute='path') | map('dirname') | map('basename')
              | reject('match', '^.+-[0-9]+$') | list)
           + (github_runner_record_units.files | default([]) | map(attribute='path') | map('basename')
-             | map('regex_replace', '^github-runner[.-](.*)[.](service|plist)$', '\1') | list))
+             | map('regex_replace', '^(github-runner[.-]|nova-runner-dirs-)(.*)[.](service|plist)$', '\2') | list))
          | unique | difference(github_runner_record_want) | sort }}
 
 - name: retire each runner the record does not want

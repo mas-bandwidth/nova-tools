@@ -69,6 +69,10 @@ github_runner_var_tmp: "{{ github_runner_dir }}/_work/_var-tmp"
 # The jobs' /tmp: also a directory of the runner's own, a name for part of its work dir (Glenn, 2026-12-03: jobs write only their
 # own work dir). Tools that hard-code /tmp (systemd-analyze verify) work, and nothing reaches the host's shared tmpfs.
 github_runner_tmp: "{{ github_runner_dir }}/_work/_tmp"
+# Companion Type=oneshot unit (templates/runner-dirs.service.j2) that recreates github_runner_tmpdir and the runner's
+# bind-mount sources and per-runner writable directories in the host mount namespace before systemd sets up the runner
+# unit's BindPaths= and ReadWritePaths=. Named outside github-runner-* so globs of runner units never match it.
+github_runner_dirs_unit: "nova-runner-dirs-{{ github_runner_unit | regex_replace('^github-runner-', '') }}"
 
 # The Linux runner's write set (github_runner_sandbox, templates/runner.service.j2): the unit makes the whole file system
 # read-only (ProtectSystem=strict) and /tmp and /var/tmp inaccessible, then opens only these for writing, a job's own

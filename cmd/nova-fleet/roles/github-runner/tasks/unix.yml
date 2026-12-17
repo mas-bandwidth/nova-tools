@@ -28,7 +28,7 @@
 # not look: the units count too, so a runner above the count is retired wherever it runs.
 - name: the runner units for this url (Linux)
   ansible.builtin.command:
-    argv: [systemctl, list-unit-files, --no-legend, --plain, "github-runner-{{ github_runner_slug }}-*.service"]
+    argv: [systemctl, list-unit-files, --no-legend, --plain, "github-runner-{{ github_runner_slug }}-*.service", "nova-runner-dirs-{{ github_runner_slug }}-*.service"]
   register: github_runner_units
   changed_when: false
   failed_when: false
@@ -41,7 +41,7 @@
       {{ ((github_runner_found.files | default([])) | map(attribute='path') | map('basename')
           | map('regex_replace', '^.*-([0-9]+)$', '\1') | list
           + (github_runner_units.stdout_lines | default([]) | map('split') | map('first')
-          | select('match', '^github-runner-' ~ (github_runner_slug | regex_escape) ~ '-[0-9]+\.service$')
+          | select('match', '^(github-runner|nova-runner-dirs)-' ~ (github_runner_slug | regex_escape) ~ '-[0-9]+\.service$')
           | map('regex_replace', '^.*-([0-9]+)\.service$', '\1') | list))
          | map('int') | unique | difference(github_runner_want) | sort | reverse | list }}
 

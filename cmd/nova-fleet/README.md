@@ -729,7 +729,7 @@ home (`github_runner_write_caches`) the play makes as the login before any unit 
 `-`, so a missing cache is made or the unit refuses to start (hulk, 2026-12-04: `CCACHE_DIR` was missing, its `-` entry was
 skipped, and every ccache step failed `mkdir: Read-only file system`); a leading `-` skips only a path outside the home, or
 the fleet login's `~/.cargo` and `~/.rustup`, that the host lacks. Not the runner login's home, not another runner's directory. `TMPDIR` is the runner's own job temp,
-`<runner dir>/_work/_temp` (`github_runner_tmpdir`, made by the play, self-bound with `_work/_tmp` and `_work/_var-tmp` as mount points so a job cannot unlink them while the unit runs, and recreated by the unit's `ExecStartPre=+` before systemd sets up the mount namespace), which the runner
+`<runner dir>/_work/_temp` (`github_runner_tmpdir`, made by the play, self-bound with `_work/_tmp` and `_work/_var-tmp` as mount points so a job cannot unlink them while the unit runs, and recreated before namespace setup by the companion `nova-runner-dirs-<slug>-<i>.service` oneshot required via `Requires=` and `After=` without `BindPaths=`), which the runner
 empties after every job, so a test's leftovers never reach `/tmp` (amd-2 and amd-3, 2026-12-03: a 16G tmpfs `/tmp` at
 84% and the swap at 99%). A `TMPDIR` in the record's `runner_env` is one directory for every runner of the login, so the
 play refuses it on Linux (`RUNNER-TMPDIR`); remove it from the record. A job that breaks on the sandbox because it

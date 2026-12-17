@@ -264,31 +264,65 @@ func TestFunctionalRunnerUnitRecreatesBindSourcesBeforeNamespace(t *testing.T) {
 	}
 	me, err := user.Current()
 	require.NoError(t, err)
+	const dirsUnitName = "nova-runner-dirs-o-r-1"
 
-	// 1. Fleet login (sandbox on), dedicated runner login (sandbox on), and unsandboxed units all pass bindPrestartProblems.
-	service, _, home := renderRunnerUnits(t)
-	assert.Empty(t, bindPrestartProblems(service, me.Username, home, "/runners/o-r-1"), service)
+	// 1. Fleet login (sandbox on), dedicated runner login (sandbox on), and unsandboxed units all pass
+	// bindPrestartProblems, and renderRunnerUnitsDirect matches ansible-playbook byte-for-byte across all three modes.
+	service, dirsService, _, home := renderRunnerUnitsWithDirs(t)
+	assert.Empty(t, bindPrestartProblems(service, dirsService, dirsUnitName, me.Username, me.HomeDir, "/runners/o-r-1"))
+	directSvc, directDirs, _ := renderRunnerUnitsDirect(t, runnerDirectRenderOpts{
+		CurrentUser: me.Username,
+		EnvHome:     home,
+		PasswdHome:  me.HomeDir,
+		RunnerUser:  me.Username,
+		RunnerDir:   "/runners/o-r-1",
+		Sandbox:     true,
+	})
+	assert.Equal(t, service, directSvc, "direct Go render of runner.service.j2 (fleet login, sandbox=true)")
+	assert.Equal(t, dirsService, directDirs, "direct Go render of runner-dirs.service.j2 (fleet login, sandbox=true)")
 
-	service, _, _ = renderRunnerUnits(t, "-e", "github_runner_user=ghrunner-t")
-	assert.Empty(t, bindPrestartProblems(service, "ghrunner-t", "/home/ghrunner-t", "/runners/o-r-1"), service)
+	service, dirsService, _, home = renderRunnerUnitsWithDirs(t, "-e", "github_runner_user=ghrunner-t")
+	assert.Empty(t, bindPrestartProblems(service, dirsService, dirsUnitName, "ghrunner-t", "/home/ghrunner-t", "/runners/o-r-1"))
+	directSvc, directDirs, _ = renderRunnerUnitsDirect(t, runnerDirectRenderOpts{
+		CurrentUser: me.Username,
+		EnvHome:     home,
+		PasswdHome:  me.HomeDir,
+		RunnerUser:  "ghrunner-t",
+		RunnerHome:  "/home/ghrunner-t",
+		RunnerDir:   "/runners/o-r-1",
+		Sandbox:     true,
+	})
+	assert.Equal(t, service, directSvc, "direct Go render of runner.service.j2 (dedicated login, sandbox=true)")
+	assert.Equal(t, dirsService, directDirs, "direct Go render of runner-dirs.service.j2 (dedicated login, sandbox=true)")
 
-	service, _, home = renderRunnerUnits(t, "-e", "github_runner_sandbox=false")
-	assert.Empty(t, bindPrestartProblems(service, me.Username, home, "/runners/o-r-1"), service)
+	service, dirsService, _, home = renderRunnerUnitsWithDirs(t, "-e", "github_runner_sandbox=false")
+	assert.Empty(t, bindPrestartProblems(service, dirsService, dirsUnitName, me.Username, me.HomeDir, "/runners/o-r-1"))
+	directSvc, directDirs, _ = renderRunnerUnitsDirect(t, runnerDirectRenderOpts{
+		CurrentUser: me.Username,
+		EnvHome:     home,
+		PasswdHome:  me.HomeDir,
+		RunnerUser:  me.Username,
+		RunnerDir:   "/runners/o-r-1",
+		Sandbox:     false,
+	})
+	assert.Equal(t, service, directSvc, "direct Go render of runner.service.j2 (fleet login, sandbox=false)")
+	assert.Equal(t, dirsService, directDirs, "direct Go render of runner-dirs.service.j2 (fleet login, sandbox=false)")
 
-	// 2. Render against a real temp tree and execute the rendered /bin/sh prestart step across 5 faulted states.
+	// 2. Render against a real temp tree and execute the rendered /bin/sh step from runner-dirs.service.j2 across
+	// faulted directory, symlink, file, mode, and missing-runner-dir states.
 	root := t.TempDir()
 	ghHome := filepath.Join(root, "home")
 	rdir := filepath.Join(root, "o-r-1")
 	require.NoError(t, os.MkdirAll(ghHome, 0o750))
 	require.NoError(t, os.MkdirAll(rdir, 0o755))
 
-	service, _, _ = renderRunnerUnits(t,
+	service, dirsService, _, _ = renderRunnerUnitsWithDirs(t,
 		"-e", "github_runner_user=ghrunner-t",
 		"-e", "github_runner_home="+ghHome,
 		"-e", "github_runner_dir="+rdir,
 	)
-	require.Empty(t, bindPrestartProblems(service, "ghrunner-t", ghHome, rdir), service)
-	shArgv, err := extractRunnerUserPrestartSh(service, "ghrunner-t")
+	require.Empty(t, bindPrestartProblems(service, dirsService, dirsUnitName, "ghrunner-t", ghHome, rdir))
+	shArgv, err := extractRunnerUserPrestartSh(dirsService, "ghrunner-t")
 	require.NoError(t, err)
 
 	outside := filepath.Join(root, "outside")
@@ -377,4 +411,15 @@ func TestFunctionalRunnerUnitRecreatesBindSourcesBeforeNamespace(t *testing.T) {
 	require.NoError(t, os.Chmod(filepath.Join(rdir, "_work", "_var-tmp"), 0o755))
 	require.NoError(t, os.Chmod(filepath.Join(rdir, "_work", "_temp"), 0o700))
 	runAndVerify("state 5 (wrong existing modes 0755 and 0700)")
+
+	// State 6: missing or symlinked runner dir fails cleanly without creating a hollow runner dir.
+	require.NoError(t, os.RemoveAll(rdir))
+	out, err := exec.Command(shArgv[0], shArgv[1:]...).CombinedOutput()
+	require.Error(t, err, "missing runner dir must fail: %s", string(out))
+	_, statErr := os.Lstat(rdir)
+	assert.True(t, os.IsNotExist(statErr), "missing runner dir must not be created")
+
+	require.NoError(t, os.Symlink(outside, rdir))
+	out, err = exec.Command(shArgv[0], shArgv[1:]...).CombinedOutput()
+	require.Error(t, err, "symlinked runner dir must fail: %s", string(out))
 }
