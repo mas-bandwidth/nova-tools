@@ -1519,8 +1519,20 @@ every runner running on the machines named, whoever registered it (`nova-fleet c
 |---|---|
 | `push` | runs only on a branch matching `github_runner_ci_push_branches` (default `main`, `v2` and `sprint/*`, one segment) or a tag; any other ref is refused before the first step: `::error::CI rule: push CI runs only on main, v2, sprint/* and tags, not <ref>; ...` (a card branch gets CI through its pull request) |
 | `push`, `pull_request`, `merge_group` | the job finishes within `github_runner_ci_limit_seconds` (default 120) of job wall time, counted from the end of the job-started hook; past it every process under the job's `Runner.Worker` is stopped and killed, each second until the job ends, and the job fails at the job-completed hook: `::error::CI rule: per-commit jobs finish in 2m; move longer work to a nightly (schedule) workflow` |
-| `schedule`, `workflow_dispatch` | nightly or manual: no limit |
+| `schedule` | a caller named `nightly.yml`, `nightly-*.yml`, `*-nightly.yml` or `*-nightly-*.yml` (also `.yaml`) runs from 01:00 to 07:00 America/New_York. The `nightly-watch` report and other schedules have no time limit |
+| `workflow_dispatch` | a dispatch marked with `inputs.nexus_nightly` runs in the window it names. Other manual runs have no time limit |
 | any, on a Mac drawing from its battery | refused at the job-started hook, before the first step (`pmset -g batt` says `'Battery Power'`): a laptop on battery is about to be carried and may sleep with the job in flight; on AC, or without `pmset`, nothing changes. `::error::CI rule: <host> is on battery power ...; rerun it and another runner takes it` |
+
+**Nightly window.** The runner checks the caller's `GITHUB_WORKFLOW_REF`, including for reusable workflows.
+For a dispatch, the marker in `GITHUB_EVENT_PATH` is three fields separated by hyphens. They are the Unix
+seconds at the window's opening, a decimal number and 16 lowercase hexadecimal characters. A missing or
+malformed input leaves a dispatch manual. The Linux and macOS hooks use Python 3.9+ and the system time
+zone database. Windows uses Eastern Standard Time with its daylight saving rules.
+
+The start hook refuses a nightly outside its window, including a job queued past 07:00 or marked for
+another night. Waiting for a build slot never extends the deadline. The watchdog uses that day's local
+07:00, so the spring transition allows five hours and the autumn transition seven, starting with the first
+01:00. The completed hook checks the deadline even if the job ended between watchdog checks.
 
 **Measured, never enforced** (`.sh` hooks: Linux and macOS). At its end every job prints, into its own log and onto
 the host's `~/.local/state/nova/ci-jobs.log`:
@@ -1605,8 +1617,8 @@ and `ACTIONS_RUNNER_HOOK_JOB_COMPLETED` in the runner's `.env`, pointing at `job
 `.ps1` on Windows) in `<runner dir>/.nova-ci-rules/`, beside `nova-ci-rules.sh` (`.ps1`), `limit` (the seconds), `push-branches` (the globs, blank separated), and, for the `.sh` hooks, `clean-workspace` (`on` or `off`), `build-slots`, `build-repos` and `build-dir`, which `apply` writes from `NOVA_CI_CLEAN_WORKSPACE`, `NOVA_CI_BUILD_SLOTS`, `NOVA_CI_BUILD_REPOS` and `NOVA_CI_BUILD_DIR` (the play sets them from the role's variables). A change to these files needs no runner restart: the hooks read them at each job. The
 started hook arms a watchdog, a detached process that the completed hook stops; a job that ends in time leaves
 nothing behind. A hook the `.env` held before is kept as `NOVA_CI_CHAIN_JOB_STARTED` / `_COMPLETED` and run from ours, in its
-own process by its extension (after the push check, before the watchdog is armed, so waiting for a lock is not job
-time). Each started hook first stops any watchdog and verdict an earlier job left, so a runner that died mid-job
+own process by its extension (after the push check, before the watchdog is armed, so waiting for a lock does
+not consume a per-commit budget). Each started hook first stops any watchdog and verdict an earlier job left, so a runner that died mid-job
 never fails the next one. A chained hook naming a file that is not there is
 dropped from the `.env`, never chained (the unchain rule). The limit and the push branches are one value
 each for the fleet (`group_vars` or `-e`), never per repository.
