@@ -5,13 +5,16 @@
 
 # What each machine is expected to hold, by inventory name; a machine with no entry stops the play. Each entry:
 #   logins:   the logins with uid >= nova_security_check_min_uid and a shell that may exist
-#   sudoers:  the file names that may be in /etc/sudoers.d (README is always allowed)
+#   sudoers:  the files that may be in /etc/sudoers.d, each with the SHA-256 of its content (README is always allowed)
+#   sudoers_main: the SHA-256 of /etc/sudoers
+#   sudo_members: the members the groups sudo, admin and wheel may have, as <group>:<login>
 #   public:   the <port>/<proto> sockets that may listen on an address that is not loopback, link-local or the tailnet's
 #   firewall: ufw (active, incoming denied by default), nft (an input chain with policy drop) or none
 #   recovery_units, recovery_test (optional): this machine's own, in place of the defaults below
 # Example (a vars file given with -e @<file>):
 #   nova_security_check_expect:
-#     bench-1: { logins: [alice], sudoers: [90-alice], public: [41641/udp, 68/udp, 22/tcp], firewall: ufw }
+#     bench-1: { logins: [alice], sudoers: { 90-alice: <sha256> }, sudoers_main: <sha256>, sudo_members: ["sudo:alice"],
+#                public: [41641/udp, 68/udp, 22/tcp], firewall: ufw }
 nova_security_check_expect: {}
 
 # The user key types an authorized_keys line may have: the post-quantum ones sshd.yml adds, in both spellings.

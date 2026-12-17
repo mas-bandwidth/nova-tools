@@ -26,8 +26,12 @@ key_file {{ f }}
 {% for l in security_check_entry.logins | default([]) %}
 login {{ l }}
 {% endfor %}
-{% for s in security_check_entry.sudoers | default([]) %}
-sudoers {{ s }}
+{% for n, h in (security_check_entry.sudoers | default({})).items() %}
+sudoers {{ n }} {{ h }}
+{% endfor %}
+sudoers_main {{ security_check_entry.sudoers_main }}
+{% for m in security_check_entry.sudo_members | default([]) %}
+sudo_member {{ m }}
 {% endfor %}
 {% for p in security_check_entry.public | default([]) %}
 public {{ p }}

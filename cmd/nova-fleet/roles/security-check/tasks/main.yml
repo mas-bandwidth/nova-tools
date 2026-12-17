@@ -23,10 +23,14 @@
       - security_check_entry.firewall | default('') in ['ufw', 'nft', 'none']
       - (security_check_entry.public | default([]) | reject('match', '^[0-9]{1,5}/(tcp|udp)$') | list | length) == 0
       - (security_check_entry.logins | default([]) | reject('match', '^[a-z_][a-z0-9_.-]*[$]?$') | list | length) == 0
-      - (security_check_entry.sudoers | default([]) | reject('match', '^[A-Za-z0-9_.~-]+$') | list | length) == 0
+      - security_check_entry.sudoers | default({}) is mapping
+      - (security_check_entry.sudoers | default({}) | reject('match', '^[A-Za-z0-9_.~-]+$') | list | length) == 0
+      - (security_check_entry.sudoers | default({}) | dict2items | map(attribute='value') | map('string') | reject('match', '^[0-9a-f]{64}$') | list | length) == 0
+      - security_check_entry.sudoers_main | default('') | string is match('^[0-9a-f]{64}$')
+      - (security_check_entry.sudo_members | default([]) | reject('match', '^[a-z]+:[a-z_][a-z0-9_.-]*$') | list | length) == 0
     fail_msg: >-
       SECURITY-CHECK STOP {{ inventory_hostname }}: nova_security_check_expect has no valid entry for it (logins,
-      sudoers, public <port>/<tcp|udp>, firewall ufw|nft|none); run: nova-fleet security-check -- -e @<vars file> -l {{ inventory_hostname }}
+      sudoers {name: sha256}, sudoers_main sha256, sudo_members [group:login], public <port>/<tcp|udp>, firewall ufw|nft|none); run: nova-fleet security-check -- -e @<vars file> -l {{ inventory_hostname }}
 
 - name: the push key is in the control node's environment (read, never shown)
   ansible.builtin.set_fact:

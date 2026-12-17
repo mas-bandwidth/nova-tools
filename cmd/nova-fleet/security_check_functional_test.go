@@ -4,10 +4,15 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -49,13 +54,15 @@ const scSshd = `#!/usr/bin/env bash
 n=$(basename "$(dirname "$(dirname "$0")")")
 case "$1" in
 -t) if [ -e "$STUB/${n}_t_fail" ]; then echo "$0: line 3: Bad configuration option: Nope" >&2; exit 255; fi ;;
--T) u=; for a in "$@"; do case "$a" in user=*) u=${a#user=}; u=${u%%,*} ;; esac; done
+-T) if [ -e "$STUB/${n}-T" ]; then cat "$STUB/${n}-T"; exit; fi
+    u=; for a in "$@"; do case "$a" in user=*) u=${a#user=}; u=${u%%,*} ;; esac; done
     if [ -n "$u" ] && [ -e "$STUB/sshd-T.$u" ]; then cat "$STUB/sshd-T.$u"; else cat "$STUB/sshd-T"; fi ;;
 esac
 `
 
 type sc struct {
 	t    *testing.T
+	port string // the recovery port: a loopback listener that answers with an SSH banner
 	dir  string
 	env  []string
 	out  string
@@ -79,13 +86,19 @@ func newSC(t *testing.T) *sc {
 		"alice:x:1000:1000::/home/alice:/bin/bash\nsvc:x:1001:1001::/home/svc:/usr/sbin/nologin\n"+
 		"nobody:x:65534:65534::/nonexistent:/usr/sbin/nologin\n")
 	s.write("root/etc/sudoers.d/README", "")
-	s.write("root/etc/sudoers.d/90-alice", "alice ALL=(ALL) NOPASSWD:ALL\n")
+	s.write("root/etc/sudoers.d/90-alice", scSudoAlice)
+	s.write("root/etc/sudoers", scSudoers)
+	s.write("root/etc/group", "root:x:0:\nsudo:x:27:alice\nadm:x:4:syslog\n")
+	require.NoError(t, os.MkdirAll(s.path("root/etc/ssh/recovery"), 0o755))
+	s.write("root/etc/ssh/recovery/ssh_host_mldsa44_ed25519_key", "host key\n")
+	s.write("stub/rec-T", "Port 2022\nHostKey /etc/ssh/recovery/ssh_host_mldsa44_ed25519_key\n")
+	s.port = scBanner(t, "SSH-2.0-OpenSSH_10.6\r\n")
 	s.write("root/etc/ssh/nova-sshd.conf", "Port 22\n")
 	s.write("root/etc/ssh/recovery_sshd_config", "Port 2022\n")
 	s.write("root/etc/ssh/recovery_authorized_keys", scPQ+"\n")
 	s.write("root/root/.ssh/authorized_keys", "# root's keys\n"+scPQ+"\n\n"+scPQOld+"\n")
 	s.write("root/home/alice/.ssh/authorized_keys", `restrict,command="echo hi" `+scPQ+"\n")
-	s.write("root/etc/nova-security/expected.conf", `host bench-1
+	s.write("root/etc/nova-security/expected.conf", strings.NewReplacer("@PORT@", s.port, "@SUDO@", scSHA(scSudoAlice), "@MAIN@", scSHA(scSudoers)).Replace(`host bench-1
 min_uid 1000
 firewall ufw
 pq_type ssh-mldsa44-ed25519@openssh.com
@@ -95,15 +108,17 @@ main_sshd nova-sshd.service
 main_sshd ssh.service
 recovery_unit nova-recovery-sshd.socket
 recovery_unit nova-recovery-sshd.service
-recovery_port 2022
+recovery_port @PORT@
 recovery_test /opt/rec/sbin/sshd /etc/ssh/recovery_sshd_config
 key_file /etc/ssh/recovery_authorized_keys
 login alice
-sudoers 90-alice
+sudoers 90-alice @SUDO@
+sudoers_main @MAIN@
+sudo_member sudo:alice
 public 41641/udp
 public 68/udp
 public 22/tcp
-`)
+`))
 	s.write("stub/active", "nova-sshd.service\nnova-recovery-sshd.socket\n")
 	s.write("stub/execstart.nova-sshd.service", "{ path=/opt/ssh/sbin/sshd ; argv[]=/opt/ssh/sbin/sshd -D -f /etc/ssh/nova-sshd.conf ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\n")
 	// OpenSSH 10.6 prints the keywords capitalised, older ones in lower case
@@ -124,7 +139,7 @@ tcp LISTEN 0 100 [::1]:25 [::]:* users:(("master",pid=13,fd=14))
 tcp LISTEN 0 4096 [2001:db8::5%tailscale0]:4444 [::]:* users:(("tailscaled",pid=7,fd=61))
 tcp LISTEN 0 4096 [2001:db8::9%lo]:6000 [::]:* users:(("x11",pid=14,fd=3))
 `)
-	s.write("stub/ss-tln", "LISTEN 0 4096 100.108.127.47:2022 0.0.0.0:*\nLISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n")
+	s.write("stub/ss-tln", "LISTEN 0 4096 127.0.0.1:"+s.port+" 0.0.0.0:*\nLISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n")
 	s.write("stub/ufw.out", "Status: active\nLogging: on (low)\nDefault: deny (incoming), allow (outgoing), disabled (routed)\nNew profiles: skip\n")
 	s.write("stub/nft.out", "table inet filter {\n\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n\t}\n}\n")
 	s.env = append(os.Environ(), "PATH="+filepath.Join(d, "stub")+string(os.PathListSeparator)+os.Getenv("PATH"),
@@ -279,10 +294,10 @@ var scCases = []struct {
 		s.write("stub/active", "nova-sshd.service\n")
 		s.write("stub/ss-tln", "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n")
 		s.write("stub/rec_t_fail", "")
-		s.red("recovery: no recovery sshd unit is active", "recovery: nothing listens on tcp port 2022",
+		s.red("recovery: no recovery sshd unit is active", "recovery: nothing listens on tcp port ",
 			"recovery: /opt/rec/sbin/sshd -t -f /etc/ssh/recovery_sshd_config fails")
 		s.remove("root/opt/rec/sbin/sshd")
-		s.red("recovery: no recovery sshd unit is active", "recovery: nothing listens on tcp port 2022",
+		s.red("recovery: no recovery sshd unit is active", "recovery: nothing listens on tcp port ",
 			"recovery: the recovery binary /opt/rec/sbin/sshd is missing")
 	}},
 	{"an unexpected login, a second uid 0 and an unexpected sudoers file are red; nologin and nobody are not", func(t *testing.T, s *sc) {
@@ -338,6 +353,34 @@ udp UNCONN 0 0 5.161.73.119:5353 0.0.0.0:* users:(("avahi",pid=21,fd=3))
 		s.green()
 		s.write("stub/rec_t_fail", "")
 		s.red("recovery: /opt/rec/sbin/sshd -t -f /etc/ssh/recovery_sshd_config fails")
+	}},
+	{"a Match block that sets what decides keys is red, in an Included file or through an Include inside a Match", func(t *testing.T, s *sc) {
+		require.NoError(t, os.MkdirAll(s.path("root/etc/ssh/nova-sshd.d"), 0o755))
+		s.write("root/etc/ssh/nova-sshd.conf", "Port 22\nInclude /etc/ssh/nova-sshd.d/*.conf\nMatch LocalPort 2222\n  Include extra.conf\n")
+		s.write("root/etc/ssh/nova-sshd.d/10-addr.conf", "# keys for one network\nMatch Address 192.0.2.0/24\n    AuthorizedKeysFile /var/tmp/keys/%u\n")
+		s.write("root/etc/ssh/extra.conf", "PubkeyAcceptedAlgorithms ssh-ed25519\n")
+		s.red("sshd: nova-sshd.service: /etc/ssh/nova-sshd.d/10-addr.conf:3 sets AuthorizedKeysFile in the Match block at line 2",
+			"sshd: nova-sshd.service: /etc/ssh/extra.conf:1 sets PubkeyAcceptedAlgorithms in the Match block at line /etc/ssh/nova-sshd.conf:3")
+		s.write("root/etc/ssh/nova-sshd.d/10-addr.conf", "Match all\nAuthorizedKeysFile .ssh/authorized_keys\n")
+		s.write("root/etc/ssh/nova-sshd.conf", "Port 22\nInclude /etc/ssh/nova-sshd.d/*.conf\n")
+		s.green()
+	}},
+	{"sudo's rules are checked by content and by the sudo, admin and wheel groups' members", func(t *testing.T, s *sc) {
+		s.write("root/etc/sudoers.d/90-alice", scSudoAlice+"mallory ALL=(ALL) NOPASSWD:ALL\n")
+		s.write("root/etc/sudoers", scSudoers+"mallory ALL=(ALL) NOPASSWD:ALL\n")
+		s.write("root/etc/group", "root:x:0:\nsudo:x:27:alice,mallory\nwheel:x:10:eve\n")
+		s.red("logins: /etc/sudoers is not the expected content", "logins: /etc/sudoers.d/90-alice is not the expected content",
+			"logins: unexpected member mallory of group sudo", "logins: unexpected member eve of group wheel")
+	}},
+	{"the recovery sshd's host key missing, or its port giving no SSH banner, is red", func(t *testing.T, s *sc) {
+		s.remove("root/etc/ssh/recovery/ssh_host_mldsa44_ed25519_key")
+		s.red("recovery: the recovery host key /etc/ssh/recovery/ssh_host_mldsa44_ed25519_key is missing")
+		s.write("root/etc/ssh/recovery/ssh_host_mldsa44_ed25519_key", "host key\n")
+		port := scBanner(t, "HTTP/1.1 400 Bad Request\r\n")
+		s.write("stub/ss-tln", "LISTEN 0 4096 127.0.0.1:"+port+" 0.0.0.0:*\n")
+		conf := readFile(t, s.path("root/etc/nova-security/expected.conf"))
+		s.write("root/etc/nova-security/expected.conf", strings.Replace(conf, "recovery_port "+s.port+"\n", "recovery_port "+port+"\n", 1))
+		s.red("recovery: no SSH banner from 127.0.0.1 port " + port + " (got 'HTTP/1.1 400 Bad Request')")
 	}},
 	{"a missing expected.conf is red, never a silent green", func(t *testing.T, s *sc) {
 		s.remove("root/etc/nova-security/expected.conf")
@@ -408,9 +451,10 @@ func TestFunctionalSecurityCheckRendered(t *testing.T) {
     - ansible.builtin.set_fact: { security_check_entry: "{{ nova_security_check_expect[inventory_hostname] }}" }
     - ansible.builtin.template: { src: "{{ fleet }}/roles/security-check/templates/expected.conf.j2", dest: "{{ out }}", mode: "0644" }
 `
-	vars := `{"nova_security_check_expect": {"localhost": {"logins": ["alice"], "sudoers": ["90-alice"],
-  "public": ["41641/udp", "68/udp", "22/tcp"], "firewall": "ufw"}},
- "nova_security_check_recovery_test": "/opt/rec/sbin/sshd /etc/ssh/recovery_sshd_config"}`
+	vars := fmt.Sprintf(`{"nova_security_check_expect": {"localhost": {"logins": ["alice"], "sudoers": {"90-alice": "%s"},
+  "sudoers_main": "%s", "sudo_members": ["sudo:alice"], "public": ["41641/udp", "68/udp", "22/tcp"], "firewall": "ufw"}},
+ "nova_security_check_recovery_test": "/opt/rec/sbin/sshd /etc/ssh/recovery_sshd_config", "nova_security_check_recovery_port": %s}`,
+		scSHA(scSudoAlice), scSHA(scSudoers), s.port)
 	s.write("play.yml", play)
 	s.write("vars.json", vars)
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
@@ -422,12 +466,39 @@ func TestFunctionalSecurityCheckRendered(t *testing.T) {
 	require.NoError(t, err, string(out))
 	got := readFile(t, conf)
 	for _, l := range []string{"host localhost", "firewall ufw", "pq_type ssh-mldsa44-ed25519@openssh.com", "pq_type ssh-mldsa44-ed25519",
-		"sshd_accepts ssh-mldsa44-ed25519", "main_sshd nova-sshd.service", "recovery_unit nova-recovery-sshd.socket", "recovery_port 2022",
-		"key_file /etc/ssh/recovery_authorized_keys", "login alice", "sudoers 90-alice", "public 41641/udp"} {
+		"sshd_accepts ssh-mldsa44-ed25519", "main_sshd nova-sshd.service", "recovery_unit nova-recovery-sshd.socket", "recovery_port " + s.port,
+		"key_file /etc/ssh/recovery_authorized_keys", "login alice", "sudoers 90-alice " + scSHA(scSudoAlice), "sudoers_main " + scSHA(scSudoers), "sudo_member sudo:alice", "public 41641/udp"} {
 		assert.Contains(t, got, l+"\n")
 	}
 	s.env = append(s.env, "SECCHECK_CONF="+conf)
 	s.green()
 	s.appendTo("root/home/alice/.ssh/authorized_keys", scClassic+"\n")
 	s.red("keys: /home/alice/.ssh/authorized_keys:2 type=ssh-ed25519 comment=planted@negative-control")
+}
+
+const (
+	scSudoAlice = "alice ALL=(ALL) NOPASSWD:ALL\n"
+	scSudoers   = "Defaults env_reset\nroot ALL=(ALL:ALL) ALL\n%sudo ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n"
+)
+
+func scSHA(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+
+// scBanner listens on a loopback port and answers each connection with the banner, as the recovery socket's sshd
+// does; it returns the port. The listener closes with the test.
+func scBanner(t *testing.T, banner string) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = l.Close() }) // ignored: the test is over
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = c.Write([]byte(banner)) // ignored: a client that left early is no failure of the listener
+			_ = c.Close()                  // ignored: as above
+		}
+	}()
+	return strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
 }
