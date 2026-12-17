@@ -44,6 +44,7 @@ func TestPlaysTargetTheirGroups(t *testing.T) {
 		"ssh-names":            {"all:!windows"},
 		"sshd":                 {"all:!windows"},
 		"openssh":              {"all:!windows"},
+		"recovery-sshd":        {"all:!windows"}, // the way in when nova-sshd is broken: every Linux machine, managed ones too
 		"prompt":               {"all:!windows"},
 		"push-guard":           {workers},
 		"trial-assets":         {"bench"},                 // the control node's fetch is delegated to localhost, once (-l would leave out a play of its own)

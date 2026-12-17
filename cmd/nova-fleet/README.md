@@ -2106,6 +2106,49 @@ nova-fleet openssh -- -l <machine> -e nova_openssh_second_listener=true
 sudo systemctl disable --now nova-sshd-2206.service    # undo, on a machine; then remove its unit and config
 ```
 
+## recovery-sshd
+
+A second way into every Linux machine as root, for when nova-sshd is broken: its tree under `/opt/nova` removed
+(space, 2026-12-15: the running daemon lived on, every new login was reset, and the machine needed its provider's
+console), its config refused, or its unit stopped. It shares nothing with nova-sshd but the kernel, PAM and tailscaled.
+No distro sshd on the fleet takes a post-quantum user key (Ubuntu 26.04's 10.2p1, 24.04's 9.6p1), so it is the pinned
+build openssh.yml makes (the same task block, the same verified release and the same control-node cache), copied:
+
+- under `nova_recovery_root` (`/usr/local/lib/nova-recovery-ssh/openssh-<version>`, never `/opt/nova`: the play
+  refuses a prefix there), unpacked beside and moved into place whole, owned by root and written by no one else;
+  its config names its own `sshd-session`, `sshd-auth` and `sftp-server` (`SshdSessionPath`, `SshdAuthPath`,
+  `Subsystem`), so nothing under the build's compiled-in prefix is run, and the proof checks the session's binary;
+- `/etc/ssh/recovery/` (0700) with its own post-quantum host key, made on the machine;
+- `/etc/ssh/recovery_authorized_keys` (root's, 0644), the lines of `nova_recovery_authorized_keys` (`-e @file`, never
+  this repository; post-quantum types only, else the run stops before any change), apart from every login's own;
+- `/etc/ssh/recovery_sshd_config`, whole (no `Include`): `AllowUsers root`, `PermitRootLogin prohibit-password`,
+  publickey only, the post-quantum key type, kex and host key only, no forwarding; `UsePAM yes` (root's password
+  field is `!` on most machines, and without PAM sshd refuses a locked account even by key); checked with `sshd -t`
+  before it is written and `sshd -T` after;
+- `nova-recovery-sshd.socket` on the tailnet addresses and `nova_recovery_port` (2022) only, `FreeBind` (it listens
+  from boot, before tailscaled has its address), and `nova-recovery-sshd@.service`, one `sshd -i` per connection.
+  Never a standing daemon: `/run/sshd`, the privilege-separation chroot every build has compiled in, is nova-sshd's
+  `RuntimeDirectory`, so stopping nova-sshd removes it and a standing sshd then resets every login (amd-3,
+  2026-12-17); each connection makes it first. ufw allows tailscale0 already; the kernel's list of what is bound on
+  the port is checked to be the tailnet addresses alone.
+
+The port is not 22, openssh.yml's probe port (2222, also Forgejo's on the git hosts) nor its second port. From the
+control node, on new connections: `ssh-keyscan` gets the pinned banner and the host key made there (written to
+`nova_openssh_cache/recovery_known_hosts.<machine>`, the only host key the proofs trust); root logs in with
+`nova_recovery_proof_secret` alone (base64, from the control node's nova-secrets, seat `nova_openssh_proof_seat`, in a
+throwaway agent) and the session's binary is the recovery build's `sshd-session`; a password or keyboard-interactive
+offer gets `Permission denied (publickey).`. nova-sshd's config, unit and revert, `sshd_config`, root's own
+`authorized_keys`, and nova-sshd's pid and binary are hashed before and after and must be equal. The health play says
+`nova-sshd's binary is missing` and `the recovery sshd is not ready` as HEALTH FAIL. The control node, Macs and WSL
+are left. The receipt: `RECOVERY-SSHD <machine> <version> listen=<addresses>:<port> hostkey=<type> proof=ok password=refused untouched=nova-sshd pid=<pid> exe=<binary>`.
+
+```
+nova-fleet recovery-sshd --check --diff -- -e @recovery.vars.yml -l <canary>
+nova-fleet recovery-sshd -- -e @recovery.vars.yml
+ssh -F /dev/null -i <recovery key> -o IdentitiesOnly=yes -o UserKnownHostsFile=<cache>/recovery_known_hosts.<machine> -p 2022 root@<machine>
+sudo systemctl disable --now nova-recovery-sshd.socket    # undo, on a machine; then remove the files above
+```
+
 ## sshd
 
 sshd's key exchange post-quantum only and logins by key only, on every machine but the control node: two drop-ins,

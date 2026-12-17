@@ -365,6 +365,16 @@ nova_openssh_proof_seat: ai-rowan
 # play refuses to change a machine when the identity does not load as a type of nova_sshd_pubkey_add
 nova_openssh_proof_store: "{{ lookup('ansible.builtin.env', 'HOME') }}/.config/nova-secrets/store"
 nova_openssh_proof_key: "{{ lookup('ansible.builtin.env', 'HOME') }}/.config/nova-secrets/ai-rowan.key"
+# recovery-sshd.yml (cmd/nova-fleet/README.md, "recovery-sshd"): a second sshd that shares nothing with nova-sshd, for
+# when nova-sshd or /opt/nova is broken (space, 2026-12-15). The pinned build is copied under nova_recovery_root (never
+# /opt/nova) and listens on the tailnet addresses and nova_recovery_port only: not 22, not openssh.yml's probe port
+# (2222, which Forgejo also holds on the git hosts) nor its second port. Root logs in there by the lines of
+# nova_recovery_authorized_keys alone (-e @file, post-quantum types only); the proof uses nova_recovery_proof_secret
+# (the recovery key's private half, base64, in the control node's nova-secrets, seat nova_openssh_proof_seat).
+nova_recovery_port: 2022
+nova_recovery_root: /usr/local/lib/nova-recovery-ssh
+nova_recovery_authorized_keys: []
+nova_recovery_proof_secret: FLEET_RECOVERY_SSH_KEY
 # sshd.yml's identities (cmd/nova-fleet/README.md, "sshd identities"): the directory of public keys, id_<name>.pub, and
 # the names whose key root takes on a Linux machine (and the login on a Mac). Empty: none placed.
 nova_ssh_identity_dir: ""
