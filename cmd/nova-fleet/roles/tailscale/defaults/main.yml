@@ -20,7 +20,7 @@ nova_tailscale_service_tags:
   hetzner1: [tag:cofounders]     # the cofounders' group reaches it whole (tailscale-acl.hujson)
   hetzner2: [tag:monitor, tag:cofounders]   # Prometheus, Loki, the sprint dashboard; the cofounders' group reaches it whole
   mini-m5: [tag:inky]            # serves inky to the sprint workers
-  web: [tag:web-publish]         # the publish sshd (:2201) for CI site publishing (sovereign web/publish.yml)
+  web: [tag:web-publish]         # its deploy fetch from git-mas (sovereign web/deploy.yml); the :2201 publish sshd retired 12-17
   uptime: [tag:uptime]           # the uptime monitor (Gatus, ntfy): reaches only what it checks
   virtualgo: [tag:virtualgo]     # the Virtual Go gateway's tailnet listener (:40201), for web's forwarder and uptime
 nova_tailscale_tags: >-
