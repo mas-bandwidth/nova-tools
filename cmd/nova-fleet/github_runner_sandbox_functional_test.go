@@ -3,6 +3,8 @@
 package main
 
 import (
+	"io/fs"
+	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
@@ -36,9 +38,17 @@ func sandboxProblems(unit, home, dir, base string) []string {
 	}
 	boundOwn := map[string]bool{} // destinations of a BindPaths whose source is the runner's own directory
 	source := map[string]string{}
+	parseBind := func(v string) (src, dst string) {
+		src, dst, ok := strings.Cut(v, ":")
+		if !ok {
+			return src, src
+		}
+		dst, _, _ = strings.Cut(dst, ":")
+		return src, dst
+	}
 	for _, l := range lines {
 		if v, ok := strings.CutPrefix(l, "BindPaths="); ok {
-			src, dst, _ := strings.Cut(v, ":")
+			src, dst := parseBind(v)
 			source[dst] = src
 			if strings.HasPrefix(src, dir+"/") || src == dir {
 				boundOwn[dst] = true
@@ -48,7 +58,7 @@ func sandboxProblems(unit, home, dir, base string) []string {
 	// nexus keeps its drivers' sockets in /var/tmp so that no sandbox reaches them: /tmp, /var/tmp and TMPDIR are three directories
 	for _, p := range []string{"/tmp", "/var/tmp"} {
 		for dst, src := range source {
-			if dst != p && src == source[p] && source[p] != "" {
+			if dst != p && dst != src && src == source[p] && source[p] != "" {
 				problems = append(problems, p+" is the same directory as "+dst+": a sandbox granted the one reaches the other")
 			}
 		}
@@ -70,7 +80,7 @@ func sandboxProblems(unit, home, dir, base string) []string {
 	binds := map[string]bool{} // destinations of a BindPaths whose source is the runner's own directory
 	for _, l := range lines {
 		if v, ok := strings.CutPrefix(l, "BindPaths="); ok {
-			if src, dst, _ := strings.Cut(v, ":"); under(src, dir) {
+			if src, dst := parseBind(v); under(src, dir) {
 				binds[dst] = true
 			}
 		}
@@ -109,7 +119,7 @@ func sandboxProblems(unit, home, dir, base string) []string {
 	okTmp := under(tmp, dir)
 	for _, l := range lines {
 		if v, ok := strings.CutPrefix(l, "BindPaths="); ok {
-			src, dst, _ := strings.Cut(v, ":")
+			src, dst := parseBind(v)
 			okTmp = okTmp || tmp != "" && under(tmp, dst) && under(src, dir)
 		}
 	}
@@ -245,4 +255,126 @@ func TestSandboxProblemsGoesRedForEveryOtherWrite(t *testing.T) {
 	assert.Contains(t, strings.Join(plant("BindPaths=/runners/o-r-1/_work/_var-tmp:", "BindPaths=/runners/o-r-1/_work/_temp:"), "\n"), "/var/tmp is the same directory as", "/var/tmp bound to the job temp is reachable from every sandbox that writes TMPDIR")
 	assert.Contains(t, strings.Join(plant("TMPDIR=/srv/runner-tmp", "TMPDIR=/var/lib/x"), "\n"), "TMPDIR=/var/lib/x is not under")
 	assert.Contains(t, strings.Join(plant("BindPaths=/runners/o-r-1/_work/_temp:", "BindPaths=/runners/o-r-2/_work/_temp:"), "\n"), "TMPDIR=/srv/runner-tmp is not under", "a bind of a sibling runner's temp is not this runner's")
+}
+
+func TestFunctionalRunnerUnitRecreatesBindSourcesBeforeNamespace(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("ansible-playbook"); err != nil {
+		t.Skip("ansible-core is not installed on this machine; TestRunnerTemplateRecreatesBindSourcesBeforeStart still runs")
+	}
+	me, err := user.Current()
+	require.NoError(t, err)
+
+	// 1. Fleet login (sandbox on), dedicated runner login (sandbox on), and unsandboxed units all pass bindPrestartProblems.
+	service, _, home := renderRunnerUnits(t)
+	assert.Empty(t, bindPrestartProblems(service, me.Username, home, "/runners/o-r-1"), service)
+
+	service, _, _ = renderRunnerUnits(t, "-e", "github_runner_user=ghrunner-t")
+	assert.Empty(t, bindPrestartProblems(service, "ghrunner-t", "/home/ghrunner-t", "/runners/o-r-1"), service)
+
+	service, _, home = renderRunnerUnits(t, "-e", "github_runner_sandbox=false")
+	assert.Empty(t, bindPrestartProblems(service, me.Username, home, "/runners/o-r-1"), service)
+
+	// 2. Render against a real temp tree and execute the rendered /bin/sh prestart step across 5 faulted states.
+	root := t.TempDir()
+	ghHome := filepath.Join(root, "home")
+	rdir := filepath.Join(root, "o-r-1")
+	require.NoError(t, os.MkdirAll(ghHome, 0o750))
+	require.NoError(t, os.MkdirAll(rdir, 0o755))
+
+	service, _, _ = renderRunnerUnits(t,
+		"-e", "github_runner_user=ghrunner-t",
+		"-e", "github_runner_home="+ghHome,
+		"-e", "github_runner_dir="+rdir,
+	)
+	require.Empty(t, bindPrestartProblems(service, "ghrunner-t", ghHome, rdir), service)
+	shArgv, err := extractRunnerUserPrestartSh(service, "ghrunner-t")
+	require.NoError(t, err)
+
+	outside := filepath.Join(root, "outside")
+	require.NoError(t, os.MkdirAll(outside, 0o750))
+	require.NoError(t, os.Chmod(outside, 0o750))
+	canary := filepath.Join(outside, "canary")
+	subCanary := filepath.Join(outside, "_temp")
+	require.NoError(t, os.WriteFile(canary, []byte("canary-intact"), 0o640))
+	require.NoError(t, os.Chmod(canary, 0o640))
+	require.NoError(t, os.WriteFile(subCanary, []byte("sub-intact"), 0o640))
+	require.NoError(t, os.Chmod(subCanary, 0o640))
+
+	runAndVerify := func(state string) {
+		cmd := exec.Command(shArgv[0], shArgv[1:]...)
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s: %s", state, string(out))
+
+		for _, p := range []string{
+			filepath.Join(rdir, "_work"),
+			filepath.Join(rdir, "_work", "_temp"),
+			filepath.Join(rdir, "_work", "_tmp"),
+			filepath.Join(rdir, "_cache"),
+			filepath.Join(rdir, "_cache", "ansible"),
+			filepath.Join(rdir, "_cache", "ansible", "tmp"),
+			filepath.Join(ghHome, ".rust-homes"),
+			filepath.Join(ghHome, ".rust-homes", "o-r-1"),
+			filepath.Join(ghHome, ".rust-homes", "o-r-1", "rustup"),
+			filepath.Join(ghHome, ".rust-homes", "o-r-1", "cargo"),
+		} {
+			fi, err := os.Lstat(p)
+			require.NoError(t, err, "%s: lstat %s", state, p)
+			assert.Zero(t, fi.Mode()&fs.ModeSymlink, "%s: %s is a symlink", state, p)
+			assert.True(t, fi.IsDir(), "%s: %s is not a directory", state, p)
+			assert.Equal(t, fs.FileMode(0o755), fi.Mode().Perm(), "%s: %s mode", state, p)
+		}
+
+		vfi, err := os.Lstat(filepath.Join(rdir, "_work", "_var-tmp"))
+		require.NoError(t, err, "%s: lstat _var-tmp", state)
+		assert.Zero(t, vfi.Mode()&fs.ModeSymlink, "%s: _var-tmp is a symlink", state)
+		assert.True(t, vfi.IsDir(), "%s: _var-tmp is not a directory", state)
+		assert.Equal(t, fs.FileMode(0o700), vfi.Mode().Perm(), "%s: _var-tmp mode", state)
+
+		ofi, err := os.Lstat(outside)
+		require.NoError(t, err, state)
+		assert.Equal(t, fs.FileMode(0o750), ofi.Mode().Perm(), "%s: outside dir mode touched", state)
+		for p, want := range map[string]string{canary: "canary-intact", subCanary: "sub-intact"} {
+			cfi, err := os.Lstat(p)
+			require.NoError(t, err, state)
+			assert.True(t, cfi.Mode().IsRegular(), "%s: %s not regular", state, p)
+			assert.Equal(t, fs.FileMode(0o640), cfi.Mode().Perm(), "%s: %s mode touched", state, p)
+			b, err := os.ReadFile(p)
+			require.NoError(t, err, state)
+			assert.Equal(t, want, string(b), "%s: %s content touched", state, p)
+		}
+	}
+
+	// State 1: _work, _cache and .rust-homes completely missing.
+	require.NoError(t, os.RemoveAll(filepath.Join(rdir, "_work")))
+	require.NoError(t, os.RemoveAll(filepath.Join(rdir, "_cache")))
+	require.NoError(t, os.RemoveAll(filepath.Join(ghHome, ".rust-homes")))
+	runAndVerify("state 1 (_work, _cache, .rust-homes missing)")
+
+	// State 2: _work exists, _temp, _tmp, _var-tmp, _cache, .rust-homes missing.
+	for _, sub := range []string{"_temp", "_tmp", "_var-tmp"} {
+		require.NoError(t, os.RemoveAll(filepath.Join(rdir, "_work", sub)))
+	}
+	require.NoError(t, os.RemoveAll(filepath.Join(rdir, "_cache")))
+	require.NoError(t, os.RemoveAll(filepath.Join(ghHome, ".rust-homes")))
+	runAndVerify("state 2 (children missing)")
+
+	// State 3: _work/_temp symlinked to outside, _work/_var-tmp a dangling symlink, _work/_tmp a regular file.
+	for _, sub := range []string{"_temp", "_tmp", "_var-tmp"} {
+		require.NoError(t, os.RemoveAll(filepath.Join(rdir, "_work", sub)))
+	}
+	require.NoError(t, os.Symlink(outside, filepath.Join(rdir, "_work", "_temp")))
+	require.NoError(t, os.Symlink(filepath.Join(root, "missing-target"), filepath.Join(rdir, "_work", "_var-tmp")))
+	require.NoError(t, os.WriteFile(filepath.Join(rdir, "_work", "_tmp"), []byte("file"), 0o644))
+	runAndVerify("state 3 (live symlink, dangling symlink, regular file)")
+
+	// State 4: _work itself symlinked to outside (which holds canary and _temp).
+	require.NoError(t, os.RemoveAll(filepath.Join(rdir, "_work")))
+	require.NoError(t, os.Symlink(outside, filepath.Join(rdir, "_work")))
+	runAndVerify("state 4 (_work symlinked to outside)")
+
+	// State 5: _work/_var-tmp pre-existing with mode 0755 and _work/_temp pre-existing with mode 0700.
+	require.NoError(t, os.Chmod(filepath.Join(rdir, "_work", "_var-tmp"), 0o755))
+	require.NoError(t, os.Chmod(filepath.Join(rdir, "_work", "_temp"), 0o700))
+	runAndVerify("state 5 (wrong existing modes 0755 and 0700)")
 }
