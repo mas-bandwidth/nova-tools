@@ -3069,8 +3069,9 @@ file, an sshd config, a login or a firewall rule. Each finding is red:
 | `sshd` | no unit of `nova_security_check_main_sshd` is active (or its `.socket`); its ExecStart binary or `-f` config is missing; `sshd -t` fails; `sshd -T -C user=<login>,host=<machine>,addr=127.0.0.1` sets an `AuthorizedKeysCommand` for any login; or root's does not list each of `nova_security_check_sshd_accepts` in `pubkeyacceptedalgorithms`, so a client offering that type cannot log in; or a Match block, in the config or a file it Includes (or an Include inside a Match), sets `AuthorizedKeysFile`, `AuthorizedKeysCommand`, `PubkeyAcceptedAlgorithms`, `AuthorizedPrincipalsFile`, `AuthorizedPrincipalsCommand` or `TrustedUserCAKeys`, since `-C` sees one arrival only |
 | `recovery` | no unit of `nova_security_check_recovery_units` is active, nothing listens on tcp `nova_security_check_recovery_port`, a connection to it gets no `SSH-2.0-` banner, a host key its `sshd -T` names is missing, or the recovery sshd fails `-t -f`: `nova_security_check_recovery_test` (`<binary> <config>`, default recovery-sshd's build and config), or, set empty, the ExecStart of the active unit's service (`<name>@.service` for a socket, whose port systemd holds even when the sshd behind it is broken). An entry may set its own `recovery_units` (`[]` for a machine without a recovery sshd), `recovery_test` and `recovery_port` (a WSL machine's, from `nova_recovery_ports`). |
 | `logins` | a login with uid at least `nova_security_check_min_uid` (65534 aside) and a shell is not in the entry's `logins`; a login other than root has uid 0; `/etc/sudoers` does not have the entry's `sudoers_main` SHA-256; a file of `/etc/sudoers.d` (README aside) is not in the entry's `sudoers` or not its SHA-256 there; a member of the group `sudo`, `admin` or `wheel` is not in the entry's `sudo_members` (`<group>:<login>`) |
-| `public` | a tcp or udp socket listens on an address that is not loopback, link-local or the tailnet's (100.64.0.0/10, fd7a:115c:a1e0::/48, or bound to tailscale0) and its `<port>/<proto>` is not in the entry's `public`, nor a daemon of the entry's `public_procs` (`{name: <process>/<proto>, exe: <path>}`, for a daemon whose ports are random, such as tailscaled's udp): every pid behind the socket must run that executable (`/proc/<pid>/exe`), owned by root and writable by no one else, as root, since a process name alone can be set by anyone |
-| `firewall` | the entry's `firewall` is `ufw` and ufw is inactive or does not deny incoming by default, or `nft` and no input chain has policy drop (`none` checks nothing) |
+| `public` | a tcp or udp socket listens on an address that is not loopback (127/8, ::1, or any address on the `lo` interface, such as WSL's DNS tunnel 10.255.255.254), link-local or the tailnet's (100.64.0.0/10, fd7a:115c:a1e0::/48, or bound to tailscale0) and its `<port>/<proto>` is not in the entry's `public`, nor a daemon of the entry's `public_procs` (`{name: <process>/<proto>, exe: <path>}`, for a daemon whose ports are random, such as tailscaled's udp): every pid behind the socket must run that executable (`/proc/<pid>/exe`), owned by root and writable by no one else, as root, since a process name alone can be set by anyone. An entry with `public_judged_by: <machine>` (a WSL guest distro) reads no listener: the WSL2 distros of one Windows run in one VM with one socket table, so each sees the other's sockets without their processes, and `<machine>`'s check judges every socket of both |
+| `firewall` | the entry's `firewall` is `ufw` and ufw is inactive or does not deny incoming by default, `nft` and no input chain has policy drop, or `wsl` (a WSL distro whose tailnet node is Windows's) and the table `inet nova_wsl_input` of `tailscale.yml` (firewall-wsl.yml) is not loaded or has no input chain with policy drop (`none` checks nothing) |
+| `windows` | (an entry with `windows:`, a WSL distro with interop) Windows, read through interop's PowerShell (`nova_security_check_windows_powershell`, one `-EncodedCommand` script that only reads): a firewall profile (Domain, Private, Public) is off or does not block inbound by default; the Hyper-V firewall of WSL's VM creator (`nova_security_check_windows_vmcreator`) is off or does not block inbound; its rule `nova-wsl-tailnet` is missing, not an enabled allow, or admits other ranges than `nova_security_check_tailnet_cidrs`; the enabled inbound allow rules of the Hyper-V firewall (what may reach WSL) differ from `windows.hyperv_allow_count` and `windows.hyperv_allow_sha256` (the SHA-256 of their sorted `name\|protocol\|localports\|remoteaddresses\|vmcreator` lines, joined by newlines); Windows OpenSSH's `sshd` is not stopped and disabled; or PowerShell gives no complete answer. A `C:\ProgramData\ssh\administrators_authorized_keys` file is a `keys` finding (Win32-OpenSSH takes no post-quantum key). A guest distro with interop off has none of this: its host distro's entry reads the one Windows |
 | `config` | the expected values are missing or hold an unknown line |
 | `push` | a push to Gatus (below) failed: the run is red, so the status file never says green for a run Gatus did not hear |
 
@@ -3086,6 +3087,17 @@ nova_security_check_expect:
     sudo_members: ["sudo:alice"]
     public: [41641/udp, 68/udp, 22/tcp]
     firewall: ufw
+  wsl-1:              # a WSL distro whose tailnet node is Windows's (interop on)
+    ...
+    public: [22/tcp, 2022/tcp]   # its own sshd and its guest's (one socket table)
+    firewall: wsl
+    windows: { hyperv_allow_count: 117, hyperv_allow_sha256: <sha256> }
+    recovery_port: 2023
+  wsl-1-ci:           # its guest distro (interop off)
+    ...
+    public_judged_by: wsl-1
+    firewall: none
+    recovery_port: 2024
 ```
 
 With `nova_security_check_push_url` (a Gatus base URL) each run also posts its result to the Gatus external endpoint

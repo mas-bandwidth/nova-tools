@@ -147,3 +147,31 @@ func TestSecurityCheckFailedRunFailsThePlay(t *testing.T) {
 	}
 	assert.True(t, found, "no fail task reads the unit's exit status")
 }
+
+// A WSL entry is validated before anything is written: firewall wsl is a kind, public_judged_by names a machine, and
+// windows: needs its count and a SHA-256; the template writes the Windows lines only for an entry with windows:.
+func TestSecurityCheckWSLEntry(t *testing.T) {
+	t.Parallel()
+	var assertTask string
+	for _, task := range securityCheckTasks(t) {
+		if a, ok := task["ansible.builtin.assert"].(map[string]any); ok && strings.Contains(asText(task["name"]), "has an entry") {
+			assertTask = strings.Join(asList(a["that"]), "\n")
+		}
+	}
+	require.NotEmpty(t, assertTask)
+	for _, want := range []string{"['ufw', 'nft', 'wsl', 'none']", "public_judged_by", "hyperv_allow_sha256 | default('') | string is match('^[0-9a-f]{64}$')",
+		"hyperv_allow_count | default('') | string is match('^[0-9]+$')"} {
+		assert.Contains(t, assertTask, want)
+	}
+	b, err := os.ReadFile(securityCheckRole + "/templates/expected.conf.j2")
+	require.NoError(t, err)
+	tpl := string(b)
+	i := strings.Index(tpl, "{% if security_check_entry.windows is defined %}")
+	require.GreaterOrEqual(t, i, 0, "the Windows lines are not conditional on windows:")
+	for _, l := range []string{"windows_powershell", "windows_vmcreator", "windows_tailnet", "windows_hyperv_allow"} {
+		assert.Greater(t, strings.Index(tpl, l), i, "%s is written outside the windows: block", l)
+	}
+	check, err := os.ReadFile(securityCheckRole + "/files/nova-security-check")
+	require.NoError(t, err)
+	assert.Contains(t, string(check), "-EncodedCommand", "the Windows script is passed encoded, so no quoting reaches Windows")
+}
