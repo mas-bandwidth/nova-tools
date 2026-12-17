@@ -72,7 +72,7 @@
         -User {{ ansible_user_id | quote }} -WatchdogDir {{ github_runner_wsl_watchdog_dir | quote }}
         -WinSshPort {{ github_runner_win_sshd_port | int }} -WslSshPort {{ github_runner_wsl_sshd_port | int }}
         -Guests {{ nova_wsl_guests | default([]) | map(attribute='name') | zip(nova_wsl_guests | default([]) | map(attribute='user'), nova_wsl_guests | default([]) | map(attribute='port')) | map('join', ':') | join(';') | quote }}
-        -Threshold {{ github_runner_wsl_watchdog_threshold | int }} -Backoff {{ github_runner_wsl_watchdog_backoff | int }}
+        -Threshold {{ github_runner_wsl_watchdog_threshold | int }} -TailGrace {{ github_runner_wsl_watchdog_tail_grace | int }} -Backoff {{ github_runner_wsl_watchdog_backoff | int }}
         -BusyBackoff {{ github_runner_wsl_watchdog_busy_backoff | int }} -BusyWaitLimit {{ github_runner_wsl_watchdog_busy_wait_limit | int }}
         -MaxReboots {{ github_runner_wsl_watchdog_max_reboots | int }} -WindowSeconds {{ github_runner_wsl_watchdog_window | int }}
       args:

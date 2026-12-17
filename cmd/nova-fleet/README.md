@@ -1370,11 +1370,23 @@ machine with interop:
    /bin/true` within 10 s under the WSL owner's elevated token—or an LSA `MSV1_0_S4U_LOGON` token with `LoadUserProfileW`
    when nobody is signed in—plus a 5 s TCP banner check on its `sshd`'s port; WSL2 is up when every one of them answers,
    `WslUp` in the model) and Windows Tailscale (classifying local faults versus remote coordination, relay or ISP outages
-   as `netwatch` does). After `github_runner_wsl_watchdog_threshold` (2) consecutive misses:
+   as `netwatch` does). Tailnet reach is judged by the data plane: `tailscaled` running and a peer answering
+   `tailscale ping` (DERP allowed) is healthy whatever `Self.Online` says; `Self.Online` is the coordination server's
+   view of the node and reads `False` through a routine control reconnect while peers still answer (on one machine that
+   began ten needless reboots in 2026-12; `WslWatch.tla`'s `Blip`, reversed witness `SelfGate`). After
+   `github_runner_wsl_watchdog_threshold` (2) consecutive misses, or that plus `github_runner_wsl_watchdog_tail_grace` (3)
+   when WSL2 is up and only the tailnet missed (a grace for transient tailnet faults):
    - **Rung 1**: stops every distro's keepalive task, runs `wsl.exe --shutdown` (all of them run in one VM), terminates
      lingering `wsl`/`wslhost`/`wslrelay` processes, restarts `WslService` and starts every `WSL2 keepalive (<distro>)` again (when WSL2 itself is healthy and only
-     Windows Tailscale missed, Rung 1 restarts only the Windows `Tailscale` service).
-   - **Rung 2** (after `github_runner_wsl_watchdog_backoff` ticks when WSL2 or local Windows Tailscale still fails):
+     Windows Tailscale missed, Rung 1 restarts only the Windows `Tailscale` service). Tailscale is restarted properly:
+     `sc stop`, then `sc query` until `STOPPED` (30 s; then `taskkill /F /IM tailscaled.exe` and 10 s more), and only
+     then `sc start` and `sc query` until `RUNNING` (30 s). A service that never reached `STOPPED` is never started (a
+     start sent while the stop is pending is refused and leaves `tailscaled` down, which Rung 2 would then reboot for;
+     reversed witness `RacyRestart`, property `NoSelfInflictedReboot`). Logged as `TAILSCALE-RESTART stop=STOPPED(<ms>)
+     stop_rc=<rc> start_rc=<rc> state=RUNNING(<ms>) ok=True` (or the step that failed) and kept in
+     `C:\nova-watchdog\tailrestart`, which Rung 2's log line quotes (`after restart: ...`).
+   - **Rung 2** (after `github_runner_wsl_watchdog_backoff` ticks when WSL2 or local Windows Tailscale still fails, that
+     is Tailscale confirmed down after that restart):
      reboots Windows (`shutdown.exe /r /t 5 /f`), bounded by `github_runner_wsl_watchdog_max_reboots` (2) reboots in
      `github_runner_wsl_watchdog_window` (21600 s) and the same count in a single outage. Once spent, the watchdog
      writes `C:\nova-watchdog\ALERT` and halts until a healthy tick or until an administrator deletes `ALERT`. An
@@ -1382,6 +1394,10 @@ machine with interop:
      healthy, and does not block recovery when WSL2 is dead (where a Windows worker may be wedged on WSL interop).
      State and capped logs (`watchdog.log`, 256 KiB) live in `C:\nova-watchdog`, created sealed to `SYSTEM` and
      `Administrators`.
+   - **A forced dry tick** acts on nothing and shows the ladder's decisions: copy `config.json` to a scratch directory
+     and run `wsl-watchdog.ps1 -Action tick -WatchdogDir <scratch> -Dry -DryObs <backend>,<self>,<peers>,<control>`
+     (for example `running,False,True,answers`, a control reconnect: no miss) as an administrator; `-DryObs` is refused
+     without `-Dry`.
 2. **Unattended Windows host settings**: AC standby and hibernate timeouts set to `0` (`powercfg`), kernel bugcheck
    `AutoReboot = 1` (`HKLM\SYSTEM\CurrentControlSet\Control\CrashControl`), Windows Error Reporting `DontShowUI = 1`,
    and `tailscale.exe set --unattended` (`ForceDaemon = true`) when Windows Tailscale is installed.

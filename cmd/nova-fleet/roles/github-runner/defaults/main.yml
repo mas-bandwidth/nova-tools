@@ -285,6 +285,9 @@ github_runner_wsl_watchdog_dir: 'C:\nova-watchdog'
 github_runner_win_sshd_port: 0
 github_runner_wsl_sshd_port: 22
 github_runner_wsl_watchdog_threshold: 2
+# Extra misses before rung 1 when WSL2 is up and only the tailnet missed (a grace for transient tailnet faults, such as a
+# control-plane reconnect or a peer ping that times out once): rung 1 restarts Tailscale after threshold + grace misses.
+github_runner_wsl_watchdog_tail_grace: 3
 github_runner_wsl_watchdog_backoff: 2
 github_runner_wsl_watchdog_busy_backoff: 2
 github_runner_wsl_watchdog_busy_wait_limit: 2
