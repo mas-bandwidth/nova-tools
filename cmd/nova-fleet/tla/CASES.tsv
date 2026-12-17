@@ -22,6 +22,7 @@ WslWatch.cfg	WslWatch.tla	pass	-	check
 WslWatchLarge.cfg	WslWatch.tla	pass	-	check
 WslWatchRecover.cfg	WslWatch.tla	pass	-	check
 WslWatchTail.cfg	WslWatch.tla	pass	-	check
+WslWatchTailRemote.cfg	WslWatch.tla	pass	-	check
 WslWatchGuest.cfg	WslWatch.tla	pass	-	check
 WslWatchGuestRecover.cfg	WslWatch.tla	pass	-	check
 WslWatchBrokenNoGuard.cfg	WslWatch.tla	action	NoRebootWhileProtected	check
@@ -36,12 +37,15 @@ WslWatchBrokenWindowLoop.cfg	WslWatch.tla	invariant	OutageRebootsBounded	check
 WslWatchBrokenOldClassify.cfg	WslWatch.tla	action	NoRebootForARemoteTailnet	check
 WslWatchBrokenAnyReply.cfg	WslWatch.tla	action	NoRebootForARemoteTailnet	check
 WslWatchBrokenHostOnly.cfg	WslWatch.tla	temporal	WslRecovers	check
+WslWatchBrokenSelfGate.cfg	WslWatch.tla	action	NoTailRestartWhileTailHealthy	check
+WslWatchBrokenRacyRestart.cfg	WslWatch.tla	action	NoSelfInflictedReboot	check
 WslWatchTrace.cfg	WslWatchTrace.tla	pass	-	check
 WslWatchTraceBrokenSkipRung1.cfg	WslWatchTrace.tla	invariant	TraceMatches	check
 WslWatchTraceBrokenWedgedWorker.cfg	WslWatchTrace.tla	invariant	TraceMatches	check
 WslWatchTraceBrokenOldClassify.cfg	WslWatchTrace.tla	invariant	TraceMatches	check
 WslWatchTraceBrokenAnyReply.cfg	WslWatchTrace.tla	invariant	TraceMatches	check
 WslWatchTraceBrokenHostOnly.cfg	WslWatchTrace.tla	invariant	TraceMatches	check
+WslWatchTraceBrokenSelfGate.cfg	WslWatchTrace.tla	invariant	TraceMatches	check
 RentedReap.cfg	RentedReap.tla	pass	-	ignore-terminal
 RentedReapBrokenNoDeadline.cfg	RentedReap.tla	invariant	NotBeforeDeadline	ignore-terminal
 RentedReapBrokenStanding.cfg	RentedReap.tla	invariant	NeverStanding	ignore-terminal

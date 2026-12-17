@@ -214,3 +214,64 @@ func TestWSLWatchdogPurgesAdminKeysWhenWinSSHDisabled(t *testing.T) {
 		t.Error("audit.yml $WinPort -eq 0 branch does not flag a leftover administrators_authorized_keys ($ak)")
 	}
 }
+
+// TestWSLWatchdogTailscaleReachAndRestart: rung 1 restarts Windows Tailscale through RestartService (stop, wait for
+// STOPPED, start, wait for RUNNING; never a start while the stop is pending, the back-to-back sc stop/start that left
+// tailscaled down and rebooted a machine), logs TAILSCALE-RESTART and keeps the receipt for rung 2's line; Classify
+// treats a running tailscaled whose peers answer as ok whatever Self.Online says; a tailnet-only miss gets the
+// play's tail grace; and -DryObs (the forced test) is refused without -Dry.
+func TestWSLWatchdogTailscaleReachAndRestart(t *testing.T) {
+	t.Parallel()
+	psBytes, err := fs.ReadFile(tree, roleDir+"/files/wsl-watchdog.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps := string(psBytes)
+	for _, want := range []string{
+		"public static bool RestartService(",
+		"public static string ParseScState(",
+		"public static int Thr(bool wsl, int threshold, int tailGrace)",
+		`if (o.Backend == "running" && o.Peers) { return "ok"; }`,
+		"[NovaWslWatch]::RestartService($qry, $ctl, $nap, $nowMs, 30000, 10000, 30000, 500, [ref]$receipt)",
+		"'query Tailscale'",
+		"'/F /IM tailscaled.exe'",
+		`Write-WatchLog "TAILSCALE-RESTART $receipt"`,
+		"TAILSCALE-RESTART dry",
+		"after restart: ",
+		"-DryObs is honoured only with -Dry",
+		"tailGrace = $TailGrace",
+		"$cfg.PSObject.Properties['tailGrace']",
+	} {
+		if !strings.Contains(ps, want) {
+			t.Errorf("wsl-watchdog.ps1 lacks %q", want)
+		}
+	}
+	for _, bad := range []string{
+		`o.Self ? "ok" : "remote"`,
+		`Invoke-Bounded 'C:\Windows\System32\sc.exe' 'start Tailscale'`,
+	} {
+		if strings.Contains(ps, bad) {
+			t.Errorf("wsl-watchdog.ps1 still has %q", bad)
+		}
+	}
+	// RestartService never starts a service that has not reached STOPPED: the start follows the STOPPED gate
+	body := ps[strings.Index(ps, "public static bool RestartService("):]
+	body = body[:strings.Index(body, "\n  }\n")]
+	if i, j := strings.Index(body, `if (st != "STOPPED") {`), strings.Index(body, `control("start")`); i < 0 || j < 0 || j < i {
+		t.Error("RestartService must refuse to start before the STOPPED check")
+	}
+	task, err := fs.ReadFile(tree, roleDir+"/tasks/wsl-watchdog.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(task), "-TailGrace {{ github_runner_wsl_watchdog_tail_grace | int }}") {
+		t.Error("wsl-watchdog.yml does not pass -TailGrace")
+	}
+	defaults, err := fs.ReadFile(tree, roleDir+"/defaults/main.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(defaults), "github_runner_wsl_watchdog_tail_grace: 3") {
+		t.Error("defaults lack github_runner_wsl_watchdog_tail_grace")
+	}
+}
