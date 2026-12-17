@@ -70,6 +70,9 @@
 		// The web host fetches sovereign from git-mas for deploys by an AI (sovereign web/deploy.yml; Glenn, 2026-12-14:
 		// "enable Stella to also deploy websites"): git-gate over sshd, its one key read-only on sovereign alone.
 		{"src": ["tag:web-publish"], "dst": ["tag:git-mas"], "ip": ["tcp:22"]},
+		// virtualgo fetches sovereign from git-mas for Stella's guarded site deploys (sovereign virtualgo/deploy-site.yml,
+		// the gate restored after the 2026-12-17 reinstall; its one key read-only on sovereign alone, from= its tailnet address).
+		{"src": ["tag:virtualgo"], "dst": ["tag:git-mas"], "ip": ["tcp:22"]},
 		// The web host forwards virtualgo.net's game routes (/config, /connect, /ws, /exchange) to the Virtual Go gateway:
 		// its tailnet-only listener on virtualgo (:40201, to the gateway on virtualgo's loopback :40200), nothing else there.
 		{"src": ["tag:web-publish"], "dst": ["tag:virtualgo"], "ip": ["tcp:40201"]},
@@ -102,6 +105,12 @@
 	// No nodeAttrs: Funnel is granted to no one.
 	// Checked on every save: a policy that lets a runner move sideways is refused.
 	"tests": [
+		// virtualgo reaches git-mas's git-gate only (2026-12-17, the deploy gate's fetch).
+		{
+			"src": "tag:virtualgo",
+			"accept": ["tag:git-mas:22"],
+			"deny": ["tag:git-mas:443", "tag:git-mas:2222", "tag:git-robot:22", "tag:control:22", "tag:runner:22"],
+		},
 		{
 			"src": "pdoane2@gmail.com",
 			"accept": ["tag:git-robot:22", "tag:git-robot:443", "tag:git-robot:2222", "tag:cofounders:22", "tag:cofounders:443", "tag:cofounders:40000"],
