@@ -1,0 +1,41 @@
+# managed by Ansible (fleet/security-check.yml): what /usr/local/sbin/nova-security-check expects on {{ inventory_hostname }}
+host {{ inventory_hostname }}
+min_uid {{ nova_security_check_min_uid }}
+firewall {{ security_check_entry.firewall }}
+{% for t in nova_security_check_pq_types %}
+pq_type {{ t }}
+{% endfor %}
+{% for t in nova_security_check_sshd_accepts %}
+sshd_accepts {{ t }}
+{% endfor %}
+{% for u in nova_security_check_main_sshd %}
+main_sshd {{ u }}
+{% endfor %}
+{% for u in security_check_entry.recovery_units | default(nova_security_check_recovery_units) %}
+recovery_unit {{ u }}
+{% endfor %}
+{% if security_check_entry.recovery_units | default(nova_security_check_recovery_units) | length > 0 %}
+recovery_port {{ nova_security_check_recovery_port }}
+{% endif %}
+{% if security_check_entry.recovery_test | default(nova_security_check_recovery_test) | length > 0 and security_check_entry.recovery_units | default(nova_security_check_recovery_units) | length > 0 %}
+recovery_test {{ security_check_entry.recovery_test | default(nova_security_check_recovery_test) }}
+{% endif %}
+{% for f in nova_security_check_key_files %}
+key_file {{ f }}
+{% endfor %}
+{% for l in security_check_entry.logins | default([]) %}
+login {{ l }}
+{% endfor %}
+{% for n, h in (security_check_entry.sudoers | default({})).items() %}
+sudoers {{ n }} {{ h }}
+{% endfor %}
+sudoers_main {{ security_check_entry.sudoers_main }}
+{% for m in security_check_entry.sudo_members | default([]) %}
+sudo_member {{ m }}
+{% endfor %}
+{% for p in security_check_entry.public | default([]) %}
+public {{ p }}
+{% endfor %}
+{% for p in security_check_entry.public_procs | default([]) %}
+public_proc {{ p }}
+{% endfor %}

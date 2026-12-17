@@ -12,7 +12,7 @@ import (
 // hosts_play_test.go pins the hosts each play targets (D13, 2026-11-07: install reached a seat-only machine and the
 // VPN server, machine rows with roles=- and runners=0, because the software plays targeted all). A play that puts
 // software or units on a machine targets the fleet's worker groups, bench, runner and services; only the tailnet, the
-// join, sshd, openssh, the AIs' logins, the prompt and the login's ssh names may reach a managed machine (the inventory group managed),
+// join, sshd, openssh, the AIs' logins, the prompt, the login's ssh names and the read-only security check may reach a managed machine (the inventory group managed),
 // which needs those and nothing else: the seat and the push of the secrets store leave it out, so it never holds the
 // fleet's secrets (2026-12-03). A new play adds its row here.
 func TestPlaysTargetTheirGroups(t *testing.T) {
@@ -52,6 +52,7 @@ func TestPlaysTargetTheirGroups(t *testing.T) {
 		"ai-users-macos":       {"all:!windows:!managed"}, // every Mac; a row not darwin ends before it connects
 		"windows-runners":      {workers + ":windows"},    // and plain Windows hosts, which are in group windows only
 		"mail-relay":           {"all:!windows"},          // only the machines nova_mail_relay names; every other ends at its first task
+		"security-check":       {"all:!windows"},          // read-only; a machine that is not Linux ends at its first task
 	}
 	for _, name := range plays(tree) {
 		allowed, ok := want[name]

@@ -87,6 +87,9 @@
 		{"src": ["tag:uptime"], "dst": ["tag:virtualgo"], "ip": ["tcp:40201"]},
 		// and ICMP echo to every host it watches.
 		{"src": ["tag:uptime"], "dst": ["tag:control", "tag:runner", "tag:git", "tag:infra"], "ip": ["icmp:*"]},
+		// Each Linux machine's hourly security check pushes its result to Gatus on the uptime monitor (nova-fleet
+		// security-check, a token per machine): the status page's port, and no other port on it.
+		{"src": ["tag:runner", "tag:git", "tag:infra"], "dst": ["tag:uptime"], "ip": ["tcp:8080"]},
 	],
 
 	// Tailscale SSH is off on every node (sshd is used); these rules only matter if it is turned back on.
@@ -112,7 +115,7 @@
 		},
 		{
 			"src": "tag:runner",
-			"accept": ["tag:control:6379", "tag:control:5432", "tag:git:22", "tag:git:443", "tag:nova:8096", "tag:inky:8097", "tag:monitor:3100", "tag:web-publish:2201"],
+			"accept": ["tag:control:6379", "tag:control:5432", "tag:git:22", "tag:git:443", "tag:nova:8096", "tag:inky:8097", "tag:monitor:3100", "tag:web-publish:2201", "tag:uptime:8080"],
 			"deny": [
 				"tag:control:22", "tag:control:8080", "tag:control:9100", "tag:control:5000", "tag:control:7000",
 				"tag:runner:22", "tag:runner:2022", "tag:runner:5432", "tag:runner:6379", "tag:runner:8080", "tag:runner:9100",
@@ -121,7 +124,7 @@
 				"tag:git:2222", "tag:git:3000", "tag:git:3443",
 				"tag:infra:22", "tag:infra:25", "tag:infra:80", "tag:infra:443", "tag:infra:465", "tag:infra:587", "tag:infra:993",
 				"tag:web-publish:22", "tag:web-publish:80", "tag:web-publish:443",
-				"tag:virtualgo:22", "tag:virtualgo:40200", "tag:virtualgo:40201",
+				"tag:virtualgo:22", "tag:virtualgo:40200", "tag:virtualgo:40201", "tag:uptime:22", "tag:uptime:443",
 			],
 		},
 		{
