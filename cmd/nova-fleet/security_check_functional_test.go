@@ -310,8 +310,8 @@ var scCases = []struct {
 		s.appendTo("stub/ss-tulnp", `tcp LISTEN 0 4096 *:44371 *:* users:(("forgejo-runner",pid=20,fd=8))
 udp UNCONN 0 0 5.161.73.119:5353 0.0.0.0:* users:(("avahi",pid=21,fd=3))
 `)
-		s.red("public: unexpected public listener 44371/tcp on *:44371 (forgejo-runner)",
-			"public: unexpected public listener 5353/udp on 5.161.73.119:5353 (avahi)")
+		s.red("public: unexpected public listener 44371/tcp on *:44371 (forgejo-runner pid 20)",
+			"public: unexpected public listener 5353/udp on 5.161.73.119:5353 (avahi pid 21)")
 	}},
 	{"ufw inactive or allowing incoming is red; nft needs an input chain with policy drop", func(t *testing.T, s *sc) {
 		s.write("stub/ufw.out", "Status: inactive\n")
@@ -409,13 +409,41 @@ udp UNCONN 0 0 5.161.73.119:5353 0.0.0.0:* users:(("avahi",pid=21,fd=3))
 		require.NoError(t, syscall.Mkfifo(s.path("root/etc/sudoers"), 0o644))
 		s.red("logins: /etc/sudoers is not a regular file")
 	}},
-	{"a daemon on random public ports is red unless its process and protocol are a public_proc line", func(t *testing.T, s *sc) {
+	{"a daemon on random public ports passes only as the public_proc line's own root-owned executable; a lookalike stays red", func(t *testing.T, s *sc) {
 		s.appendTo("stub/ss-tulnp", `udp UNCONN 0 0 0.0.0.0:56510 0.0.0.0:* users:(("tailscaled",pid=7,fd=80))
 tcp LISTEN 0 4096 0.0.0.0:7000 0.0.0.0:* users:(("tailscaled",pid=7,fd=81))
 `)
-		s.red("public: unexpected public listener 56510/udp on 0.0.0.0:56510 (tailscaled)", "public: unexpected public listener 7000/tcp on 0.0.0.0:7000 (tailscaled)")
-		s.appendTo("root/etc/nova-security/expected.conf", "public_proc tailscaled/udp\n")
-		s.red("public: unexpected public listener 7000/tcp on 0.0.0.0:7000 (tailscaled)")
+		// the daemon: /proc/7/exe is /usr/sbin/tailscaled, the process runs as the owner (root, or this test's uid)
+		uid := strconv.Itoa(os.Getuid())
+		s.env = append(s.env, "SECCHECK_OWNER_UID="+uid)
+		require.NoError(t, os.MkdirAll(s.path("root/usr/sbin"), 0o755))
+		require.NoError(t, os.MkdirAll(s.path("root/proc/7"), 0o755))
+		require.NoError(t, os.MkdirAll(s.path("root/proc/66"), 0o755))
+		require.NoError(t, os.MkdirAll(s.path("root/home/mallory"), 0o755))
+		s.write("root/usr/sbin/tailscaled", "#!/bin/sh\n")
+		require.NoError(t, os.Chmod(s.path("root/usr/sbin/tailscaled"), 0o755))
+		require.NoError(t, os.Symlink(s.path("root/usr/sbin/tailscaled"), s.path("root/proc/7/exe")))
+		s.write("root/proc/7/status", "Name:\ttailscaled\nUid:\t"+uid+"\t"+uid+"\t"+uid+"\t"+uid+"\n")
+		s.red("public: unexpected public listener 56510/udp on 0.0.0.0:56510 (tailscaled pid 7)", "public: unexpected public listener 7000/tcp on 0.0.0.0:7000 (tailscaled pid 7)")
+		s.appendTo("root/etc/nova-security/expected.conf", "public_proc tailscaled/udp /usr/sbin/tailscaled\n")
+		s.red("public: unexpected public listener 7000/tcp on 0.0.0.0:7000 (tailscaled pid 7)")
+
+		// a login's process that set its name to tailscaled (prctl PR_SET_NAME), running its own binary: red
+		s.appendTo("stub/ss-tulnp", `udp UNCONN 0 0 0.0.0.0:40000 0.0.0.0:* users:(("tailscaled",pid=66,fd=3))
+`)
+		s.write("root/home/mallory/tailscaled", "#!/bin/sh\n")
+		require.NoError(t, os.Symlink(s.path("root/home/mallory/tailscaled"), s.path("root/proc/66/exe")))
+		s.write("root/proc/66/status", "Name:\ttailscaled\nUid:\t"+uid+"\t"+uid+"\t"+uid+"\t"+uid+"\n")
+		s.red("public: unexpected public listener 40000/udp on 0.0.0.0:40000 (tailscaled pid 66)", "public: unexpected public listener 7000/tcp on 0.0.0.0:7000 (tailscaled pid 7)")
+
+		// the right executable run by another uid, or an executable others may write: red
+		require.NoError(t, os.Remove(s.path("root/proc/66/exe")))
+		require.NoError(t, os.Symlink(s.path("root/usr/sbin/tailscaled"), s.path("root/proc/66/exe")))
+		s.write("root/proc/66/status", "Name:\ttailscaled\nUid:\t1001\t1001\t1001\t1001\n")
+		s.red("public: unexpected public listener 40000/udp on 0.0.0.0:40000 (tailscaled pid 66)", "public: unexpected public listener 7000/tcp on 0.0.0.0:7000 (tailscaled pid 7)")
+		s.write("root/proc/66/status", "Name:\ttailscaled\nUid:\t"+uid+"\t"+uid+"\t"+uid+"\t"+uid+"\n")
+		require.NoError(t, os.Chmod(s.path("root/usr/sbin/tailscaled"), 0o775))
+		s.red("public: unexpected public listener 40000/udp", "public: unexpected public listener 56510/udp", "public: unexpected public listener 7000/tcp")
 	}},
 	{"a missing expected.conf is red, never a silent green", func(t *testing.T, s *sc) {
 		s.remove("root/etc/nova-security/expected.conf")
