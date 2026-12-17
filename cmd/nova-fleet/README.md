@@ -1921,7 +1921,13 @@ one. On a Mac machine, open the Tailscale app once at its console and approve it
    job (apt `--only-upgrade`, or on the open-source `tailscaled` `brew upgrade tailscale` then `launchctl kickstart -k
    system/sh.brew.tailscale`); the play reconnects, reads the daemon's version, and fails if it did not move. On apt Tailscale's own
    auto-update is turned on (`tailscale set --auto-update`); the macOS app updates itself. One line per machine:
-   `TAILNET VERSION <machine> <before> -> <after> auto-update=<on|homebrew|app>`.
+   `TAILNET VERSION <machine> <before> -> <after> auto-update=<on|homebrew|app>`. A WSL machine whose tailnet node is
+   Windows's Tailscale (mirrored networking, `nova_tailscale_wsl_windows`) keeps the package but runs no `tailscaled` of
+   its own, which could only sit logged out on random udp ports on every address: it is stopped and disabled, and the
+   drop-in `nova_tailscale_wsl_daemon_dropin` (`ConditionVirtualization=!wsl`) holds it off through a package upgrade's
+   restart (`nova_tailscale_wsl_daemon` true leaves it running). The version read is the package's, there is no
+   auto-update (`auto-update=off (no daemon here; each run upgrades)`), Windows's Tailscale is brought to that release,
+   and nothing else of the join applies: `TAILNET WINDOWS <machine> <release> current node=windows (...) distro-tailscaled=off`.
 2. `tailscale up --reset --auth-key=file:/dev/stdin --hostname=<machine> --advertise-tags=tag:nova[,tag:runner]`, so
    Tailscale SSH is off (`--ssh` is added only with `nova_tailscale_ssh` true, on Linux and on the open-source
    `tailscaled`; the macOS app does not serve Tailscale SSH). `tag:runner` is added for a machine in

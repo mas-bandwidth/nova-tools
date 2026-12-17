@@ -118,3 +118,40 @@ func TestTailscaleRoleUpdatesWindowsNodeOfWSLMachine(t *testing.T) {
 	fw := roleTask(t, "roles/tailscale/tasks/firewall.yml", "the firewall is wanted")
 	assert.Contains(t, yamlText(fw["when"]), "ts_wsl_win")
 }
+
+// On a WSL machine whose tailnet node is Windows's, the distro's own tailscaled could only run logged out on random udp
+// ports on every address. The role reads the machine before the install, stops and disables that daemon and holds it
+// off with a drop-in (the package's postinst unmasks the unit and restarts it), and reads the release from the package,
+// so neither the upgrade nor auto-update needs a daemon there.
+func TestTailscaleRoleHoldsOffTheDistroDaemonOfWSLMachine(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, "false", yamlText(tailscaleDefault(t, "nova_tailscale_wsl_daemon")))
+	main := roleFileTasks(t, "roles/tailscale/tasks/main.yml")
+	node := taskIndex(main, "the node is Windows's")
+	require.GreaterOrEqual(t, node, 0)
+	assert.Less(t, node, taskIndex(main, "install (Debian, Ubuntu)"), "read before the install that holds the daemon off")
+	assert.Less(t, node, taskIndex(main, "upgrade to the newest release (nova_tailscale_upgrade)"))
+	off := yamlText(main[node]["ansible.builtin.set_fact"].(map[string]any)["ts_wsl_daemon_off"])
+	assert.Contains(t, off, "not (nova_tailscale_wsl_daemon | bool)")
+
+	const install = "roles/tailscale/tasks/install-debian.yml"
+	dropin := roleTask(t, install, "the distro's own tailscaled held off (a WSL machine whose node is Windows's)")
+	assert.Contains(t, yamlText(dropin), "ConditionVirtualization=!wsl")
+	assert.Contains(t, yamlText(dropin["when"]), "ts_wsl_daemon_off")
+	stop := roleTask(t, install, "tailscaled stopped and disabled (a WSL machine whose node is Windows's)")
+	svc := stop["ansible.builtin.systemd_service"].(map[string]any)
+	assert.Equal(t, "false", yamlText(svc["enabled"]))
+	assert.Equal(t, "stopped", yamlText(svc["state"]))
+	assert.Contains(t, yamlText(stop["when"]), "ts_wsl_daemon_off")
+	start := roleTask(t, install, "tailscaled enabled and running")
+	assert.Contains(t, yamlText(start["when"]), "not (ts_wsl_daemon_off")
+	assert.Contains(t, yamlText(roleTask(t, install, "the distro's own tailscaled let start (nova_tailscale_wsl_daemon)")), "state: absent")
+
+	const upgrade = "roles/tailscale/tasks/upgrade.yml"
+	assert.Contains(t, yamlText(roleTask(t, upgrade, "the release running now (the daemon's)")["when"]), "not (ts_wsl_daemon_off")
+	pkg := roleTask(t, upgrade, "the release installed now (no daemon here; the node is Windows's)")
+	assert.Contains(t, yamlText(pkg), "version")
+	assert.Contains(t, yamlText(pkg["when"]), "ts_wsl_daemon_off")
+	assert.Contains(t, yamlText(roleTask(t, upgrade, "auto-update on (apt)")["when"]), "not (ts_wsl_daemon_off")
+	assert.Contains(t, yamlText(roleTask(t, "roles/tailscale/tasks/wsl.yml", "the receipt")), "distro-tailscaled=")
+}

@@ -113,10 +113,16 @@ nova_tailscale_bin: >-
   {{ '/Applications/Tailscale.app/Contents/MacOS/Tailscale' if (nova_system | default(ansible_facts['system'] | default(''))) == 'Darwin' else 'tailscale' }}
 
 # A WSL machine with interop whose Windows has Tailscale (mirrored networking: the Windows node is the machine's node
-# on the tailnet, the distro's own tailscaled stays logged out): the play upgrades Windows's Tailscale to the release
-# the distro's package has (tasks/wsl.yml) and joins nothing, sets no tags and Tailscale SSH and records no address; its
-# firewall is tasks/firewall-wsl.yml's. false treats such a machine as any Linux one (a join of the distro).
+# on the tailnet): the play upgrades Windows's Tailscale to the release the distro's package has (tasks/wsl.yml) and
+# joins nothing, sets no tags and Tailscale SSH and records no address; its firewall is tasks/firewall-wsl.yml's. false
+# treats such a machine as any Linux one (a join of the distro).
 nova_tailscale_wsl_windows: true
+# On such a machine the distro's own tailscaled would only run logged out, on random udp ports on every address: it is
+# stopped, disabled and held off by a drop-in (ConditionVirtualization=!wsl), so a package upgrade's restart starts
+# nothing (tasks/install-debian.yml). The package stays: its CLI, and the release Windows's is brought to. true leaves
+# the distro's daemon running, logged out.
+nova_tailscale_wsl_daemon: false
+nova_tailscale_wsl_daemon_dropin: /etc/systemd/system/tailscaled.service.d/90-nova-wsl-windows-node.conf
 nova_tailscale_windows_exe: /mnt/c/Program Files/Tailscale/tailscale.exe
 
 # The firewall of such a machine (tasks/firewall-wsl.yml): Windows's PowerShell (through interop), WSL's Hyper-V
