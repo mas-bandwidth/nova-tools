@@ -21,12 +21,23 @@
 #             uid 0; /etc/sudoers has the sudoers_main SHA-256 and every file in /etc/sudoers.d (README aside) is a
 #             sudoers line with its SHA-256 (README: comments only, as sudo reads it too); /etc/sudoers and each file
 #             must be a regular file; every member of the groups sudo, admin and wheel is a sudo_member line
-#   public    every tcp or udp socket listening on an address that is not loopback, link-local or the tailnet's
-#             (100.64.0.0/10, fd7a:115c:a1e0::/48, or bound to tailscale0) is a public <port>/<proto> line, or its
-#             daemon a public_proc <process>/<proto> <executable> line names (a daemon whose ports are random):
-#             every pid behind the socket runs that root-owned executable, as root
+#   public    every tcp or udp socket listening on an address that is not loopback (127/8, ::1, or an address on
+#             the lo interface, such as WSL's DNS tunnel 10.255.255.254), link-local or the tailnet's (100.64.0.0/10,
+#             fd7a:115c:a1e0::/48, or bound to tailscale0) is a public <port>/<proto> line, or its daemon a
+#             public_proc <process>/<proto> <executable> line names (a daemon whose ports are random): every pid
+#             behind the socket runs that root-owned executable, as root. public_judged_by <machine>: not read here;
+#             the machine shares <machine>'s network namespace (WSL2 distros of one Windows run in one VM and one
+#             socket table) and that machine's check judges every socket of both
 #   firewall  firewall ufw: ufw is active and denies (or rejects) incoming by default; firewall nft: an input hook
-#             chain has policy drop; firewall none: not checked
+#             chain has policy drop; firewall wsl: the table inet nova_wsl_input (tailscale.yml, firewall-wsl.yml) is
+#             loaded with an input hook chain of policy drop; firewall none: not checked
+#   windows   with windows_powershell <path> (a WSL distro with interop): Windows, read through interop's PowerShell
+#             (read only): every firewall profile on with inbound blocked by default; the Hyper-V firewall of WSL's
+#             VM creator (windows_vmcreator) on and blocking inbound by default; its rule nova-wsl-tailnet allowing,
+#             enabled, with exactly windows_tailnet's ranges; the enabled inbound allow rules of the Hyper-V
+#             firewall (what may reach WSL) as a count and SHA-256 equal to windows_hyperv_allow <count> <sha256>;
+#             Windows OpenSSH's sshd stopped and disabled, and no C:\ProgramData\ssh\administrators_authorized_keys
+#             (Win32-OpenSSH takes no post-quantum key)
 #   push      with $ETC/push.conf (url, endpoint) and $ETC/push.header (root 0600, one "Authorization: Bearer
 #             <token>" line), the result is pushed to that Gatus external endpoint first; a push that fails is a
 #             finding, so status.json never says green for a run Gatus did not hear
@@ -37,7 +48,8 @@
 #
 # The environment overrides the paths and the clock for tests: SECCHECK_ROOT (prefix of every file read),
 # SECCHECK_CONF, SECCHECK_ETC, SECCHECK_STATE, SECCHECK_NOW (epoch seconds), SECCHECK_HOST, SECCHECK_OWNER_UID (the uid
-# that stands for root in the ownership checks; 0 unless a test runs unprivileged).
+# that stands for root in the ownership checks; 0 unless a test runs unprivileged). Programs (ss, ip, nft, ufw,
+# systemctl, curl, the windows_powershell path) are found as configured, so a test puts stubs in their place.
 set -u
 umask 022
 export LC_ALL=C
@@ -81,6 +93,7 @@ sha() { { sha256sum "$1" 2>/dev/null || shasum -a 256 "$1" 2>/dev/null; } | awk 
 # ---- the expected values ----
 PQ=" " LOGINS=" " SUDOERS=" " PUBLIC=" " MAIN=" " RECOVERY_UNITS=" " ACCEPTS=" " KEYFILES=""
 FIREWALL=none SUDOERS_MAIN="" SUDO_MEMBERS=" " RECOVERY_PORT="" RECOVERY_BIN="" RECOVERY_CFG="" MIN_UID=1000 CONF_OK=0
+PUBLIC_BY="" WINPS="" WINVM="" WINTAILNET="" WINALLOW_N="" WINALLOW_SHA=""
 if [ -r "$CONF" ]; then
 	CONF_OK=1
 	while read -r k a b; do
@@ -103,6 +116,11 @@ if [ -r "$CONF" ]; then
 		recovery_port) RECOVERY_PORT=$a ;;
 		recovery_test) RECOVERY_BIN=$a RECOVERY_CFG=$b ;;
 		min_uid) MIN_UID=$a ;;
+		public_judged_by) PUBLIC_BY=$a ;;
+		windows_powershell) WINPS=$a ;;
+		windows_vmcreator) WINVM=$a ;;
+		windows_tailnet) WINTAILNET=$a ;;
+		windows_hyperv_allow) WINALLOW_N=$a WINALLOW_SHA=$b ;;
 		*) red config "unknown line '$k' in $CONF" ;;
 		esac
 	done < "$CONF"
@@ -166,6 +184,65 @@ matchscan() {
 	done
 }
 
+
+# ---- Windows (windows_powershell): one read-only PowerShell pass through interop, KEY value lines, then END ----
+# The script goes as -EncodedCommand (UTF-16LE, base64), so no quoting reaches the Windows command line.
+# shellcheck disable=SC2016 # PowerShell's own $ expressions, expanded by PowerShell
+WINSCRIPT='$ErrorActionPreference = "Stop"
+$id = "@VM@"
+foreach ($p in @(Get-NetFirewallProfile -PolicyStore ActiveStore)) { "PROFILE $($p.Name) $($p.Enabled) $($p.DefaultInboundAction)" }
+$vm = Get-NetFirewallHyperVVMSetting -PolicyStore ActiveStore -Name $id
+"HVVM $($vm.Enabled) $($vm.DefaultInboundAction)"
+$r = Get-NetFirewallHyperVRule -PolicyStore ActiveStore -Name "nova-wsl-tailnet" -ErrorAction SilentlyContinue
+if ($r) { "HVTAILNET $($r.Action) $($r.Enabled) " + ((@($r.RemoteAddresses) | Sort-Object) -join ",") } else { "HVTAILNET none" }
+$al = @(Get-NetFirewallHyperVRule -PolicyStore ActiveStore | Where-Object { "$($_.Direction)" -eq "Inbound" -and "$($_.Action)" -eq "Allow" -and "$($_.Enabled)" -eq "True" } |
+  ForEach-Object { "$($_.Name)|$($_.Protocol)|$(@($_.LocalPorts) -join ",")|$(@($_.RemoteAddresses) -join ",")|$($_.VMCreatorId)" } | Sort-Object)
+$h = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes(($al -join "`n")))
+"HVALLOW $($al.Count) " + (($h | ForEach-Object { $_.ToString("x2") }) -join "")
+$s = Get-Service -Name sshd -ErrorAction SilentlyContinue
+if ($s) { "WINSSHD $($s.Status) $($s.StartType)" } else { "WINSSHD none none" }
+"WINAK " + $(if (Test-Path -LiteralPath "C:\ProgramData\ssh\administrators_authorized_keys") { "present" } else { "absent" })
+"END"'
+# Windows writes masks as 255.192.0.0 and ffff:ffff:ffff:0:0:0:0:0; the ranges are compared as CIDR
+cidrs() { printf '%s' "$1" | tr ',' '\n' | tr '[:upper:]' '[:lower:]' | sed -e 's,^100\.64\.0\.0/255\.192\.0\.0$,100.64.0.0/10,' \
+	-e 's,^fd7a:115c:a1e0::/ffff:ffff:ffff:0:0:0:0:0$,fd7a:115c:a1e0::/48,' -e 's,^fd7a:115c:a1e0::/ffff:ffff:ffff::$,fd7a:115c:a1e0::/48,' |
+	sed '/^$/d' | sort | tr '\n' ',' | sed 's/,$//'; }
+winread() {
+	enc=$(printf '%s' "$WINSCRIPT" | sed "s/@VM@/$WINVM/" | iconv -f UTF-8 -t UTF-16LE 2>/dev/null | base64 | tr -d '\n')
+	if [ -z "$enc" ]; then red windows "Windows not read: the script could not be encoded (iconv, base64)"; return; fi
+	if [ ! -x "$ROOT$WINPS" ]; then red windows "Windows not read: $WINPS is missing (interop off?)"; return; fi
+	tmo=""; command -v timeout > /dev/null 2>&1 && tmo="timeout 120"
+	$tmo "$ROOT$WINPS" -NoProfile -NonInteractive -EncodedCommand "$enc" < /dev/null 2> "$WORK/win.err" | tr -d '\r' > "$WORK/win"
+	if ! grep -qx END "$WORK/win"; then
+		red windows "Windows not read through $WINPS: $(cat "$WORK/win.err" "$WORK/win" 2>/dev/null | head -c 300 | tr '\n' ' ')"
+		return
+	fi
+	np=0
+	while read -r k a b c; do
+		case "$k" in
+		PROFILE)
+			np=$((np + 1))
+			[ "$b" = True ] && [ "$c" = Block ] || red windows "the Windows firewall profile $a is Enabled=$b DefaultInboundAction=$c (want True, Block)" ;;
+		HVVM) [ "$a" = True ] && [ "$b" = Block ] || red windows "WSL's Hyper-V firewall ($WINVM) is Enabled=$a DefaultInboundAction=$b (want True, Block)" ;;
+		HVTAILNET)
+			if [ "$a" = none ]; then
+				red windows "WSL's Hyper-V rule nova-wsl-tailnet is missing"
+			else
+				got=$(cidrs "$c")
+				want=$(cidrs "$WINTAILNET")
+				[ "$a" = Allow ] && [ "$b" = True ] && [ "$got" = "$want" ] ||
+					red windows "WSL's Hyper-V rule nova-wsl-tailnet is Action=$a Enabled=$b RemoteAddresses=$got (want Allow, True, $want)"
+			fi ;;
+		HVALLOW)
+			[ "$a" = "$WINALLOW_N" ] && [ "$b" = "$WINALLOW_SHA" ] ||
+				red windows "WSL's Hyper-V inbound allow rules are $a rules, sha256 $b (want $WINALLOW_N, ${WINALLOW_SHA:-none}): list them with Get-NetFirewallHyperVRule -PolicyStore ActiveStore" ;;
+		WINSSHD) [ "$a" = none ] || { [ "$a" = Stopped ] && [ "$b" = Disabled ]; } || red windows "Windows OpenSSH sshd is $a, start mode $b (want Stopped, Disabled)" ;;
+		WINAK) [ "$a" = absent ] || red keys "C:\\ProgramData\\ssh\\administrators_authorized_keys exists (Windows OpenSSH takes no post-quantum key)" ;;
+		esac
+	done < "$WORK/win"
+	[ "$np" -ge 3 ] || red windows "the Windows firewall reported $np profiles (want Domain, Private, Public)"
+	for k in HVVM HVTAILNET HVALLOW WINSSHD WINAK; do grep -q "^$k " "$WORK/win" || red windows "Windows did not report $k"; done
+}
 
 # ---- sshd (first: its AuthorizedKeysFile feeds the key check) ----
 if [ "$CONF_OK" = 1 ]; then
@@ -386,10 +463,14 @@ fi
 
 # ---- public listeners ----
 if [ "$CONF_OK" = 1 ]; then
-	if ! ss -H -tulnp > "$WORK/ss" 2>/dev/null; then
+	# every address on the lo interface is loopback (WSL puts its DNS tunnel, 10.255.255.254, there)
+	loaddrs=" $(ip -o addr show dev lo 2>/dev/null | awk '{ a = $4; sub(/\/.*/, "", a); printf "%s ", a }')"
+	if [ -n "$PUBLIC_BY" ]; then
+		: # this machine's sockets are $PUBLIC_BY's too (one network namespace): judged there
+	elif ! ss -H -tulnp > "$WORK/ss" 2>/dev/null; then
 		red public "ss failed: listeners not read"
 	else
-		awk '
+		awk -v loaddrs="$loaddrs" '
 		$1 != "tcp" && $1 != "udp" { next }
 		{
 			local = $5; port = local; sub(/.*:/, "", port); addr = substr(local, 1, length(local) - length(port) - 1)
@@ -397,6 +478,7 @@ if [ "$CONF_OK" = 1 ]; then
 			ifc = ""; if (index(addr, "%")) { ifc = addr; sub(/.*%/, "", ifc); sub(/%.*/, "", addr) }
 			if (ifc == "lo" || ifc == "tailscale0") next
 			if (addr ~ /^127\./ || addr == "::1" || addr ~ /^::ffff:127\./) next
+			if (index(loaddrs, " " addr " ")) next
 			if (addr ~ /^fe80:/) next
 			if (addr ~ /^100\./) { split(addr, o, "."); if (o[2] >= 64 && o[2] <= 127) next }
 			if (addr ~ /^fd7a:115c:a1e0:/) next
@@ -423,9 +505,21 @@ if [ "$CONF_OK" = 1 ]; then
 	nft)
 		nft list ruleset 2>/dev/null | grep -Eq 'hook input .*policy drop' || red firewall "no nft input chain with policy drop"
 		;;
+	wsl)
+		if ! out=$(nft list table inet nova_wsl_input 2>&1); then
+			red firewall "the table inet nova_wsl_input is not loaded: $(printf '%s' "$out" | head -n 1)"
+		else
+			printf '%s\n' "$out" | grep -Eq 'hook input .*policy drop' || red firewall "the table inet nova_wsl_input has no input chain with policy drop"
+		fi
+		;;
 	none) ;;
-	*) red config "firewall '$FIREWALL' is none of ufw, nft or none" ;;
+	*) red config "firewall '$FIREWALL' is none of ufw, nft, wsl or none" ;;
 	esac
+
+	# ---- Windows, through interop (read only) ----
+	if [ -n "$WINPS" ]; then
+		winread
+	fi
 fi
 
 # ---- the push to Gatus (an external endpoint: a missed push reads red there after its heartbeat) ----

@@ -39,3 +39,12 @@ public {{ p }}
 {% for p in security_check_entry.public_procs | default([]) %}
 public_proc {{ p.name }} {{ p.exe }}
 {% endfor %}
+{% if security_check_entry.public_judged_by | default('') | length > 0 %}
+public_judged_by {{ security_check_entry.public_judged_by }}
+{% endif %}
+{% if security_check_entry.windows is defined %}
+windows_powershell {{ nova_security_check_windows_powershell }}
+windows_vmcreator {{ nova_security_check_windows_vmcreator }}
+windows_tailnet {{ nova_security_check_tailnet_cidrs | join(',') }}
+windows_hyperv_allow {{ security_check_entry.windows.hyperv_allow_count }} {{ security_check_entry.windows.hyperv_allow_sha256 }}
+{% endif %}

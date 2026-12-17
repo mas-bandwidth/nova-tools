@@ -11,7 +11,16 @@
 #   public:   the <port>/<proto> sockets that may listen on an address that is not loopback, link-local or the tailnet's
 #   public_procs: [{name: <process>/<proto>, exe: <absolute path>}]: a daemon whose public ports are random; its
 #             listeners pass only when every pid runs that root-owned executable as root
-#   firewall: ufw (active, incoming denied by default), nft (an input chain with policy drop) or none
+#   firewall: ufw (active, incoming denied by default), nft (an input chain with policy drop), wsl (a WSL distro whose
+#             node is Windows's: tailscale.yml's table inet nova_wsl_input loaded, input policy drop) or none
+#   public_judged_by: <machine> (a WSL guest distro): its listeners are not read here, since it shares <machine>'s
+#             network namespace (one WSL2 VM, one socket table) and <machine>'s check judges every socket of both
+#   windows:  (a WSL distro with interop on) {hyperv_allow_count: <n>, hyperv_allow_sha256: <sha256>}: Windows is read
+#             through interop's PowerShell (read only): firewall profiles on and blocking inbound, WSL's Hyper-V
+#             firewall on and blocking inbound, its rule nova-wsl-tailnet admitting exactly
+#             nova_security_check_tailnet_cidrs, the enabled inbound allow rules of the Hyper-V firewall equal to
+#             that count and SHA-256 (of the sorted "name|protocol|localports|remoteaddresses|vmcreator" lines),
+#             Windows OpenSSH off and no administrators_authorized_keys
 #   recovery_units, recovery_test, recovery_port (optional): this machine's own, in place of the defaults below
 # Example (a vars file given with -e @<file>):
 #   nova_security_check_expect:
@@ -46,3 +55,10 @@ nova_security_check_delay: 5min
 nova_security_check_push_url: ""
 nova_security_check_push_endpoint: "security_{{ inventory_hostname }}"
 nova_security_check_push_key_env: NOVA_SECURITY_CHECK_PUSH_KEY
+
+# A WSL distro's Windows (an entry with windows:): interop's PowerShell, WSL's Hyper-V VM creator and the tailnet's
+# ranges the rule nova-wsl-tailnet must admit (the tailscale role's nova_wsl_powershell, nova_wsl_vmcreator and
+# nova_firewall_tailnet_cidrs).
+nova_security_check_windows_powershell: /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
+nova_security_check_windows_vmcreator: "{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}"
+nova_security_check_tailnet_cidrs: [100.64.0.0/10, "fd7a:115c:a1e0::/48"]
