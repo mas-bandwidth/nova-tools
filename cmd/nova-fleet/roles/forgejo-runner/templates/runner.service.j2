@@ -4,13 +4,22 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-DynamicUser=yes
+DynamicUser={{ 'no' if forgejo_runner_static_user else 'yes' }}
 User={{ fj_unit }}
 StateDirectory={{ fj_unit }}
 StateDirectoryMode=0700
 WorkingDirectory=/var/lib/{{ fj_unit }}
 Environment=HOME=/var/lib/{{ fj_unit }}
 Environment=PATH=/opt/nova/sdk/bin:/usr/local/bin:/usr/bin:/bin
+{% if forgejo_runner_per_commit_seconds %}
+Environment=FORGEJO_RUNNER_PER_COMMIT_LIMIT={{ forgejo_runner_per_commit_seconds }}s
+{% endif %}
+{% if forgejo_runner_sdk_links %}
+ExecStartPre=/usr/bin/mkdir -p sdk/dl
+{% for entry in forgejo_runner_sdk_links %}
+ExecStartPre=/bin/sh -ec 'test -e sdk/{{ entry }} || { test -e /opt/nova/sdk/{{ entry }} && ln -sT /opt/nova/sdk/{{ entry }} sdk/{{ entry }}; }'
+{% endfor %}
+{% endif %}
 LoadCredential=runner.yml:{{ fj_config }}
 ExecStart=/usr/local/bin/{{ fj_unit }} daemon -c %d/runner.yml
 Restart=on-failure
