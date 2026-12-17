@@ -71,6 +71,46 @@
     # copies of the crypto drop-in set aside: by hand after a lockout (2026-12-04), or by the guard
     sshd_aside: [/etc/ssh/00-nova-crypto.conf.disabled, /etc/ssh/00-nova-crypto.conf.invalid]
     sshd_bin: /usr/sbin/sshd
+    # Macs keep Apple's own sshd (never a custom OpenSSH build or second sshd daemon): ssh.plist runs
+    # /usr/libexec/sshd-keygen-wrapper -> /usr/sbin/sshd (a regular executable file, never a symlink), with no custom
+    # sshd LaunchDaemon beside com.nova.sshd-guard.plist and no /opt/nova/openssh* install.
+    sshd_macos_apple_script: |
+      root=${1:-}
+      plist="$root/System/Library/LaunchDaemons/ssh.plist"
+      wrapper="$root/usr/libexec/sshd-keygen-wrapper"
+      sshd="$root/usr/sbin/sshd"
+      bad=0
+      fail() { printf '%s\n' "$1"; bad=1; }
+      if [ -L "$plist" ] || [ ! -f "$plist" ]; then
+        fail "$plist is missing or a symlink"
+      else
+        prog=$(plutil -extract Program raw -o - "$plist" 2>/dev/null || true)
+        arg0=$(plutil -extract ProgramArguments.0 raw -o - "$plist" 2>/dev/null || true)
+        run=${prog:-$arg0}
+        if [ "$run" != /usr/libexec/sshd-keygen-wrapper ]; then
+          fail "$plist runs ${run:-nothing}, want /usr/libexec/sshd-keygen-wrapper"
+        elif [ -n "$arg0" ] && [ "$arg0" != /usr/libexec/sshd-keygen-wrapper ] && [ "$arg0" != /usr/sbin/sshd ]; then
+          fail "$plist ProgramArguments[0] is $arg0, want /usr/libexec/sshd-keygen-wrapper or /usr/sbin/sshd"
+        fi
+      fi
+      if [ -L "$wrapper" ] || [ ! -f "$wrapper" ] || [ ! -x "$wrapper" ]; then
+        fail "$wrapper is not a regular executable file"
+      elif ! grep -a -q '/usr/sbin/sshd' "$wrapper" 2>/dev/null; then
+        fail "$wrapper does not invoke /usr/sbin/sshd"
+      fi
+      if [ -L "$sshd" ] || [ ! -f "$sshd" ] || [ ! -x "$sshd" ]; then
+        fail "$sshd is not a regular executable file (no symlink to custom OpenSSH on macOS)"
+      fi
+      for p in "$root/Library/LaunchDaemons"/*sshd*.plist "$root/Library/LaunchDaemons"/*openssh*.plist; do
+        [ -e "$p" ] || [ -L "$p" ] || continue
+        [ "${p##*/}" = com.nova.sshd-guard.plist ] && continue
+        fail "custom sshd LaunchDaemon on macOS: $p"
+      done
+      for p in "$root/opt/nova"/openssh* "$root/usr/local/lib/nova-recovery-ssh"; do
+        [ -e "$p" ] || [ -L "$p" ] || continue
+        fail "custom OpenSSH install on macOS: $p"
+      done
+      exit "$bad"
     sshd_is_control: "{{ (ansible_connection | default('ssh')) == 'local' }}"
     # -e nova_sshd_pubkey_only=true: the crypto drop-in adds the post-quantum user key types and nothing else; key
     # exchange, ciphers and host keys stay as the machine has them, and a classical-only connection must still get in
@@ -162,6 +202,25 @@
     - name: the control node ends here
       ansible.builtin.meta: end_host
       when: sshd_is_control | bool and not (nova_sshd_control | default(false) | bool)
+
+    - name: a Mac runs Apple's own sshd, never a custom build
+      ansible.builtin.command:
+        expand_argument_vars: false
+        argv: [sh, -u, -c, "{{ sshd_macos_apple_script }}", nova-macos-apple-sshd]
+      register: sshd_macos_apple
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: ansible_facts['system'] == 'Darwin'
+
+    - name: this Mac keeps Apple's sshd (no custom sshd on macOS)
+      ansible.builtin.assert:
+        that: sshd_macos_apple.rc == 0
+        fail_msg: >-
+          SSHD CUSTOM-MACOS {{ inventory_hostname }}: macOS keeps Apple's /usr/sbin/sshd (no custom sshd on macOS):
+          {{ (sshd_macos_apple.stdout_lines + sshd_macos_apple.stderr_lines) | join('; ') }}; nothing was changed
+        quiet: true
+      when: ansible_facts['system'] == 'Darwin'
 
     # An OS update can change what sshd accepts under a config nobody touched (macOS 27.3, OpenSSH 10.6, 2026-12-04):
     # the live config is read first, and a --check run fails on a machine whose sshd refuses it.
