@@ -6,7 +6,8 @@
 # this run's own connection (the distro shares the node's address), so it runs as a detached job the play reconnects
 # after, as upgrade.yml's does. The WSL login's interop session is the elevated one the rest of the role's Windows work
 # uses (a runner's account is elevated there too); tailscale.exe is under Program Files, which only administrators write.
-# ts_ver_want is the newest release of the apt source (upgrade.yml, run just before).
+# ts_ver_want is the newest release of the apt source (upgrade.yml, run just before; unset with nova_tailscale_upgrade false,
+# when Windows's is left as it is).
 - name: Windows's Tailscale release
   ansible.builtin.shell: "'{{ nova_tailscale_windows_exe }}' version | head -n 1 | tr -d '\\r '"
   register: ts_win_ver
@@ -78,7 +79,7 @@
     that: ansible_check_mode or not (ts_win_stale | bool) or not ((ts_win_after.stdout | default('0') | trim) is version(ts_ver_want, '<'))
     fail_msg: >-
       TAILNET STOP {{ inventory_hostname }}: Windows Tailscale {{ ts_win_after.stdout | default('?') | trim }} after the update to
-      {{ ts_ver_want }}; the job said {{ ((ts_win_done.stderr | default('')) ~ (ts_win_done.stdout | default('')) | trim) or 'nothing' }}
+      {{ ts_ver_want | default('none') }}; the job said {{ ((ts_win_done.stderr | default('')) ~ (ts_win_done.stdout | default('')) | trim) or 'nothing' }}
     quiet: true
 
 - name: Windows's tailnet node answers (Running)
@@ -95,4 +96,4 @@
   ansible.builtin.debug:
     msg: >-
       TAILNET WINDOWS {{ inventory_hostname }} {{ ts_win_have }}{{ (' -> ' ~ (ts_win_after.stdout | trim) ~ ' state=' ~ (ts_win_state.stdout | trim)) if ts_win_job is changed else (' WOULD-UPDATE ' ~ ts_ver_want if (ansible_check_mode and ts_win_stale | bool) else ' current') }}
-      node=windows (no join, tags, Tailscale SSH, address or firewall here)
+      node=windows (no join, tags, Tailscale SSH, address or firewall here) distro-tailscaled={{ 'off' if ts_wsl_daemon_off | bool else 'on' }}

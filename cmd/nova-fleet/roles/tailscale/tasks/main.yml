@@ -40,22 +40,10 @@
     ts_root_daemon: "{{ ts_os == 'debian' or (ts_daemon.stdout | default('') | trim | length > 0) }}"
     ts_bin: "{{ (ts_daemon.stdout | trim | dirname ~ '/tailscale') if (ts_daemon.stdout | default('') | trim | length > 0) else nova_tailscale_bin }}"
 
-- name: install (Debian, Ubuntu)
-  ansible.builtin.include_tasks: install-debian.yml
-  when: ts_os == 'debian'
-
-- name: install (macOS; the app, unless the open-source tailscaled runs)
-  ansible.builtin.include_tasks: install-darwin.yml
-  when: ts_os == 'darwin' and not ts_root_daemon
-
-# Tailscale kept current: 1.106.3 is the first with a post-quantum WireGuard handshake (upgrade.yml).
-- name: upgrade to the newest release (nova_tailscale_upgrade)
-  ansible.builtin.include_tasks: upgrade.yml
-  when: nova_tailscale_upgrade | bool
-
 # A WSL machine with interop whose Tailscale node is Windows's (mirrored networking: the distro shares the Windows node's
-# address, and its own tailscaled stays logged out): the Windows Tailscale is brought to the same release as the distro's
-# package (wsl.yml), and nothing else here applies to it: no join, tags, Tailscale SSH or address (its firewall is firewall-wsl.yml's, in the second play).
+# address): read before the install, which holds the distro's own tailscaled off there (nova_tailscale_wsl_daemon).
+# The Windows Tailscale is brought to the same release as the distro's package (wsl.yml), and nothing else here
+# applies to it: no join, tags, Tailscale SSH or address (its firewall is firewall-wsl.yml's, in the second play).
 - name: a WSL machine whose tailnet node is Windows's
   ansible.builtin.stat: { path: "{{ github_runner_wsl_interop | default('/proc/sys/fs/binfmt_misc/WSLInterop') }}" }
   register: ts_wsl_interop
@@ -69,6 +57,20 @@
 - name: the node is Windows's
   ansible.builtin.set_fact:
     ts_wsl_win: "{{ (ts_wsl_exe.stat.exists | default(false)) and nova_tailscale_wsl_windows | bool }}"
+    ts_wsl_daemon_off: "{{ (ts_wsl_exe.stat.exists | default(false)) and nova_tailscale_wsl_windows | bool and not (nova_tailscale_wsl_daemon | bool) }}"
+
+- name: install (Debian, Ubuntu)
+  ansible.builtin.include_tasks: install-debian.yml
+  when: ts_os == 'debian'
+
+- name: install (macOS; the app, unless the open-source tailscaled runs)
+  ansible.builtin.include_tasks: install-darwin.yml
+  when: ts_os == 'darwin' and not ts_root_daemon
+
+# Tailscale kept current: 1.106.3 is the first with a post-quantum WireGuard handshake (upgrade.yml).
+- name: upgrade to the newest release (nova_tailscale_upgrade)
+  ansible.builtin.include_tasks: upgrade.yml
+  when: nova_tailscale_upgrade | bool
 
 - name: Windows's Tailscale brought to the distro's release
   ansible.builtin.include_tasks: wsl.yml
