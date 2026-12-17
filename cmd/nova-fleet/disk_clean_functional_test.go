@@ -246,14 +246,21 @@ func TestFunctionalDiskCleanRefusesOptNova(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("nova-disk-clean reads /proc and uses GNU find: Linux only")
 	}
-	out := runClean(t, "DISK_CLEAN_DIRS=/opt/nova:/opt/nova/sdk:/opt::/opt/./nova/bin", "DISK_CLEAN_CACHES=/opt/nova/go-build",
-		"DISK_CLEAN_CACHE_ROOTS=/opt/nova", "DISK_CLEAN_WORK_HOME=/opt", "DISK_CLEAN_WORK_NAMES=*", "DISK_CLEAN_AGE_MIN=0", "DISK_CLEAN_DRY=1")
-	for _, p := range []string{"/opt/nova", "/opt/nova/sdk", "/opt", "/opt/./nova/bin", "/opt/nova/go-build"} {
+	link := filepath.Join(t.TempDir(), "go-build")
+	if err := os.Symlink("/opt/nova", link); err != nil {
+		t.Fatal(err)
+	}
+	out := runClean(t, "DISK_CLEAN_DIRS=/opt/nova:/opt/nova/sdk:/opt::/opt/./nova/bin",
+		"DISK_CLEAN_CACHES=/opt/nova/go-build:"+link,
+		"DISK_CLEAN_GOCACHE_MAX_KB=1", "DISK_CLEAN_PRESSED_MIN=120",
+		"DISK_CLEAN_CACHE_ROOTS=/opt/nova", "DISK_CLEAN_WORK_HOME=/opt", "DISK_CLEAN_WORK_NAMES=*",
+		"DISK_CLEAN_AGE_MIN=0", "DISK_CLEAN_DRY=1")
+	for _, p := range []string{"/opt/nova", "/opt/nova/sdk", "/opt", "/opt/./nova/bin", "/opt/nova/go-build", link} {
 		if !strings.Contains(out, "CLEAN-REFUSED "+p+": /opt/nova") {
 			t.Errorf("%s was not refused: %s", p, out)
 		}
 	}
-	if strings.Contains(out, "WOULD /opt") || strings.Contains(out, "CLEAN-REFUSED :") {
+	if strings.Contains(out, "WOULD ") || strings.Contains(out, "CLEAN-REFUSED :") {
 		t.Errorf("a refused root was cleaned, or an empty entry named: %s", out)
 	}
 	if n := strings.Count(out, "CLEAN-REFUSED /opt:"); n != 2 { // a root and the work home
