@@ -1,0 +1,19 @@
+# {{ github_runner_dirs_unit }}: managed by Ansible (fleet/github-runners.yml). Edits are overwritten.
+# Recreates the mount point (root's) and this runner's own bind-mount sources and per-runner writable directories (as
+# the runner login, never as root inside its home) in the host mount namespace before {{ github_runner_unit }}.service
+# sets up BindPaths= and ReadWritePaths=: systemd mounts BindPaths= before running a unit's own ExecStartPre=+, so
+# directory preparation lives in this separate oneshot unit with no mount-namespace directives of its own.
+# RemainAfterExit=no leaves the unit inactive after each start so every start, restart or crash recovery runs it again,
+# and StartLimitIntervalSec=0 keeps rapid restarts clear of the default start-rate limit. Any symlink or non-directory
+# at a managed path is unlinked first so BindPaths= never chases a link planted inside the writable runner directory.
+[Unit]
+Description=Directories for GitHub Actions runner {{ github_runner_name }} ({{ github_runner_path }})
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=no
+{% if github_runner_sandbox | bool %}
+ExecStart=/usr/bin/install -d -o root -g root -m 0755 "{{ github_runner_tmpdir }}"
+{% endif %}
+ExecStart=:runuser -u "{{ github_runner_user }}" -- /bin/sh -ec 'r=$1; v=$2; shift 2; if [ ! -d "$r" ] || [ -L "$r" ]; then exit 1; fi; for p in "$@" "$v"; do [ -n "$p" ] || continue; if [ -L "$p" ] || { [ -e "$p" ] && [ ! -d "$p" ]; }; then rm -f -- "$p"; fi; done; mkdir -p -- "$@"; chmod 0755 -- "$@"; [ -z "$v" ] || { mkdir -p -- "$v" && chmod 0700 -- "$v"; }' sh "{{ github_runner_dir }}" "{{ github_runner_var_tmp if github_runner_sandbox | bool else '' }}" "{{ github_runner_dir }}/_work"{% if github_runner_sandbox | bool %} "{{ github_runner_tmp }}" "{{ github_runner_dir }}/_cache" "{{ github_runner_dir }}/_cache/ansible" "{{ github_runner_dir }}/_cache/ansible/tmp"{% if github_runner_user != ansible_facts['user_id'] %} "{{ github_runner_rust_homes }}" "{{ github_runner_rust_homes }}/{{ github_runner_dir | basename }}" "{{ github_runner_rustup_home }}" "{{ github_runner_cargo_home }}"{% endif %}{% endif %} "{{ github_runner_job_temp }}"
