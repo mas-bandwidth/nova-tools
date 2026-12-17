@@ -16,6 +16,17 @@
     for f in /etc/ssh/00-nova-crypto.conf.disabled /etc/ssh/00-nova-crypto.conf.invalid; do
       if [ -e "$f" ]; then echo "the crypto drop-in is set aside as $f (run: nova-fleet sshd -- -l {{ inventory_hostname }})"; fi
     done
+    # nova-sshd (openssh.yml) runs from /opt/nova: with its binary gone the running daemon lives on, but every new
+    # login fails (space, 2026-12-15). The binary its ExecStart names must be there; and where recovery-sshd.yml put
+    # the recovery sshd, its socket listens and its binary is there.
+    if command -v systemctl >/dev/null 2>&1 && systemctl cat nova-sshd.service >/dev/null 2>&1; then
+      b=$(systemctl show -P ExecStart nova-sshd.service 2>/dev/null | sed -n 's/.*path=\([^ ;]*\).*/\1/p' | head -n 1)
+      [ -n "$b" ] && [ -x "$b" ] || echo "nova-sshd's binary is missing"
+    fi
+    if command -v systemctl >/dev/null 2>&1 && systemctl cat nova-recovery-sshd.socket >/dev/null 2>&1; then
+      r=$(sed -n 's/^ExecStart=-\([^ ]*\) .*/\1/p' /etc/systemd/system/nova-recovery-sshd@.service 2>/dev/null | head -n 1)
+      { systemctl is-active -q nova-recovery-sshd.socket && [ -n "$r" ] && [ -x "$r" ]; } || echo "the recovery sshd is not ready"
+    fi
   become: true
   register: health_sshd
   changed_when: false

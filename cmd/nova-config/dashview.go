@@ -422,7 +422,7 @@ var (
 	failDisk   = regexp.MustCompile(`^DISK-(?:WARN|CRIT) [a-z0-9-]+ (?:[a-z]+=[0-9?]+% ?)+(?:(?:over|at or over) [0-9]+%: [a-z]+(?:, ?[a-z]+)*)?$`)
 	failPanic  = regexp.MustCompile(`^kernel\.panic is not [0-9]+$`)
 	failBus    = regexp.MustCompile(`^(?:bus entries dropped: [0-9]+ in the last [0-9a-z]+|the bus was not read) \(run: nova-bus dropped\)$`)
-	failFixed  = []string{"journal not persistent", "ssh sessions not killable (OOMScoreAdjust is not 0)", "the user slice has no MemoryMax"}
+	failFixed  = []string{"journal not persistent", "ssh sessions not killable (OOMScoreAdjust is not 0)", "the user slice has no MemoryMax", "nova-sshd's binary is missing", "the recovery sshd is not ready"}
 	failOpener = regexp.MustCompile(`^(sshd -t refuses the live config|the crypto drop-in is set aside as /etc/ssh/00-nova-crypto\.conf\.(?:disabled|invalid))`)
 	// a housekeeping status line: when it ran and why, then what it removed and when it ended, each optional
 	cleanHead    = regexp.MustCompile(`^(?:last run at|running since) [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} UTC \([a-z][a-z -]{0,23}\)`)
