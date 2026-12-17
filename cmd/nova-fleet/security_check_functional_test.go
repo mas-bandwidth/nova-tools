@@ -42,10 +42,49 @@ show) cat "$STUB/execstart.$5" 2>/dev/null ;;
 cat) cat "$STUB/unit.$2" 2>/dev/null ;;
 *) exit 1 ;;
 esac`,
-	"ss":   `if [ "$2" = -tulnp ]; then cat "$STUB/ss-tulnp"; else cat "$STUB/ss-tln"; fi`,
-	"ufw":  `cat "$STUB/ufw.out"`,
-	"nft":  `cat "$STUB/nft.out"`,
+	"ss":  `if [ "$2" = -tulnp ]; then cat "$STUB/ss-tulnp"; else cat "$STUB/ss-tln"; fi`,
+	"ufw": `cat "$STUB/ufw.out"`,
+	"nft": `if [ "$2" = table ]; then
+  if [ -e "$STUB/nft-table.$4" ]; then cat "$STUB/nft-table.$4"; else echo "Error: No such file or directory; did you mean table '$4'?" >&2; exit 1; fi
+else cat "$STUB/nft.out"; fi`,
+	// ip -o addr show dev lo: the addresses on the lo interface (WSL's DNS tunnel 10.255.255.254 among them)
+	"ip":   `[ "$*" = "-o addr show dev lo" ] && cat "$STUB/ip-lo" 2>/dev/null`,
 	"curl": `echo "$*" >> "$STUB/curl.calls"; for a in "$@"; do case "$a" in @*) cat "${a#@}" >> "$STUB/curl.headers" ;; esac; done; [ ! -e "$STUB/curl_fail" ]`,
+}
+
+// powershell.exe in the fixture root (a WSL distro's interop): it records the script it was given (-EncodedCommand,
+// UTF-16LE base64, decoded) and prints $STUB/win.out, as Windows answers the check's read.
+const scWinPS = `#!/usr/bin/env bash
+while [ $# -gt 0 ]; do
+  if [ "$1" = -EncodedCommand ]; then printf '%s' "$2" | base64 -d | iconv -f UTF-16LE -t UTF-8 > "$STUB/win.script"; fi
+  shift
+done
+[ -e "$STUB/win.fail" ] && { echo "UtilBindVsockAnyPort: socket failed 1" >&2; exit 1; }
+cat "$STUB/win.out"
+`
+
+// scWinOut is Windows as captain reads it (2026-12-17): masks as Windows writes them, CRLF line ends.
+const scWinOut = "PROFILE Domain True Block\r\nPROFILE Private True Block\r\nPROFILE Public True Block\r\n" +
+	"HVVM True Block\r\nHVTAILNET Allow True 100.64.0.0/255.192.0.0,fd7a:115c:a1e0::/48\r\n" +
+	"HVALLOW 117 54523fbeb98d7e8a99a76db9d00ce447ea04bcaffe5566640382e72b4008e326\r\nWINSSHD Stopped Disabled\r\nWINAK absent\r\nEND\r\n"
+
+const scWinConf = `windows_powershell /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
+windows_vmcreator {40E0AC32-46A5-438A-A0B2-2B479E8F2E90}
+windows_tailnet 100.64.0.0/10,fd7a:115c:a1e0::/48
+windows_hyperv_allow 117 54523fbeb98d7e8a99a76db9d00ce447ea04bcaffe5566640382e72b4008e326
+`
+
+// scWSL makes the fixture a WSL distro whose node is Windows's: firewall wsl (tailscale.yml's table loaded), and
+// Windows read through interop.
+func (s *sc) scWSL() {
+	s.t.Helper()
+	conf := readFile(s.t, s.path("root/etc/nova-security/expected.conf"))
+	s.write("root/etc/nova-security/expected.conf", strings.Replace(conf, "firewall ufw", "firewall wsl", 1)+scWinConf)
+	s.write("stub/nft-table.nova_wsl_input", "table inet nova_wsl_input {\n\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n\t\tip saddr 100.64.0.0/10 accept\n\t}\n}\n")
+	ps := "root/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+	require.NoError(s.t, os.MkdirAll(filepath.Dir(s.path(ps)), 0o755))
+	require.NoError(s.t, os.WriteFile(s.path(ps), []byte(scWinPS), 0o755))
+	s.write("stub/win.out", scWinOut)
 }
 
 // sshd: -t fails when $STUB/<name>_t_fail exists; -T prints $STUB/sshd-T.<login> for -C user=<login> when it exists,
@@ -445,6 +484,83 @@ tcp LISTEN 0 4096 0.0.0.0:7000 0.0.0.0:* users:(("tailscaled",pid=7,fd=81))
 		require.NoError(t, os.Chmod(s.path("root/usr/sbin/tailscaled"), 0o775))
 		s.red("public: unexpected public listener 40000/udp", "public: unexpected public listener 56510/udp", "public: unexpected public listener 7000/tcp")
 	}},
+	{"an address on the lo interface is loopback (WSL's DNS tunnel, 10.255.255.254:53); the same port elsewhere is not", func(t *testing.T, s *sc) {
+		s.appendTo("stub/ss-tulnp", `udp UNCONN 0 0 10.255.255.254:53 0.0.0.0:*
+tcp LISTEN 0 4096 10.255.255.254:53 0.0.0.0:*
+`)
+		s.red("public: unexpected public listener 53/tcp on 10.255.255.254:53 (? pid ?)", "public: unexpected public listener 53/udp on 10.255.255.254:53 (? pid ?)")
+		s.write("stub/ip-lo", "1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever\n"+
+			"1: lo    inet 10.255.255.254/32 brd 10.255.255.254 scope global lo\\       valid_lft forever preferred_lft forever\n"+
+			"1: lo    inet6 ::1/128 scope host noprefixroute \\       valid_lft forever preferred_lft forever\n")
+		s.green()
+		s.appendTo("stub/ss-tulnp", "udp UNCONN 0 0 192.168.1.20:53 0.0.0.0:*\n")
+		s.red("public: unexpected public listener 53/udp on 192.168.1.20:53")
+	}},
+	{"public_judged_by: a WSL guest sharing its host distro's socket table leaves listeners to that machine's check", func(t *testing.T, s *sc) {
+		s.appendTo("stub/ss-tulnp", "udp UNCONN 0 0 0.0.0.0:38006 0.0.0.0:*\ntcp LISTEN 0 128 0.0.0.0:2022 0.0.0.0:*\n")
+		s.red("public: unexpected public listener 2022/tcp on 0.0.0.0:2022 (? pid ?)", "public: unexpected public listener 38006/udp on 0.0.0.0:38006 (? pid ?)")
+		s.appendTo("root/etc/nova-security/expected.conf", "public_judged_by captain\n")
+		s.green()
+		// the other checks still run
+		s.appendTo("root/home/alice/.ssh/authorized_keys", scClassic+"\n")
+		s.red("keys: /home/alice/.ssh/authorized_keys:2 type=ssh-ed25519")
+	}},
+	{"firewall wsl: the distro's table inet nova_wsl_input must be loaded with an input chain of policy drop", func(t *testing.T, s *sc) {
+		s.scWSL()
+		s.green()
+		s.write("stub/nft-table.nova_wsl_input", "table inet nova_wsl_input {\n\tchain input {\n\t\ttype filter hook input priority filter; policy accept;\n\t}\n}\n")
+		s.red("firewall: the table inet nova_wsl_input has no input chain with policy drop")
+		s.remove("stub/nft-table.nova_wsl_input")
+		s.red("firewall: the table inet nova_wsl_input is not loaded: Error: No such file or directory")
+	}},
+	{"Windows through interop: read with one encoded read-only script, masks compared as CIDR, green as captain is", func(t *testing.T, s *sc) {
+		s.scWSL()
+		s.green()
+		script := readFile(t, s.path("stub/win.script"))
+		for _, want := range []string{`$id = "{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}"`, "Get-NetFirewallProfile -PolicyStore ActiveStore",
+			"Get-NetFirewallHyperVVMSetting -PolicyStore ActiveStore -Name $id", `Get-NetFirewallHyperVRule -PolicyStore ActiveStore -Name "nova-wsl-tailnet"`,
+			"Get-Service -Name sshd", `"END"`} {
+			assert.Contains(t, script, want)
+		}
+		for _, verb := range []string{"Set-", "New-", "Remove-", "Enable-", "Disable-", "Stop-", "Start-", "Restart-"} {
+			assert.NotContains(t, script, verb, "the Windows read changes something")
+		}
+	}},
+	{"Windows: a profile off or allowing inbound, WSL's Hyper-V firewall open, the tailnet rule wrong or gone are red", func(t *testing.T, s *sc) {
+		s.scWSL()
+		s.write("stub/win.out", strings.NewReplacer("PROFILE Public True Block", "PROFILE Public False Block", "PROFILE Private True Block", "PROFILE Private True Allow",
+			"HVVM True Block", "HVVM True Allow").Replace(scWinOut))
+		s.red("windows: the Windows firewall profile Private is Enabled=True DefaultInboundAction=Allow", "windows: the Windows firewall profile Public is Enabled=False",
+			"windows: WSL's Hyper-V firewall ({40E0AC32-46A5-438A-A0B2-2B479E8F2E90}) is Enabled=True DefaultInboundAction=Allow")
+		s.write("stub/win.out", strings.Replace(scWinOut, "100.64.0.0/255.192.0.0,fd7a:115c:a1e0::/48", "100.64.0.0/255.192.0.0,192.168.1.0/255.255.255.0", 1))
+		s.red("windows: WSL's Hyper-V rule nova-wsl-tailnet is Action=Allow Enabled=True RemoteAddresses=100.64.0.0/10,192.168.1.0/255.255.255.0 (want Allow, True, 100.64.0.0/10,fd7a:115c:a1e0::/48)")
+		s.write("stub/win.out", strings.Replace(scWinOut, "HVTAILNET Allow True 100.64.0.0/255.192.0.0,fd7a:115c:a1e0::/48", "HVTAILNET none", 1))
+		s.red("windows: WSL's Hyper-V rule nova-wsl-tailnet is missing")
+		s.write("stub/win.out", strings.Replace(scWinOut, "PROFILE Domain True Block\r\n", "", 1))
+		s.red("windows: the Windows firewall reported 2 profiles")
+	}},
+	{"Windows: a changed set of Hyper-V allow rules, Windows OpenSSH on, or an administrators_authorized_keys file is red", func(t *testing.T, s *sc) {
+		s.scWSL()
+		s.write("stub/win.out", strings.NewReplacer("HVALLOW 117 54523fbe", "HVALLOW 118 0000000e", "WINSSHD Stopped Disabled", "WINSSHD Running Automatic",
+			"WINAK absent", "WINAK present").Replace(scWinOut))
+		s.red("windows: WSL's Hyper-V inbound allow rules are 118 rules, sha256 0000000eb98d7e8a99a76db9d00ce447ea04bcaffe5566640382e72b4008e326 (want 117, 54523fbe",
+			"windows: Windows OpenSSH sshd is Running, start mode Automatic (want Stopped, Disabled)",
+			"keys: C:\\ProgramData\\ssh\\administrators_authorized_keys exists")
+		s.write("stub/win.out", strings.Replace(scWinOut, "WINSSHD Stopped Disabled", "WINSSHD none none", 1))
+		s.green()
+	}},
+	{"Windows: interop that fails, a cut-off answer or no PowerShell is red, never a silent green", func(t *testing.T, s *sc) {
+		s.scWSL()
+		s.write("stub/win.fail", "")
+		s.red("windows: Windows not read through /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe: UtilBindVsockAnyPort")
+		s.remove("stub/win.fail")
+		s.write("stub/win.out", strings.Split(scWinOut, "HVALLOW")[0])
+		s.red("windows: Windows not read through")
+		s.write("stub/win.out", strings.Replace(scWinOut, "WINAK absent\r\n", "", 1))
+		s.red("windows: Windows did not report WINAK")
+		s.remove("root/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe")
+		s.red("windows: Windows not read: /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe is missing (interop off?)")
+	}},
 	{"a missing expected.conf is red, never a silent green", func(t *testing.T, s *sc) {
 		s.remove("root/etc/nova-security/expected.conf")
 		s.red("config: nothing was checked: the expected values are missing or unreadable")
@@ -539,6 +655,59 @@ func TestFunctionalSecurityCheckRendered(t *testing.T) {
 	s.green()
 	s.appendTo("root/home/alice/.ssh/authorized_keys", scClassic+"\n")
 	s.red("keys: /home/alice/.ssh/authorized_keys:2 type=ssh-ed25519 comment=planted@negative-control")
+}
+
+// A WSL entry rendered by ansible-core: firewall wsl, the Windows lines from the role's defaults and the entry's
+// windows: mapping, and public_judged_by; the fixture, made a WSL distro, is green with it and red once Windows's
+// Hyper-V allow rules change. A guest entry (public_judged_by, firewall none) renders no Windows line.
+func TestFunctionalSecurityCheckRenderedWSL(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("ansible-playbook"); err != nil {
+		t.Skip("ansible-core is not installed on this machine; security_check_play_test.go still runs")
+	}
+	fleet, err := filepath.Abs(".")
+	require.NoError(t, err)
+	s := newSC(t)
+	s.scWSL()
+	play := `- hosts: all
+  connection: local
+  gather_facts: false
+  vars_files: ["{{ fleet }}/group_vars/all.yml", "{{ fleet }}/roles/security-check/defaults/main.yml"]
+  tasks:
+    - ansible.builtin.set_fact: { security_check_entry: "{{ nova_security_check_expect[inventory_hostname] }}" }
+    - ansible.builtin.template: { src: "{{ fleet }}/roles/security-check/templates/expected.conf.j2", dest: "{{ out }}.{{ inventory_hostname }}", mode: "0644" }
+`
+	vars := fmt.Sprintf(`{"nova_security_check_expect": {
+  "hostdistro": {"logins": ["alice"], "sudoers": {"90-alice": "%[1]s"}, "sudoers_main": "%[2]s", "sudo_members": ["sudo:alice"],
+    "public": ["41641/udp", "68/udp", "22/tcp"], "firewall": "wsl", "recovery_port": %[3]s,
+    "windows": {"hyperv_allow_count": 117, "hyperv_allow_sha256": "54523fbeb98d7e8a99a76db9d00ce447ea04bcaffe5566640382e72b4008e326"}},
+  "guestdistro": {"logins": ["alice"], "sudoers_main": "%[2]s", "firewall": "none", "public_judged_by": "hostdistro", "recovery_port": %[3]s}},
+ "nova_security_check_recovery_test": "/opt/rec/sbin/sshd /etc/ssh/recovery_sshd_config"}`, scSHA(scSudoAlice), scSHA(scSudoers), s.port)
+	s.write("play.yml", play)
+	s.write("vars.json", vars)
+	conf := s.path("rendered.conf")
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ansible-playbook", "-i", "hostdistro,guestdistro,", "-e", "fleet="+fleet, "-e", "out="+conf,
+		"-e", "@"+s.path("vars.json"), s.path("play.yml"))
+	cmd.Env = append(os.Environ(), "ANSIBLE_NOCOLOR=1", "ANSIBLE_LOCAL_TEMP="+s.path("tmp"), "TMPDIR="+s.dir)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	got := readFile(t, conf+".hostdistro")
+	for _, l := range []string{"firewall wsl", "windows_powershell /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+		"windows_vmcreator {40E0AC32-46A5-438A-A0B2-2B479E8F2E90}", "windows_tailnet 100.64.0.0/10,fd7a:115c:a1e0::/48",
+		"windows_hyperv_allow 117 54523fbeb98d7e8a99a76db9d00ce447ea04bcaffe5566640382e72b4008e326"} {
+		assert.Contains(t, got, l+"\n")
+	}
+	assert.NotContains(t, got, "public_judged_by")
+	guest := readFile(t, conf+".guestdistro")
+	assert.Contains(t, guest, "public_judged_by hostdistro\n")
+	assert.Contains(t, guest, "firewall none\n")
+	assert.NotContains(t, guest, "windows_")
+	s.env = append(s.env, "SECCHECK_CONF="+conf+".hostdistro")
+	s.green()
+	s.write("stub/win.out", strings.Replace(scWinOut, "HVALLOW 117", "HVALLOW 116", 1))
+	s.red("windows: WSL's Hyper-V inbound allow rules are 116 rules")
 }
 
 const (

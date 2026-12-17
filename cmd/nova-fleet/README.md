@@ -1370,11 +1370,23 @@ machine with interop:
    /bin/true` within 10 s under the WSL owner's elevated token—or an LSA `MSV1_0_S4U_LOGON` token with `LoadUserProfileW`
    when nobody is signed in—plus a 5 s TCP banner check on its `sshd`'s port; WSL2 is up when every one of them answers,
    `WslUp` in the model) and Windows Tailscale (classifying local faults versus remote coordination, relay or ISP outages
-   as `netwatch` does). After `github_runner_wsl_watchdog_threshold` (2) consecutive misses:
+   as `netwatch` does). Tailnet reach is judged by the data plane: `tailscaled` running and a peer answering
+   `tailscale ping` (DERP allowed) is healthy whatever `Self.Online` says; `Self.Online` is the coordination server's
+   view of the node and reads `False` through a routine control reconnect while peers still answer (on one machine that
+   began ten needless reboots in 2026-12; `WslWatch.tla`'s `Blip`, reversed witness `SelfGate`). After
+   `github_runner_wsl_watchdog_threshold` (2) consecutive misses, or that plus `github_runner_wsl_watchdog_tail_grace` (3)
+   when WSL2 is up and only the tailnet missed (a grace for transient tailnet faults):
    - **Rung 1**: stops every distro's keepalive task, runs `wsl.exe --shutdown` (all of them run in one VM), terminates
      lingering `wsl`/`wslhost`/`wslrelay` processes, restarts `WslService` and starts every `WSL2 keepalive (<distro>)` again (when WSL2 itself is healthy and only
-     Windows Tailscale missed, Rung 1 restarts only the Windows `Tailscale` service).
-   - **Rung 2** (after `github_runner_wsl_watchdog_backoff` ticks when WSL2 or local Windows Tailscale still fails):
+     Windows Tailscale missed, Rung 1 restarts only the Windows `Tailscale` service). Tailscale is restarted properly:
+     `sc stop`, then `sc query` until `STOPPED` (30 s; then `taskkill /F /IM tailscaled.exe` and 10 s more), and only
+     then `sc start` and `sc query` until `RUNNING` (30 s). A service that never reached `STOPPED` is never started (a
+     start sent while the stop is pending is refused and leaves `tailscaled` down, which Rung 2 would then reboot for;
+     reversed witness `RacyRestart`, property `NoSelfInflictedReboot`). Logged as `TAILSCALE-RESTART stop=STOPPED(<ms>)
+     stop_rc=<rc> start_rc=<rc> state=RUNNING(<ms>) ok=True` (or the step that failed) and kept in
+     `C:\nova-watchdog\tailrestart`, which Rung 2's log line quotes (`after restart: ...`).
+   - **Rung 2** (after `github_runner_wsl_watchdog_backoff` ticks when WSL2 or local Windows Tailscale still fails, that
+     is Tailscale confirmed down after that restart):
      reboots Windows (`shutdown.exe /r /t 5 /f`), bounded by `github_runner_wsl_watchdog_max_reboots` (2) reboots in
      `github_runner_wsl_watchdog_window` (21600 s) and the same count in a single outage. Once spent, the watchdog
      writes `C:\nova-watchdog\ALERT` and halts until a healthy tick or until an administrator deletes `ALERT`. An
@@ -1382,6 +1394,10 @@ machine with interop:
      healthy, and does not block recovery when WSL2 is dead (where a Windows worker may be wedged on WSL interop).
      State and capped logs (`watchdog.log`, 256 KiB) live in `C:\nova-watchdog`, created sealed to `SYSTEM` and
      `Administrators`.
+   - **A forced dry tick** acts on nothing and shows the ladder's decisions: copy `config.json` to a scratch directory
+     and run `wsl-watchdog.ps1 -Action tick -WatchdogDir <scratch> -Dry -DryObs <backend>,<self>,<peers>,<control>`
+     (for example `running,False,True,answers`, a control reconnect: no miss) as an administrator; `-DryObs` is refused
+     without `-Dry`.
 2. **Unattended Windows host settings**: AC standby and hibernate timeouts set to `0` (`powercfg`), kernel bugcheck
    `AutoReboot = 1` (`HKLM\SYSTEM\CurrentControlSet\Control\CrashControl`), Windows Error Reporting `DontShowUI = 1`,
    and `tailscale.exe set --unattended` (`ForceDaemon = true`) when Windows Tailscale is installed.
@@ -3069,8 +3085,9 @@ file, an sshd config, a login or a firewall rule. Each finding is red:
 | `sshd` | no unit of `nova_security_check_main_sshd` is active (or its `.socket`); its ExecStart binary or `-f` config is missing; `sshd -t` fails; `sshd -T -C user=<login>,host=<machine>,addr=127.0.0.1` sets an `AuthorizedKeysCommand` for any login; or root's does not list each of `nova_security_check_sshd_accepts` in `pubkeyacceptedalgorithms`, so a client offering that type cannot log in; or a Match block, in the config or a file it Includes (or an Include inside a Match), sets `AuthorizedKeysFile`, `AuthorizedKeysCommand`, `PubkeyAcceptedAlgorithms`, `AuthorizedPrincipalsFile`, `AuthorizedPrincipalsCommand` or `TrustedUserCAKeys`, since `-C` sees one arrival only |
 | `recovery` | no unit of `nova_security_check_recovery_units` is active, nothing listens on tcp `nova_security_check_recovery_port`, a connection to it gets no `SSH-2.0-` banner, a host key its `sshd -T` names is missing, or the recovery sshd fails `-t -f`: `nova_security_check_recovery_test` (`<binary> <config>`, default recovery-sshd's build and config), or, set empty, the ExecStart of the active unit's service (`<name>@.service` for a socket, whose port systemd holds even when the sshd behind it is broken). An entry may set its own `recovery_units` (`[]` for a machine without a recovery sshd), `recovery_test` and `recovery_port` (a WSL machine's, from `nova_recovery_ports`). |
 | `logins` | a login with uid at least `nova_security_check_min_uid` (65534 aside) and a shell is not in the entry's `logins`; a login other than root has uid 0; `/etc/sudoers` does not have the entry's `sudoers_main` SHA-256; a file of `/etc/sudoers.d` (README aside) is not in the entry's `sudoers` or not its SHA-256 there; a member of the group `sudo`, `admin` or `wheel` is not in the entry's `sudo_members` (`<group>:<login>`) |
-| `public` | a tcp or udp socket listens on an address that is not loopback, link-local or the tailnet's (100.64.0.0/10, fd7a:115c:a1e0::/48, or bound to tailscale0) and its `<port>/<proto>` is not in the entry's `public`, nor a daemon of the entry's `public_procs` (`{name: <process>/<proto>, exe: <path>}`, for a daemon whose ports are random, such as tailscaled's udp): every pid behind the socket must run that executable (`/proc/<pid>/exe`), owned by root and writable by no one else, as root, since a process name alone can be set by anyone |
-| `firewall` | the entry's `firewall` is `ufw` and ufw is inactive or does not deny incoming by default, or `nft` and no input chain has policy drop (`none` checks nothing) |
+| `public` | a tcp or udp socket listens on an address that is not loopback (127/8, ::1, or any address on the `lo` interface, such as WSL's DNS tunnel 10.255.255.254), link-local or the tailnet's (100.64.0.0/10, fd7a:115c:a1e0::/48, or bound to tailscale0) and its `<port>/<proto>` is not in the entry's `public`, nor a daemon of the entry's `public_procs` (`{name: <process>/<proto>, exe: <path>}`, for a daemon whose ports are random, such as tailscaled's udp): every pid behind the socket must run that executable (`/proc/<pid>/exe`), owned by root and writable by no one else, as root, since a process name alone can be set by anyone. An entry with `public_judged_by: <machine>` (a WSL guest distro) reads no listener: the WSL2 distros of one Windows run in one VM with one socket table, so each sees the other's sockets without their processes, and `<machine>`'s check judges every socket of both |
+| `firewall` | the entry's `firewall` is `ufw` and ufw is inactive or does not deny incoming by default, `nft` and no input chain has policy drop, or `wsl` (a WSL distro whose tailnet node is Windows's) and the table `inet nova_wsl_input` of `tailscale.yml` (firewall-wsl.yml) is not loaded or has no input chain with policy drop (`none` checks nothing) |
+| `windows` | (an entry with `windows:`, a WSL distro with interop) Windows, read through interop's PowerShell (`nova_security_check_windows_powershell`, one `-EncodedCommand` script that only reads): a firewall profile (Domain, Private, Public) is off or does not block inbound by default; the Hyper-V firewall of WSL's VM creator (`nova_security_check_windows_vmcreator`) is off or does not block inbound; its rule `nova-wsl-tailnet` is missing, not an enabled allow, or admits other ranges than `nova_security_check_tailnet_cidrs`; the enabled inbound allow rules of the Hyper-V firewall (what may reach WSL) differ from `windows.hyperv_allow_count` and `windows.hyperv_allow_sha256` (the SHA-256 of their sorted `name\|protocol\|localports\|remoteaddresses\|vmcreator` lines, joined by newlines); Windows OpenSSH's `sshd` is not stopped and disabled; or PowerShell gives no complete answer. A `C:\ProgramData\ssh\administrators_authorized_keys` file is a `keys` finding (Win32-OpenSSH takes no post-quantum key). A guest distro with interop off has none of this: its host distro's entry reads the one Windows |
 | `config` | the expected values are missing or hold an unknown line |
 | `push` | a push to Gatus (below) failed: the run is red, so the status file never says green for a run Gatus did not hear |
 
@@ -3086,6 +3103,17 @@ nova_security_check_expect:
     sudo_members: ["sudo:alice"]
     public: [41641/udp, 68/udp, 22/tcp]
     firewall: ufw
+  wsl-1:              # a WSL distro whose tailnet node is Windows's (interop on)
+    ...
+    public: [22/tcp, 2022/tcp]   # its own sshd and its guest's (one socket table)
+    firewall: wsl
+    windows: { hyperv_allow_count: 117, hyperv_allow_sha256: <sha256> }
+    recovery_port: 2023
+  wsl-1-ci:           # its guest distro (interop off)
+    ...
+    public_judged_by: wsl-1
+    firewall: none
+    recovery_port: 2024
 ```
 
 With `nova_security_check_push_url` (a Gatus base URL) each run also posts its result to the Gatus external endpoint
