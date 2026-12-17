@@ -663,6 +663,21 @@ forgejo_runner_sdk_links:
   builds survive restarts. A missing source for a new link or a dangling
   destination link stops startup. The play never writes into the shared SDK.
 
+The runner's cache server (`actions/cache`, `setup-go`'s cache) listens on the
+configuration's `cache.host`, and on every address when it names none. The
+play owns that one setting: `forgejo_runner_cache_host` (default `127.0.0.1`,
+a loopback address only: host-executor jobs reach it there) is set as
+`cache.host` with `cache.enabled: true` in the enrolled file, or
+`forgejo_runner_cache_enabled: false` sets `cache.enabled: false`. A file with
+no `cache` section gets one appended and keeps the rest byte for byte; one
+whose section differs is written again from its parsed form, its other keys
+kept. The file is read and written without logging (it holds the token); the
+line `FORGEJO-CACHE <machine> <unit> was ... now ...` shows the host and enabled
+only. A changed setting restarts a running runner once its unit runs no job
+(no process in its cgroup but the runner, three times 5 s apart, polled every
+30 s `forgejo_runner_idle_retries` times; still busy fails the run and leaves
+it running). Undo: remove the `cache` section and restart the drained runner.
+
 Check mode plans the install. Only an apply verifies downloaded bytes.
 An apply enables the unit and starts it if stopped. For an update, drain
 jobs before restarting the service to pick up a new binary or configuration.
@@ -3200,7 +3215,7 @@ one). A list without the `:s390x` packages goes with the architecture off, `-e '
 | `nova_runner_vm_kernel_dir` | `<home>/vm-kernels` | where the copies go, as `vmlinuz-<version>` |
 | `nova_runner_gpu_hosts` | `[]` | Debian/Ubuntu: the hosts whose login (the fleet login) joins `render`, the group the GPU's render node `/dev/dri/renderD*` is open to, so Vulkan finds the GPU and not only lavapipe; a named host with no `render` group is refused |
 | `nova_xcode_platforms` | `[iOS]` | macOS, read by the `sdk-toolchain` play: the Xcode simulator platforms whose general runtime is downloaded by `xcodebuild -downloadPlatform <name>` at background priority, when `xcrun simctl list runtimes` names none (Xcode's own runtime of a beta device family, such as `iOS-27-2-iPhone19-4`, has no iPhone or iPad Pro devices); `WOULD-INSTALL xcodebuild -downloadPlatform <name>` under `--check`; a Mac without Xcode is named and skipped; an empty list skips it |
-| `nova_runner_packages_absent` | `{debian: [ansible, ansible-core]}` | per OS as `nova_runner_packages`: packages removed where dpkg has them (`apt remove`: no purge, no autoremove; `WOULD-REMOVE` under `--check`), for one that came on outside the list and must not stay. A runner's own `ansible-playbook` makes its functional tier run the play tests that skip on every other runner |
+| `nova_runner_packages_absent` | `{debian: [ansible, ansible-core, prometheus-node-exporter, prometheus-node-exporter-collectors, elixir, erlang-nox, erlang-base]}` | per OS as `nova_runner_packages`: packages removed where dpkg has them (`apt remove`: no purge, no autoremove, but apt takes what depends on a named one with it; `WOULD-REMOVE` under `--check`), for one that came on outside the list and must not stay. A runner's own `ansible-playbook` makes its functional tier run the play tests that skip on every other runner; node-exporter (`*:9100`, scraped by nothing) and the distro's Erlang, whose socket-activated epmd listens on `*:4369` (the runners' Erlang and Elixir are `sdk-toolchain`'s), are public listeners the security check refuses |
 | `nova_runner_tla_jar`, `nova_runner_tla_jar_sha256` | `/opt/tla/tla2tools.jar`; the sha256 of TLA+ tools v1.7.4 (the one `tests/tla/tla2tools.sha256` pins) | Debian/Ubuntu: **TLC's jar**, below; an empty sha256 skips it |
 | `nova_runner_tla_jar_url` | the TLA+ v1.7.4 release's `tla2tools.jar` | where a missing jar is downloaded from |
 | `nova_runner_msan_libcxx_prefix`, `nova_runner_msan_libcxx_sha256` | `/opt/msan-libcxx-`; the llvm-project source sha256 of clang 18.1.3 and 21.1.8 | Debian/Ubuntu x86_64: **The MemorySanitizer libc++**, below; an empty map skips it |

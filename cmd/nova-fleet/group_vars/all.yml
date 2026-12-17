@@ -237,9 +237,14 @@ nova_xcode_platforms: [iOS]
 # Packages removed where dpkg has them (apt remove, no purge, no autoremove), per OS as nova_runner_packages: one that
 # came on outside the list and must not stay. Debian: ansible and ansible-core, because the functional tier's play tests
 # run where ansible-playbook is on PATH and skip where it is not, so a runner with its own ansible runs a slower tier
-# than the others and crosses the 2m rule (the fleet job brings its own ansible-core in a virtualenv).
+# than the others and crosses the 2m rule (the fleet job brings its own ansible-core in a virtualenv). The rest are
+# public listeners no play wants (the security check's listeners, 2026-12-17): prometheus-node-exporter (and its
+# collectors) serves *:9100 and no Prometheus scrapes it any more (hulk, vision; Alloy there has its own exporter);
+# the distro's Erlang and Elixir socket-activate epmd on *:4369 (hulk's hand install), and the runners' Erlang and
+# Elixir are sdk-toolchain's in /opt/nova/sdk (first on the runners' PATH). apt also removes what depends on a named
+# package (erlang-base: every erlang-* package).
 nova_runner_packages_absent:
-  debian: [ansible, ansible-core]
+  debian: [ansible, ansible-core, prometheus-node-exporter, prometheus-node-exporter-collectors, elixir, erlang-nox, erlang-base]
 # Debian/Ubuntu: TLC's jar (TLA+ tools v1.7.4), root's at this path and readable by every login, pinned by its sha256.
 # A missing one is downloaded from the TLA+ release and checked against the pin before it lands; a jar that differs
 # from the pin is refused, never replaced. An empty sha256 skips it.
