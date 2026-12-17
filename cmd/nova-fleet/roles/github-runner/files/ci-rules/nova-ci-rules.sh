@@ -5,7 +5,7 @@
 # _COMPLETED in its .env); both call this script, which lives beside them in <runner dir>/.nova-ci-rules/.
 #
 #   started             a push outside the allowed branches (push-branches) and tags is refused; then the hook the .env held before
-#                       (NOVA_CI_CHAIN_JOB_STARTED) runs; then a push, pull_request or merge_group job gets a watchdog
+#                       (NOVA_CI_CHAIN_JOB_STARTED) runs; per-commit and nightly jobs get a watchdog
 #                       a job of a build-repos repository first takes one of the machine's build-slots (nova-reserve)
 #   completed           the watchdog is stopped and the build slot freed; NOVA_CI_CHAIN_JOB_COMPLETED runs; with
 #                       clean-workspace on, the job's workspace and temp directory are emptied; a job the watchdog
@@ -53,10 +53,58 @@ push_ok() {
 	return 1
 }
 
-# limited EVENT: per-commit events have the time limit; schedule and workflow_dispatch (nightly, manual) do not.
+# limited EVENT: the per-commit limit. Nightlies have a wall-clock deadline instead.
 limited() {
 	case $1 in push | pull_request | merge_group) return 0 ;; esac
 	return 1
+}
+
+# nightly-deadline NOW: 0 for other work, -1 to refuse, or today's 07:00 Eastern in Unix seconds.
+# The workflow ref names the caller, including inside reusable jobs. Only a dispatch with the
+# scheduler's exact input counts. Missing event data cannot turn a manual run into a nightly.
+nightly_deadline() {
+	case ${GITHUB_EVENT_NAME:-} in
+	schedule)
+		path=${GITHUB_WORKFLOW_REF:-}
+		path=${path%%@*}
+		case ${path##*/} in
+		nightly-watch.yml | nightly-watch.yaml) echo 0; return ;;
+		nightly.yml | nightly-?*.yml | nightly.yaml | nightly-?*.yaml | \
+		?*-nightly.yml | ?*-nightly-?*.yml | ?*-nightly.yaml | ?*-nightly-?*.yaml) ;;
+		*) echo 0; return ;;
+		esac
+		;;
+	workflow_dispatch)
+		[ -f "${GITHUB_EVENT_PATH:-}" ] || { echo 0; return; }
+		if ! command -v python3 >/dev/null 2>&1; then
+			echo "::warning::CI rule: no python3 to identify dispatch inputs; check the runner prerequisites" >&2
+			echo 0
+			return
+		fi
+		;;
+	*) echo 0; return ;;
+	esac
+	python3 -I -S - "$1" <<'PY'
+import datetime, json, os, re, sys
+stamp = None
+if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
+    try:
+        with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event:
+            marker = json.load(event)["inputs"]["nexus_nightly"]
+        if not isinstance(marker, str) or not re.fullmatch(r"[0-9]+-[0-9]+-[a-f0-9]{16}", marker):
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError):
+        print(0)
+        sys.exit()
+    stamp = marker.split("-")[0]
+from zoneinfo import ZoneInfo
+zone = ZoneInfo("America/New_York")
+now = datetime.datetime.fromtimestamp(int(sys.argv[1]), zone)
+opening = now.replace(hour=1, minute=0, second=0, microsecond=0, fold=0)
+closing = opening.replace(hour=7)
+valid = stamp is None or stamp.lstrip("0") == str(int(opening.timestamp()))
+print(int(closing.timestamp()) if valid and 1 <= now.hour < 7 else -1)
+PY
 }
 
 overdue() { [ "$1" -ge "$2" ]; }
@@ -504,6 +552,8 @@ build_slot() {
 	said=
 	t0=$(date +%s)
 	until grep -q 'HELD' "$log" 2>/dev/null; do
+		# A nightly cannot wait in a hook past its window. The caller refuses the job.
+		if [ "${nightly:-0}" -gt 0 ] && overdue "$(date +%s)" "$nightly"; then return; fi
 		if ! kill -0 "$r" 2>/dev/null; then
 			rm -f "$state/build-slot.reserve"
 			echo "::warning::CI rule: no build slot was taken, so this build runs without one:"
@@ -522,7 +572,7 @@ build_slot() {
 started() {
 	# whatever an earlier job left (a runner that died before its completed hook) never touches this one
 	disarm
-	rm -f "$state/fired"
+	rm -f "$state/fired" "$state/nightly"
 	unseal "${GITHUB_WORKSPACE:-}"
 	unlock "${GITHUB_WORKSPACE:-}" git_paths
 	event=${GITHUB_EVENT_NAME:-} ref=${GITHUB_REF:-}
@@ -533,6 +583,8 @@ started() {
 	if command -v pmset >/dev/null 2>&1 && pmset -g batt 2>/dev/null | on_battery; then
 		fail_started "$(hostname -s) is on battery power (pmset -g batt), so it may sleep with this job in flight; the job is refused before it starts; rerun it and another runner takes it"
 	fi
+	nightly=$(nightly_deadline "$(date +%s)") || fail_started "cannot determine the nightly deadline; check Python 3.9+ and America/New_York zone data"
+	[ "$nightly" -ge 0 ] || fail_started "nightly outside its 01:00-07:00 America/New_York window; run in the next window"
 	rc=0
 	chain "${NOVA_CI_CHAIN_JOB_STARTED:-}" || rc=$?
 	if [ "$rc" -ne 0 ]; then
@@ -540,25 +592,34 @@ started() {
 		[ -n "$worker" ] && kill -9 "$worker" 2>/dev/null || true
 		exit "$rc"
 	fi
-	# a build slot, waited for before the time limit is armed; never fails the job
+	# Waiting for a build slot does not spend a per-commit budget. The nightly cutoff stays fixed.
 	(build_slot) || true
 	# measuring never fails or delays a job: any error inside is dropped
 	(measure_start) >/dev/null 2>&1 || true
-	if ! limited "$event"; then
+	if [ "$nightly" -gt 0 ]; then
+		overdue "$(date +%s)" "$nightly" && fail_started "nightly reached 07:00 America/New_York before starting; run in the next window"
+	elif ! limited "$event"; then
 		echo "CI rule: a $event job has no time limit"
 		exit 0
 	fi
 	worker=$(my_worker) || {
-		fail_started "no Runner.Worker above this hook, so the $(limit_text "$limit") limit cannot be enforced; tell the fleet admin"
+		fail_started "no Runner.Worker above this hook, so the deadline cannot be enforced; tell the fleet admin"
 	}
 	mkdir -p "$state"
-	deadline=$(($(date +%s) + limit))
+	if [ "$nightly" -gt 0 ]; then
+		deadline=$nightly
+		echo "$deadline" >"$state/nightly" || fail_started "cannot record nightly deadline; check the runner's state directory"
+		echo "CI rule: a nightly job finishes by 07:00 America/New_York"
+	else
+		deadline=$(($(date +%s) + limit))
+		echo "CI rule: a $event job finishes in $(limit_text "$limit"); longer work belongs in a nightly (schedule) workflow"
+	fi
 	nohup sh "$here/nova-ci-rules.sh" watchdog "$worker" "$deadline" </dev/null >>"$state/watchdog.log" 2>&1 &
 	echo $! >"$state/watchdog.pid"
-	echo "CI rule: a $event job finishes in $(limit_text "$limit"); longer work belongs in a nightly (schedule) workflow"
 }
 
 completed() {
+	finished=$(date +%s)
 	disarm
 	(release_slot) 2>/dev/null || true
 	rc=0
@@ -567,7 +628,15 @@ completed() {
 	chain "${NOVA_CI_CHAIN_JOB_COMPLETED:-}" || rc=$?
 	# the job's workspace and temporary directory, emptied after its chained hook; never changes the job's result
 	(clean_job) || true
-	if [ -e "$state/fired" ]; then
+	if [ -f "$state/nightly" ]; then
+		deadline=$(cat "$state/nightly")
+		rm -f "$state/nightly"
+		if [ -e "$state/fired" ] || overdue "$finished" "$deadline"; then
+			rm -f "$state/fired"
+			echo "::error::CI rule: nightly reached 07:00 America/New_York; run in the next window"
+			exit 1
+		fi
+	elif [ -e "$state/fired" ]; then
 		rm -f "$state/fired"
 		echo "::error::CI rule: per-commit jobs finish in $(limit_text "$limit"); move longer work to a nightly (schedule) workflow"
 		exit 1
@@ -955,6 +1024,7 @@ repo-in) repo_in "${1-}" ;;
 apply) apply "$@" ;;
 push-ok) push_ok "$1" ;;
 limited) limited "$1" ;;
+nightly-deadline) nightly_deadline "$1" ;;
 overdue) overdue "$1" "$2" ;;
 on-battery) on_battery ;;
 sampler)
@@ -971,7 +1041,7 @@ inside) inside "$1" ;;
 unlock) unlock "$1" listed "$2" ;;
 env-apply) env_apply "$1" "$2" ;;
 *)
-	echo "nova-ci-rules: want started, completed, watchdog, hold, sampler, apply, push-ok, limited, overdue, on-battery, cgroup-of, sample, limit-text, ancestor, tree, env-edit, env-apply, inside, cleanable, repo-in or unlock" >&2
+	echo "nova-ci-rules: want started, completed, watchdog, hold, sampler, apply, push-ok, limited, nightly-deadline, overdue, on-battery, cgroup-of, sample, limit-text, ancestor, tree, env-edit, env-apply, inside, cleanable, repo-in or unlock" >&2
 	exit 2
 	;;
 esac

@@ -7,7 +7,7 @@
 #                       refs/heads/main running the one workflow in admin-workflow is refused, as is any job while a
 #                       folder above the runner is owned by an account ordinary jobs run as (Get-AdminRefusal);
 #                       a push outside the allowed branches (push-branches) and tags is refused; then NOVA_CI_CHAIN_JOB_STARTED runs;
-#                       then a push, pull_request or merge_group job gets a watchdog
+#                       per-commit and nightly jobs get a watchdog
 #   completed           the watchdog is stopped; NOVA_CI_CHAIN_JOB_COMPLETED runs; a job the watchdog stopped fails
 #   watchdog W DEADLINE (internal) at DEADLINE (unix seconds) kills every process under Runner.Worker W but the hooks
 #   apply LIMIT BRANCHES [DIR..]
@@ -39,6 +39,33 @@ function Test-PushOk([string]$ref) {
     return $false
 }
 function Test-Limited([string]$event) { return @('push', 'pull_request', 'merge_group') -ccontains $event }
+# The workflow ref is the caller's. Return 0 for other work, -1 to refuse, or the absolute cutoff.
+function Get-NightlyDeadline([long]$now) {
+    $stamp = $null
+    if ($env:GITHUB_EVENT_NAME -ceq 'schedule') {
+        $file = (("$env:GITHUB_WORKFLOW_REF" -split '@', 2)[0] -split '/')[-1]
+        if ($file -cnotmatch '\A(?:[^/]+-)?nightly(?:-[^/]+)?\.ya?ml\z' -or $file -cmatch '\Anightly-watch\.ya?ml\z') { return 0 }
+    } elseif ($env:GITHUB_EVENT_NAME -ceq 'workflow_dispatch') {
+        if (-not $env:GITHUB_EVENT_PATH) { return 0 }
+        try {
+            $payload = Get-Content -Raw -Encoding UTF8 -LiteralPath $env:GITHUB_EVENT_PATH | ConvertFrom-Json
+            if ($payload.PSObject.Properties.Name -cnotcontains 'inputs' -or
+                $payload.inputs.PSObject.Properties.Name -cnotcontains 'nexus_nightly') { return 0 }
+            $marker = $payload.inputs.nexus_nightly
+            if ($marker -isnot [string] -or $marker -cnotmatch '\A([0-9]+)-[0-9]+-[a-f0-9]{16}\z') { return 0 }
+            $stamp = $Matches[1].TrimStart('0')
+        } catch { return 0 }
+    } else { return 0 }
+    try { $zone = [TimeZoneInfo]::FindSystemTimeZoneById('Eastern Standard Time') }
+    catch { $zone = [TimeZoneInfo]::FindSystemTimeZoneById('America/New_York') }
+    $local = [TimeZoneInfo]::ConvertTime([DateTimeOffset]::FromUnixTimeSeconds($now), $zone)
+    if ($local.Hour -lt 1 -or $local.Hour -ge 7) { return -1 }
+    # At the autumn fold the window starts on the first 01:00, with midnight's offset.
+    $opening = [DateTimeOffset]::new($local.Date.AddHours(1), $zone.GetUtcOffset($local.Date))
+    if ($null -ne $stamp -and $stamp -cne [string]$opening.ToUnixTimeSeconds()) { return -1 }
+    $closing = $local.Date.AddHours(7)
+    return [DateTimeOffset]::new($closing, $zone.GetUtcOffset($closing)).ToUnixTimeSeconds()
+}
 function Test-Overdue([long]$now, [long]$deadline) { return $now -ge $deadline }
 function Get-LimitText([int]$s) { if ($s % 60 -eq 0) { return "$($s / 60)m" } return "${s}s" }
 
@@ -326,6 +353,12 @@ function Invoke-Started {
     # a check that throws is a refusal, never a pass
     try { $why = Get-AdminRefusal }
     catch { $why = "the administrator runner check failed ($($_.Exception.Message)); the fleet admin looks" }
+    if (-not $why) {
+        try {
+            $nightly = Get-NightlyDeadline (Get-Now)
+            if ($nightly -lt 0) { $why = 'nightly outside its 01:00-07:00 America/New_York window; run in the next window' }
+        } catch { $why = 'cannot determine the nightly deadline; check Eastern time zone data' }
+    }
     if ($why) {
         "::error::CI rule: $why"
         # A failed job-started hook fails the job but does not stop it: the runner adds the hook as a pre-job step, and
@@ -344,6 +377,7 @@ function Invoke-Started {
     }
     Invoke-Disarm
     Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $state 'fired')
+    Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $state 'nightly')
     $event = "$env:GITHUB_EVENT_NAME"; $ref = "$env:GITHUB_REF"
     if ($event -eq 'push' -and -not (Test-PushOk $ref)) {
         $list = @($branches -split '\s+' | Where-Object { $_ })
@@ -366,33 +400,54 @@ function Invoke-Started {
         }
         exit $rc
     }
-    if (-not (Test-Limited $event)) { "CI rule: a $event job has no time limit"; exit 0 }
+    if ($nightly -eq 0 -and -not (Test-Limited $event)) { "CI rule: a $event job has no time limit"; exit 0 }
     $worker = $null
     for ($i = 0; $i -lt 3 -and -not $worker; $i++) {
         try { $worker = Get-MyWorker } catch { $worker = $null }
     }
     if (-not $worker) {
-        "::error::CI rule: no Runner.Worker above this hook, so the $(Get-LimitText $limit) limit cannot be enforced; tell the fleet admin"
+        "::error::CI rule: no Runner.Worker above this hook, so the deadline cannot be enforced; tell the fleet admin"
         if ($inRealRunner) {
             "::error::CI rule: no Runner.Worker above this hook was found to end, so the job's always() steps may still run; the fleet admin looks"
         }
         exit 1
     }
     New-Item -ItemType Directory -Force -Path $state | Out-Null
-    $deadline = (Get-Now) + $limit
+    if ($nightly -gt 0) {
+        if (Test-Overdue (Get-Now) $nightly) {
+            '::error::CI rule: nightly reached 07:00 America/New_York before starting; run in the next window'
+            Stop-Process -Id $worker -Force -ErrorAction SilentlyContinue
+            exit 1
+        }
+        $deadline = $nightly
+        Set-Content -Path (Join-Path $state 'nightly') -Value $deadline
+        'CI rule: a nightly job finishes by 07:00 America/New_York'
+    } else {
+        $deadline = (Get-Now) + $limit
+        "CI rule: a $event job finishes in $(Get-LimitText $limit); longer work belongs in a nightly (schedule) workflow"
+    }
     $shell = (Get-Process -Id $PID).Path
     $w = Start-Process -FilePath $shell -WindowStyle Hidden -PassThru -ArgumentList @(
         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $here 'nova-ci-rules.ps1'), 'watchdog', $worker, $deadline)
     Set-Content -Path (Join-Path $state 'watchdog.pid') -Value $w.Id
-    "CI rule: a $event job finishes in $(Get-LimitText $limit); longer work belongs in a nightly (schedule) workflow"
     exit 0
 }
 
 function Invoke-Completed {
+    $finished = Get-Now
     Invoke-Disarm
     $rc = Invoke-Chain "$env:NOVA_CI_CHAIN_JOB_COMPLETED"
     $fired = Join-Path $state 'fired'
-    if (Test-Path $fired) {
+    $nightly = Join-Path $state 'nightly'
+    if (Test-Path $nightly) {
+        $deadline = [long](Get-Content -Raw $nightly).Trim()
+        Remove-Item -Force $nightly
+        if ((Test-Path $fired) -or (Test-Overdue $finished $deadline)) {
+            Remove-Item -Force -ErrorAction SilentlyContinue $fired
+            '::error::CI rule: nightly reached 07:00 America/New_York; run in the next window'
+            exit 1
+        }
+    } elseif (Test-Path $fired) {
         Remove-Item -Force $fired
         "::error::CI rule: per-commit jobs finish in $(Get-LimitText $limit); move longer work to a nightly (schedule) workflow"
         exit 1
@@ -479,6 +534,7 @@ switch -CaseSensitive ($verb) {
     'apply' { Invoke-Apply ([int]$rest[0]) $rest[1] @($rest | Select-Object -Skip 2) }
     'push-ok' { if (Test-PushOk $rest[0]) { exit 0 } exit 1 }
     'limited' { if (Test-Limited $rest[0]) { exit 0 } exit 1 }
+    'nightly-deadline' { Get-NightlyDeadline ([long]$rest[0]) }
     'overdue' { if (Test-Overdue ([long]$rest[0]) ([long]$rest[1])) { exit 0 } exit 1 }
     'limit-text' { Get-LimitText ([int]$rest[0]) }
     'ancestor' {
@@ -490,5 +546,5 @@ switch -CaseSensitive ($verb) {
         Get-Tree ([long]$rest[0]) $rest[1] $rows
     }
     'env-edit' { Edit-Env $rest[0] @($input) }
-    default { [Console]::Error.WriteLine('nova-ci-rules: want started, completed, watchdog, apply, push-ok, limited, overdue, limit-text, ancestor, tree or env-edit'); exit 2 }
+    default { [Console]::Error.WriteLine('nova-ci-rules: want started, completed, watchdog, apply, push-ok, limited, nightly-deadline, overdue, limit-text, ancestor, tree or env-edit'); exit 2 }
 }
