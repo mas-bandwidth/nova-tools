@@ -22,6 +22,84 @@
       run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
     quiet: true
 
+# The cache server binds cache.host, or every address when the enrolled configuration names none (a public listener on
+# a random port: the security check's red, amd-1 and amd-3, 2026-12-17). The play owns that one setting: cache.host is
+# set to forgejo_runner_cache_host (or cache.enabled to false) and the rest of the file is kept as enrolled: a file with
+# no cache section gets one appended, byte for byte the rest; one whose cache section differs is written again from its
+# parsed form. The file holds the registration's token, so it is read and written with no_log; only the cache's host
+# and enabled are shown.
+- name: Read the enrolled configuration (never logged)
+  become: true
+  ansible.builtin.slurp:
+    src: "{{ fj_config }}"
+  register: fj_config_raw
+  failed_when: false
+  no_log: true
+
+# no_log hides the whole result, the cause with it: the receipt says only the module's message
+- name: The enrolled configuration was read
+  ansible.builtin.assert:
+    that: not (fj_config_raw.failed | default(false)) and fj_config_raw.content is defined
+    fail_msg: "FORGEJO-CACHE {{ inventory_hostname }}: {{ fj_config }} not read: {{ fj_config_raw.msg | default('') | truncate(300) }}"
+    quiet: true
+
+- name: The cache settings, enrolled and wanted
+  ansible.builtin.set_fact:
+    fj_config_doc: "{{ fj_config_raw.content | b64decode | from_yaml }}"
+  no_log: true
+
+- name: Require a configuration that is a mapping with a mapping or no cache section
+  ansible.builtin.assert:
+    that:
+      - fj_config_doc is mapping
+      - "'cache' not in fj_config_doc or fj_config_doc.cache is none or fj_config_doc.cache is mapping"
+    fail_msg: >-
+      {{ fj_config }} is not a runner configuration this play can read (a mapping, cache a mapping); nothing was changed.
+      run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
+    quiet: true
+
+- name: The cache section wanted
+  ansible.builtin.set_fact:
+    fj_cache_now: "{{ {} if (fj_config_doc.cache | default(none)) is none else fj_config_doc.cache }}"
+    fj_cache_want: >-
+      {{ ({} if (fj_config_doc.cache | default(none)) is none else fj_config_doc.cache)
+      | combine({'enabled': true, 'host': forgejo_runner_cache_host}
+      if forgejo_runner_cache_enabled else {'enabled': false}) }}
+  no_log: true
+
+- name: Set the cache server's address in the enrolled configuration (never logged)
+  become: true
+  ansible.builtin.copy:
+    content: |-
+      {% if 'cache' not in fj_config_doc %}
+      {{ (fj_config_raw.content | b64decode).rstrip() }}
+      {{ {'cache': fj_cache_want} | to_nice_yaml(indent=2, sort_keys=false) }}
+      {%- else %}
+      {{ fj_config_doc | combine({'cache': fj_cache_want}) | to_nice_yaml(indent=2, sort_keys=false, width=4096) }}
+      {%- endif %}
+    dest: "{{ fj_config }}"
+    owner: root
+    group: root
+    mode: "{{ fj_enrollment.stat.mode }}"
+  register: fj_cache_file
+  failed_when: false
+  no_log: true
+  when: fj_cache_now != fj_cache_want
+
+- name: The cache setting was written
+  ansible.builtin.assert:
+    that: not (fj_cache_file.failed | default(false))
+    fail_msg: "FORGEJO-CACHE {{ inventory_hostname }}: {{ fj_config }} not written: {{ fj_cache_file.msg | default('') | truncate(300) }}"
+    quiet: true
+
+- name: Report the cache server's address
+  ansible.builtin.debug:
+    msg: >-
+      FORGEJO-CACHE {{ inventory_hostname }} {{ fj_unit }}
+      was enabled={{ fj_cache_now.enabled | default('default') }} host={{ fj_cache_now.host | default('any') }}
+      now enabled={{ fj_cache_want.enabled }} host={{ fj_cache_want.host | default('-') }}
+      {{ ('(check: would set)' if ansible_check_mode else 'set') if fj_cache_file is changed else 'ok' }}
+
 - name: Look up the dedicated service account
   ansible.builtin.getent:
     database: passwd
@@ -99,7 +177,38 @@
     daemon_reload: true
     enabled: true
     state: started
+  register: fj_started
   when: not ansible_check_mode or not fj_service.changed
+
+# A running runner reads its configuration only at start (LoadCredential), so a changed cache setting restarts it, and
+# only when its unit runs no job: no process in its cgroup but the runner itself (a host-executor job's steps are its
+# children), seen three times 5 s apart. The runner then stops taking tasks at SIGTERM and gives a job that started in
+# between shutdown_timeout to end. Still busy after the retries: the run fails and the runner is left running.
+- name: Restart the runner for its new configuration once it runs no job
+  become: true
+  ansible.builtin.shell: |
+    set -eu
+    unit={{ (fj_unit ~ '.service') | quote }}
+    idle() {
+      main=$(systemctl show -p MainPID --value "$unit")
+      cg=/sys/fs/cgroup$(systemctl show -p ControlGroup --value "$unit")
+      [ "$main" != 0 ] && [ -d "$cg" ] || return 0
+      [ -z "$(find "$cg" -name cgroup.procs -exec cat {} + | grep -vx "$main")" ]
+    }
+    for i in 1 2 3; do
+      idle || { echo BUSY; exit 0; }
+      [ "$i" = 3 ] || sleep 5
+    done
+    systemctl restart "$unit"
+    echo RESTARTED
+  args: { executable: /bin/sh }
+  register: fj_restart
+  until: fj_restart.stdout == 'RESTARTED'
+  retries: "{{ forgejo_runner_idle_retries }}"
+  delay: 30
+  changed_when: fj_restart.stdout == 'RESTARTED'
+  failed_when: fj_restart.rc != 0 or fj_restart.stdout != 'RESTARTED'
+  when: not ansible_check_mode and fj_cache_file is changed and fj_started is not changed
 
 - name: Report the instance and the next verification
   ansible.builtin.debug:
