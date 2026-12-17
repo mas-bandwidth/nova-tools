@@ -1,0 +1,31 @@
+---
+- name: Select a single machine and a pinned runner before connecting
+  ansible.builtin.assert:
+    that:
+      - ansible_play_hosts_all | length == 1
+      - forgejo_runner_instance is string and forgejo_runner_instance is match('^[a-z][a-z0-9-]{0,15}\\Z')
+      - forgejo_runner_version is string and forgejo_runner_version is match('^[0-9]+[.][0-9]+[.][0-9]+\\Z')
+      - forgejo_runner_sha256 is string and forgejo_runner_sha256 is match('^[0-9a-f]{64}\\Z')
+    fail_msg: >-
+      Select one Linux runner with an instance alias, release version and SHA-256.
+      run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
+    quiet: true
+
+- name: Identify the selected runner host
+  ansible.builtin.setup:
+    gather_subset: [min, service_mgr]
+
+- name: Require a supported Linux service host
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['system'] == 'Linux'
+      - ansible_facts['service_mgr'] == 'systemd'
+      - ansible_facts['architecture'] in ['x86_64', 'aarch64']
+    quiet: true
+
+- name: Install and start one instance
+  ansible.builtin.include_tasks: install.yml
+  vars:
+    fj_unit: "nova-forgejo-{{ forgejo_runner_instance }}"
+    fj_config: "/etc/forgejo-runner/{{ forgejo_runner_instance }}.yml"
+    fj_arch: "{{ {'x86_64':'amd64', 'aarch64':'arm64'}[ansible_facts['architecture']] }}"

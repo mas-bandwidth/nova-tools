@@ -322,6 +322,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `ai-logins` | one login per AI on every Linux machine: its own group, a 0700 home, its own public keys alone; `NOPASSWD` sudo only for the entries marked `sudo`, every other login in no privileged group and refused by sudo (all Linux machines but those of `nova_ai_logins_never`, default `virtualgo` and `uptime`, where any AI login present fails the run; on WSL only the sudo logins) | `nova_ai_logins` (`-e @<vars file>`), `nova_ai_logins_never` |
 | `audit` | every Linux bench and runner checked against `runner-requirements.tsv`, as the login CI jobs run as; read-only, a machine with a gap fails naming it | nothing; `-l` the machines |
 | `ci-rules` | the CI rules on every GitHub Actions runner a machine runs, whoever registered it (bench, runner and services groups) | nothing; `-l` the machines |
+| `forgejo-runners` | Install one Forgejo Actions runner on a selected Linux runner host | One host, one instance alias, a pinned release and a private enrolled configuration on that host |
 | `github-runners` | GitHub Actions runners on every machine of the runner group, as its record's runner_scopes name them | the machine records' `runner_scopes` (or `github_runner_url`, `github_runner_scope` for one url); `gh` on the control node logged in with admin on each repository or organization |
 | `health` | guards that let a Linux machine get itself out of trouble, a disk report and clean, and a Mac's Go build cache trim (bench, runner and services groups); each machine's last housekeeping run, and the rented boxes past due and unattached volumes (the control node, read only) | nothing; `NOVA_PG_PASSWORD` and the AWS keys for the cost lines |
 | `install` | install one nova-tools release, by tag, on the machines named (bench, runner and services groups) | `nova_tools_version` (a tag `vX.Y.Z`; no default) |
@@ -595,6 +596,51 @@ nova-fleet services -- -e nova_service_restart=reader
 - Each host ends with one receipt line: `SERVICES host=<machine> place=<unit dir> records=<n> enabled=<n>
   written=<n> retired=<n>`, then ` restarted=<names>` (` would-restart=`), ` only=<names>` and ` (check: nothing
   changed)` where they apply.
+
+## forgejo-runners
+
+Install one Forgejo Actions runner per instance on a Linux x86-64 or ARM64
+machine in the runner group. Select exactly one machine with `-l`. This
+standalone play skips managed and Windows hosts and does not join new machines.
+
+1. Have the instance administrator [register a distinct runner](https://forgejo.org/docs/latest/admin/actions/registration/)
+   for the destination. Use a release supporting `server.connections`.
+   On the destination, provision its complete configuration at
+   `/etc/forgejo-runner/team.yml` in a root-owned directory, as a regular
+   root-owned file with mode 0600 or 0400. The filename stem is the instance
+   alias. Set the URL, [labels](https://forgejo.org/docs/latest/admin/actions/configuration/),
+   capacity and job timeout there. Keep that file out of inventory and Git.
+   Each machine needs its own registration, even for the same instance.
+2. Verify the [upstream binary](https://forgejo.org/docs/latest/admin/actions/installation/binary/)
+   for the destination architecture and record its SHA-256. Put the following
+   public settings in a local `runner.yml`, replacing the placeholder digest.
+
+```yaml
+forgejo_runner_instance: team
+forgejo_runner_version: "13.0.0"
+forgejo_runner_sha256: "<64 lowercase hex digits>"
+```
+
+```sh
+nova-fleet forgejo-runners --check --diff -- -l bench-1 -e @runner.yml
+nova-fleet forgejo-runners -- -l bench-1 -e @runner.yml
+```
+
+The unit `nova-forgejo-team.service` uses systemd's dynamic user, a private
+state directory and a read-only configuration supplied through LoadCredential.
+The host needs systemd 247 or newer. The play grants no sudo or container
+socket access. Use host execution only for trusted jobs, which share the
+runner identity and can read its configuration. Install job tools separately.
+
+Check mode plans the install. Only an apply verifies the downloaded bytes.
+An apply enables the unit and starts it if stopped. For an update, drain
+jobs before restarting the service to pick up a new binary or configuration.
+Before retiring the previous host, confirm the destination's name and labels
+in Forgejo and run a real checkout and build there. Keep the previous runner
+available until that job passes. To roll back a new installation, drain it,
+run `systemctl disable --now nova-forgejo-team.service` on the destination
+and have the administrator retire that registration. Other instances are
+independent.
 
 ## github-runners
 
