@@ -97,6 +97,23 @@ func TestWSLGuestSetupTurnsInteropOff(t *testing.T) {
 	assert.NotContains(t, sh, "NOPASSWD", "the login gets no sudo: root is the guest's admin login")
 }
 
+// TestWSLGuestSetupLeavesSwitchedSSHD: once openssh.yml has switched a guest to nova-sshd (enabled, the distro units
+// disabled, /etc/ssh/sshd_not_to_be_run), the setup leaves the distro units alone: no ssh.service enabled again and no
+// restart owed for it, so a windows-runners run neither undoes the switch nor terminates the guest (captain-ci,
+// 2026-12-17: every run re-enabled ssh.service and terminated the guest).
+func TestWSLGuestSetupLeavesSwitchedSSHD(t *testing.T) {
+	t.Parallel()
+	sh := fileText(t, roleDir+"/files/wsl-guest-setup.sh")
+	i := strings.Index(sh, "/usr/sbin/sshd -t\n")
+	require.Positive(t, i)
+	units := sh[i:strings.Index(sh, "echo \"GUEST-SETUP $name")]
+	switched := "if [ -e /etc/ssh/sshd_not_to_be_run ] && systemctl is-enabled nova-sshd.service >/dev/null 2>&1; then\n\t:\nelif "
+	require.Contains(t, units, switched)
+	assert.Less(t, strings.Index(units, switched), strings.Index(units, "systemctl enable ssh.service"), "the distro unit is enabled only on the branch after it")
+	assert.Equal(t, 1, strings.Count(units, "restart=owed"), "the one restart is the distro unit's own branch")
+	assert.Equal(t, 1, strings.Count(sh, "systemctl enable ssh.service"))
+}
+
 // TestWSLGuestHeldByItsHost: each guest gets its own keepalive task (found by name, since its interop is off), its
 // sshd is waited for on its port, and the host's watchdog is given every guest to watch.
 func TestWSLGuestHeldByItsHost(t *testing.T) {

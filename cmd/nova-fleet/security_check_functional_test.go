@@ -496,7 +496,8 @@ func TestFunctionalSecurityCheck(t *testing.T) {
 }
 
 // The role's template, rendered by ansible-core from a vars entry as a fleet run passes it, is what the check reads:
-// the fixture machine is green with it, and red once a non-PQ key is planted.
+// the fixture machine is green with it (the entry's own recovery_port in place of the default, as a WSL machine's),
+// and red once a non-PQ key is planted.
 func TestFunctionalSecurityCheckRendered(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("ansible-playbook"); err != nil {
@@ -515,8 +516,9 @@ func TestFunctionalSecurityCheckRendered(t *testing.T) {
     - ansible.builtin.template: { src: "{{ fleet }}/roles/security-check/templates/expected.conf.j2", dest: "{{ out }}", mode: "0644" }
 `
 	vars := fmt.Sprintf(`{"nova_security_check_expect": {"localhost": {"logins": ["alice"], "sudoers": {"90-alice": "%s"},
-  "sudoers_main": "%s", "sudo_members": ["sudo:alice"], "public": ["41641/udp", "68/udp", "22/tcp"], "firewall": "ufw"}},
- "nova_security_check_recovery_test": "/opt/rec/sbin/sshd /etc/ssh/recovery_sshd_config", "nova_security_check_recovery_port": %s}`,
+  "sudoers_main": "%s", "sudo_members": ["sudo:alice"], "public": ["41641/udp", "68/udp", "22/tcp"], "firewall": "ufw",
+  "recovery_port": %s}},
+ "nova_security_check_recovery_test": "/opt/rec/sbin/sshd /etc/ssh/recovery_sshd_config", "nova_security_check_recovery_port": 1}`,
 		scSHA(scSudoAlice), scSHA(scSudoers), s.port)
 	s.write("play.yml", play)
 	s.write("vars.json", vars)
