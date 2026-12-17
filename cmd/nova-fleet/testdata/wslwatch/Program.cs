@@ -12,6 +12,55 @@ using System.Threading;
 using System.Xml;
 using System.Xml.Schema;
 
+// FakeSvc: a Windows service as the service manager runs it, on a fake clock (no real time, process or socket). A stop
+// takes stopMs (-1: never ends); a start is refused (1056/1061, nothing happens) unless the service is STOPPED, as the
+// real one refuses a start while the stop is pending; a started service takes startMs to be RUNNING (-1: never); kill
+// stops it at once when killWorks.
+public sealed class FakeSvc {
+  public long Now;
+  public string State = "RUNNING";
+  long doneAt = -1;
+  string after = "";
+  public int StopMs, StartMs, StartRc;
+  public bool KillWorks;
+  public int Stops, Starts, Kills, Refused;
+  public bool Unreadable;
+
+  void Advance() {
+    if (doneAt >= 0 && Now >= doneAt) { State = after; doneAt = -1; }
+  }
+  public string Query() { Advance(); return Unreadable ? "" : State; }
+  public int Control(string verb) {
+    Advance();
+    if (verb == "stop") {
+      Stops++;
+      if (State == "STOPPED") { return 1062; }
+      State = "STOP_PENDING";
+      if (StopMs >= 0) { doneAt = Now + StopMs; after = "STOPPED"; } else { doneAt = -1; }
+      return 0;
+    }
+    if (verb == "kill") {
+      Kills++;
+      if (KillWorks) { State = "STOPPED"; doneAt = -1; return 0; }
+      return 128;
+    }
+    if (verb == "start") {
+      Starts++;
+      if (State != "STOPPED") { Refused++; return State == "RUNNING" ? 1056 : 1061; }
+      if (StartRc != 0) { return StartRc; }
+      State = "START_PENDING";
+      if (StartMs >= 0) { doneAt = Now + StartMs; after = "RUNNING"; } else { doneAt = -1; }
+      return 0;
+    }
+    return -1;
+  }
+  public void Sleep(int ms) { Now += ms; }
+  public long Clock() { return Now; }
+  public bool Restart(out string receipt) {
+    return NovaWslWatch.RestartService(Query, Control, Sleep, Clock, 30000, 10000, 30000, 500, out receipt);
+  }
+}
+
 public static class Program {
   static int failures = 0;
 
@@ -95,6 +144,59 @@ public static class Program {
     Check(NovaWslWatch.Classify(remote500Obs) == "remote", "Classify 5xx control");
     Check(NovaWslWatch.Classify(remoteRelayObs) == "remote", "Classify self online, peers silent");
     Check(NovaWslWatch.Classify(remoteLoginObs) == "remote", "Classify login");
+    // a control-plane reconnect: the coordination server shows the node offline while peers answer (captain 16:00Z)
+    TailObs blipObs = new TailObs("running", false, true, "answers");
+    Check(NovaWslWatch.Classify(blipObs) == "ok", "Classify self offline, peers answer: ok (Self.Online alone is no fault)");
+    Check(NovaWslWatch.Classify(new TailObs("running", false, true, "silent")) == "ok", "Classify peers answer, control silent: ok");
+    Check(NovaWslWatch.Classify(new TailObs("other", false, false, "answers")) == "local", "Classify other backend: local");
+    Check(NovaWslWatch.Thr(true, 2, 3) == 5 && NovaWslWatch.Thr(false, 2, 3) == 2 && NovaWslWatch.Thr(true, 2, -1) == 2,
+      "Thr: tail grace only while WSL2 is up");
+
+    // ParseDryObs: -DryObs's forced observation
+    TailObs fo = NovaWslWatch.ParseDryObs("running,False,True,answers");
+    Check(fo != null && fo.Backend == "running" && !fo.Self && fo.Peers && fo.Control == "answers", "ParseDryObs blip");
+    Check(NovaWslWatch.ParseDryObs("none,false,false,silent") != null, "ParseDryObs lower case");
+    Check(NovaWslWatch.ParseDryObs("running,yes,True,answers") == null && NovaWslWatch.ParseDryObs("up,True,True,answers") == null &&
+      NovaWslWatch.ParseDryObs("running,True,True") == null && NovaWslWatch.ParseDryObs("") == null &&
+      NovaWslWatch.ParseDryObs("running,True,True,maybe") == null, "ParseDryObs refuses malformed specs");
+
+    // ParseScState: sc.exe query output
+    string scRunning = "\r\nSERVICE_NAME: Tailscale \r\n        TYPE               : 10  WIN32_OWN_PROCESS  \r\n" +
+      "        STATE              : 4  RUNNING \r\n                                (STOPPABLE, NOT_PAUSABLE, IGNORES_SHUTDOWN)\r\n" +
+      "        WIN32_EXIT_CODE    : 0  (0x0)\r\n";
+    Check(NovaWslWatch.ParseScState(scRunning) == "RUNNING", "ParseScState RUNNING (captain's sc query)");
+    Check(NovaWslWatch.ParseScState("SERVICE_NAME: Tailscale\n        STATE              : 3  STOP_PENDING \n") == "STOP_PENDING", "ParseScState STOP_PENDING");
+    Check(NovaWslWatch.ParseScState("        STATE              : 1  STOPPED \n") == "STOPPED", "ParseScState STOPPED");
+    Check(NovaWslWatch.ParseScState("[SC] EnumQueryServicesStatus:OpenService FAILED 1060:\n\nThe specified service does not exist as an installed service.\n") == "",
+      "ParseScState no service");
+    Check(NovaWslWatch.ParseScState("") == "" && NovaWslWatch.ParseScState(null) == "", "ParseScState empty");
+
+    // RestartService on a fake service and clock: never start before STOPPED
+    string rcpt;
+    FakeSvc f = new FakeSvc(); f.StopMs = 1200; f.StartMs = 2000;
+    Check(f.Restart(out rcpt) && f.State == "RUNNING" && f.Refused == 0 && f.Starts == 1, "RestartService prompt stop: " + rcpt);
+    Check(rcpt == "stop=STOPPED(1500ms) stop_rc=0 start_rc=0 state=RUNNING(2000ms) ok=True", "RestartService receipt: " + rcpt);
+    f = new FakeSvc(); f.StopMs = 0; f.StartMs = 0;
+    Check(f.Restart(out rcpt) && f.State == "RUNNING" && f.Now == 0, "RestartService instant: " + rcpt);
+    f = new FakeSvc(); f.StopMs = -1; f.KillWorks = true; f.StartMs = 3000;
+    Check(f.Restart(out rcpt) && f.Kills == 1 && f.Starts == 1 && f.Refused == 0 && f.State == "RUNNING", "RestartService stop hangs, kill, start: " + rcpt);
+    Check(rcpt.StartsWith("stop=STOP_PENDING(timeout 30000ms) stop_rc=0 kill_rc=0 after-kill=STOPPED(0ms) start_rc=0 state=RUNNING(3000ms)", StringComparison.Ordinal),
+      "RestartService kill receipt: " + rcpt);
+    f = new FakeSvc(); f.StopMs = -1; f.KillWorks = false; f.StartMs = 0;
+    Check(!f.Restart(out rcpt) && f.Starts == 0 && f.Kills == 1 && f.State == "STOP_PENDING", "RestartService never starts a service that never stopped: " + rcpt);
+    Check(rcpt.EndsWith("start=not-tried ok=False", StringComparison.Ordinal) && f.Now <= 40000 + 1000, "RestartService bounded, start not tried: " + rcpt + " at " + f.Now);
+    f = new FakeSvc(); f.StopMs = 500; f.StartRc = 1053;
+    Check(!f.Restart(out rcpt) && f.State == "STOPPED" && rcpt.Contains("start_rc=1053 state=STOPPED(30000ms timeout) ok=False"), "RestartService start fails: " + rcpt);
+    f = new FakeSvc(); f.StopMs = 500; f.StartMs = -1;
+    Check(!f.Restart(out rcpt) && f.State == "START_PENDING" && rcpt.Contains("state=START_PENDING(30000ms timeout) ok=False"), "RestartService never RUNNING: " + rcpt);
+    f = new FakeSvc(); f.State = "STOPPED"; f.StartMs = 1000;
+    Check(f.Restart(out rcpt) && f.Stops == 0 && f.Starts == 1 && rcpt.StartsWith("stop=already-STOPPED start_rc=0", StringComparison.Ordinal), "RestartService already STOPPED: " + rcpt);
+    f = new FakeSvc(); f.StopMs = 1000; f.StartMs = 1000; f.Unreadable = true;
+    Check(!f.Restart(out rcpt) && f.Starts == 0 && rcpt.Contains("stop=unknown(timeout"), "RestartService unreadable state never starts blind: " + rcpt);
+    // the old rung 1 (sc stop, then sc start at once) on the same fake: the start is refused and the service stays down
+    f = new FakeSvc(); f.StopMs = 150; f.StartMs = 1000;
+    f.Control("stop"); int oldRc = f.Control("start"); f.Sleep(5000);
+    Check(oldRc == 1061 && f.Refused == 1 && f.Query() == "STOPPED", "witness: back-to-back stop/start leaves the service STOPPED");
 
     Check(!NovaWslWatch.Protected(false, true, false), "dead WSL does not defer on wedged Runner.Worker");
     Check(NovaWslWatch.Protected(true, true, false), "healthy WSL protects busy Runner.Worker");
@@ -104,12 +206,13 @@ public static class Program {
     Check(NovaWslWatch.WslUp(new bool[] { true, true }) && !NovaWslWatch.WslUp(new bool[] { true, false }) &&
       !NovaWslWatch.WslUp(new bool[] { false, true }) && !NovaWslWatch.WslUp(new bool[0]), "WslUp: every distro, the guests too");
 
-    // Constants matching WslWatchTrace.cfg: Threshold=2, BackoffStep=1, BusyBackoff=2, MaxReboots=2, BusyWaitLimit=2
+    // Constants matching WslWatchTrace.cfg: Threshold=2, TailGrace=1, BackoffStep=1, BusyBackoff=2, MaxReboots=2,
+    // BusyWaitLimit=2
     // dists: each distro's probes (the host distro first, then its guests); the watch's wsl is WslUp of them.
     Func<WatchState, bool[], TailObs, bool, bool, WatchState> tickd = delegate(WatchState cur, bool[] dists, TailObs obs, bool wrk, bool hld) {
       bool wsl = NovaWslWatch.WslUp(dists);
       string tail = NovaWslWatch.Classify(obs);
-      WatchState post = NovaWslWatch.Step(cur, wsl, tail, wrk, hld, 2, 1, 2, 2, 2);
+      WatchState post = NovaWslWatch.Step(cur, wsl, tail, wrk, hld, 2, 1, 1, 2, 2, 2);
       string row = string.Format(CultureInfo.InvariantCulture, "    T({0}, {1}, {2}, \"{3}\", {4}, {5}, {6}, {7})",
         RecTla(cur), DistsTla(dists), BoolTla(wsl), tail, ObsTla(obs), BoolTla(wrk), BoolTla(hld), RecTla(post));
       if (!seen.Contains(row)) { seen.Add(row); }
@@ -142,6 +245,8 @@ public static class Program {
     s = new WatchState();
     s = tick(s, true, localOffObs, true, false);
     s = tick(s, true, localOffObs, true, false);
+    s = tick(s, true, localOffObs, true, false); // miss 3: the tail grace
+    Check(s.Rung == 0 && s.Misses == 3, "walk3 tail grace holds rung 1 back");
     s = tick(s, true, localOffObs, true, false); // rung 1 (tailscale restart only)
     s = tick(s, true, localOffObs, true, false); // wait -> 0
     s = tick(s, true, localOffObs, true, false); // defer 1, wait 2
@@ -160,6 +265,7 @@ public static class Program {
       s = new WatchState();
       s = tick(s, true, ro, false, false);
       s = tick(s, true, ro, false, false);
+      s = tick(s, true, ro, false, false); // grace
       s = tick(s, true, ro, false, false); // rung 1
       s = tick(s, true, ro, false, false); // wait -> 0
       s = tick(s, true, ro, false, false); // remote alert, no reboot
@@ -207,6 +313,26 @@ public static class Program {
     Check(s.Misses == 1, "walk7 host down, guest up is a miss");
     s = tickd(s, bothUp, okObs, false, false);
     Check(s.Misses == 0 && s.Rung == 0, "walk7 recovered");
+
+    // Walk 8: captain 2026-12-17 16:00Z replayed: a control long-poll reconnect (Self.Online False, peers answering)
+    // for many minutes with WSL2 up is no miss at all: no rung 1, no Tailscale restart, no reboot
+    s = new WatchState();
+    for (int i = 0; i < 10; i++) { s = tick(s, true, blipObs, false, false); }
+    Check(s.Misses == 0 && s.Rung == 0 && s.Reboots == 0, "walk8 self-offline blip with peers answering is ok");
+
+    // Walk 9: a transient tailnet fault (peers silent for two ticks) passes inside the grace; a guest down is not
+    // given the grace (WSL2's threshold stays 2)
+    s = new WatchState();
+    s = tick(s, true, remoteSilentObs, false, false);
+    s = tick(s, true, remoteSilentObs, false, false);
+    s = tick(s, true, remoteSilentObs, false, false);
+    Check(s.Rung == 0 && s.Misses == 3, "walk9 three tailnet misses: still in grace");
+    s = tick(s, true, blipObs, false, false);
+    Check(s.Misses == 0 && s.Rung == 0, "walk9 recovered before any restart");
+    s = tick(s, false, okObs, false, false);
+    s = tick(s, false, okObs, false, false);
+    s = tick(s, false, okObs, false, false);
+    Check(s.Rung == 1, "walk9 WSL2 down: rung 1 after threshold, no grace");
 
     // ParseState / FormatState / ResolveStateBootId across reboot, read failure, and corruption
     bool corrupt;
