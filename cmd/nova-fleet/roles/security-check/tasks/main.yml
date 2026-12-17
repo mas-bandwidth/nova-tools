@@ -174,3 +174,10 @@
   vars:
     security_check_result: "{{ security_check_status.stdout | default('{}', true) | from_json if security_check_status.rc == 0 else {} }}"
   when: not ansible_check_mode and (security_check_result.status | default('none')) != 'green'
+
+# The unit's own status decides too: a run that exited non-zero (its status file not written) never passes on a
+# status file an earlier run left green.
+- name: a run that failed fails, whatever the status file says
+  ansible.builtin.fail:
+    msg: "SECURITY-CHECK FAILED host={{ inventory_hostname }}: nova-security-check.service exited {{ security_check_run.rc }}: {{ security_check_run.stderr | default('') | trim }}; run: journalctl -u nova-security-check.service -n 50"
+  when: not ansible_check_mode and (security_check_run.rc | default(0)) != 0

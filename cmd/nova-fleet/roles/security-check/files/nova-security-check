@@ -6,29 +6,34 @@
 #
 # Checks (each finding is RED; any finding makes the machine RED):
 #   keys      every authorized_keys file (each passwd login's ~/.ssh/authorized_keys and authorized_keys2, the main
-#             sshd's AuthorizedKeysFile for each login, and each key_file) holds only key types named by pq_type; a
-#             line with any other type, or with no recognisable type, is named by file, line, type and comment, never
-#             by its key
-#   sshd      the first active unit of main_sshd: its ExecStart binary and -f config exist, `sshd -t` passes, and
-#             `sshd -T` lists every sshd_accepts type in pubkeyacceptedalgorithms
-#   recovery  one of recovery_unit is active, something listens on tcp recovery_port, and recovery_test's binary
-#             passes `-t -f <config>`
+#             sshd's AuthorizedKeysFile as it applies to that login, and each key_file) is a regular file holding
+#             only key types named by pq_type; a line with any other type, or with no recognisable type, is named by
+#             file, line, type and comment, never by its key; a symlink or FIFO is red and never opened
+#   sshd      the first active unit of main_sshd: its ExecStart binary and -f config exist and `sshd -t` passes;
+#             `sshd -T -C user=<login>,...` (Match blocks applied) for every login sets no AuthorizedKeysCommand, and
+#             root's lists every sshd_accepts type in pubkeyacceptedalgorithms
+#   recovery  one of recovery_unit is active, something listens on tcp recovery_port, and the recovery sshd passes
+#             `-t -f <config>`: recovery_test's binary and config, else the ExecStart of the active unit's service
+#             (<name>@.service for a socket)
 #   logins    every passwd login with uid >= min_uid (65534 aside) and a shell is a login line; no login but root has
 #             uid 0; every file in /etc/sudoers.d (README aside) is a sudoers line
 #   public    every tcp or udp socket listening on an address that is not loopback, link-local or the tailnet's
 #             (100.64.0.0/10, fd7a:115c:a1e0::/48, or bound to tailscale0) is a public <port>/<proto> line
 #   firewall  firewall ufw: ufw is active and denies (or rejects) incoming by default; firewall nft: an input hook
 #             chain has policy drop; firewall none: not checked
+#   push      with $ETC/push.conf (url, endpoint) and $ETC/push.header (root 0600, one "Authorization: Bearer
+#             <token>" line), the result is pushed to that Gatus external endpoint first; a push that fails is a
+#             finding, so status.json never says green for a run Gatus did not hear
 #
 # Output: one line per finding (SECURITY-CHECK RED host=<h> check=<c> <detail>), then SECURITY-CHECK GREEN or
-# SECURITY-CHECK RED host=<h> findings=<n>; $STATE/status.json (written whole, then renamed) holds the same. With
-# $ETC/push.conf (url, endpoint) and $ETC/push.header (root 0600, one "Authorization: Bearer <token>" line) the
-# result is pushed to a Gatus external endpoint. Exit 0 green, 1 red or a failed push.
+# SECURITY-CHECK RED host=<h> findings=<n>; $STATE/status.json (written whole, then renamed) holds the same.
+# Exit 0 green, 1 red.
 #
 # The environment overrides the paths and the clock for tests: SECCHECK_ROOT (prefix of every file read),
 # SECCHECK_CONF, SECCHECK_ETC, SECCHECK_STATE, SECCHECK_NOW (epoch seconds), SECCHECK_HOST.
 set -u
 umask 022
+export LC_ALL=C
 
 ROOT=${SECCHECK_ROOT:-}
 ETC=${SECCHECK_ETC:-$ROOT/etc/nova-security}
@@ -84,7 +89,6 @@ awk -F: 'NF >= 7 { print $1 ":" $3 ":" $6 ":" $7 }' "$ROOT/etc/passwd" > "$WORK/
 	red logins "$ROOT/etc/passwd is unreadable"
 
 # ---- sshd (first: its AuthorizedKeysFile feeds the key check) ----
-AKF=""
 if [ "$CONF_OK" = 1 ]; then
 	unit=""
 	for u in $MAIN; do
@@ -118,11 +122,23 @@ if [ "$CONF_OK" = 1 ]; then
 		elif ! "$ROOT$bin" -T -f "$ROOT$cfg" > "$WORK/sshd-T" 2>/dev/null; then
 			red sshd "$unit: $bin -T -f $cfg fails"
 		else
-			algs=",$(awk 'tolower($1) == "pubkeyacceptedalgorithms" { print $2 }' "$WORK/sshd-T"),"
-			for t in $ACCEPTS; do
-				case "$algs" in *",$t,"*) ;; *) red sshd "$unit ($bin) does not accept $t user keys (pubkeyacceptedalgorithms)" ;; esac
-			done
-			AKF=$(awk 'tolower($1) == "authorizedkeysfile" { $1 = ""; print }' "$WORK/sshd-T")
+			# Each login as sshd sees it (-C applies its Match blocks): the key files it reads and no key command;
+			# root's view also accepts every sshd_accepts type. One line per login in $WORK/akf: <login><TAB><files>.
+			while IFS=: read -r user uid home shell; do
+				if ! "$ROOT$bin" -T -f "$ROOT$cfg" -C "user=$user,host=$HOST,addr=127.0.0.1" > "$WORK/sshd-T" 2>/dev/null; then
+					red sshd "$unit: $bin -T -f $cfg -C user=$user fails"
+					continue
+				fi
+				akc=$(awk 'tolower($1) == "authorizedkeyscommand" { $1 = ""; sub(/^ /, ""); print }' "$WORK/sshd-T")
+				[ -z "$akc" ] || [ "$akc" = none ] || red sshd "$unit runs AuthorizedKeysCommand $akc for $user: keys outside any file"
+				if [ "$user" = root ]; then
+					algs=",$(awk 'tolower($1) == "pubkeyacceptedalgorithms" { print $2 }' "$WORK/sshd-T"),"
+					for t in $ACCEPTS; do
+						case "$algs" in *",$t,"*) ;; *) red sshd "$unit ($bin) does not accept $t user keys (pubkeyacceptedalgorithms)" ;; esac
+					done
+				fi
+				printf '%s\t%s\n' "$user" "$(awk 'tolower($1) == "authorizedkeysfile" { $1 = ""; print }' "$WORK/sshd-T")" >> "$WORK/akf"
+			done < "$WORK/passwd"
 		fi
 	fi
 
@@ -134,6 +150,23 @@ if [ "$CONF_OK" = 1 ]; then
 		if [ -n "$RECOVERY_PORT" ]; then
 			ss -H -tln 2>/dev/null | awk -v p="$RECOVERY_PORT" '{ n = split($4, a, ":"); if (a[n] == p) f = 1 } END { exit !f }' ||
 				red recovery "nothing listens on tcp port $RECOVERY_PORT"
+		fi
+		# With socket activation systemd holds the port even when the sshd behind it is broken, so the binary and
+		# config are tested too: recovery_test's, else the ExecStart of the active unit (<socket>@.service for a
+		# socket, its own for a service).
+		if [ -z "$RECOVERY_BIN" ] && [ -n "$up" ]; then
+			case "$up" in *.socket) svc=${up%.socket}@.service ;; *) svc=$up ;; esac
+			set -f
+			# shellcheck disable=SC2046 # the ExecStart line, split as systemd splits it
+			set -- $(systemctl cat "$svc" 2>/dev/null | sed -n 's/^ExecStart=[-@+!:]*//p' | tail -n 1)
+			set +f
+			RECOVERY_BIN=${1:-} RECOVERY_CFG=/etc/ssh/sshd_config
+			[ $# -gt 0 ] && shift
+			while [ $# -gt 0 ]; do
+				case "$1" in -f) [ $# -gt 1 ] && RECOVERY_CFG=$2 && shift ;; -f*) RECOVERY_CFG=${1#-f} ;; esac
+				shift
+			done
+			[ -n "$RECOVERY_BIN" ] || red recovery "$svc has no ExecStart to test"
 		fi
 		if [ -n "$RECOVERY_BIN" ]; then
 			if [ ! -x "$ROOT$RECOVERY_BIN" ]; then
@@ -148,12 +181,19 @@ fi
 # ---- keys ----
 : > "$WORK/files"
 addfile() { grep -Fqx -- "$1" "$WORK/files" || printf '%s\n' "$1" >> "$WORK/files"; }
+[ -e "$WORK/akf" ] || : > "$WORK/akf"
 while IFS=: read -r user uid home shell; do
-	[ -n "$home" ] || continue
-	addfile "$home/.ssh/authorized_keys"
-	addfile "$home/.ssh/authorized_keys2"
-	for p in $AKF; do
+	if [ -n "$home" ]; then
+		addfile "$home/.ssh/authorized_keys"
+		addfile "$home/.ssh/authorized_keys2"
+	fi
+	akf=$(awk -F '\t' -v u="$user" '$1 == u { print $2; exit }' "$WORK/akf")
+	for p in $akf; do
 		[ "$p" = none ] && continue
+		# a login with no home has no home-relative file; any other path is still read
+		if [ -z "$home" ]; then
+			case "$p" in /*) case "$p" in *%h*) continue ;; esac ;; *) continue ;; esac
+		fi
 		# sshd's tokens: %h home, %u login, %U uid, %% a percent sign
 		f=$(awk -v p="$p" -v h="$home" -v u="$user" -v i="$uid" 'BEGIN {
 			for (k = 1; k <= length(p); k++) {
@@ -173,7 +213,9 @@ done < "$WORK/passwd"
 printf '%s' "$KEYFILES" | while read -r f; do [ -n "$f" ] && addfile "$f"; done
 if [ "$CONF_OK" = 1 ]; then
 	while read -r f; do
-		[ -e "$ROOT$f" ] || continue
+		[ -e "$ROOT$f" ] || [ -L "$ROOT$f" ] || continue
+		# never opened unless a regular file: a FIFO a login planted would hang the check (sshd refuses both too)
+		if [ -L "$ROOT$f" ] || [ ! -f "$ROOT$f" ]; then red keys "$f is not a regular file (a symlink, FIFO or other)"; continue; fi
 		if [ ! -r "$ROOT$f" ]; then red keys "$f is unreadable"; continue; fi
 		# every type-and-key pair on the line (options may hold quoted text, so all are read; any non-PQ one is red)
 		awk '
@@ -221,8 +263,8 @@ if [ "$CONF_OK" = 1 ]; then
 		$1 != "tcp" && $1 != "udp" { next }
 		{
 			local = $5; port = local; sub(/.*:/, "", port); addr = substr(local, 1, length(local) - length(port) - 1)
+			gsub(/[\[\]]/, "", addr)   # first: [addr%if] would leave the interface as if]
 			ifc = ""; if (index(addr, "%")) { ifc = addr; sub(/.*%/, "", ifc); sub(/%.*/, "", addr) }
-			gsub(/[\[\]]/, "", addr)
 			if (ifc == "lo" || ifc == "tailscale0") next
 			if (addr ~ /^127\./ || addr == "::1" || addr ~ /^::ffff:127\./) next
 			if (addr ~ /^fe80:/) next
@@ -253,11 +295,33 @@ if [ "$CONF_OK" = 1 ]; then
 	esac
 fi
 
+# ---- the push to Gatus (an external endpoint: a missed push reads red there after its heartbeat) ----
+# First, so a failed push is itself a finding: status.json never says green for a run Gatus did not hear.
+when=$(date -u -d "@$NOW" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$NOW" +%Y-%m-%dT%H:%M:%SZ)
+if [ -e "$ETC/push.conf" ]; then
+	n=$(wc -l < "$FINDINGS" | tr -d ' ')
+	url=$(awk '$1 == "url" { print $2 }' "$ETC/push.conf" 2>/dev/null)
+	endpoint=$(awk '$1 == "endpoint" { print $2 }' "$ETC/push.conf" 2>/dev/null)
+	ok=true enc=""
+	if [ "$n" -gt 0 ]; then
+		ok=false
+		summary=$(cut -f1 "$FINDINGS" | sort | uniq -c | awk '{ printf "%s%s=%s", (NR > 1 ? " " : ""), $2, $1 }')
+		first=$(head -n 3 "$FINDINGS" | tr '\t' ' ' | tr '\n' ';')
+		enc=$(clean "$n findings: $summary; $first" | awk 'BEGIN { for (i = 32; i < 127; i++) ord[sprintf("%c", i)] = i }
+			{ for (i = 1; i <= length($0); i++) { c = substr($0, i, 1); o = o (c ~ /[A-Za-z0-9._~-]/ ? c : sprintf("%%%02X", ord[c])) } }
+			END { print o }')
+	fi
+	if [ -z "$url" ] || [ -z "$endpoint" ] || [ ! -r "$ETC/push.header" ]; then
+		red push "not pushed: $ETC/push.conf needs url and endpoint lines, and $ETC/push.header must be readable"
+	elif ! out=$(curl -fsS -m 20 -X POST -H "@$ETC/push.header" "${url%/}/api/v1/endpoints/$endpoint/external?success=$ok&error=$enc" 2>&1); then
+		red push "not pushed to $endpoint: $out"
+	fi
+fi
+
 # ---- the result ----
 n=$(wc -l < "$FINDINGS" | tr -d ' ')
 status=green
 [ "$n" -gt 0 ] && status=red
-when=$(date -u -d "@$NOW" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$NOW" +%Y-%m-%dT%H:%M:%SZ)
 json() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
 {
 	printf '{"host":"%s","checked_at":"%s","epoch":%s,"status":"%s","findings":[' "$(json "$HOST")" "$when" "$NOW" "$status"
@@ -281,27 +345,5 @@ if [ "$status" = green ]; then
 else
 	echo "SECURITY-CHECK RED host=$HOST findings=$n at=$when"
 	rc=1
-fi
-
-# ---- the push to Gatus (an external endpoint: a missed push reads red there after its heartbeat) ----
-if [ -r "$ETC/push.conf" ]; then
-	url=$(awk '$1 == "url" { print $2 }' "$ETC/push.conf")
-	endpoint=$(awk '$1 == "endpoint" { print $2 }' "$ETC/push.conf")
-	summary=$(cut -f1 "$FINDINGS" | sort | uniq -c | awk '{ printf "%s%s=%s", (NR > 1 ? " " : ""), $2, $1 }')
-	first=$(head -n 3 "$FINDINGS" | tr '\t' ' ' | tr '\n' ';')
-	msg=$(clean "$n findings: $summary; $first")
-	enc=$(printf '%s\n' "$msg" | awk 'BEGIN { for (i = 32; i < 127; i++) ord[sprintf("%c", i)] = i }
-		{ for (i = 1; i <= length($0); i++) { c = substr($0, i, 1); o = o (c ~ /[A-Za-z0-9._~-]/ ? c : sprintf("%%%02X", ord[c])) } }
-		END { print o }')
-	ok=true
-	[ "$status" = green ] && msg="" enc=""
-	[ "$status" = red ] && ok=false
-	if [ -z "$url" ] || [ -z "$endpoint" ] || [ ! -r "$ETC/push.header" ]; then
-		echo "SECURITY-CHECK PUSH FAILED host=$HOST: $ETC/push.conf needs url and endpoint lines and $ETC/push.header" >&2
-		rc=1
-	elif ! out=$(curl -fsS -m 20 -X POST -H "@$ETC/push.header" "$url/api/v1/endpoints/$endpoint/external?success=$ok&error=$enc" 2>&1); then
-		echo "SECURITY-CHECK PUSH FAILED host=$HOST endpoint=$endpoint: $(clean "$out")" >&2
-		rc=1
-	fi
 fi
 exit $rc

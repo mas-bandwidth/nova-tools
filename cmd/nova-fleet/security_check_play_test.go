@@ -135,3 +135,15 @@ func TestSecurityCheckPushReachesOnlyGatus(t *testing.T) {
 	}
 	assert.Equal(t, []string{`["tag:runner","tag:git","tag:infra"] ["tag:uptime"] ["tcp:8080"]`}, into)
 }
+
+// A run whose unit exited non-zero fails the play even when an earlier run left a green status file.
+func TestSecurityCheckFailedRunFailsThePlay(t *testing.T) {
+	t.Parallel()
+	found := false
+	for _, task := range securityCheckTasks(t) {
+		if task["ansible.builtin.fail"] != nil && strings.Contains(asText(task["when"]), "security_check_run.rc | default(0)) != 0") {
+			found = true
+		}
+	}
+	assert.True(t, found, "no fail task reads the unit's exit status")
+}

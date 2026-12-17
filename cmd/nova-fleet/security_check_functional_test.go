@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -33,6 +34,7 @@ var scStubs = map[string]string{
 	"systemctl": `case "$1" in
 is-active) [ "$2" = --quiet ] && shift; grep -Fqx "$2" "$STUB/active" ;;
 show) cat "$STUB/execstart.$5" 2>/dev/null ;;
+cat) cat "$STUB/unit.$2" 2>/dev/null ;;
 *) exit 1 ;;
 esac`,
 	"ss":   `if [ "$2" = -tulnp ]; then cat "$STUB/ss-tulnp"; else cat "$STUB/ss-tln"; fi`,
@@ -41,12 +43,14 @@ esac`,
 	"curl": `echo "$*" >> "$STUB/curl.calls"; for a in "$@"; do case "$a" in @*) cat "${a#@}" >> "$STUB/curl.headers" ;; esac; done; [ ! -e "$STUB/curl_fail" ]`,
 }
 
-// sshd: -t fails when $STUB/<name>_t_fail exists; -T prints $STUB/sshd-T
+// sshd: -t fails when $STUB/<name>_t_fail exists; -T prints $STUB/sshd-T.<login> for -C user=<login> when it exists,
+// else $STUB/sshd-T
 const scSshd = `#!/usr/bin/env bash
 n=$(basename "$(dirname "$(dirname "$0")")")
 case "$1" in
 -t) if [ -e "$STUB/${n}_t_fail" ]; then echo "$0: line 3: Bad configuration option: Nope" >&2; exit 255; fi ;;
--T) cat "$STUB/sshd-T" ;;
+-T) u=; for a in "$@"; do case "$a" in user=*) u=${a#user=}; u=${u%%,*} ;; esac; done
+    if [ -n "$u" ] && [ -e "$STUB/sshd-T.$u" ]; then cat "$STUB/sshd-T.$u"; else cat "$STUB/sshd-T"; fi ;;
 esac
 `
 
@@ -117,6 +121,8 @@ tcp LISTEN 0 4096 [fd7a:115c:a1e0::a53b:7f31]:2022 [::]:* users:(("systemd",pid=
 tcp LISTEN 0 4096 127.0.0.1:5432 0.0.0.0:* users:(("postgres",pid=12,fd=5))
 tcp LISTEN 0 128 [::]:22 [::]:* users:(("sshd",pid=11,fd=7))
 tcp LISTEN 0 100 [::1]:25 [::]:* users:(("master",pid=13,fd=14))
+tcp LISTEN 0 4096 [2001:db8::5%tailscale0]:4444 [::]:* users:(("tailscaled",pid=7,fd=61))
+tcp LISTEN 0 4096 [2001:db8::9%lo]:6000 [::]:* users:(("x11",pid=14,fd=3))
 `)
 	s.write("stub/ss-tln", "LISTEN 0 4096 100.108.127.47:2022 0.0.0.0:*\nLISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n")
 	s.write("stub/ufw.out", "Status: active\nLogging: on (low)\nDefault: deny (incoming), allow (outgoing), disabled (routed)\nNew profiles: skip\n")
@@ -147,8 +153,12 @@ func (s *sc) remove(p string) { s.t.Helper(); require.NoError(s.t, os.Remove(s.p
 
 func (s *sc) run() {
 	s.t.Helper()
-	cmd := exec.Command("bash", "roles/security-check/files/nova-security-check")
+	// a deadline far above a run (under a second here), so a check that blocks fails instead of hanging the test
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", "roles/security-check/files/nova-security-check")
 	cmd.Env = s.env
+	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.CombinedOutput()
 	s.out, s.code = string(out), 0
 	if err != nil {
@@ -300,6 +310,35 @@ udp UNCONN 0 0 5.161.73.119:5353 0.0.0.0:* users:(("avahi",pid=21,fd=3))
 		s.write("stub/nft.out", "table inet filter {\n\tchain input {\n\t\ttype filter hook input priority filter; policy accept;\n\t}\n}\n")
 		s.red("firewall: no nft input chain with policy drop")
 	}},
+	{"a FIFO or symlink in place of authorized_keys is red and never opened (a planted FIFO cannot hang the check)", func(t *testing.T, s *sc) {
+		s.remove("root/home/alice/.ssh/authorized_keys")
+		require.NoError(t, syscall.Mkfifo(s.path("root/home/alice/.ssh/authorized_keys"), 0o644))
+		require.NoError(t, os.Symlink("/etc/ssh/elsewhere", s.path("root/home/alice/.ssh/authorized_keys2")))
+		s.red("keys: /home/alice/.ssh/authorized_keys is not a regular file", "keys: /home/alice/.ssh/authorized_keys2 is not a regular file") // a check that blocks is killed by the deadline in run and fails here
+	}},
+	{"a login with no home still has its non-home AuthorizedKeysFile read", func(t *testing.T, s *sc) {
+		s.appendTo("root/etc/passwd", "nohome:x:1005:1005:::/usr/sbin/nologin\n")
+		s.write("root/etc/ssh/keys/nohome", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 nohome@key\n")
+		s.red("keys: /etc/ssh/keys/nohome:1 type=ssh-ed25519 comment=nohome@key")
+	}},
+	{"a Match block that moves a login's AuthorizedKeysFile is followed (sshd -T -C per login)", func(t *testing.T, s *sc) {
+		require.NoError(t, os.MkdirAll(s.path("root/etc/ssh/match"), 0o755))
+		s.write("root/etc/ssh/match/alice", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 alice@match\n")
+		s.write("stub/sshd-T.alice", "PubkeyAcceptedAlgorithms ssh-ed25519,ssh-mldsa44-ed25519\nAuthorizedKeysFile /etc/ssh/match/%u\n")
+		s.red("keys: /etc/ssh/match/alice:1 type=ssh-ed25519 comment=alice@match")
+	}},
+	{"an AuthorizedKeysCommand, even in a Match block, is red", func(t *testing.T, s *sc) {
+		s.write("stub/sshd-T.alice", "PubkeyAcceptedAlgorithms ssh-ed25519,ssh-mldsa44-ed25519\nAuthorizedKeysFile .ssh/authorized_keys\nAuthorizedKeysCommand /usr/local/bin/fetch-keys %u\n")
+		s.red("sshd: nova-sshd.service runs AuthorizedKeysCommand /usr/local/bin/fetch-keys %u for alice")
+	}},
+	{"with no recovery_test, the socket's @.service ExecStart is the sshd tested", func(t *testing.T, s *sc) {
+		conf := readFile(t, s.path("root/etc/nova-security/expected.conf"))
+		s.write("root/etc/nova-security/expected.conf", strings.Replace(conf, "recovery_test /opt/rec/sbin/sshd /etc/ssh/recovery_sshd_config\n", "", 1))
+		s.write("stub/unit.nova-recovery-sshd@.service", "# /etc/systemd/system/nova-recovery-sshd@.service\n[Service]\nExecStartPre=/bin/mkdir -p /run/sshd\nExecStart=-/opt/rec/sbin/sshd -i -f /etc/ssh/recovery_sshd_config\n")
+		s.green()
+		s.write("stub/rec_t_fail", "")
+		s.red("recovery: /opt/rec/sbin/sshd -t -f /etc/ssh/recovery_sshd_config fails")
+	}},
 	{"a missing expected.conf is red, never a silent green", func(t *testing.T, s *sc) {
 		s.remove("root/etc/nova-security/expected.conf")
 		s.red("config: nothing was checked: the expected values are missing or unreadable")
@@ -320,11 +359,13 @@ udp UNCONN 0 0 5.161.73.119:5353 0.0.0.0:* users:(("avahi",pid=21,fd=3))
 		}
 		assert.Equal(t, "Authorization: Bearer t0ken\nAuthorization: Bearer t0ken\n", readFile(t, s.path("stub/curl.headers")))
 		s.remove("root/home/alice/.ssh/authorized_keys")
+		// a failed push is itself a finding: the status file never says green for a run Gatus did not hear
 		s.write("stub/curl_fail", "")
-		s.run()
-		assert.Equal(t, 1, s.code, s.out)
-		assert.Contains(t, s.out, "SECURITY-CHECK GREEN host=bench-1")
-		assert.Contains(t, s.out, "SECURITY-CHECK PUSH FAILED host=bench-1 endpoint=security_bench-1")
+		s.red("push: not pushed to security_bench-1")
+		assert.NotContains(t, s.out, "SECURITY-CHECK GREEN")
+		s.remove("stub/curl_fail")
+		s.remove("root/etc/nova-security/push.header")
+		s.red("push: not pushed: ")
 	}},
 }
 

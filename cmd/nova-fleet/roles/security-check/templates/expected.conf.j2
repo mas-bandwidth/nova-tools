@@ -11,14 +11,14 @@ sshd_accepts {{ t }}
 {% for u in nova_security_check_main_sshd %}
 main_sshd {{ u }}
 {% endfor %}
-{% for u in nova_security_check_recovery_units %}
+{% for u in security_check_entry.recovery_units | default(nova_security_check_recovery_units) %}
 recovery_unit {{ u }}
 {% endfor %}
-{% if nova_security_check_recovery_units | length > 0 %}
+{% if security_check_entry.recovery_units | default(nova_security_check_recovery_units) | length > 0 %}
 recovery_port {{ nova_security_check_recovery_port }}
 {% endif %}
-{% if nova_security_check_recovery_test | length > 0 %}
-recovery_test {{ nova_security_check_recovery_test }}
+{% if security_check_entry.recovery_test | default(nova_security_check_recovery_test) | length > 0 and security_check_entry.recovery_units | default(nova_security_check_recovery_units) | length > 0 %}
+recovery_test {{ security_check_entry.recovery_test | default(nova_security_check_recovery_test) }}
 {% endif %}
 {% for f in nova_security_check_key_files %}
 key_file {{ f }}

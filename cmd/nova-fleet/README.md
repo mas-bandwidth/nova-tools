@@ -3032,20 +3032,21 @@ values `/etc/nova-security/expected.conf` (from `nova_security_check_expect`) an
 SECURITY-CHECK <machine> status=<green|red> findings=<n> at=<time> push=<on|off>
 ```
 
-A red machine then fails the play with each finding (`SECURITY-CHECK RED host=<machine>: <check>: <detail> | ...`).
+A red machine then fails the play with each finding, and so does a run whose unit exited non-zero (`SECURITY-CHECK RED host=<machine>: <check>: <detail> | ...`).
 A machine that is not Linux prints `SECURITY-CHECK SKIPPED`. The check changes nothing on the machine but
 `/var/lib/nova-security/status.json`, and the play writes only its own files: it never touches an authorized_keys
 file, an sshd config, a login or a firewall rule. Each finding is red:
 
 | Check | Red when |
 |---|---|
-| `keys` | a line of an authorized_keys file has a key type not in `nova_security_check_pq_types` (default: the post-quantum types `sshd` adds, in both spellings), or no type the check can read. The files: each passwd login's `~/.ssh/authorized_keys` and `authorized_keys2`, the main sshd's `AuthorizedKeysFile` for each login, and `nova_security_check_key_files`. A finding names the file, line, type and comment, never the key. |
-| `sshd` | no unit of `nova_security_check_main_sshd` is active (or its `.socket`); its ExecStart binary or `-f` config is missing; `sshd -t` fails; or `sshd -T` does not list each of `nova_security_check_sshd_accepts` in `pubkeyacceptedalgorithms`, so a client offering that type cannot log in |
-| `recovery` | no unit of `nova_security_check_recovery_units` is active, nothing listens on tcp `nova_security_check_recovery_port`, or `nova_security_check_recovery_test` (`<binary> <config>`) fails `-t -f` |
+| `keys` | a line of an authorized_keys file has a key type not in `nova_security_check_pq_types` (default: the post-quantum types `sshd` adds, in both spellings), or no type the check can read; or the file is a symlink, FIFO or anything but a regular file (never opened, so a planted FIFO cannot hang the check). The files: each passwd login's `~/.ssh/authorized_keys` and `authorized_keys2`, the main sshd's `AuthorizedKeysFile` as it applies to that login (its Match blocks included; a login with no home keeps its absolute, non-`%h` paths), and `nova_security_check_key_files`. A finding names the file, line, type and comment, never the key. |
+| `sshd` | no unit of `nova_security_check_main_sshd` is active (or its `.socket`); its ExecStart binary or `-f` config is missing; `sshd -t` fails; `sshd -T -C user=<login>,host=<machine>,addr=127.0.0.1` sets an `AuthorizedKeysCommand` for any login; or root's does not list each of `nova_security_check_sshd_accepts` in `pubkeyacceptedalgorithms`, so a client offering that type cannot log in |
+| `recovery` | no unit of `nova_security_check_recovery_units` is active, nothing listens on tcp `nova_security_check_recovery_port`, or the recovery sshd fails `-t -f`: `nova_security_check_recovery_test` (`<binary> <config>`, default recovery-sshd's build and config), or, set empty, the ExecStart of the active unit's service (`<name>@.service` for a socket, whose port systemd holds even when the sshd behind it is broken). An entry may set its own `recovery_units` (`[]` for a machine without a recovery sshd) and `recovery_test`. |
 | `logins` | a login with uid at least `nova_security_check_min_uid` (65534 aside) and a shell is not in the entry's `logins`; a login other than root has uid 0; a file of `/etc/sudoers.d` (README aside) is not in the entry's `sudoers` |
 | `public` | a tcp or udp socket listens on an address that is not loopback, link-local or the tailnet's (100.64.0.0/10, fd7a:115c:a1e0::/48, or bound to tailscale0) and its `<port>/<proto>` is not in the entry's `public` |
 | `firewall` | the entry's `firewall` is `ufw` and ufw is inactive or does not deny incoming by default, or `nft` and no input chain has policy drop (`none` checks nothing) |
 | `config` | the expected values are missing or hold an unknown line |
+| `push` | a push to Gatus (below) failed: the run is red, so the status file never says green for a run Gatus did not hear |
 
 Each machine needs an entry in `nova_security_check_expect`, given in a vars file; a machine without one stops the
 play by name:
@@ -3061,7 +3062,7 @@ and first findings. Give the endpoint a heartbeat of about two runs, so a machin
 machine gets its own token, `sha256("<key>:<machine>")` from the control node's `nova_security_check_push_key_env`
 (default `NOVA_SECURITY_CHECK_PUSH_KEY`), in `/etc/nova-security/push.header` (root 0600, handed to curl as a header
 file, so it is on no command line); the Gatus side derives the same, and one machine cannot push for another. A
-failed push fails the run (exit 1) as a red one does.
+failed push is a `push` finding.
 
 ```
 nova-fleet security-check --check -- -e @<vars file> -l bench-1

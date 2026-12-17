@@ -8,6 +8,7 @@
 #   sudoers:  the file names that may be in /etc/sudoers.d (README is always allowed)
 #   public:   the <port>/<proto> sockets that may listen on an address that is not loopback, link-local or the tailnet's
 #   firewall: ufw (active, incoming denied by default), nft (an input chain with policy drop) or none
+#   recovery_units, recovery_test (optional): this machine's own, in place of the defaults below
 # Example (a vars file given with -e @<file>):
 #   nova_security_check_expect:
 #     bench-1: { logins: [alice], sudoers: [90-alice], public: [41641/udp, 68/udp, 22/tcp], firewall: ufw }
@@ -22,11 +23,13 @@ nova_security_check_sshd_accepts: "{{ nova_sshd_pubkey_add }}"
 nova_security_check_key_files: [/etc/ssh/recovery_authorized_keys]
 # The main sshd's unit: the first of these that is active (or whose .socket is), with its ExecStart's binary and -f.
 nova_security_check_main_sshd: [nova-sshd.service, ssh.service, sshd.service]
-# The recovery sshd: one of the units active and a listener on the port; an empty unit list checks no recovery sshd.
-# nova_security_check_recovery_test, "<binary> <config>", also runs `<binary> -t -f <config>`; empty skips it.
+# The recovery sshd (recovery-sshd.yml): one of the units active and a listener on the port; an empty unit list checks
+# no recovery sshd (an entry may set recovery_units: [] for a machine without one, such as WSL).
+# nova_security_check_recovery_test, "<binary> <config>", is run as `<binary> -t -f <config>` (an entry may set its own
+# recovery_test); empty tests the ExecStart of the active unit's service instead.
 nova_security_check_recovery_units: [nova-recovery-sshd.socket, nova-recovery-sshd.service]
 nova_security_check_recovery_port: 2022
-nova_security_check_recovery_test: ""
+nova_security_check_recovery_test: "{{ nova_recovery_root }}/openssh-{{ nova_openssh_version }}/sbin/sshd /etc/ssh/recovery_sshd_config"
 nova_security_check_min_uid: 1000
 
 # The hourly timer's random delay (spreads the fleet's runs; a guess at what keeps them apart).
