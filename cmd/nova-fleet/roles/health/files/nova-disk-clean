@@ -180,6 +180,9 @@ if [ "$cap_kb" -gt 0 ]; then
   [ "$cap_floor" -lt 1440 ] && steps+=(1440)
   steps+=("$cap_floor")
   for c in "${caches[@]}"; do
+    [ -n "$c" ] || continue
+    cr=$(realpath -m "$c" 2>/dev/null) || cr=$c
+    touches_opt_nova "$cr" && continue
     [ -d "$c" ] && [ "$(basename "$c")" = go-build ] || continue
     sz=$(du -sxk "$c" 2>/dev/null | cut -f1)
     [ "${sz:-0}" -gt "$cap_kb" ] || continue
