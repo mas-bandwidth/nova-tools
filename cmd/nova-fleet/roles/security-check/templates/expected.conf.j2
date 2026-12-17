@@ -37,5 +37,5 @@ sudo_member {{ m }}
 public {{ p }}
 {% endfor %}
 {% for p in security_check_entry.public_procs | default([]) %}
-public_proc {{ p }}
+public_proc {{ p.name }} {{ p.exe }}
 {% endfor %}

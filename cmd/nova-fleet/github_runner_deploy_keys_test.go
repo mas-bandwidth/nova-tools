@@ -57,7 +57,8 @@ func TestDeployKeysScopeAndSecrecy(t *testing.T) {
 	}
 
 	ssh := asText(runnerTask(t, tasks, "one ssh host alias per deploy key, offering that key alone")["ansible.builtin.blockinfile"].(map[string]any)["block"])
-	for _, want := range []string{"Host {{ k.alias }}", "IdentityFile {{ k.key }}", "IdentitiesOnly yes", "StrictHostKeyChecking yes",
+	for _, want := range []string{"Host {{ k.alias }}", "IdentityFile {{ k.key }}", "IdentitiesOnly yes",
+		"KexAlgorithms {{ github_runner_deploy_kex_common | join(',') }}", "StrictHostKeyChecking yes",
 		"UserKnownHostsFile {{ github_runner_home }}/.ssh/deploy-keys.known_hosts", "BatchMode yes"} {
 		assert.Contains(t, ssh, want)
 	}
@@ -76,4 +77,33 @@ func TestDeployKeysScopeAndSecrecy(t *testing.T) {
 	}
 	known := asText(runnerDefaults(t)["github_runner_deploy_known_hosts"])
 	assert.Contains(t, known, "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n")
+}
+
+// A deploy key's ssh alias pins post-quantum key exchange only (GitHub's sshd offers mlkem768x25519-sha256 and
+// sntrup761, while macOS's /etc/ssh/crypto.conf puts classical ecdh-sha2-nistp256 first), intersected across every ssh
+// client on the machine before ~/.ssh is touched so an older /usr/bin/ssh (OpenSSH 9.0..9.8: sntrup761@openssh.com)
+// still reads ~/.ssh/config and a classical or empty intersection is refused before any write.
+func TestDeployKeysPinPostQuantumKex(t *testing.T) {
+	t.Parallel()
+	d := runnerDefaults(t)
+	assert.Equal(t, "{{ nova_sshd_kex | default(['mlkem768x25519-sha256', 'sntrup761x25519-sha512', 'sntrup761x25519-sha512@openssh.com']) }}",
+		asText(d["github_runner_deploy_kex"]))
+	assert.Equal(t, "{{ nova_ssh_names_clients | default(['ssh', '/usr/bin/ssh']) }}",
+		asText(d["github_runner_deploy_ssh_clients"]))
+
+	tasks := roleTaskFile(t, "deploy-keys.yml")
+	qkex := runnerTask(t, tasks, "the key exchange algorithms every ssh client on this machine knows (deploy keys)")
+	assert.Equal(t, false, qkex["check_mode"], "read under --check too")
+	assert.Equal(t, false, qkex["changed_when"])
+	cmd := qkex["ansible.builtin.command"].(map[string]any)
+	assert.Equal(t, false, cmd["expand_argument_vars"])
+	assert.Contains(t, asText(cmd["argv"]), "github_runner_deploy_ssh_clients")
+	assert.Contains(t, asText(qkex["vars"].(map[string]any)["github_runner_deploy_qkex_script"]), "-Q kex")
+
+	guardName := "every ssh client on this machine shares a post-quantum key exchange for deploy keys"
+	guard := runnerTask(t, tasks, guardName)["ansible.builtin.assert"].(map[string]any)
+	assert.Less(t, taskIndex(tasks, guardName), taskIndex(tasks, "the runner login's ~/.ssh"), "refused before anything changes")
+	that := fmt.Sprint(guard["that"])
+	assert.Contains(t, that, "github_runner_deploy_kex_common | length > 0")
+	assert.Contains(t, that, "mlkem768x25519-sha256|sntrup761x25519-sha512(@openssh[.]com)?")
 }
