@@ -235,7 +235,13 @@ func TestDiskCleanRefusesOptNova(t *testing.T) {
 	c := fileText(t, "roles/health/files/nova-disk-clean")
 	assert.Contains(t, c, `case "$1/" in /opt/nova/*) return 0 ;; esac`)
 	assert.Contains(t, c, `case /opt/nova/ in "$1"/*) [ "$1" != / ] && return 0 ;; esac`)
-	for _, want := range []string{"  refused_opt_nova \"$d\" && continue\n  [ -d \"$d\" ] || continue", "  refused_opt_nova \"$c\" && continue", "  refused_opt_nova \"$r\" && continue", "refused_opt_nova \"$work_home\"; then work_home=; fi"} {
+	for _, want := range []string{
+		"  refused_opt_nova \"$d\" && continue\n  [ -d \"$d\" ] || continue",
+		"  refused_opt_nova \"$c\" && continue",
+		"  refused_opt_nova \"$r\" && continue",
+		"    touches_opt_nova \"$cr\" && continue\n    [ -d \"$c\" ]",
+		"refused_opt_nova \"$work_home\"; then work_home=; fi",
+	} {
 		assert.Contains(t, c, want)
 	}
 }
