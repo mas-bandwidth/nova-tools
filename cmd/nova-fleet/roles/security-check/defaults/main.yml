@@ -1,0 +1,47 @@
+---
+# security-check.yml's defaults (cmd/nova-fleet/README.md, "security-check"). Read by
+# roles/security-check/templates/expected.conf.j2 into /etc/nova-security/expected.conf, which
+# /usr/local/sbin/nova-security-check checks the machine against every hour.
+
+# What each machine is expected to hold, by inventory name; a machine with no entry stops the play. Each entry:
+#   logins:   the logins with uid >= nova_security_check_min_uid and a shell that may exist
+#   sudoers:  the files that may be in /etc/sudoers.d, each with the SHA-256 of its content (README is always allowed)
+#   sudoers_main: the SHA-256 of /etc/sudoers
+#   sudo_members: the members the groups sudo, admin and wheel may have, as <group>:<login>
+#   public:   the <port>/<proto> sockets that may listen on an address that is not loopback, link-local or the tailnet's
+#   public_procs: <process>/<proto> whose listeners may be on any port (a daemon whose ports are random)
+#   firewall: ufw (active, incoming denied by default), nft (an input chain with policy drop) or none
+#   recovery_units, recovery_test (optional): this machine's own, in place of the defaults below
+# Example (a vars file given with -e @<file>):
+#   nova_security_check_expect:
+#     bench-1: { logins: [alice], sudoers: { 90-alice: <sha256> }, sudoers_main: <sha256>, sudo_members: ["sudo:alice"],
+#                public: [41641/udp, 68/udp, 22/tcp], firewall: ufw }
+nova_security_check_expect: {}
+
+# The user key types an authorized_keys line may have: the post-quantum ones sshd.yml adds, in both spellings.
+nova_security_check_pq_types: "{{ nova_sshd_pubkey_spellings }}"
+# The user key types the main sshd must accept: a fleet client offers these names.
+nova_security_check_sshd_accepts: "{{ nova_sshd_pubkey_add }}"
+# authorized_keys files checked beside each login's ~/.ssh/authorized_keys, authorized_keys2 and the main sshd's
+# AuthorizedKeysFile.
+nova_security_check_key_files: [/etc/ssh/recovery_authorized_keys]
+# The main sshd's unit: the first of these that is active (or whose .socket is), with its ExecStart's binary and -f.
+nova_security_check_main_sshd: [nova-sshd.service, ssh.service, sshd.service]
+# The recovery sshd (recovery-sshd.yml): one of the units active and a listener on the port; an empty unit list checks
+# no recovery sshd (an entry may set recovery_units: [] for a machine without one, such as WSL).
+# nova_security_check_recovery_test, "<binary> <config>", is run as `<binary> -t -f <config>` (an entry may set its own
+# recovery_test); empty tests the ExecStart of the active unit's service instead.
+nova_security_check_recovery_units: [nova-recovery-sshd.socket, nova-recovery-sshd.service]
+nova_security_check_recovery_port: 2022
+nova_security_check_recovery_test: "{{ nova_recovery_root }}/openssh-{{ nova_openssh_version }}/sbin/sshd /etc/ssh/recovery_sshd_config"
+nova_security_check_min_uid: 1000
+
+# The hourly timer's random delay (spreads the fleet's runs; a guess at what keeps them apart).
+nova_security_check_delay: 5min
+
+# Push to a Gatus external endpoint: the Gatus base URL (empty: no push), the endpoint key (Gatus's <group>_<name>,
+# lower case), and the environment variable of the control node holding the push key. Each machine gets its own token,
+# sha256("<key>:<machine>"), so one machine cannot push for another; the Gatus side derives the same.
+nova_security_check_push_url: ""
+nova_security_check_push_endpoint: "security_{{ inventory_hostname }}"
+nova_security_check_push_key_env: NOVA_SECURITY_CHECK_PUSH_KEY

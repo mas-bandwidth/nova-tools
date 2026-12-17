@@ -337,6 +337,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `sdk-toolchain` | the pinned language toolchains in each bench and runner login's `~/sdk` (Go, Node, Dart, Erlang/Elixir, Java, .NET 10 and 8, linters, fuzzers, provers), Rust through a pinned rustup; as the login, only what is missing. `join` runs it for a bench or runner | nothing; `-l` the machines |
 | `trial-assets` | what schema's benchmark trial walls read on each bench: `~/schema-referee` (the private schema-referee repository at a commit, copied out from the control node, mode 0700) and, in the login's SDK, an offline Go module cache and a coursier cache (exactly its lock's artifacts, each by SHA-256) for schema (bench group) | `nova_schema_referee_ref` and `nova_schema_ref` (each a 40-hex commit; no default) unless `nova_trial_parts=coursier`; `gh` on the control node logged in with read access to both repositories; `sdk-toolchain` run first |
 | `seat` | each machine's seat in the secrets store (all machines but plain Windows and managed ones) | `nova_seal_store` |
+| `security-check` | an hourly read-only check on every Linux machine: post-quantum keys only in every authorized_keys file, the main sshd (and that it takes the post-quantum key type) and the recovery sshd, logins and sudoers files, public listeners and the firewall, against the expected values given; a status file, an optional push to Gatus, and a red machine fails by name (all machines; a Mac is skipped) | `nova_security_check_expect` (`-e @<vars file>`); for the push, `nova_security_check_push_url` and its key in the environment |
 | `secrets-refresh` | the control node's encrypted store pushed to every machine (but plain Windows and managed ones) with `ansible.posix.synchronize` (`verify_host: true`, no `.git`, stale files deleted, 0700/0600); no machine runs a timer (pull mode is retired; one left is removed) | `nova_seal_store` (the control node's clone) to push |
 | `services` | one supervised unit per service record, on the machine the record names (bench, runner and services groups) | the inventory's `nova_services` |
 | `ssh-names` | `ssh <machine>` by its tailnet name: each login's ssh config and the fleet's host keys from the record, then every machine-to-machine login checked refused and the control node's checked open (all machines; one asleep or away is reported offline) | nothing |
@@ -1847,7 +1848,7 @@ one. On a Mac machine, open the Tailscale app once at its console and approve it
    hosts (`tcp:22`, `tcp:443`), the inky servers, and the monitoring host's Loki; nothing on another runner, nothing on
    the managed hosts, and no sshd but the git hosts'. The uptime monitor (`tag:uptime`: Gatus and ntfy) reaches only what it
    checks: the git hosts' `tcp:22` and `tcp:443`, the monitoring host's `tcp:443`, the managed hosts' `tcp:80` and `tcp:443`, the
-   control node's `tcp:6379` and `tcp:5432` (a connect check), and ICMP echo to the control node, runners, git and managed hosts. Each grant names the flow it serves. Its `tests` run on every
+   control node's `tcp:6379` and `tcp:5432` (a connect check), and ICMP echo to the control node, runners, git and managed hosts; runners, git and managed hosts reach it on `tcp:8080` alone, to push their `security-check` result to Gatus. Each grant names the flow it serves. Its `tests` run on every
    save, so a policy that lets a runner move sideways is refused by the API itself. No `nodeAttrs`: Funnel is granted
    to no one. Tailscale SSH rules are non-root only, `check` for people.
 
@@ -3018,6 +3019,65 @@ tailnet=<interface> dry=False watchdog=<interval> device=yes panic=<n> oops=<n> 
 `nova-netwatch@.timer` and `nova-watchdog-module.service` from `/etc/systemd/system`,
 `/etc/systemd/system.conf.d/90-nova-watchdog.conf` (then `systemctl daemon-reexec`) and
 `/etc/sysctl.d/91-nova-lockup.conf`.
+
+## security-check
+
+An hourly, read-only check of each Linux machine's ssh keys, sshd, logins, public listeners and firewall, which fails
+by name: no person has to remember to look. The play installs `/usr/local/sbin/nova-security-check`, its expected
+values `/etc/nova-security/expected.conf` (from `nova_security_check_expect`) and `nova-security-check.timer`
+(`OnCalendar=hourly`, `RandomizedDelaySec` `nova_security_check_delay`, `Persistent`), runs the check once through
+`nova-security-check.service` and prints
+
+```
+SECURITY-CHECK <machine> status=<green|red> findings=<n> at=<time> push=<on|off>
+```
+
+A red machine then fails the play with each finding, and so does a run whose unit exited non-zero (`SECURITY-CHECK RED host=<machine>: <check>: <detail> | ...`).
+A machine that is not Linux prints `SECURITY-CHECK SKIPPED`. The check changes nothing on the machine but
+`/var/lib/nova-security/status.json`, and the play writes only its own files: it never touches an authorized_keys
+file, an sshd config, a login or a firewall rule. Each finding is red:
+
+| Check | Red when |
+|---|---|
+| `keys` | a line of an authorized_keys file has a key type not in `nova_security_check_pq_types` (default: the post-quantum types `sshd` adds, in both spellings), or no type the check can read; or the file is a symlink, FIFO or anything but a regular file (never opened, so a planted FIFO cannot hang the check). The files: each passwd login's `~/.ssh/authorized_keys` and `authorized_keys2`, the main sshd's `AuthorizedKeysFile` as it applies to that login (its Match blocks included; a login with no home keeps its absolute, non-`%h` paths), and `nova_security_check_key_files`. A finding names the file, line, type and comment, never the key. |
+| `sshd` | no unit of `nova_security_check_main_sshd` is active (or its `.socket`); its ExecStart binary or `-f` config is missing; `sshd -t` fails; `sshd -T -C user=<login>,host=<machine>,addr=127.0.0.1` sets an `AuthorizedKeysCommand` for any login; or root's does not list each of `nova_security_check_sshd_accepts` in `pubkeyacceptedalgorithms`, so a client offering that type cannot log in; or a Match block, in the config or a file it Includes (or an Include inside a Match), sets `AuthorizedKeysFile`, `AuthorizedKeysCommand`, `PubkeyAcceptedAlgorithms`, `AuthorizedPrincipalsFile`, `AuthorizedPrincipalsCommand` or `TrustedUserCAKeys`, since `-C` sees one arrival only |
+| `recovery` | no unit of `nova_security_check_recovery_units` is active, nothing listens on tcp `nova_security_check_recovery_port`, a connection to it gets no `SSH-2.0-` banner, a host key its `sshd -T` names is missing, or the recovery sshd fails `-t -f`: `nova_security_check_recovery_test` (`<binary> <config>`, default recovery-sshd's build and config), or, set empty, the ExecStart of the active unit's service (`<name>@.service` for a socket, whose port systemd holds even when the sshd behind it is broken). An entry may set its own `recovery_units` (`[]` for a machine without a recovery sshd) and `recovery_test`. |
+| `logins` | a login with uid at least `nova_security_check_min_uid` (65534 aside) and a shell is not in the entry's `logins`; a login other than root has uid 0; `/etc/sudoers` does not have the entry's `sudoers_main` SHA-256; a file of `/etc/sudoers.d` (README aside) is not in the entry's `sudoers` or not its SHA-256 there; a member of the group `sudo`, `admin` or `wheel` is not in the entry's `sudo_members` (`<group>:<login>`) |
+| `public` | a tcp or udp socket listens on an address that is not loopback, link-local or the tailnet's (100.64.0.0/10, fd7a:115c:a1e0::/48, or bound to tailscale0) and its `<port>/<proto>` is not in the entry's `public`, nor its process and protocol in the entry's `public_procs` (`<process>/<proto>`, for a daemon whose ports are random, such as `tailscaled/udp`) |
+| `firewall` | the entry's `firewall` is `ufw` and ufw is inactive or does not deny incoming by default, or `nft` and no input chain has policy drop (`none` checks nothing) |
+| `config` | the expected values are missing or hold an unknown line |
+| `push` | a push to Gatus (below) failed: the run is red, so the status file never says green for a run Gatus did not hear |
+
+Each machine needs an entry in `nova_security_check_expect`, given in a vars file; a machine without one stops the
+play by name:
+
+```yaml
+nova_security_check_expect:
+  bench-1:
+    logins: [alice]
+    sudoers: { 90-alice: <sha256 of the file> }
+    sudoers_main: <sha256 of /etc/sudoers>
+    sudo_members: ["sudo:alice"]
+    public: [41641/udp, 68/udp, 22/tcp]
+    firewall: ufw
+```
+
+With `nova_security_check_push_url` (a Gatus base URL) each run also posts its result to the Gatus external endpoint
+`nova_security_check_push_endpoint` (default `security_<machine>`): `success=true`, or `success=false` with the count
+and first findings. Give the endpoint a heartbeat of about two runs, so a machine that stops checking reads red too. Each
+machine gets its own token, `sha256("<key>:<machine>")` from the control node's `nova_security_check_push_key_env`
+(default `NOVA_SECURITY_CHECK_PUSH_KEY`), in `/etc/nova-security/push.header` (root 0600, handed to curl as a header
+file, so it is on no command line); the Gatus side derives the same, and one machine cannot push for another. A
+failed push is a `push` finding.
+
+```
+nova-fleet security-check --check -- -e @<vars file> -l bench-1
+nova-secrets exec --only NOVA_SECURITY_CHECK_PUSH_KEY -- nova-fleet security-check -- -e @<vars file>
+```
+
+On a machine, `systemctl start nova-security-check.service` runs the check now (the unit fails when the machine is
+red) and `cat /var/lib/nova-security/status.json` reads the last result:
+`{"host":...,"checked_at":...,"epoch":...,"status":"green|red","findings":[{"check":...,"detail":...}]}`.
 
 ## audit
 
