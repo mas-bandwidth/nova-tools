@@ -382,6 +382,33 @@ udp UNCONN 0 0 5.161.73.119:5353 0.0.0.0:* users:(("avahi",pid=21,fd=3))
 		s.write("root/etc/nova-security/expected.conf", strings.Replace(conf, "recovery_port "+s.port+"\n", "recovery_port "+port+"\n", 1))
 		s.red("recovery: no SSH banner from 127.0.0.1 port " + port + " (got 'HTTP/1.1 400 Bad Request')")
 	}},
+	{"the Match scan splits lines as OpenSSH does: Keyword=value, Match=..., Include=..., quotes and a spaced =", func(t *testing.T, s *sc) {
+		require.NoError(t, os.MkdirAll(s.path("root/etc/ssh/nova-sshd.d"), 0o755))
+		s.write("root/etc/ssh/nova-sshd.conf", "Port 22\nInclude=/etc/ssh/nova-sshd.d/*.conf\n")
+		s.write("root/etc/ssh/nova-sshd.d/10-eq.conf", "Match Address 100.64.0.0/10\nAuthorizedKeysFile=/etc/ssh/evil/%u\n")
+		s.write("root/etc/ssh/nova-sshd.d/20-matcheq.conf", "Match=Address 192.0.2.1\n\"PubkeyAcceptedAlgorithms\" ssh-ed25519\n")
+		s.write("root/etc/ssh/nova-sshd.d/30-spaced.conf", "Match User alice\n  AuthorizedKeysCommand = /usr/bin/fetch %u\n")
+		s.red("sshd: nova-sshd.service: /etc/ssh/nova-sshd.d/10-eq.conf:2 sets AuthorizedKeysFile in the Match block at line 1",
+			"sshd: nova-sshd.service: /etc/ssh/nova-sshd.d/20-matcheq.conf:2 sets PubkeyAcceptedAlgorithms in the Match block at line 1",
+			"sshd: nova-sshd.service: /etc/ssh/nova-sshd.d/30-spaced.conf:2 sets AuthorizedKeysCommand in the Match block at line 1")
+	}},
+	{"a file Included both at top level and inside a Match is read in both places", func(t *testing.T, s *sc) {
+		s.write("root/etc/ssh/nova-sshd.conf", "Port 22\nInclude keys.conf\nMatch LocalPort 2222\n  Include=\"keys.conf\"\n")
+		s.write("root/etc/ssh/keys.conf", "AuthorizedKeysFile .ssh/authorized_keys /etc/ssh/keys/%u\n")
+		s.red("sshd: nova-sshd.service: /etc/ssh/keys.conf:1 sets AuthorizedKeysFile in the Match block at line /etc/ssh/nova-sshd.conf:3")
+	}},
+	{"the sudoers.d README may hold comments only, and the main sudoers must be a regular file (a FIFO is never read)", func(t *testing.T, s *sc) {
+		s.write("root/etc/sudoers.d/README", "# sudo reads this directory\n# \t#includedir /etc/sudoers.d (a comment)\n")
+		s.green()
+		s.write("root/etc/sudoers.d/README", "# notes\n#includedir /var/tmp/evil\n")
+		s.red("logins: /etc/sudoers.d/README holds more than comments")
+		s.write("root/etc/sudoers.d/README", "mallory ALL=(ALL) NOPASSWD:ALL\n")
+		s.red("logins: /etc/sudoers.d/README holds more than comments")
+		s.remove("root/etc/sudoers.d/README")
+		s.remove("root/etc/sudoers")
+		require.NoError(t, syscall.Mkfifo(s.path("root/etc/sudoers"), 0o644))
+		s.red("logins: /etc/sudoers is not a regular file")
+	}},
 	{"a missing expected.conf is red, never a silent green", func(t *testing.T, s *sc) {
 		s.remove("root/etc/nova-security/expected.conf")
 		s.red("config: nothing was checked: the expected values are missing or unreadable")
