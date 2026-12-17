@@ -480,3 +480,65 @@ func TestSSHDPublicHostKeyIsReadableBeforeItIsRead(t *testing.T) {
 	require.NoError(t, err)
 	assert.Less(t, strings.Index(string(b), "- name: its public half readable"), strings.Index(string(b), "- name: its public half\n"))
 }
+
+// Macs keep Apple's own sshd: openssh.yml leaves Darwin untouched, and sshd.yml checks before touching any config that
+// /System/Library/LaunchDaemons/ssh.plist runs Apple's /usr/sbin/sshd through /usr/libexec/sshd-keygen-wrapper,
+// /usr/sbin/sshd is a regular executable file (never a symlink), and no custom sshd LaunchDaemon or /opt/nova/openssh*
+// install exists on macOS.
+func TestSSHDMacKeepsApplesOwnSSHD(t *testing.T) {
+	t.Parallel()
+	ob, err := os.ReadFile("openssh.yml")
+	require.NoError(t, err)
+	var oPlays []map[string]any
+	require.NoError(t, yaml.Unmarshal(ob, &oPlays))
+	require.Len(t, oPlays, 1)
+	var leftFact, leftEnd map[string]any
+	for _, raw := range anyList(oPlays[0]["tasks"]) {
+		task := raw.(map[string]any)
+		switch asText(task["name"]) {
+		case "why this machine is left":
+			leftFact = task
+		case "left machines end here":
+			leftEnd = task
+		}
+	}
+	require.NotNil(t, leftFact)
+	require.NotNil(t, leftEnd)
+	assert.Contains(t, asText(leftFact["ansible.builtin.set_fact"].(map[string]any)["openssh_left"]), "ansible_facts['system'] == 'Darwin'")
+	assert.Equal(t, "end_host", leftEnd["ansible.builtin.meta"])
+
+	vars := sshdPlay(t)["vars"].(map[string]any)
+	script := asText(vars["sshd_macos_apple_script"])
+	require.NotEmpty(t, script, "sshd.yml lacks sshd_macos_apple_script")
+	for _, want := range []string{
+		"/System/Library/LaunchDaemons/ssh.plist",
+		"/usr/libexec/sshd-keygen-wrapper",
+		"/usr/sbin/sshd",
+		"/Library/LaunchDaemons",
+		"com.nova.sshd-guard.plist",
+		"/opt/nova",
+	} {
+		assert.Contains(t, script, want)
+	}
+
+	names := sshdOrder(t)
+	all := sshdAllTasks(t)
+	check := all["a Mac runs Apple's own sshd, never a custom build"]
+	require.NotNil(t, check)
+	assert.Equal(t, "ansible_facts['system'] == 'Darwin'", check["when"])
+	assert.Equal(t, false, check["check_mode"], "checked under --check too")
+	cmd := check["ansible.builtin.command"].(map[string]any)
+	assert.Equal(t, false, cmd["expand_argument_vars"])
+
+	must := all["this Mac keeps Apple's sshd (no custom sshd on macOS)"]
+	require.NotNil(t, must)
+	assert.Equal(t, "ansible_facts['system'] == 'Darwin'", must["when"])
+	assert.Equal(t, "sshd_macos_apple.rc == 0", must["ansible.builtin.assert"].(map[string]any)["that"])
+	assert.Contains(t, asText(must["ansible.builtin.assert"].(map[string]any)["fail_msg"]), "SSHD CUSTOM-MACOS")
+
+	candIdx := sshdIndex(t, names, "the candidate config, checked whole by sshd before anything is installed")
+	installIdx := sshdIndex(t, names, "set, checked, and kept only if a fresh connection gets in post-quantum by key")
+	assert.Less(t, sshdIndex(t, names, "a Mac runs Apple's own sshd, never a custom build"), candIdx)
+	assert.Less(t, sshdIndex(t, names, "this Mac keeps Apple's sshd (no custom sshd on macOS)"), candIdx)
+	assert.Less(t, sshdIndex(t, names, "this Mac keeps Apple's sshd (no custom sshd on macOS)"), installIdx)
+}

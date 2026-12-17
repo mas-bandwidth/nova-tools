@@ -176,3 +176,24 @@ func TestFunctionalJoinAuthorizesExactlyTheFirstKeysAndTheControlNode(t *testing
 		})
 	}
 }
+
+// OpenSSH 10.6's standard ssh-mldsa44-ed25519 key works as the control node's key (from ssh-add -L or
+// nova_control_ssh_pubkey, and through join's authorized_key task), while 10.5's retired @openssh.com spelling stops.
+func TestFunctionalControlKeyAcceptsPostQuantumMLDSA44(t *testing.T) {
+	t.Parallel()
+	const retiredPQ = "ssh-mldsa44-ed25519@openssh.com AAAAE3NzaC1tbGRzYTQ0LWVkMjU1MTkAAAVAZuBa8LezcHj0k1NNarJYNGQ5 control@node"
+	r := newPlayRun(t)
+	require.NoError(t, os.WriteFile(r.agent, []byte(testControlKeyMLDSA44+"\n"), 0o600))
+	out, err := r.play(t, nil, false, controlKeyTasks)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, `"msg": "KEY=`+testControlKeyMLDSA44+`"`)
+
+	out, err = r.play(t, nil, false, controlKeyTasks, "-e", "nova_control_ssh_pubkey='"+testControlKeyMLDSA44+"'")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, `"msg": "KEY=`+testControlKeyMLDSA44+`"`)
+
+	out, err = r.play(t, nil, false, controlKeyTasks, "-e", "nova_control_ssh_pubkey='"+retiredPQ+"'")
+	require.Error(t, err, out)
+	assert.Contains(t, out, "CONTROLKEY STOP localhost: no one public key for the control node to log in with")
+	assert.NotContains(t, out, "KEY=")
+}

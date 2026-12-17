@@ -23,7 +23,7 @@
 
 - name: the control node has one public key to authorize
   ansible.builtin.assert:
-    that: nova_control_key is match('^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh[.]com|sk-ecdsa-sha2-nistp256@openssh[.]com) AAAA[A-Za-z0-9+/=]+( [ -~]*)?$')
+    that: nova_control_key is match('^(ssh-mldsa44-ed25519|ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh[.]com|sk-ecdsa-sha2-nistp256@openssh[.]com) AAAA[A-Za-z0-9+/=]+( [ -~]*)?$')
     fail_msg: >-
       CONTROLKEY STOP {{ inventory_hostname }}: no one public key for the control node to log in with ({{ controlkey_why }});
       nothing was changed. Give the key this node logs in with as -e nova_control_ssh_pubkey='ssh-ed25519 AAAA... you@control',

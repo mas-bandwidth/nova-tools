@@ -1,14 +1,35 @@
 ---
-# `ssh localhost` as the runner login on a Mac (cmd/nova-fleet/README.md, "ssh localhost"). A Mac's runners run as the
-# fleet login, and CI jobs reach the machine they run on over `ssh localhost` (nexus's link tests). A key of its own,
-# ~/.ssh/nova-localhost, made here on the machine and never leaving it, authorized for loopback only
-# (from="127.0.0.1,::1"), so it lets nothing in from another machine: the fleet's refusal of machine-to-machine logins
-# (ssh-names) is unchanged. ssh offers it, with the machine's own host key, to localhost alone. Then a real
-# `ssh localhost true` as the login proves it. A Mac's runner login of its own (macos-login.yml) has its home written as
-# itself, and its key authorized in a file of root's that sshd reads for it alone, which no job can add a key to.
+# `ssh localhost` as the runner login on a Mac or the fleet login on a Linux bench (cmd/nova-fleet/README.md, "ssh
+# localhost"). A key of its own, ~/.ssh/nova-localhost (OpenSSH 10.6's post-quantum mldsa44-ed25519), made here on the
+# machine and never leaving it, authorized for loopback only (from="127.0.0.1,::1"), so it lets nothing in from another
+# machine: the fleet's refusal of machine-to-machine logins (ssh-names) is unchanged. An older classical nova-localhost
+# key pair and any older nova-localhost@ lines in authorized_keys are replaced. ssh offers it, with the machine's own
+# host key, to localhost alone. Then a real `ssh localhost true` as the login proves it. A Mac's runner login of its own
+# (macos-login.yml) has its home written as itself, and its key authorized in a file of root's that sshd reads for it
+# alone, which no job can add a key to.
 - name: whose ssh localhost this is
   ansible.builtin.set_fact:
     github_runner_ssh_localhost_other: "{{ github_runner_user != ansible_facts['user_id'] }}"
+
+- name: the key types this machine's ssh clients know (ssh localhost)
+  ansible.builtin.command:
+    argv: ["{{ item }}", -Q, key]
+  loop: [ssh, /usr/bin/ssh]
+  register: github_runner_ssh_localhost_q
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  become: "{{ github_runner_ssh_localhost_other }}"
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
+
+- name: this machine's OpenSSH knows ssh-mldsa44-ed25519 (ssh localhost)
+  ansible.builtin.assert:
+    quiet: true
+    that: "'ssh-mldsa44-ed25519' in (github_runner_ssh_localhost_q.results[0].stdout_lines | default([]))"
+    fail_msg: >-
+      SSH-LOCALHOST {{ inventory_hostname }}: its OpenSSH on PATH does not know ssh-mldsa44-ed25519 (OpenSSH 10.6 or
+      later does; on Linux run: nova-fleet openssh -- -l {{ inventory_hostname }}; on macOS update to 27.3 26C60 or later)
 
 - name: the runner login's ~/.ssh (ssh localhost)
   ansible.builtin.file: { path: "{{ github_runner_home }}/.ssh", state: directory, mode: "0700" }
@@ -16,9 +37,42 @@
   become_user: "{{ github_runner_user }}"
   vars: { ansible_pipelining: true }
 
+- name: the existing loopback key, if any (ssh localhost)
+  ansible.builtin.stat: { path: "{{ github_runner_ssh_localhost_key }}" }
+  register: github_runner_ssh_localhost_priv
+  become: "{{ github_runner_ssh_localhost_other }}"
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
+
+- name: the existing loopback key's public half, if any (ssh localhost)
+  ansible.builtin.slurp: { src: "{{ github_runner_ssh_localhost_key }}.pub" }
+  register: github_runner_ssh_localhost_old_pub
+  check_mode: false
+  failed_when: false
+  become: "{{ github_runner_ssh_localhost_other }}"
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
+
+- name: whether the loopback key is already ssh-mldsa44-ed25519 (ssh localhost)
+  ansible.builtin.set_fact:
+    github_runner_ssh_localhost_is_pq: >-
+      {{ (github_runner_ssh_localhost_priv.stat.isreg | default(false)) and
+         (((github_runner_ssh_localhost_old_pub.content | default('') | b64decode | trim).split(' ')[:2] | join(' '))
+          is match('^ssh-mldsa44-ed25519 AAAA[A-Za-z0-9+/=]+$')) }}
+
+- name: an older non-post-quantum loopback key, removed before mldsa44-ed25519 is made (ssh localhost)
+  ansible.builtin.file: { path: "{{ item }}", state: absent }
+  loop:
+    - "{{ github_runner_ssh_localhost_key }}"
+    - "{{ github_runner_ssh_localhost_key }}.pub"
+  become: "{{ github_runner_ssh_localhost_other }}"
+  become_user: "{{ github_runner_user }}"
+  vars: { ansible_pipelining: true }
+  when: not (github_runner_ssh_localhost_is_pq | bool)
+
 - name: the loopback key (ssh localhost)
   ansible.builtin.command:
-    argv: [ssh-keygen, -q, -t, ed25519, -N, "", -C, "nova-localhost@{{ inventory_hostname }}", -f, "{{ github_runner_ssh_localhost_key }}"]
+    argv: [ssh-keygen, -q, -t, mldsa44-ed25519, -N, "", -C, "nova-localhost@{{ inventory_hostname }}", -f, "{{ github_runner_ssh_localhost_key }}"]
     creates: "{{ github_runner_ssh_localhost_key }}"
   become: "{{ github_runner_ssh_localhost_other }}"
   become_user: "{{ github_runner_user }}"
@@ -28,7 +82,7 @@
   ansible.builtin.slurp: { src: "{{ item }}" }
   loop:
     - "{{ github_runner_ssh_localhost_key }}.pub"
-    - /etc/ssh/ssh_host_ed25519_key.pub
+    - "{{ github_runner_ssh_localhost_host_pub }}"
   register: github_runner_ssh_localhost_read
   check_mode: false
   failed_when: false
@@ -45,17 +99,33 @@
 - name: the loopback key, planned
   ansible.builtin.debug:
     msg: >-
-      SSH-LOCALHOST-PLAN {{ inventory_hostname }} {{ github_runner_user }}: the key is made and authorized for loopback on a
+      SSH-LOCALHOST-PLAN {{ inventory_hostname }} {{ github_runner_user }}: the ssh-mldsa44-ed25519 key is made and authorized for loopback on a
       run (check: nothing changed)
-  when: ansible_check_mode and github_runner_ssh_localhost_pub | length == 0
+  when: ansible_check_mode and not (github_runner_ssh_localhost_is_pq | bool)
+
+- name: the loopback key is ssh-mldsa44-ed25519 (ssh localhost)
+  ansible.builtin.assert:
+    quiet: true
+    that: github_runner_ssh_localhost_pub is match('^ssh-mldsa44-ed25519 AAAA[A-Za-z0-9+/=]+$')
+    fail_msg: >-
+      SSH-LOCALHOST {{ inventory_hostname }}: {{ github_runner_ssh_localhost_key }}.pub is not one ssh-mldsa44-ed25519
+      public key line
+  when: not ansible_check_mode
 
 - name: the machine's ed25519 host key is there (ssh localhost)
   ansible.builtin.assert:
     quiet: true
     that: github_runner_ssh_localhost_hostkey is match('^ssh-ed25519 AAAA[A-Za-z0-9+/=]+$')
     fail_msg: >-
-      SSH-LOCALHOST {{ inventory_hostname }}: no ed25519 host key in /etc/ssh/ssh_host_ed25519_key.pub; is Remote Login
-      (sshd) on? run: ssh {{ inventory_hostname }} ls -l /etc/ssh/ssh_host_ed25519_key.pub
+      SSH-LOCALHOST {{ inventory_hostname }}: no ed25519 host key in {{ github_runner_ssh_localhost_host_pub }}; is Remote Login
+      (sshd) on? run: ssh {{ inventory_hostname }} ls -l {{ github_runner_ssh_localhost_host_pub }}
+
+- name: any older loopback key lines, removed from authorized_keys (ssh localhost)
+  ansible.builtin.lineinfile:
+    path: "{{ github_runner_home }}/.ssh/authorized_keys"
+    state: absent
+    regexp: '^(?!from="127\.0\.0\.1,::1" {{ github_runner_ssh_localhost_pub | regex_escape }} nova-localhost@{{ inventory_hostname | regex_escape }}$).* nova-localhost@'
+  when: github_runner_ssh_localhost_pub is match('^ssh-mldsa44-ed25519 AAAA[A-Za-z0-9+/=]+$') and not github_runner_ssh_localhost_other | bool
 
 - name: the loopback key, authorized from loopback only (ssh localhost)
   ansible.builtin.lineinfile:
@@ -64,7 +134,7 @@
     mode: "0600"
     regexp: ' nova-localhost@'
     line: 'from="127.0.0.1,::1" {{ github_runner_ssh_localhost_pub }} nova-localhost@{{ inventory_hostname }}'
-  when: github_runner_ssh_localhost_pub is match('^ssh-ed25519 AAAA[A-Za-z0-9+/=]+$') and not github_runner_ssh_localhost_other | bool
+  when: github_runner_ssh_localhost_pub is match('^ssh-mldsa44-ed25519 AAAA[A-Za-z0-9+/=]+$') and not github_runner_ssh_localhost_other | bool
 
 # A runner login of its own: sshd reads its keys from this file alone (macos-login.yml, AuthorizedKeysFile), root's.
 - name: the loopback key, authorized from loopback only in root's file (ssh localhost, a runner login of its own)
@@ -75,7 +145,7 @@
     group: wheel
     mode: "0644"
   become: true
-  when: github_runner_ssh_localhost_pub is match('^ssh-ed25519 AAAA[A-Za-z0-9+/=]+$') and github_runner_ssh_localhost_other | bool
+  when: github_runner_ssh_localhost_pub is match('^ssh-mldsa44-ed25519 AAAA[A-Za-z0-9+/=]+$') and github_runner_ssh_localhost_other | bool
 
 - name: the machine's own host key, for localhost (ssh localhost)
   ansible.builtin.copy:
@@ -86,7 +156,9 @@
   become_user: "{{ github_runner_user }}"
   vars: { ansible_pipelining: true }
 
-# First in the file, as deploy-keys.yml's block: ssh takes the first value it reads. Match all closes the Host block.
+# First in the file, as deploy-keys.yml's block: ssh takes the first value it reads. On macOS /etc/ssh/crypto.conf
+# omits post-quantum public key types unless ~/.ssh/config adds +ssh-mldsa44-ed25519; on Linux /usr/local/bin/ssh
+# enables it by default while the distro's /usr/bin/ssh (10.2) would refuse a config naming it. Match all closes the block.
 - name: localhost offers the loopback key (ssh localhost)
   ansible.builtin.blockinfile:
     path: "{{ github_runner_home }}/.ssh/config"
@@ -99,6 +171,9 @@
         HostName localhost
         IdentityFile {{ github_runner_ssh_localhost_key }}
         IdentitiesOnly yes
+      {% if 'ssh-mldsa44-ed25519' in (github_runner_ssh_localhost_q.results[1].stdout_lines | default([])) %}
+        PubkeyAcceptedAlgorithms +ssh-mldsa44-ed25519
+      {% endif %}
         UserKnownHostsFile {{ github_runner_ssh_localhost_key }}.known_hosts
         StrictHostKeyChecking yes
         BatchMode yes

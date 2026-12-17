@@ -900,7 +900,7 @@ the feature fails it, and the run fails with `CASEFOLD-MISSING` unless a directo
 
 **ssh localhost.** On a Mac a job can reach its own machine over `ssh
 localhost` (nexus's link tests do). `github_runner_ssh_localhost` (default `true`) gives the runner login a key of its own,
-`~/.ssh/nova-localhost` (ed25519, made on the machine once, never leaving it), authorized in `~/.ssh/authorized_keys` from
+`~/.ssh/nova-localhost` (`mldsa44-ed25519`, made on the machine, never leaving it; an older classical key and its `authorized_keys` line are replaced), authorized in `~/.ssh/authorized_keys` from
 loopback only (`from="127.0.0.1,::1"`), so no other machine can use it and the fleet's refusal of machine-to-machine logins
 (ssh-names) holds (a runner login of its own: in root's `/etc/ssh/nova-runner-login/<login>.keys`, the only file sshd
 reads for it, and its home written as itself); a `Host localhost 127.0.0.1 ::1` block first in `~/.ssh/config` (closed by `Match all`) offers that
@@ -2198,7 +2198,7 @@ machine's OpenSSH cannot read (made by 10.5 under the old name) is moved to `<ke
 
 One machine at a time (`serial: 1`):
 
-1. The live config is read by `sshd -t`. One sshd refuses is reported (`SSHD <machine> LIVE-INVALID: ...`), and a
+1. On a Mac, Apple's own `sshd` must be the one that runs (`/System/Library/LaunchDaemons/ssh.plist` -> `/usr/libexec/sshd-keygen-wrapper` -> `/usr/sbin/sshd`, a regular executable file, with no custom `sshd` LaunchDaemon in `/Library/LaunchDaemons` beside `com.nova.sshd-guard.plist` and no `/opt/nova/openssh*` install: `SSHD CUSTOM-MACOS`), also under `--check`. Then the live config is read by `sshd -t`. One sshd refuses is reported (`SSHD <machine> LIVE-INVALID: ...`), and a
    `--check` run fails on it.
 2. The machine's OpenSSH must offer a post-quantum kex of `nova_sshd_kex` (`sntrup761x25519` from 9.0,
    `mlkem768x25519` from 9.9), else the run stops there naming the upgrade (`SSHD UPGRADE`) and changes nothing.

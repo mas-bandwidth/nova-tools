@@ -208,3 +208,126 @@ func TestFunctionalSSHNamesRevokesExactlyTheNamedKeys(t *testing.T) {
 	assert.Equal(t, `from="127.0.0.1" `+keep+"\nssh-unknowntype AAAAB3Nz notakey\n", string(b))
 	assert.Equal(t, "", run(""), "a second run removes nothing")
 }
+
+// sshdMacAppleScript extracts vars.sshd_macos_apple_script from sshd.yml so the exact shell task runs against fake
+// filesystem roots on Linux and macOS alike.
+func sshdMacAppleScript(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile("sshd.yml")
+	require.NoError(t, err)
+	var plays []map[string]any
+	require.NoError(t, yaml.Unmarshal(b, &plays))
+	require.Len(t, plays, 1)
+	vars, _ := plays[0]["vars"].(map[string]any)
+	script, _ := vars["sshd_macos_apple_script"].(string)
+	require.NotEmpty(t, script, "sshd.yml lacks vars.sshd_macos_apple_script")
+	return script
+}
+
+func TestFunctionalSSHDMacAppleSSHDCheck(t *testing.T) {
+	t.Parallel()
+	script := sshdMacAppleScript(t)
+
+	// Provide a plutil shim when running on Linux where /usr/bin/plutil is absent.
+	shimBin := t.TempDir()
+	if _, err := exec.LookPath("plutil"); err != nil {
+		plutil := filepath.Join(shimBin, "plutil")
+		require.NoError(t, os.WriteFile(plutil, []byte(`#!/usr/bin/env python3
+import plistlib, sys
+key = sys.argv[2]
+path = sys.argv[-1]
+with open(path, "rb") as f:
+    cur = plistlib.load(f)
+for part in key.split("."):
+    cur = cur[int(part)] if isinstance(cur, list) else cur[part]
+if not isinstance(cur, str):
+    sys.exit(1)
+print(cur)
+`), 0o755))
+	}
+
+	makeValidMacRoot := func(t *testing.T) string {
+		t.Helper()
+		root := t.TempDir()
+		for _, d := range []string{
+			"System/Library/LaunchDaemons",
+			"Library/LaunchDaemons",
+			"usr/libexec",
+			"usr/sbin",
+			"opt/nova",
+		} {
+			require.NoError(t, os.MkdirAll(filepath.Join(root, d), 0o755))
+		}
+		plist := `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.openssh.sshd</string>
+  <key>Program</key><string>/usr/libexec/sshd-keygen-wrapper</string>
+  <key>ProgramArguments</key>
+  <array><string>/usr/libexec/sshd-keygen-wrapper</string><string>-i</string></array>
+</dict>
+</plist>
+`
+		require.NoError(t, os.WriteFile(filepath.Join(root, "System/Library/LaunchDaemons/ssh.plist"), []byte(plist), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "usr/libexec/sshd-keygen-wrapper"), []byte("#!/bin/sh\nexec /usr/sbin/sshd \"$@\"\n"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "usr/sbin/sshd"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "Library/LaunchDaemons/com.nova.sshd-guard.plist"), []byte("<plist/>"), 0o644))
+		return root
+	}
+
+	runCheck := func(root string) (string, int) {
+		cmd := exec.Command("sh", "-u", "-c", script, "nova-macos-apple-sshd", root)
+		cmd.Env = append(os.Environ(), "PATH="+shimBin+":"+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		if ee, ok := err.(*exec.ExitError); ok {
+			return string(out), ee.ExitCode()
+		}
+		require.NoError(t, err)
+		return string(out), 0
+	}
+
+	// 1. Clean Apple sshd layout (with com.nova.sshd-guard.plist present) passes silently.
+	clean := makeValidMacRoot(t)
+	out, code := runCheck(clean)
+	assert.Equal(t, 0, code, out)
+	assert.Empty(t, out)
+
+	// 2. ssh.plist pointing at a custom sshd fails.
+	badPlist := makeValidMacRoot(t)
+	require.NoError(t, os.WriteFile(filepath.Join(badPlist, "System/Library/LaunchDaemons/ssh.plist"), []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>ProgramArguments</key><array><string>/opt/nova/openssh/sbin/sshd</string></array></dict></plist>`), 0o644))
+	out, code = runCheck(badPlist)
+	assert.NotEqual(t, 0, code)
+	assert.Contains(t, out, "ssh.plist")
+
+	// 3. /usr/libexec/sshd-keygen-wrapper not referencing /usr/sbin/sshd fails.
+	badWrap := makeValidMacRoot(t)
+	require.NoError(t, os.WriteFile(filepath.Join(badWrap, "usr/libexec/sshd-keygen-wrapper"), []byte("#!/bin/sh\nexec /usr/local/sbin/sshd\n"), 0o755))
+	out, code = runCheck(badWrap)
+	assert.NotEqual(t, 0, code)
+	assert.Contains(t, out, "sshd-keygen-wrapper")
+
+	// 4. /usr/sbin/sshd replaced by a symlink to /opt/nova, /usr/local, or /opt/homebrew fails.
+	badSym := makeValidMacRoot(t)
+	sshdPath := filepath.Join(badSym, "usr/sbin/sshd")
+	require.NoError(t, os.Remove(sshdPath))
+	require.NoError(t, os.Symlink("/opt/homebrew/sbin/sshd", sshdPath))
+	out, code = runCheck(badSym)
+	assert.NotEqual(t, 0, code)
+	assert.Contains(t, out, "usr/sbin/sshd")
+
+	// 5. Any custom *sshd*.plist or *openssh*.plist LaunchDaemon other than com.nova.sshd-guard.plist fails.
+	badDaemon := makeValidMacRoot(t)
+	require.NoError(t, os.WriteFile(filepath.Join(badDaemon, "Library/LaunchDaemons/com.nova.sshd.plist"), []byte("<plist/>"), 0o644))
+	out, code = runCheck(badDaemon)
+	assert.NotEqual(t, 0, code)
+	assert.Contains(t, out, "com.nova.sshd.plist")
+
+	// 6. Any /opt/nova/openssh* install on macOS fails.
+	badOpt := makeValidMacRoot(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(badOpt, "opt/nova/openssh-10.6p2"), 0o755))
+	out, code = runCheck(badOpt)
+	assert.NotEqual(t, 0, code)
+	assert.Contains(t, out, "openssh-10.6p2")
+}
