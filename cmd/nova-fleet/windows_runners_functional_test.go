@@ -78,7 +78,7 @@ case "$*" in
 	[ -f "$d/nodistro" ] && { printf 'NO-DISTRO machine-id=%s running=-\r\n' "$(arg -MachineId "$@")"; exit 6; }
 	printf 'WATCHDOG distro-a set task=WSL2 watchdog (distro-a) limit=PT5M dir=C:\\nova-watchdog\r\n'
 	printf 'UNATTENDED set sleep=off crash_autoreboot=1 wer_noui=1 tailscale_unattended=yes\r\n'
-	if [ "$(arg -WinSshPort "$@")" = 0 ]; then printf 'WINSSH set off service=disabled firewall=closed dsa=deleted\r\n'; exit 0; fi
+	if [ "$(arg -WinSshPort "$@")" = 0 ]; then printf 'WINSSH set off service=disabled firewall=closed dsa=deleted keys=deleted\r\n'; exit 0; fi
 	printf 'WINSSH set port=%s auth=key-only keys=1 firewall=tailscale service=running admin=winadmin\r\n' "$(arg -WinSshPort "$@")"
 	exit 0 ;;
 *"-Action install"*) printf 'INSTALL %s account=%s path=%s workflow=%s tools=%s\n' "$(arg -Dir "$@")" "$(arg -Account "$@")" "$(arg -PathList "$@")" "$(arg -Workflow "$@")" "$(arg -ToolDirs "$@")" >>"$log"; printf 'OK\r\n'; exit 0 ;;
@@ -605,7 +605,7 @@ func TestFunctionalWSLWatchdogAndWinSSH(t *testing.T) {
 		extra                     []string
 	}{
 		{"off by default", "0", "WINSSH-PLAN captain off service=disabled firewall=closed",
-			"WINSSH captain set off service=disabled firewall=closed dsa=deleted", nil},
+			"WINSSH captain set off service=disabled firewall=closed dsa=deleted keys=deleted", nil},
 		{"on with a port", "2222", "WINSSH-PLAN captain port=2222",
 			"WINSSH captain set port=2222 auth=key-only keys=1 firewall=tailscale service=running",
 			[]string{"-e", "github_runner_win_sshd_port=2222"}},

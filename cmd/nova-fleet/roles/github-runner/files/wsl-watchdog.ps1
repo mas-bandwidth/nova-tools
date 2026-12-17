@@ -14,11 +14,11 @@
 #            OpenSSH sshd on -WinSshPort with key-only auth, host private keys and administrators_authorized_keys
 #            sealed to SYSTEM and Administrators, and a Windows Firewall rule scoped to the tailnet
 #            (100.64.0.0/10,fd7a:115c:a1e0::/48); -WinSshPort 0 (the play default) instead stops and
-#            disables sshd and removes that rule; either way a DSA host key is deleted:
+#            disables sshd, removes that rule, and purges administrators_authorized_keys; either way a DSA host key is deleted:
 #            WATCHDOG <distro> ok|set task=<name> limit=PT5M dir=<dir> guests=<distro>,...|-
 #            UNATTENDED ok|set sleep=off crash_autoreboot=1 wer_noui=1 tailscale_unattended=yes|absent
 #            WINSSH ok|set port=<port> auth=key-only keys=<n> firewall=tailscale service=running admin=<win-user>
-#            WINSSH ok|set off service=disabled firewall=closed dsa=absent|deleted   (-WinSshPort 0)
+#            WINSSH ok|set off service=disabled firewall=closed dsa=absent|deleted keys=absent|deleted   (-WinSshPort 0)
 #   tick     [-WatchdogDir] [-Dry]
 #            one 1-minute tick of cmd/nova-fleet/tla/WslWatch.tla as NT AUTHORITY\SYSTEM: starts any stopped automatic
 #            actions.runner.* or sshd service, probes WSL2 (for this distro and each guest: its keepalive Running +
@@ -1076,11 +1076,7 @@ switch ($Action) {
     }
     "UNATTENDED $unDid sleep=off crash_autoreboot=1 wer_noui=1 tailscale_unattended=$tsUnattended"
 
-    $keyRe = '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) AAAA[A-Za-z0-9+/=]+( [ -~]*)?$'
     $inKeys = @([Console]::In.ReadToEnd() -split '\r?\n' | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
-    foreach ($k in $inKeys) {
-      if ($k -notmatch $keyRe) { "BAD-SSH-KEY $($k.Substring(0, [Math]::Min(32, $k.Length)))"; exit 2 }
-    }
     $sshDid = 'ok'
     $sshProgramData = 'C:\ProgramData\ssh'
     # DSA host keys are never kept, on or off
@@ -1090,7 +1086,7 @@ switch ($Action) {
       if (Test-Path -LiteralPath $dkPath -PathType Leaf) { Remove-Item -LiteralPath $dkPath -Force; $dsa = 'deleted'; $sshDid = 'set' }
     }
     if ($WinSshPort -eq 0) {
-      # off: Win32-OpenSSH has no ML-KEM key exchange; Windows is reached through WSL sshd and interop instead
+      # off: Win32-OpenSSH has no ML-KEM key exchange or PQ user keys; Windows is reached through WSL sshd and interop instead
       $sshdSvc = Get-CimInstance Win32_Service -Filter "Name = 'sshd'" -OperationTimeoutSec 10
       if ($sshdSvc) {
         if ($sshdSvc.State -ne 'Stopped') { Stop-Service -Name sshd -Force; $sshDid = 'set' }
@@ -1105,8 +1101,19 @@ switch ($Action) {
         if ($r -and $fwOff -eq 'nova-fleet-winssh-tailscale') { Remove-NetFirewallRule -Name $fwOff; $sshDid = 'set' }
         elseif ($r -and $r.Enabled -eq 'True') { Disable-NetFirewallRule -Name $fwOff | Out-Null; $sshDid = 'set' }
       }
-      "WINSSH $sshDid off service=disabled firewall=closed dsa=$dsa"
+      $akOff = Join-Path $sshProgramData 'administrators_authorized_keys'
+      $keysOff = 'absent'
+      if (Test-Path -LiteralPath $akOff) {
+        Remove-Item -LiteralPath $akOff -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path -LiteralPath $akOff)) { $keysOff = 'deleted'; $sshDid = 'set' }
+        else { 'WINSSH-KEYS-PURGE-FAILED administrators_authorized_keys still present'; exit 8 }
+      }
+      "WINSSH $sshDid off service=disabled firewall=closed dsa=$dsa keys=$keysOff"
       exit 0
+    }
+    $keyRe = '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) AAAA[A-Za-z0-9+/=]+( [ -~]*)?$'
+    foreach ($k in $inKeys) {
+      if ($k -notmatch $keyRe) { "BAD-SSH-KEY $($k.Substring(0, [Math]::Min(32, $k.Length)))"; exit 2 }
     }
     $sshdExe = 'C:\Windows\System32\OpenSSH\sshd.exe'
     if (-not (Test-Path -LiteralPath $sshdExe -PathType Leaf)) {

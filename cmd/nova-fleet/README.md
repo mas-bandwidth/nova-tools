@@ -341,7 +341,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `secrets-refresh` | the control node's encrypted store pushed to every machine (but plain Windows and managed ones) with `ansible.posix.synchronize` (`verify_host: true`, no `.git`, stale files deleted, 0700/0600); no machine runs a timer (pull mode is retired; one left is removed) | `nova_seal_store` (the control node's clone) to push |
 | `services` | one supervised unit per service record, on the machine the record names (bench, runner and services groups) | the inventory's `nova_services` |
 | `ssh-names` | `ssh <machine>` by its tailnet name: each login's ssh config and the fleet's host keys from the record, then every machine-to-machine login checked refused and the control node's checked open (all machines; one asleep or away is reported offline) | nothing |
-| `openssh` | a Linux machine's sshd and ssh client moved to a verified OpenSSH build (`nova_openssh_version`, under `/opt/nova`) that takes post-quantum user keys, beside the distro's (kept as the rollback): proven on a second listener, then switched on port 22 under a dead-man's switch and proven again (all Linux machines but WSL and the control node; Macs left) | Rowan's post-quantum identity in the control node's nova-secrets (`nova_openssh_proof_*`) |
+| `openssh` | a Linux machine's sshd and ssh client moved to a verified OpenSSH build (`nova_openssh_version`, under `/opt/nova`) that takes post-quantum user keys, beside the distro's (kept as the rollback): proven on a second listener, then switched on its ssh port (`ansible_port`, default 22) under a dead-man's switch and proven again (all Linux machines, WSL host and guest distros included with `-e nova_openssh_wsl=true`, control node and Macs left) | Rowan's post-quantum identity in the control node's nova-secrets (`nova_openssh_proof_*`) |
 | `sshd` | sshd's key exchange post-quantum only (ML-KEM and sntrup761 hybrids) and 256-bit ciphers, each machine checked on a fresh connection from the control node and rolled back if it fails (all machines but the control node unless named) | nothing |
 | `windows-runners` | a WSL machine held running from boot with its `SYSTEM` self-heal watchdog, unattended Windows settings, out-of-band Windows OpenSSH, and any Windows-side GitHub Actions runners | the record's `windows_runners` and `windows_admin_runners`; `gh` on the control node logged in with admin on each repository or organization; each admin runner's password in the machine's seat |
 | `trial-users` | one unprivileged trial user per nova-reserve slot on each Linux bench `trial_users_hosts` names (`trial1`..`trialN`, a scratch, input and output directory each, hard limits), root's `nova-sandbox` from the release, `nova-trial-reset` and the pinned opencode (`/opt/nova/trial/bin/opencode`, the trial's harness), and a sudoers rule that lets the login run that `nova-sandbox` as them, only with `--system-roots minimal --net-deny`, and `nova-trial-reset` as root (bench group; `-l` required) | `trial_users_hosts`, `nova_tools_version`, `nova_reserve_slots`, `trial_users_logins` |
@@ -1374,7 +1374,8 @@ machine with interop:
    key exchange, with no ML-KEM, so Windows is reached through WSL2 `sshd` (`mlkem768x25519-sha256`) and interop
    (`ssh <machine> /mnt/c/Windows/System32/cmd.exe /c ver`, or `powershell.exe`). With `github_runner_win_sshd_port` at
    `0` (the default) the play stops the Windows `sshd` service and sets it `Disabled`, removes the Windows Firewall
-   rule `nova-fleet-winssh-tailscale`, keeps the stock `OpenSSH-Server-In-TCP` disabled, and deletes any DSA host key
+   rule `nova-fleet-winssh-tailscale`, keeps the stock `OpenSSH-Server-In-TCP` disabled, purges any
+   `C:\ProgramData\ssh\administrators_authorized_keys` left from an earlier port, and deletes any DSA host key
    (`ssh_host_dsa_key`); `tailscale-acl.hujson` grants no `tcp:2222` but to the forge on git-robot. With `-e github_runner_win_sshd_port=<port>` it is
    on: Windows OpenSSH `sshd` installed, `Automatic` (with
    `DelayedAutostart` cleared) and `Running` on that port (separate from WSL2 `sshd` on 22),
@@ -1388,7 +1389,7 @@ machine with interop:
 
 Receipts: `WATCHDOG <machine> <distro> ok|set task=WSL2 watchdog (<distro>) limit=PT5M dir=C:\nova-watchdog guests=<distro>,...|-`,
 `UNATTENDED <machine> ok|set sleep=off crash_autoreboot=1 wer_noui=1 tailscale_unattended=yes|absent`, and
-`WINSSH <machine> ok|set off service=disabled firewall=closed dsa=absent|deleted` (or, on,
+`WINSSH <machine> ok|set off service=disabled firewall=closed dsa=absent|deleted keys=absent|deleted` (or, on,
 `WINSSH <machine> ok|set port=<port> auth=key-only keys=<n> firewall=tailscale service=running admin=<win-admin>`). Under `--check`, nothing
 on Windows is touched and the play prints `WATCHDOG-PLAN` and `WINSSH-PLAN`.
 
@@ -1437,7 +1438,8 @@ write, own or move aside the guest's folder or one above it, checked on every ru
 keepalive and the watchdog hold it as they hold the host (above), and its Windows side is audited on the host. Every
 play that reaches the guest itself does so over its own `sshd`; on it `windows-runners`, `audit`'s Windows check,
 `tailscale` and the firewall do nothing (its node and its firewall are the host's Windows, and a rule set in it would
-bind the host distro), `openssh` leaves its distro's `sshd` as it is (it switches port 22, the host's), and `ssh-names`
+bind the host distro), `openssh` leaves WSL unless `-e nova_openssh_wsl=true` and then switches the guest on its own
+`ansible_port` (keeping `ssh.socket` off so port 22 stays the host distro's), and `ssh-names`
 writes its block as `Host <name>` with `Port <port>` and its keys at `[<address>]:<port>`.
 
 **Its runners.** The guest's record names them like any Linux machine's, and `github-runners` sets them on the guest
@@ -2035,7 +2037,7 @@ Per machine, one at a time:
    it in `nova_openssh_deadman` seconds (`systemd-run --on-active`). Then `ssh.socket` and `ssh.service` are stopped
    and disabled (`KillMode=process`: open sessions stay), `/etc/ssh/sshd_not_to_be_run` is written (the distro units'
    own `ConditionPathExists`, so a package upgrade cannot start them), and `nova-sshd.service` is enabled and started.
-4. From the control node, new connections on port 22 with both keys; the banner must be the new version. Then the
+4. From the control node, new connections on `ansible_port` (default 22, or a WSL guest distro's port such as 2022) with both keys; the banner must be the new version. Then the
    dead-man's switch is cancelled and the client (`ssh`, `scp`, `sftp`, `ssh-add`, `ssh-agent`, `ssh-keygen`,
    `ssh-keyscan`) is linked into `/usr/local/bin`, ahead of `/usr/bin` on every PATH.
 
@@ -2051,7 +2053,7 @@ beside the running ones (`/etc/ssh/nova-sshd.conf.next`, read only by the second
 first switch recorded (both units' state, or the run stops: the live state is the switch's own, disabled), so a failed
 upgrade lands on the distro's sshd, where the login's classical key gets in; a host key the run set aside is put back
 (the new one kept as `.unproven`). The proofs need `nova_openssh_proof_secret` to be a key of the new build's type, authorised for root on the machine
-first (`sshd` identities). Left: the control node, Macs, and WSL unless `-e nova_openssh_wsl=true`. One line per machine:
+first (`sshd` identities). Left: the control node, Macs, and WSL (host and guest distros) unless `-e nova_openssh_wsl=true`. One line per machine:
 `OPENSSH <machine> <version> probe=<kex> pq-probe=<kex> port22=<kex> pq-port22=<kex> hostkey=<alg> <switched|upgraded from <build>|as declared>`.
 
 A git host (git-mas, git-robot: git-gate over their sshd, and the benches' git cache fetching from them) is moved

@@ -137,8 +137,8 @@ func TestWSLWatchdogWatchesEveryDistro(t *testing.T) {
 }
 
 // TestWSLGuestSkipsWhatIsItsHosts: on a guest the tailscale role and the firewall do nothing (its node and its network
-// are its host's), the audit leaves its Windows side to the host, openssh leaves its sshd (it switches port 22, the
-// host's), the VM tier sees WSL by its kernel, and its runner login takes a uid of its own.
+// are its host's), the audit leaves its Windows side to the host, openssh leaves WSL unless nova_openssh_wsl is set
+// (and then switches the guest on its own ansible_port), the VM tier sees WSL by its kernel, and its runner login takes a uid of its own.
 func TestWSLGuestSkipsWhatIsItsHosts(t *testing.T) {
 	t.Parallel()
 	ts := fileText(t, "roles/tailscale/tasks/main.yml")
@@ -146,7 +146,7 @@ func TestWSLGuestSkipsWhatIsItsHosts(t *testing.T) {
 	fw := fileText(t, "roles/tailscale/tasks/firewall.yml")
 	assert.Less(t, strings.Index(fw, "when: nova_wsl_host is defined"), strings.Index(fw, "- name: the IPv6 fragment guard (Linux)"), "the guard and the input chain are the host's")
 	assert.Contains(t, fileText(t, "audit.yml"), "when: audit_wsl and nova_wsl_host is not defined")
-	assert.Contains(t, fileText(t, "openssh.yml"), "('WSL guest of ' ~ nova_wsl_host ~ ': its sshd keeps port ' ~ ansible_port")
+	assert.Contains(t, fileText(t, "openssh.yml"), "(nova_wsl_host is defined or 'microsoft' in (ansible_facts['kernel'] | lower)) and not (nova_openssh_wsl | default(false) | bool)")
 	login := roleTaskFile(t, "unix-login.yml")
 	user := runnerTask(t, login, "the runner login (locked, its own group and kvm only)")
 	assert.Equal(t, "{{ github_runner_wsl_guest_uid if nova_wsl_host is defined else omit }}", asText(user["ansible.builtin.user"].(map[string]any)["uid"]))
