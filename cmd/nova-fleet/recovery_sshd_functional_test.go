@@ -85,7 +85,7 @@ func TestFunctionalRecoverySSHDConfigReadBySSHD(t *testing.T) {
 	r := strings.NewReplacer(
 		"{{ recovery_addr4 }}", "100.64.0.1",
 		"{{ recovery_addr6 }}", "fd7a:115c:a1e0::1",
-		"{{ nova_recovery_port }}", "2022",
+		"{{ recovery_port }}", "2022",
 		"{{ recovery_hostkey }}", hostkey,
 		"{{ recovery_keys }}", keys,
 		"{{ recovery_prefix }}", prefix,

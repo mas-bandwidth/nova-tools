@@ -1423,7 +1423,8 @@ and shut from `tag:runner`. The guest's name is its distro's name on Windows.
    `[automount] enabled=false`; the login with a locked password and no sudo, and it and root (the guest's admin login,
    its row's `--admin root`: "The admin login") authorizing the control node's key alone (the `controlkey` role); the
    guests' runner uid (`github_runner_wsl_guest_uid`) free in the host distro, else `WSL-GUEST` stops the run; `openssh-server` listening on the port (`/etc/ssh/sshd_config.d/10-nova-wsl-guest.conf`,
-   `ssh.service` rather than `ssh.socket`);
+   `ssh.service` rather than `ssh.socket`; once `openssh` has switched the guest to nova-sshd, the distro's units are
+   left as that switch set them);
    its ed25519 host key, read inside it the same way (as a provider's console shows a new machine's), is pinned in the
    control node's `~/.ssh/known_hosts` at `[<address>]:<port>`, so the first play over its own `sshd` checks a key that
    proves which machine it is;
@@ -2130,26 +2131,32 @@ build openssh.yml makes (the same task block, the same verified release and the 
   publickey only, the post-quantum key type, kex and host key only, no forwarding; `UsePAM yes` (root's password
   field is `!` on most machines, and without PAM sshd refuses a locked account even by key); checked with `sshd -t`
   before it is written and `sshd -T` after;
-- `nova-recovery-sshd.socket` on the tailnet addresses and `nova_recovery_port` (2022) only, `FreeBind` (it listens
+- `nova-recovery-sshd.socket` on the tailnet addresses and the machine's port only (`nova_recovery_ports[<machine>]`,
+  else `nova_recovery_port`, 2022), `FreeBind` (it listens
   from boot, before tailscaled has its address), and `nova-recovery-sshd@.service`, one `sshd -i` per connection.
   Never a standing daemon: `/run/sshd`, the privilege-separation chroot every build has compiled in, is nova-sshd's
   `RuntimeDirectory`, so stopping nova-sshd removes it and a standing sshd then resets every login (amd-3,
   2026-12-17); each connection makes it first. ufw allows tailscale0 already; the kernel's list of what is bound on
   the port is checked to be the tailnet addresses alone.
 
-The port is not 22, openssh.yml's probe port (2222, also Forgejo's on the git hosts) nor its second port. From the
+The port is not 22, the machine's login port, a WSL guest's port, openssh.yml's probe port (2222, also Forgejo's on
+the git hosts) nor its second port. From the
 control node, on new connections: `ssh-keyscan` gets the pinned banner and the host key made there (written to
 `nova_openssh_cache/recovery_known_hosts.<machine>`, the only host key the proofs trust); root logs in with
 `nova_recovery_proof_secret` alone (base64, from the control node's nova-secrets, seat `nova_openssh_proof_seat`, in a
 throwaway agent) and the session's binary is the recovery build's `sshd-session`; a password or keyboard-interactive
 offer gets `Permission denied (publickey).`. nova-sshd's config, unit and revert, `sshd_config`, root's own
 `authorized_keys`, and nova-sshd's pid and binary are hashed before and after and must be equal. The health play says
-`nova-sshd's binary is missing` and `the recovery sshd is not ready` as HEALTH FAIL. The control node, Macs and WSL
-are left. The receipt: `RECOVERY-SSHD <machine> <version> listen=<addresses>:<port> hostkey=<type> proof=ok password=refused untouched=nova-sshd pid=<pid> exe=<binary>`.
+`nova-sshd's binary is missing` and `the recovery sshd is not ready` as HEALTH FAIL. The control node and Macs are
+left, and WSL unless `-e nova_recovery_wsl=true`. The distros of one Windows share one port space (the host distro's
+sshd on 22, a guest's on its own port), so a WSL machine names its own port in `nova_recovery_ports` (else the run
+stops before any change); under mirrored networking Windows' tailscaled holds the tailnet addresses, and the play
+reads them from the distro's interfaces when `tailscale ip` answers nothing there. The receipt: `RECOVERY-SSHD <machine> <version> listen=<addresses>:<port> hostkey=<type> proof=ok password=refused untouched=nova-sshd pid=<pid> exe=<binary>`.
 
 ```
 nova-fleet recovery-sshd --check --diff -- -e @recovery.vars.yml -l <canary>
 nova-fleet recovery-sshd -- -e @recovery.vars.yml
+nova-fleet recovery-sshd -- -e @recovery.vars.yml -e nova_recovery_wsl=true -l <wsl machine>   # its port in nova_recovery_ports
 ssh -F /dev/null -i <recovery key> -o IdentitiesOnly=yes -o UserKnownHostsFile=<cache>/recovery_known_hosts.<machine> -p 2022 root@<machine>
 sudo systemctl disable --now nova-recovery-sshd.socket    # undo, on a machine; then remove the files above
 ```
@@ -3045,7 +3052,7 @@ file, an sshd config, a login or a firewall rule. Each finding is red:
 |---|---|
 | `keys` | a line of an authorized_keys file has a key type not in `nova_security_check_pq_types` (default: the post-quantum types `sshd` adds, in both spellings), or no type the check can read; or the file is a symlink, FIFO or anything but a regular file (never opened, so a planted FIFO cannot hang the check). The files: each passwd login's `~/.ssh/authorized_keys` and `authorized_keys2`, the main sshd's `AuthorizedKeysFile` as it applies to that login (its Match blocks included; a login with no home keeps its absolute, non-`%h` paths), and `nova_security_check_key_files`. A finding names the file, line, type and comment, never the key. |
 | `sshd` | no unit of `nova_security_check_main_sshd` is active (or its `.socket`); its ExecStart binary or `-f` config is missing; `sshd -t` fails; `sshd -T -C user=<login>,host=<machine>,addr=127.0.0.1` sets an `AuthorizedKeysCommand` for any login; or root's does not list each of `nova_security_check_sshd_accepts` in `pubkeyacceptedalgorithms`, so a client offering that type cannot log in; or a Match block, in the config or a file it Includes (or an Include inside a Match), sets `AuthorizedKeysFile`, `AuthorizedKeysCommand`, `PubkeyAcceptedAlgorithms`, `AuthorizedPrincipalsFile`, `AuthorizedPrincipalsCommand` or `TrustedUserCAKeys`, since `-C` sees one arrival only |
-| `recovery` | no unit of `nova_security_check_recovery_units` is active, nothing listens on tcp `nova_security_check_recovery_port`, a connection to it gets no `SSH-2.0-` banner, a host key its `sshd -T` names is missing, or the recovery sshd fails `-t -f`: `nova_security_check_recovery_test` (`<binary> <config>`, default recovery-sshd's build and config), or, set empty, the ExecStart of the active unit's service (`<name>@.service` for a socket, whose port systemd holds even when the sshd behind it is broken). An entry may set its own `recovery_units` (`[]` for a machine without a recovery sshd) and `recovery_test`. |
+| `recovery` | no unit of `nova_security_check_recovery_units` is active, nothing listens on tcp `nova_security_check_recovery_port`, a connection to it gets no `SSH-2.0-` banner, a host key its `sshd -T` names is missing, or the recovery sshd fails `-t -f`: `nova_security_check_recovery_test` (`<binary> <config>`, default recovery-sshd's build and config), or, set empty, the ExecStart of the active unit's service (`<name>@.service` for a socket, whose port systemd holds even when the sshd behind it is broken). An entry may set its own `recovery_units` (`[]` for a machine without a recovery sshd), `recovery_test` and `recovery_port` (a WSL machine's, from `nova_recovery_ports`). |
 | `logins` | a login with uid at least `nova_security_check_min_uid` (65534 aside) and a shell is not in the entry's `logins`; a login other than root has uid 0; `/etc/sudoers` does not have the entry's `sudoers_main` SHA-256; a file of `/etc/sudoers.d` (README aside) is not in the entry's `sudoers` or not its SHA-256 there; a member of the group `sudo`, `admin` or `wheel` is not in the entry's `sudo_members` (`<group>:<login>`) |
 | `public` | a tcp or udp socket listens on an address that is not loopback, link-local or the tailnet's (100.64.0.0/10, fd7a:115c:a1e0::/48, or bound to tailscale0) and its `<port>/<proto>` is not in the entry's `public`, nor a daemon of the entry's `public_procs` (`{name: <process>/<proto>, exe: <path>}`, for a daemon whose ports are random, such as tailscaled's udp): every pid behind the socket must run that executable (`/proc/<pid>/exe`), owned by root and writable by no one else, as root, since a process name alone can be set by anyone |
 | `firewall` | the entry's `firewall` is `ufw` and ufw is inactive or does not deny incoming by default, or `nft` and no input chain has policy drop (`none` checks nothing) |

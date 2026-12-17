@@ -12,7 +12,7 @@
 #   public_procs: [{name: <process>/<proto>, exe: <absolute path>}]: a daemon whose public ports are random; its
 #             listeners pass only when every pid runs that root-owned executable as root
 #   firewall: ufw (active, incoming denied by default), nft (an input chain with policy drop) or none
-#   recovery_units, recovery_test (optional): this machine's own, in place of the defaults below
+#   recovery_units, recovery_test, recovery_port (optional): this machine's own, in place of the defaults below
 # Example (a vars file given with -e @<file>):
 #   nova_security_check_expect:
 #     bench-1: { logins: [alice], sudoers: { 90-alice: <sha256> }, sudoers_main: <sha256>, sudo_members: ["sudo:alice"],

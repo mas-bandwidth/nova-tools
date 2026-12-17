@@ -126,8 +126,8 @@ func TestRecoverySSHDConfig(t *testing.T) {
 	assert.NotContains(t, conf, "Include")
 	assert.NotContains(t, conf, "Port ")
 	for _, want := range []string{
-		"ListenAddress {{ recovery_addr4 }}:{{ nova_recovery_port }}\n",
-		"ListenAddress [{{ recovery_addr6 }}]:{{ nova_recovery_port }}\n",
+		"ListenAddress {{ recovery_addr4 }}:{{ recovery_port }}\n",
+		"ListenAddress [{{ recovery_addr6 }}]:{{ recovery_port }}\n",
 		"HostKey {{ recovery_hostkey }}\n",
 		"SshdSessionPath {{ recovery_prefix }}/libexec/sshd-session\n",
 		"SshdAuthPath {{ recovery_prefix }}/libexec/sshd-auth\n",
@@ -163,7 +163,31 @@ func TestRecoverySSHDPortAndKeys(t *testing.T) {
 	that := listText(anyList(secondMap(recoveryTask(t, "the recovery keys, the port and the prefix are ones this play may use")["ansible.builtin.assert"])["that"]))
 	assert.Contains(t, that, "nova_recovery_authorized_keys | length > 0")
 	assert.Contains(t, that, "reject('in', nova_sshd_pubkey_add)")
-	assert.Contains(t, that, "(nova_recovery_port | int) not in [22, nova_openssh_probe_port | int, nova_openssh_second_port | int]")
+	assert.Contains(t, that, "(recovery_port | int) not in [22, nova_openssh_probe_port | int, nova_openssh_second_port | int, ansible_port | default(22) | int]")
+	assert.Equal(t, "{{ nova_recovery_ports[inventory_hostname] | default(nova_recovery_port) }}", recoveryPlay(t)["vars"].(map[string]any)["recovery_port"])
+	assert.Empty(t, d["nova_recovery_ports"])
+}
+
+// WSL is left unless asked for (-e nova_recovery_wsl=true), as openssh.yml leaves it. The distros of one Windows share
+// one port space (captain's sshd on 22, its guest's on 2022), so a WSL machine names its own port in
+// nova_recovery_ports, never a guest's; and its tailnet addresses are Windows' tailscaled's, read from the interfaces
+// when tailscale ip answers nothing inside the distro (mirrored networking), as openssh.yml reads them.
+func TestRecoverySSHDOnWSLByOptIn(t *testing.T) {
+	t.Parallel()
+	left := asText(secondMap(recoveryTask(t, "why this machine is left")["ansible.builtin.set_fact"])["recovery_left"])
+	assert.Contains(t, left, "('WSL: run with -e nova_recovery_wsl=true' if recovery_wsl | bool and not (nova_recovery_wsl | default(false) | bool) else")
+	assert.Contains(t, asText(recoveryPlay(t)["vars"].(map[string]any)["recovery_wsl"]), "'microsoft' in (ansible_facts['kernel']")
+	that := listText(anyList(secondMap(recoveryTask(t, "the recovery keys, the port and the prefix are ones this play may use")["ansible.builtin.assert"])["that"]))
+	assert.Contains(t, that, "not (recovery_wsl | bool) or inventory_hostname in nova_recovery_ports")
+	assert.Contains(t, that, "(recovery_port | int) not in (nova_wsl_guests | default([]) | map(attribute='port') | map('int') | list)")
+	state := asText(recoveryTask(t, "the tailnet addresses, the port, and whether the build is unpacked")["ansible.builtin.shell"])
+	_, byName, _ := opensshOrder(t)
+	theirs := asText(byName["the tailnet address and the distro units' state, as they are"]["ansible.builtin.shell"])
+	fallback4 := "[ -n \"$a\" ] || a=$(ip -4 -o addr show 2>/dev/null | awk '{ sub(/\\/.*/, \"\", $4); print $4 }' \\\n  | grep -E '^100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.' | head -1)\n"
+	assert.Contains(t, theirs, fallback4, "openssh.yml's own fallback")
+	assert.Contains(t, state, fallback4)
+	assert.Contains(t, state, "a=$(tailscale ip -6 2>/dev/null | head -1)\n[ -n \"$a\" ] || a=$(ip -6 -o addr show scope global")
+	assert.Contains(t, state, "grep -E '^fd7a:115c:a1e0:' | head -1)\necho \"addr6=$a\"\n")
 }
 
 // Socket activation, never a standing daemon: nova-sshd's stop removes /run/sshd (its RuntimeDirectory), and a
@@ -172,10 +196,10 @@ func TestRecoverySSHDPortAndKeys(t *testing.T) {
 func TestRecoverySSHDSocketPerConnection(t *testing.T) {
 	t.Parallel()
 	sock := recoveryContent(t, "its socket, the tailnet addresses only")
-	for _, want := range []string{"ListenStream={{ recovery_addr4 }}:{{ nova_recovery_port }}\n", "ListenStream=[{{ recovery_addr6 }}]:{{ nova_recovery_port }}\n", "FreeBind=yes\n", "Accept=yes\n", "WantedBy=sockets.target\n"} {
+	for _, want := range []string{"ListenStream={{ recovery_addr4 }}:{{ recovery_port }}\n", "ListenStream=[{{ recovery_addr6 }}]:{{ recovery_port }}\n", "FreeBind=yes\n", "Accept=yes\n", "WantedBy=sockets.target\n"} {
 		assert.Contains(t, sock, want)
 	}
-	assert.NotContains(t, sock, "ListenStream={{ nova_recovery_port }}", "never every address")
+	assert.NotContains(t, sock, "ListenStream={{ recovery_port }}", "never every address")
 	unit := recoveryContent(t, "its per-connection unit")
 	assert.Contains(t, unit, "ExecStartPre=/bin/mkdir -p -m 0755 /run/sshd\n")
 	assert.Contains(t, unit, "ExecStart=-{{ recovery_sshd }} -i -f {{ recovery_conf }}\n")

@@ -13,8 +13,12 @@
 #     /etc/ssh/recovery_sshd_config (whole: no Include), /etc/ssh/recovery/ (its own post-quantum host key),
 #     /etc/ssh/recovery_authorized_keys (root's, 0644, apart from every login's own).
 #   - root only (AllowUsers root, PermitRootLogin prohibit-password), publickey only, the post-quantum user key type
-#     only, on the machine's tailnet addresses and nova_recovery_port only (ufw already allows tailscale0 and nothing
-#     else; the kernel's own list of what is bound is checked). FreeBind: it listens from boot, before tailscaled.
+#     only, on the machine's tailnet addresses and its port only (ufw already allows tailscale0 and nothing else; the
+#     kernel's own list of what is bound is checked). FreeBind: it listens from boot, before tailscaled.
+#   - the port: nova_recovery_ports[<machine>], else nova_recovery_port. WSL (-e nova_recovery_wsl=true): the distros of
+#     one Windows share one port space, so each names its own port in nova_recovery_ports, and its tailnet addresses
+#     are the ones Windows' tailscaled holds, read from the interfaces when tailscale ip answers nothing (mirrored
+#     networking, as openssh.yml reads them).
 #   - proven from the control node on a new connection: the build's banner and the host key made here; a login as
 #     root with nova_recovery_proof_secret alone (from nova-secrets, in a throwaway agent); a password and
 #     keyboard-interactive offer refused with only publickey offered back.
@@ -22,11 +26,13 @@
 #     after, and must be the same.
 #
 # nova_recovery_authorized_keys (-e @file, never in this repository) is the recovery key's public line(s): each must
-# be a type of nova_sshd_pubkey_add. The control node, Macs and WSL are left (one LEFT line each).
+# be a type of nova_sshd_pubkey_add. The control node, Macs and WSL (unless -e nova_recovery_wsl=true) are left (one
+# LEFT line each).
 # One line per machine: RECOVERY-SSHD <machine> <version> listen=<addr>:<port> hostkey=<sha256> proof=ok password=refused
 #
 #   nova-fleet recovery-sshd --check -- -e @recovery.vars.yml -l <canary>
 #   nova-fleet recovery-sshd -- -e @recovery.vars.yml
+#   nova-fleet recovery-sshd -- -e @recovery.vars.yml -e nova_recovery_wsl=true -l <wsl machine>
 #   undo on a machine: systemctl disable --now nova-recovery-sshd.socket; rm -r /etc/systemd/system/nova-recovery-sshd.socket
 #     /etc/systemd/system/nova-recovery-sshd@.service /etc/ssh/recovery_sshd_config /etc/ssh/recovery_authorized_keys
 #     /etc/ssh/recovery /usr/local/lib/nova-recovery-ssh; systemctl daemon-reload
@@ -48,6 +54,8 @@
     recovery_member: "{{ nova_openssh_prefix | regex_replace('^/', '') }}"
     recovery_strip: "{{ recovery_member.split('/') | length }}"
     recovery_prefix: "{{ nova_recovery_root }}/openssh-{{ nova_openssh_version }}"
+    recovery_port: "{{ nova_recovery_ports[inventory_hostname] | default(nova_recovery_port) }}"
+    recovery_wsl: "{{ nova_wsl_host is defined or 'microsoft' in (ansible_facts['kernel'] | default('') | lower) }}"
     recovery_sshd: "{{ recovery_prefix }}/sbin/sshd"
     recovery_conf: /etc/ssh/recovery_sshd_config
     recovery_keys: /etc/ssh/recovery_authorized_keys
@@ -127,7 +135,7 @@
         recovery_left: >-
           {{ 'control node' if openssh_is_control | bool else
              ('macOS: not this play' if ansible_facts['system'] == 'Darwin' else
-             ('WSL' if (nova_wsl_host is defined or 'microsoft' in (ansible_facts['kernel'] | lower)) else
+             ('WSL: run with -e nova_recovery_wsl=true' if recovery_wsl | bool and not (nova_recovery_wsl | default(false) | bool) else
              ('not Linux' if ansible_facts['system'] != 'Linux' else ''))) }}
 
     - name: a machine this play leaves
@@ -143,13 +151,17 @@
         that:
           - nova_recovery_authorized_keys | length > 0
           - nova_recovery_authorized_keys | map('split') | map('first') | reject('in', nova_sshd_pubkey_add) | list | length == 0
-          - (nova_recovery_port | int) not in [22, nova_openssh_probe_port | int, nova_openssh_second_port | int]
+          - (recovery_port | int) not in [22, nova_openssh_probe_port | int, nova_openssh_second_port | int, ansible_port | default(22) | int]
+          # WSL: one port space for every distro of the Windows, so the port is named for the machine and is no guest's
+          - not (recovery_wsl | bool) or inventory_hostname in nova_recovery_ports
+          - (recovery_port | int) not in (nova_wsl_guests | default([]) | map(attribute='port') | map('int') | list)
           - not (recovery_prefix is match('^/opt/nova(/|$)'))
           - recovery_prefix is match('^/usr/local/lib/')
         fail_msg: >-
           RECOVERY-SSHD STOP {{ inventory_hostname }}: nova_recovery_authorized_keys must be one or more lines of
-          {{ nova_sshd_pubkey_add | join(',') }} (-e @file), the port not 22 nor openssh.yml's, the prefix under
-          /usr/local/lib and never /opt/nova; nothing was changed
+          {{ nova_sshd_pubkey_add | join(',') }} (-e @file), the port ({{ recovery_port }}) not 22, the login's, a WSL
+          guest's nor openssh.yml's, and on WSL named in nova_recovery_ports, the prefix under /usr/local/lib and never
+          /opt/nova; nothing was changed
         quiet: true
 
     - name: what nova-sshd and the logins read, before
@@ -159,12 +171,21 @@
       changed_when: false
       check_mode: false
 
+    # tailscale's own answer, else the machine's one address in the tailnet's ranges on an interface (openssh.yml's
+    # fallback): under WSL's mirrored networking Windows' tailscaled holds them and the distro sees them, while a
+    # tailscaled inside WSL (if any) is logged out and answers nothing (captain, 2026-12-05)
     - name: the tailnet addresses, the port, and whether the build is unpacked
       ansible.builtin.shell: |
-        echo "addr4=$(tailscale ip -4 2>/dev/null | head -1)"
-        echo "addr6=$(tailscale ip -6 2>/dev/null | head -1)"
+        a=$(tailscale ip -4 2>/dev/null | head -1)
+        [ -n "$a" ] || a=$(ip -4 -o addr show 2>/dev/null | awk '{ sub(/\/.*/, "", $4); print $4 }' \
+          | grep -E '^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.' | head -1)
+        echo "addr4=$a"
+        a=$(tailscale ip -6 2>/dev/null | head -1)
+        [ -n "$a" ] || a=$(ip -6 -o addr show scope global 2>/dev/null | awk '{ sub(/\/.*/, "", $4); print $4 }' \
+          | grep -E '^fd7a:115c:a1e0:' | head -1)
+        echo "addr6=$a"
         echo "installed=$(test -x {{ recovery_sshd }} && echo yes || echo no)"
-        echo "busy=$(ss -Hltn "sport = :{{ nova_recovery_port }}" 2>/dev/null | grep -c . || true)"
+        echo "busy=$(ss -Hltn "sport = :{{ recovery_port }}" 2>/dev/null | grep -c . || true)"
         echo "unit=$( { systemctl is-active -q {{ recovery_socket_name }} || systemctl is-active -q {{ recovery_daemon_unit | basename }}; } 2>/dev/null && echo active || echo inactive)"
       become: true
       register: recovery_state
@@ -184,7 +205,7 @@
           - recovery_addr4 is match('^100\.')
           - recovery_port_free | bool
         fail_msg: >-
-          RECOVERY-SSHD STOP {{ inventory_hostname }}: tailnet address '{{ recovery_addr4 }}', port {{ nova_recovery_port }}
+          RECOVERY-SSHD STOP {{ inventory_hostname }}: tailnet address '{{ recovery_addr4 }}', port {{ recovery_port }}
           {{ 'free' if recovery_port_free | bool else 'taken by another program' }}; nothing was changed
         quiet: true
 
@@ -367,9 +388,9 @@
         content: |
           # managed by nova-fleet (recovery-sshd.yml): the recovery sshd, OpenSSH {{ nova_openssh_version }} from
           # {{ recovery_prefix }}, read by {{ recovery_instance_name }} only. Tailnet addresses, root, post-quantum key only.
-          ListenAddress {{ recovery_addr4 }}:{{ nova_recovery_port }}
+          ListenAddress {{ recovery_addr4 }}:{{ recovery_port }}
           {% if recovery_addr6 | length > 0 %}
-          ListenAddress [{{ recovery_addr6 }}]:{{ nova_recovery_port }}
+          ListenAddress [{{ recovery_addr6 }}]:{{ recovery_port }}
           {% endif %}
           HostKey {{ recovery_hostkey }}
           HostKeyAlgorithms {{ nova_sshd_hostkey_add | join(',') }}
@@ -429,7 +450,7 @@
           - "'kbdinteractiveauthentication no' in recovery_t_lines"
           - "'authenticationmethods publickey' in recovery_t_lines"
           - recovery_listen | length > 0
-          - recovery_listen | reject('match', '^listenaddress (100\\.[0-9.]+|\\[fd7a:115c:a1e0:[0-9a-f:]+\\]):' ~ nova_recovery_port ~ '$') | list | length == 0
+          - recovery_listen | reject('match', '^listenaddress (100\\.[0-9.]+|\\[fd7a:115c:a1e0:[0-9a-f:]+\\]):' ~ recovery_port ~ '$') | list | length == 0
           - recovery_t_lines | select('search', '/opt/nova') | list | length == 0
         fail_msg: "RECOVERY-SSHD STOP {{ inventory_hostname }}: the recovery sshd reads {{ recovery_t.stdout_lines | select('match', '(?i)^(listenaddress|pubkeyacceptedalgorithms|allowusers|permitrootlogin|authorizedkeysfile|sshdsessionpath|sshdauthpath|passwordauthentication|authenticationmethods) ') | join('; ') }}; not started"
         quiet: true
@@ -466,17 +487,17 @@
         group: root
         mode: "0644"
         content: |
-          # managed by nova-fleet (recovery-sshd.yml): the recovery sshd's socket, port {{ nova_recovery_port }} of the
+          # managed by nova-fleet (recovery-sshd.yml): the recovery sshd's socket, port {{ recovery_port }} of the
           # tailnet addresses, beside nova-sshd.service. Each connection runs {{ recovery_instance_name }}.
           # Undo: systemctl disable --now {{ recovery_socket_name }}; rm {{ recovery_socket }} {{ recovery_instance }} {{ recovery_conf }}
           [Unit]
-          Description=Recovery OpenSSH {{ nova_openssh_version }}, tailnet port {{ nova_recovery_port }}, root by the fleet recovery key (nova-fleet)
+          Description=Recovery OpenSSH {{ nova_openssh_version }}, tailnet port {{ recovery_port }}, root by the fleet recovery key (nova-fleet)
           Documentation=man:sshd(8) man:sshd_config(5)
 
           [Socket]
-          ListenStream={{ recovery_addr4 }}:{{ nova_recovery_port }}
+          ListenStream={{ recovery_addr4 }}:{{ recovery_port }}
           {% if recovery_addr6 | length > 0 %}
-          ListenStream=[{{ recovery_addr6 }}]:{{ nova_recovery_port }}
+          ListenStream=[{{ recovery_addr6 }}]:{{ recovery_port }}
           {% endif %}
           FreeBind=yes
           Accept=yes
@@ -522,7 +543,7 @@
       when: not ansible_check_mode
 
     - name: what listens on the port, as the kernel says
-      ansible.builtin.command: { argv: [ss, -Hltn, "sport = :{{ nova_recovery_port }}"] }
+      ansible.builtin.command: { argv: [ss, -Hltn, "sport = :{{ recovery_port }}"] }
       become: true
       register: recovery_ss
       changed_when: false
@@ -533,11 +554,11 @@
         that:
           - recovery_bound | length > 0
           - recovery_bound | reject('in', recovery_tailnet) | list | length == 0
-        fail_msg: "RECOVERY-SSHD STOP {{ inventory_hostname }}: port {{ nova_recovery_port }} is bound on {{ recovery_bound | join(', ') }}, not only {{ recovery_tailnet | join(', ') }}"
+        fail_msg: "RECOVERY-SSHD STOP {{ inventory_hostname }}: port {{ recovery_port }} is bound on {{ recovery_bound | join(', ') }}, not only {{ recovery_tailnet | join(', ') }}"
         quiet: true
       vars:
         recovery_bound: "{{ recovery_ss.stdout_lines | map('split') | map(attribute=3) | map('regex_replace', '%[^:\\]]+', '') | list }}"
-        recovery_tailnet: "{{ [recovery_addr4 ~ ':' ~ nova_recovery_port] + ((['[' ~ recovery_addr6 ~ ']:' ~ nova_recovery_port]) if recovery_addr6 | length > 0 else []) }}"
+        recovery_tailnet: "{{ [recovery_addr4 ~ ':' ~ recovery_port] + ((['[' ~ recovery_addr6 ~ ']:' ~ recovery_port]) if recovery_addr6 | length > 0 else []) }}"
       when: not ansible_check_mode
 
     # ---- proven from the control node ----
@@ -552,13 +573,13 @@
         dest: "{{ recovery_known }}"
         mode: "0600"
         content: |
-          [{{ recovery_addr4 }}]:{{ nova_recovery_port }},[{{ ansible_host | default(inventory_hostname) }}]:{{ nova_recovery_port }} {{ (recovery_pub.content | b64decode).split()[:2] | join(' ') }}
+          [{{ recovery_addr4 }}]:{{ recovery_port }},[{{ ansible_host | default(inventory_hostname) }}]:{{ recovery_port }} {{ (recovery_pub.content | b64decode).split()[:2] | join(' ') }}
       delegate_to: localhost
       when: not ansible_check_mode
 
     - name: it answers the control node with its post-quantum host key
       ansible.builtin.command:
-        argv: [ssh-keyscan, -T, "15", -p, "{{ nova_recovery_port | string }}", -t, "{{ nova_sshd_hostkey_add | join(',') }}", "{{ recovery_addr4 }}"]
+        argv: [ssh-keyscan, -T, "15", -p, "{{ recovery_port | string }}", -t, "{{ nova_sshd_hostkey_add | join(',') }}", "{{ recovery_addr4 }}"]
       delegate_to: localhost
       register: recovery_scan
       changed_when: false
@@ -574,14 +595,14 @@
           - recovery_scan.rc == 0
           - ((recovery_pub.content | b64decode).split()[:2] | join(' ')) in recovery_scan.stdout
           - ('SSH-2.0-' ~ recovery_banner) in (recovery_scan.stdout ~ '\n' ~ recovery_scan.stderr)
-        fail_msg: "RECOVERY-SSHD STOP {{ inventory_hostname }}: port {{ nova_recovery_port }} answered rc={{ recovery_scan.rc }} {{ recovery_scan.stderr_lines | default([]) | join(' ') }}"
+        fail_msg: "RECOVERY-SSHD STOP {{ inventory_hostname }}: port {{ recovery_port }} answered rc={{ recovery_scan.rc }} {{ recovery_scan.stderr_lines | default([]) | join(' ') }}"
         quiet: true
       when: not ansible_check_mode
 
     - name: root logs in with the recovery key alone, and the session is the recovery build's
       ansible.builtin.command:
         expand_argument_vars: false   # the script's $d, $a are the shell's
-        argv: "{{ recovery_proof_cmd + [nova_recovery_port | string, recovery_addr4, recovery_known] }}"
+        argv: "{{ recovery_proof_cmd + [recovery_port | string, recovery_addr4, recovery_known] }}"
       delegate_to: localhost
       register: recovery_proof
       changed_when: false
@@ -596,7 +617,7 @@
                -o, PubkeyAuthentication=no, -o, "PreferredAuthentications=password,keyboard-interactive",
                -o, StrictHostKeyChecking=yes, -o, "UserKnownHostsFile={{ recovery_known }}", -o, GlobalKnownHostsFile=none,
                -o, "HostKeyAlgorithms={{ nova_sshd_hostkey_add | join(',') }}",
-               -p, "{{ nova_recovery_port | string }}", -l, root, "{{ recovery_addr4 }}", "true"]
+               -p, "{{ recovery_port | string }}", -l, root, "{{ recovery_addr4 }}", "true"]
       delegate_to: localhost
       register: recovery_nopass
       changed_when: false
@@ -620,7 +641,7 @@
       ansible.builtin.debug:
         msg: >-
           RECOVERY-SSHD {{ inventory_hostname }} {{ nova_openssh_version }}
-          listen={{ recovery_addr4 }}{{ (',' ~ recovery_addr6) if recovery_addr6 | length > 0 else '' }}:{{ nova_recovery_port }}
+          listen={{ recovery_addr4 }}{{ (',' ~ recovery_addr6) if recovery_addr6 | length > 0 else '' }}:{{ recovery_port }}
           hostkey={{ (recovery_pub.content | b64decode).split()[0] if recovery_pub.content is defined else '-' }}
           {{ 'proof=ok password=refused' if not ansible_check_mode else '(check: nothing changed)' }}
           untouched={{ recovery_before.stdout_lines | select('match', '^nova-sshd ') | first | default('-') }}

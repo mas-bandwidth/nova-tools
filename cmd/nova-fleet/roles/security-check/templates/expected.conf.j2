@@ -15,7 +15,7 @@ main_sshd {{ u }}
 recovery_unit {{ u }}
 {% endfor %}
 {% if security_check_entry.recovery_units | default(nova_security_check_recovery_units) | length > 0 %}
-recovery_port {{ nova_security_check_recovery_port }}
+recovery_port {{ security_check_entry.recovery_port | default(nova_security_check_recovery_port) }}
 {% endif %}
 {% if security_check_entry.recovery_test | default(nova_security_check_recovery_test) | length > 0 and security_check_entry.recovery_units | default(nova_security_check_recovery_units) | length > 0 %}
 recovery_test {{ security_check_entry.recovery_test | default(nova_security_check_recovery_test) }}

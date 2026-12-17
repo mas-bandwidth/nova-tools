@@ -371,7 +371,10 @@ nova_openssh_proof_key: "{{ lookup('ansible.builtin.env', 'HOME') }}/.config/nov
 # (2222, which Forgejo also holds on the git hosts) nor its second port. Root logs in there by the lines of
 # nova_recovery_authorized_keys alone (-e @file, post-quantum types only); the proof uses nova_recovery_proof_secret
 # (the recovery key's private half, base64, in the control node's nova-secrets, seat nova_openssh_proof_seat).
+# nova_recovery_ports: <machine>: <port>, one machine's own port in place of nova_recovery_port; a WSL machine must name
+# one (the distros of one Windows share one port space).
 nova_recovery_port: 2022
+nova_recovery_ports: {}
 nova_recovery_root: /usr/local/lib/nova-recovery-ssh
 nova_recovery_authorized_keys: []
 nova_recovery_proof_secret: FLEET_RECOVERY_SSH_KEY
