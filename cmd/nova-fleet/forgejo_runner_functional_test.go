@@ -179,7 +179,7 @@ func TestFunctionalForgejoRunnerCache(t *testing.T) {
 	require.NoError(t, err)
 	file := filepath.Join(dir, "cache.yml")
 	require.NoError(t, os.WriteFile(file, b, 0o600))
-	run := func(extra ...string) string {
+	runPlay := func(ok bool, extra ...string) string {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
@@ -194,10 +194,15 @@ func TestFunctionalForgejoRunnerCache(t *testing.T) {
 		cmd := exec.CommandContext(ctx, "ansible-playbook", append(args, file)...)
 		cmd.Env = append(os.Environ(), "HOME="+dir, "ANSIBLE_LOCAL_TEMP="+filepath.Join(dir, "tmp"), "ANSIBLE_NOCOLOR=1")
 		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, string(out))
 		require.NotContains(t, string(out), token, "the registration's token must never be printed")
+		if ok {
+			require.NoError(t, err, string(out))
+		} else {
+			require.Error(t, err, string(out))
+		}
 		return string(out)
 	}
+	run := func(extra ...string) string { return runPlay(true, extra...) }
 	read := func() (string, map[string]any) {
 		t.Helper()
 		b, err := os.ReadFile(conf)
@@ -231,4 +236,18 @@ func TestFunctionalForgejoRunnerCache(t *testing.T) {
 	require.Contains(t, run(`{"forgejo_runner_cache_enabled":false}`), "now enabled=False host=127.0.0.1 set")
 	_, doc = read()
 	require.Equal(t, false, doc["cache"].(map[string]any)["enabled"])
+
+	require.NoError(t, os.WriteFile(conf, []byte(enrolled+"cache:\n  # host: \"\"\n"), 0o600))
+	require.Contains(t, run(), "was enabled=default host=any now enabled=True host=127.0.0.1 set")
+	_, doc = read()
+	require.Equal(t, map[string]any{"enabled": true, "host": "127.0.0.1"}, doc["cache"])
+	require.Contains(t, run(), "changed=0")
+
+	for _, suffix := range []string{"cache: false\n", "cache: []\n", "cache: \"\"\n", "cache: 0\n"} {
+		bad := enrolled + suffix
+		require.NoError(t, os.WriteFile(conf, []byte(bad), 0o600))
+		require.Contains(t, runPlay(false), "not a runner configuration this play can read (a mapping, cache a mapping); nothing was changed", suffix)
+		text, _ = read()
+		require.Equal(t, bad, text, "refused non-mapping cache section must not be overwritten: %s", suffix)
+	}
 }
