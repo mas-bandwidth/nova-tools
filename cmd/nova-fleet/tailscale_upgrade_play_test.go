@@ -135,6 +135,18 @@ func TestTailscaleRoleHoldsOffTheDistroDaemonOfWSLMachine(t *testing.T) {
 	assert.Contains(t, off, "not (nova_tailscale_wsl_daemon | bool)")
 
 	const install = "roles/tailscale/tasks/install-debian.yml"
+	installTasks := roleFileTasks(t, install)
+	dirIdx := taskIndex(installTasks, "the distro's own tailscaled drop-in directory (a WSL machine whose node is Windows's)")
+	dropinIdx := taskIndex(installTasks, "the distro's own tailscaled held off (a WSL machine whose node is Windows's)")
+	require.GreaterOrEqual(t, dirIdx, 0, "ansible.builtin.copy does not create a missing tailscaled.service.d parent directory")
+	assert.Less(t, dirIdx, dropinIdx, "drop-in directory created before copying the drop-in")
+	dirFile := installTasks[dirIdx]["ansible.builtin.file"].(map[string]any)
+	assert.Equal(t, "{{ nova_tailscale_wsl_daemon_dropin | dirname }}", yamlText(dirFile["path"]))
+	assert.Equal(t, "directory", yamlText(dirFile["state"]))
+	assert.Equal(t, "0755", yamlText(dirFile["mode"]))
+	assert.Equal(t, "true", yamlText(installTasks[dirIdx]["become"]))
+	assert.Contains(t, yamlText(installTasks[dirIdx]["when"]), "ts_wsl_daemon_off")
+
 	dropin := roleTask(t, install, "the distro's own tailscaled held off (a WSL machine whose node is Windows's)")
 	assert.Contains(t, yamlText(dropin), "ConditionVirtualization=!wsl")
 	assert.Contains(t, yamlText(dropin["when"]), "ts_wsl_daemon_off")
@@ -145,7 +157,10 @@ func TestTailscaleRoleHoldsOffTheDistroDaemonOfWSLMachine(t *testing.T) {
 	assert.Contains(t, yamlText(stop["when"]), "ts_wsl_daemon_off")
 	start := roleTask(t, install, "tailscaled enabled and running")
 	assert.Contains(t, yamlText(start["when"]), "not (ts_wsl_daemon_off")
-	assert.Contains(t, yamlText(roleTask(t, install, "the distro's own tailscaled let start (nova_tailscale_wsl_daemon)")), "state: absent")
+	letStart := roleTask(t, install, "the distro's own tailscaled let start (nova_tailscale_wsl_daemon)")
+	assert.Contains(t, yamlText(letStart), "state: absent")
+	assert.Contains(t, yamlText(letStart["when"]), "not (ts_wsl_daemon_off")
+	assert.NotContains(t, yamlText(letStart["when"]), "ts_wsl_win", "turning nova_tailscale_wsl_windows false must also remove a prior drop-in")
 
 	const upgrade = "roles/tailscale/tasks/upgrade.yml"
 	assert.Contains(t, yamlText(roleTask(t, upgrade, "the release running now (the daemon's)")["when"]), "not (ts_wsl_daemon_off")

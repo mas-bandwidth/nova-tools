@@ -35,6 +35,11 @@
 # logged out, on random udp ports on every address. It is stopped and disabled, and a drop-in holds it off, since the
 # package's postinst unmasks the unit and a manual start or a restart would still start it. Stopping it runs its
 # --cleanup (its own tailscale0 and routing rules); the tailnet address is Windows's, on another interface.
+- name: the distro's own tailscaled drop-in directory (a WSL machine whose node is Windows's)
+  ansible.builtin.file: { path: "{{ nova_tailscale_wsl_daemon_dropin | dirname }}", state: directory, mode: "0755" }
+  become: true
+  when: ts_wsl_daemon_off | default(false) | bool
+
 - name: the distro's own tailscaled held off (a WSL machine whose node is Windows's)
   ansible.builtin.copy:
     dest: "{{ nova_tailscale_wsl_daemon_dropin }}"
@@ -52,7 +57,7 @@
   ansible.builtin.file: { path: "{{ nova_tailscale_wsl_daemon_dropin }}", state: absent }
   become: true
   register: ts_wsl_dropin_gone
-  when: ts_wsl_win | default(false) | bool and not (ts_wsl_daemon_off | default(false) | bool)
+  when: not (ts_wsl_daemon_off | default(false) | bool)
 
 - name: tailscaled enabled and running
   ansible.builtin.systemd_service: { name: tailscaled, enabled: true, state: started, daemon_reload: "{{ ts_wsl_dropin_gone is changed }}" }
