@@ -42,8 +42,8 @@ trap 'rm -rf "$WORK"' EXIT
 FINDINGS=$WORK/findings
 : > "$FINDINGS"
 
-# printable, single-line, at most 120 characters
-clean() { printf '%s' "$1" | tr -c '[:print:]' ' ' | cut -c1-120; }
+# printable, single-line, at most 200 characters
+clean() { printf '%s' "$1" | tr -c '[:print:]' ' ' | cut -c1-200; }
 red() { printf '%s\t%s\n' "$1" "$(clean "$2")" >> "$FINDINGS"; }
 has() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
 
@@ -118,11 +118,11 @@ if [ "$CONF_OK" = 1 ]; then
 		elif ! "$ROOT$bin" -T -f "$ROOT$cfg" > "$WORK/sshd-T" 2>/dev/null; then
 			red sshd "$unit: $bin -T -f $cfg fails"
 		else
-			algs=",$(awk '$1 == "pubkeyacceptedalgorithms" { print $2 }' "$WORK/sshd-T"),"
+			algs=",$(awk 'tolower($1) == "pubkeyacceptedalgorithms" { print $2 }' "$WORK/sshd-T"),"
 			for t in $ACCEPTS; do
 				case "$algs" in *",$t,"*) ;; *) red sshd "$unit ($bin) does not accept $t user keys (pubkeyacceptedalgorithms)" ;; esac
 			done
-			AKF=$(awk '$1 == "authorizedkeysfile" { $1 = ""; print }' "$WORK/sshd-T")
+			AKF=$(awk 'tolower($1) == "authorizedkeysfile" { $1 = ""; print }' "$WORK/sshd-T")
 		fi
 	fi
 

@@ -102,7 +102,8 @@ public 22/tcp
 `)
 	s.write("stub/active", "nova-sshd.service\nnova-recovery-sshd.socket\n")
 	s.write("stub/execstart.nova-sshd.service", "{ path=/opt/ssh/sbin/sshd ; argv[]=/opt/ssh/sbin/sshd -D -f /etc/ssh/nova-sshd.conf ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\n")
-	s.write("stub/sshd-T", "port 22\npubkeyacceptedalgorithms ssh-ed25519,ssh-mldsa44-ed25519,rsa-sha2-512\nauthorizedkeysfile .ssh/authorized_keys /etc/ssh/keys/%u\n")
+	// OpenSSH 10.6 prints the keywords capitalised, older ones in lower case
+	s.write("stub/sshd-T", "Port 22\nPubkeyAcceptedAlgorithms ssh-ed25519,ssh-mldsa44-ed25519-cert,ssh-mldsa44-ed25519\nAuthorizedKeysFile .ssh/authorized_keys /etc/ssh/keys/%u\n")
 	s.write("stub/ss-tulnp", `udp UNCONN 0 0 0.0.0.0:41641 0.0.0.0:* users:(("tailscaled",pid=7,fd=72))
 udp UNCONN 0 0 0.0.0.0:41641 0.0.0.0:* users:(("tailscaled",pid=7,fd=71))
 udp UNCONN 0 0 192.168.1.38%eno1:68 0.0.0.0:* users:(("systemd-network",pid=9,fd=36))
