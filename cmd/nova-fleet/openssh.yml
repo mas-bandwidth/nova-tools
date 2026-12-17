@@ -754,131 +754,134 @@
       check_mode: false
       when: openssh_hostkey_stat.stat.exists
 
-    - name: a post-quantum host key the new build cannot read, set aside (.unreadable) to be made again
-      ansible.builtin.shell: |
-        set -e
-        mv -f "{{ openssh_hostkey }}" "{{ openssh_hostkey }}.unreadable"
-        mv -f "{{ openssh_hostkey }}.pub" "{{ openssh_hostkey }}.pub.unreadable"
-      become: true
-      register: openssh_hostkey_aside
-      when: openssh_hostkey_stat.stat.exists and openssh_hostkey_read.rc != 0
-
-    - name: the post-quantum host key (made on the machine; the private half never leaves it)
-      ansible.builtin.command:
-        argv: ["{{ openssh_prefix }}/bin/ssh-keygen", -q, -t, "{{ nova_openssh_hostkey_type }}", -N, "", -C, "root@{{ inventory_hostname }}", -f, "{{ openssh_hostkey }}"]
-        creates: "{{ openssh_hostkey }}"
-      become: true
-
-    - name: its public half
-      ansible.builtin.slurp: { src: "{{ openssh_hostkey }}.pub" }
-      register: openssh_hostkey_pub
-
-    - name: the known-hosts file the post-quantum proofs trust (that key only)
-      ansible.builtin.copy:
-        dest: "{{ openssh_known }}"
-        content: "{{ openssh_target }} {{ (openssh_hostkey_pub.content | b64decode).split()[:2] | join(' ') }}\n"
-        mode: "0600"
-      delegate_to: localhost
-
-    - name: the new sshd's config (the distro's, plus the post-quantum key type)
-      ansible.builtin.copy:
-        dest: "{{ openssh_conf_new }}"
-        content: |
-          # managed by nova-fleet (openssh.yml): read by nova-sshd.service (OpenSSH {{ nova_openssh_version }}) only.
-          # sshd takes the first value it reads: these lines, then the distro's config, which is the same for both.
-          # The key exchanges are set here too: the distro's drop-in names only what the distro's sshd knows (on 24.04,
-          # 9.6, no mlkem768x25519), and this sshd knows them all.
-          KexAlgorithms {{ nova_sshd_kex | join(',') }}
-          PubkeyAcceptedAlgorithms +{{ nova_sshd_pubkey_add | join(',') }}
-          HostKeyAlgorithms ^{{ nova_sshd_hostkey_add | join(',') }}
-          Include /etc/ssh/sshd_config
-        owner: root
-        group: root
-        mode: "0644"
-        validate: "{{ openssh_sshd }} -t -f %s"
-      become: true
-      register: openssh_conf_file
-
-    - name: the new sshd's answer
-      ansible.builtin.command: { argv: ["{{ openssh_sshd }}", -T, -f, "{{ openssh_conf_new }}"] }
-      become: true
-      register: openssh_t
-      changed_when: false
-      check_mode: false
-
-    - name: it takes the post-quantum key type and only the post-quantum kex
-      ansible.builtin.assert:
-        that:
-          - nova_sshd_pubkey_add | difference(openssh_t.stdout_lines | select('match', '(?i)^pubkeyacceptedalgorithms ') | first | default('') | split(' ') | last | split(',')) | length == 0
-          - (openssh_t.stdout_lines | select('match', '(?i)^kexalgorithms ') | first | default('') | split(' ') | last | split(',')) == nova_sshd_kex
-          - (openssh_t.stdout_lines | select('match', '(?i)^hostkeyalgorithms ') | first | default('') | split(' ') | last | split(','))[:nova_sshd_hostkey_add | length] == nova_sshd_hostkey_add
-          - ('hostkey ' ~ openssh_hostkey) in (openssh_t.stdout_lines | map('lower') | list)   # 10.5 prints HostKey, 10.2 hostkey
-        fail_msg: "OPENSSH STOP {{ inventory_hostname }}: the new sshd reads {{ openssh_t.stdout_lines | select('match', '(?i)^(kexalgorithms|pubkeyacceptedalgorithms|hostkeyalgorithms|hostkey) ') | join('; ') }}; nothing was switched"
-        quiet: true
-
-    - name: the unit
-      ansible.builtin.copy:
-        dest: "{{ openssh_unit_new }}"
-        mode: "0644"
-        owner: root
-        group: root
-        content: |
-          # managed by nova-fleet (openssh.yml): OpenSSH {{ nova_openssh_version }} on port 22, in place of the distro's
-          # ssh.service (disabled; /etc/ssh/sshd_not_to_be_run keeps a package upgrade from starting it).
-          # Undo: {{ openssh_revert }}
-          [Unit]
-          Description=OpenSSH {{ nova_openssh_version }} server (nova-fleet)
-          Documentation=man:sshd(8) man:sshd_config(5)
-          After=network.target nss-user-lookup.target auditd.service
-
-          [Service]
-          ExecStartPre={{ openssh_sshd }} -t -f {{ openssh_conf }}
-          ExecStart={{ openssh_sshd }} -D -f {{ openssh_conf }}
-          ExecReload={{ openssh_sshd }} -t -f {{ openssh_conf }}
-          ExecReload=/bin/kill -HUP $MAINPID
-          KillMode=process
-          Restart=on-failure
-          RestartPreventExitStatus=255
-          Type=notify
-          RuntimeDirectory=sshd
-          RuntimeDirectoryMode=0755
-          OOMScoreAdjust=0
-
-          [Install]
-          WantedBy=multi-user.target
-      become: true
-      register: openssh_files
-
-    - name: the revert, recording the distro units as they are before the switch
-      ansible.builtin.copy:
-        dest: "{{ openssh_revert }}"
-        mode: "0755"
-        owner: root
-        group: root
-        content: |
-          #!/bin/sh
-          # managed by nova-fleet (openssh.yml): back to the distro's sshd on port 22, as it was before the switch
-          # (ssh.socket {{ openssh_was_socket }}, ssh.service {{ openssh_was_service }}). Open sessions stay (KillMode=process).
-          systemctl disable --now nova-sshd.service
-          rm -f /etc/ssh/sshd_not_to_be_run
-          for b in {{ openssh_client_bins | join(' ') }}; do
-            case "$(readlink "/usr/local/bin/$b")" in {{ openssh_prefix | dirname }}/openssh-*/bin/"$b") rm -f "/usr/local/bin/$b" ;; esac
-          done
-          {{ 'systemctl enable ssh.socket' if openssh_was_socket == 'enabled' else ': ssh.socket was ' ~ openssh_was_socket }}
-          {{ 'systemctl enable ssh.service' if openssh_was_service == 'enabled' else ': ssh.service was ' ~ openssh_was_service }}
-          systemctl start ssh.socket
-          {{ 'systemctl start ssh.service' if openssh_was_service == 'enabled' or openssh_was_socket != 'enabled' else ': ssh.service starts on the first connection' }}
-          echo "OPENSSH REVERTED $(hostname)"
-      become: true
-      when: not openssh_running | bool
-
-    - name: systemd reads the unit
-      ansible.builtin.systemd: { daemon_reload: true }
-      become: true
-      when: openssh_files is changed
-
+    # From the host key set aside on, everything is inside this block: a failure anywhere after it (the new key, the
+    # config sshd -t validates, the -T answer, the unit, the revert, the second listener, the switch) runs the rescue,
+    # which puts the set-aside key back, so the running sshd never restarts onto a key it cannot read.
     - name: switch, proven, or put back
       block:
+        - name: a post-quantum host key the new build cannot read, set aside (.unreadable) to be made again
+          ansible.builtin.shell: |
+            set -e
+            mv -f "{{ openssh_hostkey }}" "{{ openssh_hostkey }}.unreadable"
+            mv -f "{{ openssh_hostkey }}.pub" "{{ openssh_hostkey }}.pub.unreadable"
+          become: true
+          register: openssh_hostkey_aside
+          when: openssh_hostkey_stat.stat.exists and openssh_hostkey_read.rc != 0
+
+        - name: the post-quantum host key (made on the machine; the private half never leaves it)
+          ansible.builtin.command:
+            argv: ["{{ openssh_prefix }}/bin/ssh-keygen", -q, -t, "{{ nova_openssh_hostkey_type }}", -N, "", -C, "root@{{ inventory_hostname }}", -f, "{{ openssh_hostkey }}"]
+            creates: "{{ openssh_hostkey }}"
+          become: true
+
+        - name: its public half
+          ansible.builtin.slurp: { src: "{{ openssh_hostkey }}.pub" }
+          register: openssh_hostkey_pub
+
+        - name: the known-hosts file the post-quantum proofs trust (that key only)
+          ansible.builtin.copy:
+            dest: "{{ openssh_known }}"
+            content: "{{ openssh_target }} {{ (openssh_hostkey_pub.content | b64decode).split()[:2] | join(' ') }}\n"
+            mode: "0600"
+          delegate_to: localhost
+
+        - name: the new sshd's config (the distro's, plus the post-quantum key type)
+          ansible.builtin.copy:
+            dest: "{{ openssh_conf_new }}"
+            content: |
+              # managed by nova-fleet (openssh.yml): read by nova-sshd.service (OpenSSH {{ nova_openssh_version }}) only.
+              # sshd takes the first value it reads: these lines, then the distro's config, which is the same for both.
+              # The key exchanges are set here too: the distro's drop-in names only what the distro's sshd knows (on 24.04,
+              # 9.6, no mlkem768x25519), and this sshd knows them all.
+              KexAlgorithms {{ nova_sshd_kex | join(',') }}
+              PubkeyAcceptedAlgorithms +{{ nova_sshd_pubkey_add | join(',') }}
+              HostKeyAlgorithms ^{{ nova_sshd_hostkey_add | join(',') }}
+              Include /etc/ssh/sshd_config
+            owner: root
+            group: root
+            mode: "0644"
+            validate: "{{ openssh_sshd }} -t -f %s"
+          become: true
+          register: openssh_conf_file
+
+        - name: the new sshd's answer
+          ansible.builtin.command: { argv: ["{{ openssh_sshd }}", -T, -f, "{{ openssh_conf_new }}"] }
+          become: true
+          register: openssh_t
+          changed_when: false
+          check_mode: false
+
+        - name: it takes the post-quantum key type and only the post-quantum kex
+          ansible.builtin.assert:
+            that:
+              - nova_sshd_pubkey_add | difference(openssh_t.stdout_lines | select('match', '(?i)^pubkeyacceptedalgorithms ') | first | default('') | split(' ') | last | split(',')) | length == 0
+              - (openssh_t.stdout_lines | select('match', '(?i)^kexalgorithms ') | first | default('') | split(' ') | last | split(',')) == nova_sshd_kex
+              - (openssh_t.stdout_lines | select('match', '(?i)^hostkeyalgorithms ') | first | default('') | split(' ') | last | split(','))[:nova_sshd_hostkey_add | length] == nova_sshd_hostkey_add
+              - ('hostkey ' ~ openssh_hostkey) in (openssh_t.stdout_lines | map('lower') | list)   # 10.5 prints HostKey, 10.2 hostkey
+            fail_msg: "OPENSSH STOP {{ inventory_hostname }}: the new sshd reads {{ openssh_t.stdout_lines | select('match', '(?i)^(kexalgorithms|pubkeyacceptedalgorithms|hostkeyalgorithms|hostkey) ') | join('; ') }}; nothing was switched"
+            quiet: true
+
+        - name: the unit
+          ansible.builtin.copy:
+            dest: "{{ openssh_unit_new }}"
+            mode: "0644"
+            owner: root
+            group: root
+            content: |
+              # managed by nova-fleet (openssh.yml): OpenSSH {{ nova_openssh_version }} on port 22, in place of the distro's
+              # ssh.service (disabled; /etc/ssh/sshd_not_to_be_run keeps a package upgrade from starting it).
+              # Undo: {{ openssh_revert }}
+              [Unit]
+              Description=OpenSSH {{ nova_openssh_version }} server (nova-fleet)
+              Documentation=man:sshd(8) man:sshd_config(5)
+              After=network.target nss-user-lookup.target auditd.service
+
+              [Service]
+              ExecStartPre={{ openssh_sshd }} -t -f {{ openssh_conf }}
+              ExecStart={{ openssh_sshd }} -D -f {{ openssh_conf }}
+              ExecReload={{ openssh_sshd }} -t -f {{ openssh_conf }}
+              ExecReload=/bin/kill -HUP $MAINPID
+              KillMode=process
+              Restart=on-failure
+              RestartPreventExitStatus=255
+              Type=notify
+              RuntimeDirectory=sshd
+              RuntimeDirectoryMode=0755
+              OOMScoreAdjust=0
+
+              [Install]
+              WantedBy=multi-user.target
+          become: true
+          register: openssh_files
+
+        - name: the revert, recording the distro units as they are before the switch
+          ansible.builtin.copy:
+            dest: "{{ openssh_revert }}"
+            mode: "0755"
+            owner: root
+            group: root
+            content: |
+              #!/bin/sh
+              # managed by nova-fleet (openssh.yml): back to the distro's sshd on port 22, as it was before the switch
+              # (ssh.socket {{ openssh_was_socket }}, ssh.service {{ openssh_was_service }}). Open sessions stay (KillMode=process).
+              systemctl disable --now nova-sshd.service
+              rm -f /etc/ssh/sshd_not_to_be_run
+              for b in {{ openssh_client_bins | join(' ') }}; do
+                case "$(readlink "/usr/local/bin/$b")" in {{ openssh_prefix | dirname }}/openssh-*/bin/"$b") rm -f "/usr/local/bin/$b" ;; esac
+              done
+              {{ 'systemctl enable ssh.socket' if openssh_was_socket == 'enabled' else ': ssh.socket was ' ~ openssh_was_socket }}
+              {{ 'systemctl enable ssh.service' if openssh_was_service == 'enabled' else ': ssh.service was ' ~ openssh_was_service }}
+              systemctl start ssh.socket
+              {{ 'systemctl start ssh.service' if openssh_was_service == 'enabled' or openssh_was_socket != 'enabled' else ': ssh.service starts on the first connection' }}
+              echo "OPENSSH REVERTED $(hostname)"
+          become: true
+          when: not openssh_running | bool
+
+        - name: systemd reads the unit
+          ansible.builtin.systemd: { daemon_reload: true }
+          become: true
+          when: openssh_files is changed
+
         # ---- 3. a second listener, tailnet address only, proven before port 22 is touched ----
         - name: no second listener left from an earlier run
           ansible.builtin.shell: systemctl stop nova-sshd-probe.service 2>/dev/null; systemctl reset-failed nova-sshd-probe.service 2>/dev/null; true
