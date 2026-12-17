@@ -626,13 +626,43 @@ nova-fleet forgejo-runners --check --diff -- -l bench-1 -e @runner.yml
 nova-fleet forgejo-runners -- -l bench-1 -e @runner.yml
 ```
 
-The unit `nova-forgejo-team.service` uses systemd's dynamic user, a private
+By default, `nova-forgejo-team.service` uses systemd's dynamic user, a private
 state directory and a read-only configuration supplied through LoadCredential.
 The host needs systemd 247 or newer. The play grants no sudo or container
 socket access. Use host execution only for trusted jobs, which share the
 runner identity and can read its configuration. Install job tools separately.
 
-Check mode plans the install. Only an apply verifies the downloaded bytes.
+For a runner that needs local tools or a custom build, the same settings
+file accepts these optional fields.
+
+```yaml
+forgejo_runner_static_user: true
+forgejo_runner_preinstalled: true
+forgejo_runner_per_commit_seconds: 120
+forgejo_runner_sdk_links:
+  - tool-1.0
+  - dl/tool-1.0.tar.gz
+```
+
+* For static mode, first provision the dedicated non-login account
+  `nova-forgejo-team` with a non-root primary group and no extra privileges.
+  Use this mode if archive extraction fails under a dynamic account.
+  Keep the account name and instance alias aligned. Drain the runner before
+  changing modes and verify that it can write its private state after restart.
+* For a local build, provision the executable at `/usr/local/bin/nova-forgejo-team`
+  as a regular root-owned file with mode 0755 or 0555. Supply its version
+  (a suffix such as `+build.1` is allowed) and SHA-256. Both check and apply
+  verify the file and skip the upstream download. Set a positive commit limit
+  only for a build that implements `FORGEJO_RUNNER_PER_COMMIT_LIMIT`. This sets
+  the environment value in seconds. Verify push and pull request enforcement
+  separately from scheduled and manual jobs. The default is unset.
+* List the SDK entries the jobs use, including any archives the jobs hash.
+  At startup the service account links each missing entry from `/opt/nova/sdk`
+  into its own `$HOME/sdk`. Use single names or `dl/filename`. Existing local
+  builds survive restarts. A missing source for a new link or a dangling
+  destination link stops startup. The play never writes into the shared SDK.
+
+Check mode plans the install. Only an apply verifies downloaded bytes.
 An apply enables the unit and starts it if stopped. For an update, drain
 jobs before restarting the service to pick up a new binary or configuration.
 Before retiring the previous host, confirm the destination's name and labels

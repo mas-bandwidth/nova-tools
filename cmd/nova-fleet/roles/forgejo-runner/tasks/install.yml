@@ -22,6 +22,51 @@
       run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
     quiet: true
 
+- name: Look up the dedicated service account
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ fj_unit }}"
+    fail_key: false
+  register: fj_account
+  when: forgejo_runner_static_user
+
+- name: Require an existing non-root service account
+  ansible.builtin.assert:
+    that:
+      - fj_account.ansible_facts.getent_passwd[fj_unit] is not none
+      - fj_account.ansible_facts.getent_passwd[fj_unit][1] | int > 0
+      - fj_account.ansible_facts.getent_passwd[fj_unit][2] | int > 0
+    fail_msg: >-
+      Provision a dedicated non-root account for {{ fj_unit }}.
+      run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
+    quiet: true
+  when: forgejo_runner_static_user
+
+- name: Inspect the locally supplied runner
+  become: true
+  ansible.builtin.stat:
+    path: "/usr/local/bin/{{ fj_unit }}"
+    follow: false
+    checksum_algorithm: sha256
+    get_mime: false
+    get_attributes: false
+  register: fj_local
+  when: forgejo_runner_preinstalled
+
+- name: Verify the local executable before installing its service
+  ansible.builtin.assert:
+    that:
+      - fj_local.stat.exists
+      - fj_local.stat.isreg
+      - fj_local.stat.uid == 0
+      - fj_local.stat.mode in ['0555', '0755']
+      - fj_local.stat.checksum == forgejo_runner_sha256
+    fail_msg: >-
+      Install the pinned root-owned executable at /usr/local/bin/{{ fj_unit }}.
+      run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
+    quiet: true
+  when: forgejo_runner_preinstalled
+
 - name: Install the verified runner for this instance only
   become: true
   ansible.builtin.get_url:
@@ -33,6 +78,7 @@
     mode: "0755"
     use_netrc: false
   register: fj_binary
+  when: not forgejo_runner_preinstalled
 
 - name: Install the isolated service
   become: true

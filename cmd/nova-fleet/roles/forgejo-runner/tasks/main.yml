@@ -4,12 +4,29 @@
     that:
       - ansible_play_hosts_all | length == 1
       - forgejo_runner_instance is string and forgejo_runner_instance is match('^[a-z][a-z0-9-]{0,15}\\Z')
-      - forgejo_runner_version is string and forgejo_runner_version is match('^[0-9]+[.][0-9]+[.][0-9]+\\Z')
+      - forgejo_runner_static_user is boolean
+      - forgejo_runner_preinstalled is boolean
+      - forgejo_runner_per_commit_seconds is integer and forgejo_runner_per_commit_seconds >= 0
+      - forgejo_runner_per_commit_seconds == 0 or forgejo_runner_preinstalled
+      - forgejo_runner_sdk_links is sequence and forgejo_runner_sdk_links is not string and forgejo_runner_sdk_links is not mapping
+      - forgejo_runner_version is string
+      - forgejo_runner_preinstalled or forgejo_runner_version is match('^[0-9]+[.][0-9]+[.][0-9]+\\Z')
+      - forgejo_runner_version is match('^[0-9]+[.][0-9]+[.][0-9]+([+.-][a-zA-Z0-9.-]+)?\\Z')
       - forgejo_runner_sha256 is string and forgejo_runner_sha256 is match('^[0-9a-f]{64}\\Z')
     fail_msg: >-
       Select one Linux runner with an instance alias, release version and SHA-256.
       run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
     quiet: true
+
+- name: Accept only an SDK entry or a single download filename
+  ansible.builtin.assert:
+    that:
+      - item is string and item is match('^(dl/)?[A-Za-z0-9][A-Za-z0-9_.+-]*\\Z') and item != 'dl'
+    fail_msg: >-
+      Invalid SDK link. Use a single name or dl/filename.
+      run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
+    quiet: true
+  loop: "{{ forgejo_runner_sdk_links }}"
 
 - name: Identify the selected runner host
   ansible.builtin.setup:

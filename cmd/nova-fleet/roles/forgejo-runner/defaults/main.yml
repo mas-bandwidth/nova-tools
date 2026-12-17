@@ -4,3 +4,11 @@
 forgejo_runner_instance: ""
 forgejo_runner_version: ""
 forgejo_runner_sha256: ""
+# With static_user, the administrator must provision the dedicated account.
+forgejo_runner_static_user: false
+# A local build must already be installed at the unit's executable path.
+forgejo_runner_preinstalled: false
+# Only for a local build that implements FORGEJO_RUNNER_PER_COMMIT_LIMIT.
+forgejo_runner_per_commit_seconds: 0
+# Relative to /opt/nova/sdk. The runner maintains its own writable sdk directory.
+forgejo_runner_sdk_links: []
