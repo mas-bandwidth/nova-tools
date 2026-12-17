@@ -22,6 +22,9 @@
       - security_check_entry is mapping
       - security_check_entry.firewall | default('') in ['ufw', 'nft', 'wsl', 'none']
       - security_check_entry.public_judged_by | default('x') | string is match('^[A-Za-z0-9][A-Za-z0-9_.-]*$')
+      # the judge is a machine of this vars file that reads listeners itself (no chain of judges, never itself)
+      - security_check_entry.public_judged_by is not defined or (nova_security_check_expect[security_check_entry.public_judged_by] | default(none) is mapping
+        and nova_security_check_expect[security_check_entry.public_judged_by].public_judged_by is not defined)
       - security_check_entry.windows is not defined or (security_check_entry.windows is mapping
         and security_check_entry.windows.hyperv_allow_sha256 | default('') | string is match('^[0-9a-f]{64}$')
         and security_check_entry.windows.hyperv_allow_count | default('') | string is match('^[0-9]+$'))

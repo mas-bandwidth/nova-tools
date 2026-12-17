@@ -160,7 +160,8 @@ func TestSecurityCheckWSLEntry(t *testing.T) {
 	}
 	require.NotEmpty(t, assertTask)
 	for _, want := range []string{"['ufw', 'nft', 'wsl', 'none']", "public_judged_by", "hyperv_allow_sha256 | default('') | string is match('^[0-9a-f]{64}$')",
-		"hyperv_allow_count | default('') | string is match('^[0-9]+$')"} {
+		"hyperv_allow_count | default('') | string is match('^[0-9]+$')",
+		"nova_security_check_expect[security_check_entry.public_judged_by].public_judged_by is not defined"} {
 		assert.Contains(t, assertTask, want)
 	}
 	b, err := os.ReadFile(securityCheckRole + "/templates/expected.conf.j2")
