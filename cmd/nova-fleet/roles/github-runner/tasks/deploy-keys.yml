@@ -57,6 +57,52 @@
       {{ github_runner_deploy | map(attribute='secret') | difference(github_runner_deploy_names.stdout_lines | default([])) | list }}
   when: github_runner_deploy_unsealed | length > 0
 
+# An ssh_config naming an algorithm a client does not know fails every ssh of that client on the machine, even in a
+# block that does not apply (ssh-names.yml: /usr/bin/ssh alongside /usr/local/bin/ssh), so KexAlgorithms names the
+# post-quantum hybrids of github_runner_deploy_kex that every present client of github_runner_deploy_ssh_clients lists
+# in `ssh -Q kex` (10.6/10.5/9.9+: mlkem768 and sntrup761; 9.0..9.8: sntrup761x25519-sha512@openssh.com). A machine
+# where none is common, or where a classical name was given, stops before anything is written.
+- name: the key exchange algorithms every ssh client on this machine knows (deploy keys)
+  ansible.builtin.command:
+    argv: "{{ ['sh', '-c', github_runner_deploy_qkex_script, 'deploy-keys-qkex'] + github_runner_deploy_ssh_clients }}"
+    expand_argument_vars: false
+  vars:
+    github_runner_deploy_qkex_script: |-
+      n=0
+      all=
+      for c in "$@"; do
+        case "$c" in
+          */*) [ -x "$c" ] || continue ;;
+          *) command -v "$c" >/dev/null 2>&1 || continue ;;
+        esac
+        x=$("$c" -Q kex 2>/dev/null) || exit 1
+        n=$((n + 1))
+        all="$all$(printf '%s\n' "$x" | sort -u)
+      "
+      done
+      [ "$n" -gt 0 ] || exit 1
+      printf '%s' "$all" | grep . | sort | uniq -c | awk -v n="$n" '$1 == n { print $2 }'
+  register: github_runner_deploy_qkex
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: the post-quantum key exchange algorithms for deploy keys
+  ansible.builtin.set_fact:
+    github_runner_deploy_kex_common: "{{ github_runner_deploy_kex | select('in', github_runner_deploy_qkex.stdout_lines | default([])) | list }}"
+
+- name: every ssh client on this machine shares a post-quantum key exchange for deploy keys
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - (github_runner_deploy_qkex.rc | default(1)) == 0
+      - github_runner_deploy_kex_common | length > 0
+      - github_runner_deploy_kex_common | reject('match', '^(mlkem768x25519-sha256|sntrup761x25519-sha512(@openssh[.]com)?)$') | list | length == 0
+    fail_msg: >-
+      DEPLOY-KEYS {{ inventory_hostname }}: no common post-quantum KexAlgorithms across
+      {{ github_runner_deploy_ssh_clients | join(' ') }} from {{ github_runner_deploy_kex | join(',') }}
+      (common={{ github_runner_deploy_kex_common | join(',') | default('none', true) }}); nothing was changed
+
 - name: the runner login's ~/.ssh
   ansible.builtin.file: { path: "{{ github_runner_home }}/.ssh", state: directory, mode: "0700" }
   become: "{{ github_runner_user != ansible_facts['user_id'] }}"
@@ -92,6 +138,7 @@
         User git
         IdentityFile {{ k.key }}
         IdentitiesOnly yes
+        KexAlgorithms {{ github_runner_deploy_kex_common | join(',') }}
         UserKnownHostsFile {{ github_runner_home }}/.ssh/deploy-keys.known_hosts
         StrictHostKeyChecking yes
         BatchMode yes

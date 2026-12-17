@@ -925,7 +925,7 @@ machine's seat (`nova-secrets set` on the control node, then `nova-secrets grant
 and `secrets-refresh`). For each, written as the runner login: the key in `<home>/.ssh/deploy-key-<owner>-<repo>` (0600,
 replaced only when it differs, and only by a value `ssh-keygen -y` reads as a private key), a `Host
 deploy-key-<owner>-<repo>` block first in `~/.ssh/config`, closed by `Match all` so the lines after it stay global,
-that offers that key alone (`IdentitiesOnly`, `BatchMode`) and checks the host against `github_runner_deploy_known_hosts` (GitHub's published host keys) in
+that offers that key alone (`IdentitiesOnly`, `BatchMode`), pins post-quantum key exchange only (`KexAlgorithms` from `github_runner_deploy_kex`, narrowed to the hybrids every client of `github_runner_deploy_ssh_clients` lists in `ssh -Q kex`), and checks the host against `github_runner_deploy_known_hosts` (GitHub's published host keys) in
 `~/.ssh/deploy-keys.known_hosts`, and in `~/.gitconfig` a `url.<alias>.insteadOf` of exactly that URL and of the same
 repository in ssh form (`git@<host>:<owner>/<repo>.git`, `ssh://git@<host>/<owner>/<repo>.git`: a bench holds no
 account key, so plain ssh to the host is refused), each with a `pushInsteadOf` that keeps a push to it where it was.
@@ -979,6 +979,8 @@ events may use them.
 | `github_runner_ci_push_branches` | `[main, v2, sprint/*]`: the branches a push may run CI on, as globs where `*` and `?` stop at a `/` (tags always may); any other branch gets CI through its pull request |
 | `github_runner_deploy_keys` | the record's `nova_runner_deploy_keys` for the record's runner login, else `[]`: the runner login's read-only deploy keys, each `{url, secret}` ("Deploy keys") |
 | `github_runner_deploy_known_hosts` | the host keys a deploy key's connection accepts, in known_hosts form: GitHub's |
+| `github_runner_deploy_kex` | `nova_sshd_kex` (`[mlkem768x25519-sha256, sntrup761x25519-sha512, sntrup761x25519-sha512@openssh.com]`): the post-quantum key exchange algorithms a deploy key's alias allows, intersected across `github_runner_deploy_ssh_clients` |
+| `github_runner_deploy_ssh_clients` | `nova_ssh_names_clients` (`[ssh, /usr/bin/ssh]`): the ssh client binaries on the machine that must list the deploy key's `KexAlgorithms` in `ssh -Q kex` |
 
 **The token.** The play asks GitHub for it on the control node with that node's own `gh` login, `gh api -X POST
 <repos|orgs>/<path>/actions/runners/registration-token -q .token` (`remove-token` to retire), never a pasted token,

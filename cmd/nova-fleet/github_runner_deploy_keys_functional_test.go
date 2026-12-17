@@ -59,6 +59,24 @@ const fakeGit = `#!/bin/sh
 printf '0000000000000000000000000000000000000000\tHEAD\n'
 `
 
+var allowedPostQuantumKex = map[string]bool{
+	"mlkem768x25519-sha256":              true,
+	"sntrup761x25519-sha512":             true,
+	"sntrup761x25519-sha512@openssh.com": true,
+}
+
+func sshEffectiveOption(t *testing.T, cfg, key string) string {
+	t.Helper()
+	prefix := key + " "
+	for _, line := range strings.Split(cfg, "\n") {
+		if strings.HasPrefix(line, prefix) {
+			return strings.TrimSpace(strings.TrimPrefix(line, prefix))
+		}
+	}
+	t.Fatalf("ssh -G output lacked %q:\n%s", key, cfg)
+	return ""
+}
+
 type deployKeysRun struct {
 	dir, home, key, value string
 }
@@ -176,15 +194,28 @@ func TestFunctionalDeployKeysInstallScopedToOneURL(t *testing.T) {
 	}
 	assert.Equal(t, "git@github.com:o/r2.git", git("ls-remote", "--get-url", "git@github.com:o/r2.git"), "another repository is not rewritten")
 
-	b, err := exec.CommandContext(ctx, "ssh", "-F", filepath.Join(r.home, ".ssh", "config"), "-G", "deploy-key-o-r").CombinedOutput()
-	require.NoError(t, err, string(b))
-	cfg := string(b)
-	for _, line := range []string{"hostname github.com", "user git", "identityfile " + keyFile, "identitiesonly yes",
-		"stricthostkeychecking true", "batchmode yes", "userknownhostsfile " + filepath.Join(r.home, ".ssh", "deploy-keys.known_hosts"),
-		"hostkeyalias github.com"} {
-		assert.Contains(t, cfg, "\n"+line+"\n")
+	sshConfig := filepath.Join(r.home, ".ssh", "config")
+	for _, client := range []string{"ssh", "/usr/bin/ssh"} {
+		if strings.Contains(client, "/") {
+			if _, err := os.Stat(client); err != nil {
+				continue
+			}
+		}
+		b, err := exec.CommandContext(ctx, client, "-F", sshConfig, "-G", "deploy-key-o-r").CombinedOutput()
+		require.NoError(t, err, "%s: %s", client, string(b))
+		cfg := string(b)
+		for _, line := range []string{"hostname github.com", "user git", "identityfile " + keyFile, "identitiesonly yes",
+			"stricthostkeychecking true", "batchmode yes", "userknownhostsfile " + filepath.Join(r.home, ".ssh", "deploy-keys.known_hosts"),
+			"hostkeyalias github.com"} {
+			assert.Contains(t, cfg, "\n"+line+"\n")
+		}
+		kexList := strings.Split(sshEffectiveOption(t, cfg, "kexalgorithms"), ",")
+		require.NotEmpty(t, kexList)
+		for _, alg := range kexList {
+			assert.True(t, allowedPostQuantumKex[alg], "%s offered non-PQ kex %q in %v", client, alg, kexList)
+		}
 	}
-	b, err = exec.CommandContext(ctx, "ssh", "-F", filepath.Join(r.home, ".ssh", "config"), "-G", "elsewhere.example").CombinedOutput()
+	b, err := exec.CommandContext(ctx, "ssh", "-F", sshConfig, "-G", "elsewhere.example").CombinedOutput()
 	require.NoError(t, err, string(b))
 	assert.Contains(t, string(b), "\nport 2222\n", "the line after the block is still global")
 	assert.NotContains(t, string(b), "deploy-key-o-r", "the alias's options reach no other host")
@@ -193,6 +224,41 @@ func TestFunctionalDeployKeysInstallScopedToOneURL(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "DEPLOY-KEY-SAME deploy-key-o-r")
 	assert.Regexp(t, `localhost\s+: ok=\d+\s+changed=0 `, out, "a second run changes nothing")
+}
+
+// Across mixed OpenSSH clients (e.g. OpenSSH 10.6 on PATH alongside Ubuntu 24.04 / Windows 9.5-9.6 reporting only
+// sntrup761x25519-sha512@openssh.com), KexAlgorithms narrows to their post-quantum intersection; if no post-quantum kex
+// is common, or a classical kex was requested, the run stops before ~/.ssh is touched.
+func TestFunctionalDeployKeysKexIntersectsOlderClientAndRefusesClassical(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// 1. OpenSSH 9.5/9.6 client alongside the host's ssh: narrows to sntrup761x25519-sha512@openssh.com, still PQ-only.
+	r96 := newDeployKeysRun(t)
+	ssh96 := filepath.Join(r96.dir, "ssh-9.6")
+	require.NoError(t, os.WriteFile(ssh96, []byte("#!/bin/sh\nif [ \"$1\" = -Q ] && [ \"$2\" = kex ]; then\n  printf 'sntrup761x25519-sha512@openssh.com\\ncurve25519-sha256\\necdh-sha2-nistp256\\n'\n  exit 0\nfi\nexec ssh \"$@\"\n"), 0o755))
+	out, err := r96.play(t, "DEPLOY_O_R\n", "-e", `{"github_runner_deploy_ssh_clients": ["`+ssh96+`", "ssh"]}`)
+	require.NoError(t, err, out)
+	b, err := exec.CommandContext(ctx, "ssh", "-F", filepath.Join(r96.home, ".ssh", "config"), "-G", "deploy-key-o-r").CombinedOutput()
+	require.NoError(t, err, string(b))
+	assert.Equal(t, "sntrup761x25519-sha512@openssh.com", sshEffectiveOption(t, string(b), "kexalgorithms"))
+
+	// 2. Legacy client with no post-quantum kex: refused before ~/.ssh is created.
+	rOld := newDeployKeysRun(t)
+	sshOld := filepath.Join(rOld.dir, "ssh-old")
+	require.NoError(t, os.WriteFile(sshOld, []byte("#!/bin/sh\nprintf 'curve25519-sha256\\ndiffie-hellman-group14-sha256\\n'\n"), 0o755))
+	out, err = rOld.play(t, "DEPLOY_O_R\n", "-e", `{"github_runner_deploy_ssh_clients": ["`+sshOld+`"]}`)
+	require.Error(t, err, out)
+	assert.Contains(t, out, "DEPLOY-KEYS localhost: no common post-quantum KexAlgorithms")
+	assert.NoDirExists(t, filepath.Join(rOld.home, ".ssh"))
+
+	// 3. Caller attempting to pass classical curve25519-sha256 in github_runner_deploy_kex: refused before ~/.ssh is created.
+	rClassical := newDeployKeysRun(t)
+	out, err = rClassical.play(t, "DEPLOY_O_R\n", "-e", `{"github_runner_deploy_kex": ["curve25519-sha256"]}`)
+	require.Error(t, err, out)
+	assert.Contains(t, out, "DEPLOY-KEYS localhost: no common post-quantum KexAlgorithms")
+	assert.NoDirExists(t, filepath.Join(rClassical.home, ".ssh"))
 }
 
 // A key the seat does not hold fails the run by name, with the grant that fixes it, before anything is written.
