@@ -24,6 +24,10 @@
 		// The invite went to patrick@robotgamedevelopers.ai; he signed in with Google as this login.
 		"group:cofounders": ["pdoane2@gmail.com"],
 	},
+	// One named host, for the one grant that must not reach a whole tag: hetzner1 (tag:cofounders and tag:runner) by its tailnet address.
+	"hosts": {
+		"hetzner1": "100.64.75.86",
+	},
 	"tagOwners": {
 		"tag:nova":      ["autogroup:admin"],
 		"tag:runner":    ["autogroup:admin"],
@@ -87,7 +91,7 @@
 		{"src": ["tag:uptime"], "dst": ["tag:virtualgo"], "ip": ["tcp:40201"]},
 		// the Virtual Go stats page's two CSV sources on hetzner1's tailnet-only nginx listener (the origin of virtualgo.net since
 		// 2026-12-17): hetzner1's tailnet address alone, port 80 alone. Not tag:cofounders, which would also reach hetzner2.
-		{"src": ["tag:uptime"], "dst": ["100.64.75.86"], "ip": ["tcp:80"]},
+		{"src": ["tag:uptime"], "dst": ["hetzner1"], "ip": ["tcp:80"]},
 		// and ICMP echo to every host it watches.
 		{"src": ["tag:uptime"], "dst": ["tag:control", "tag:runner", "tag:git", "tag:infra"], "ip": ["icmp:*"]},
 	],
@@ -151,8 +155,8 @@
 		},
 		{
 			"src": "tag:uptime",
-			"accept": ["tag:git:22", "tag:git:443", "tag:monitor:443", "tag:infra:80", "tag:infra:443", "tag:control:6379", "tag:control:5432", "100.64.75.86:80"],
-			"deny": ["tag:control:22", "tag:runner:22", "tag:infra:22", "tag:git:2222", "tag:runner:9100", "tag:nova:22", "tag:nova:8096", "tag:infra:25", "100.64.75.86:22", "100.64.75.86:443", "100.64.75.86:40100"],
+			"accept": ["tag:git:22", "tag:git:443", "tag:monitor:443", "tag:infra:80", "tag:infra:443", "tag:control:6379", "tag:control:5432", "hetzner1:80"],
+			"deny": ["tag:control:22", "tag:runner:22", "tag:infra:22", "tag:git:2222", "tag:runner:9100", "tag:nova:22", "tag:nova:8096", "tag:infra:25", "hetzner1:22", "hetzner1:443", "hetzner1:40100"],
 		},
 		{
 			"src": "tag:monitor",
