@@ -501,9 +501,11 @@ func TestKexIsWhatEachSSHDKnows(t *testing.T) {
 	o, err := os.ReadFile("openssh.yml")
 	require.NoError(t, err)
 	conf := string(o)
-	assert.Contains(t, conf, "          KexAlgorithms {{ nova_sshd_kex | join(',') }}\n"+
-		"          PubkeyAcceptedAlgorithms +{{ nova_sshd_pubkey_add | join(',') }}\n"+
-		"          HostKeyAlgorithms ^{{ nova_sshd_hostkey_add | join(',') }}\n"+
-		"          Include /etc/ssh/sshd_config\n", "nova-sshd's list before the distro's config")
+	_, byName, _ := opensshOrder(t)
+	newConf := asText(byName["the new sshd's config (the distro's, plus the post-quantum key type)"]["ansible.builtin.copy"].(map[string]any)["content"])
+	assert.Contains(t, newConf, "KexAlgorithms {{ nova_sshd_kex | join(',') }}\n"+
+		"PubkeyAcceptedAlgorithms +{{ nova_sshd_pubkey_add | join(',') }}\n"+
+		"HostKeyAlgorithms ^{{ nova_sshd_hostkey_add | join(',') }}\n"+
+		"Include /etc/ssh/sshd_config\n", "nova-sshd's list before the distro's config")
 	assert.Contains(t, conf, "| split(' ') | last | split(',')) == nova_sshd_kex")
 }
