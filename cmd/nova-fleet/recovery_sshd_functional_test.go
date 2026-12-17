@@ -19,13 +19,48 @@ import (
 // recovery keys file alone, and names nothing under /opt/nova.
 func TestFunctionalRecoverySSHDConfigReadBySSHD(t *testing.T) {
 	t.Parallel()
-	sshd := "/usr/sbin/sshd"
-	if _, err := os.Stat(sshd); err != nil {
-		t.Skip("no /usr/sbin/sshd on this machine")
+	sshBin, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Skip("no ssh on PATH")
 	}
-	q, err := exec.Command("ssh", "-Q", "key").Output()
+	isExec := func(p string) bool {
+		info, err := os.Stat(p)
+		return err == nil && !info.IsDir() && info.Mode()&0o111 != 0
+	}
+	var candidates []string
+	if resolved, err := filepath.EvalSymlinks(sshBin); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(filepath.Dir(resolved)), "sbin", "sshd"))
+	}
+	candidates = append(candidates, filepath.Join(filepath.Dir(filepath.Dir(sshBin)), "sbin", "sshd"))
+	if p, err := exec.LookPath("sshd"); err == nil {
+		candidates = append(candidates, p)
+	}
+	candidates = append(candidates, "/usr/local/sbin/sshd", "/usr/sbin/sshd")
+	var sshd string
+	for _, c := range candidates {
+		if isExec(c) {
+			sshd = c
+			break
+		}
+	}
+	if sshd == "" {
+		t.Skip("no sshd on this machine")
+	}
+	sshdRoot := filepath.Dir(filepath.Dir(sshd))
+	if resolved, err := filepath.EvalSymlinks(sshd); err == nil {
+		sshdRoot = filepath.Dir(filepath.Dir(resolved))
+	}
+	sshForDaemon := sshBin
+	if p := filepath.Join(sshdRoot, "bin", "ssh"); isExec(p) {
+		sshForDaemon = p
+	}
+	q, err := exec.Command(sshForDaemon, "-Q", "key").Output()
 	if err != nil || !strings.Contains(string(q), "ssh-mldsa44-ed25519\n") {
 		t.Skip("this machine's OpenSSH does not know ssh-mldsa44-ed25519 (10.6 or later does)")
+	}
+	keygen := "ssh-keygen"
+	if p := filepath.Join(sshdRoot, "bin", "ssh-keygen"); isExec(p) {
+		keygen = p
 	}
 	dir := t.TempDir()
 	prefix := filepath.Join(dir, "lib", "openssh")
@@ -34,7 +69,7 @@ func TestFunctionalRecoverySSHDConfigReadBySSHD(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(prefix, "libexec", f), []byte("#!/bin/sh\nexit 1\n"), 0o755))
 	}
 	hostkey := filepath.Join(dir, "ssh_host_mldsa44_ed25519_key")
-	out, err := exec.Command("ssh-keygen", "-q", "-t", "mldsa44-ed25519", "-N", "", "-f", hostkey).CombinedOutput()
+	out, err := exec.Command(keygen, "-q", "-t", "mldsa44-ed25519", "-N", "", "-f", hostkey).CombinedOutput()
 	require.NoError(t, err, string(out))
 	keys := filepath.Join(dir, "recovery_authorized_keys")
 	require.NoError(t, os.WriteFile(keys, nil, 0o644))
