@@ -31,7 +31,40 @@
   register: ts_pkg
   when: not (ansible_check_mode and (ts_key is changed or ts_source is changed))
 
-- name: tailscaled enabled and running
-  ansible.builtin.systemd_service: { name: tailscaled, enabled: true, state: started }
+# A WSL machine whose node is Windows's (main.yml, ts_wsl_daemon_off): the distro's own tailscaled could only run
+# logged out, on random udp ports on every address. It is stopped and disabled, and a drop-in holds it off, since the
+# package's postinst unmasks the unit and a manual start or a restart would still start it. Stopping it runs its
+# --cleanup (its own tailscale0 and routing rules); the tailnet address is Windows's, on another interface.
+- name: the distro's own tailscaled drop-in directory (a WSL machine whose node is Windows's)
+  ansible.builtin.file: { path: "{{ nova_tailscale_wsl_daemon_dropin | dirname }}", state: directory, mode: "0755" }
   become: true
-  when: not (ansible_check_mode and (ts_pkg is skipped or ts_pkg is changed))
+  when: ts_wsl_daemon_off | default(false) | bool
+
+- name: the distro's own tailscaled held off (a WSL machine whose node is Windows's)
+  ansible.builtin.copy:
+    dest: "{{ nova_tailscale_wsl_daemon_dropin }}"
+    mode: "0644"
+    content: |
+      # managed by nova-fleet (tailscale.yml, roles/tailscale/tasks/install-debian.yml). Edits are overwritten.
+      # This machine's tailnet node is Windows's (WSL, mirrored networking): the distro's own tailscaled never starts.
+      [Unit]
+      ConditionVirtualization=!wsl
+  become: true
+  register: ts_wsl_dropin
+  when: ts_wsl_daemon_off | default(false) | bool
+
+- name: the distro's own tailscaled let start (nova_tailscale_wsl_daemon)
+  ansible.builtin.file: { path: "{{ nova_tailscale_wsl_daemon_dropin }}", state: absent }
+  become: true
+  register: ts_wsl_dropin_gone
+  when: not (ts_wsl_daemon_off | default(false) | bool)
+
+- name: tailscaled enabled and running
+  ansible.builtin.systemd_service: { name: tailscaled, enabled: true, state: started, daemon_reload: "{{ ts_wsl_dropin_gone is changed }}" }
+  become: true
+  when: not (ts_wsl_daemon_off | default(false) | bool) and not (ansible_check_mode and (ts_pkg is skipped or ts_pkg is changed))
+
+- name: tailscaled stopped and disabled (a WSL machine whose node is Windows's)
+  ansible.builtin.systemd_service: { name: tailscaled, enabled: false, state: stopped, daemon_reload: "{{ ts_wsl_dropin is changed }}" }
+  become: true
+  when: ts_wsl_daemon_off | default(false) | bool and not (ansible_check_mode and (ts_pkg is skipped or ts_pkg is changed))
