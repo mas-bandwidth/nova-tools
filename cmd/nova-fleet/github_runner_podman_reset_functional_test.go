@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,31 +33,34 @@ func TestFunctionalPodmanResetOntoTheNewRunDir(t *testing.T) {
 		require.NoError(t, os.MkdirAll(d, 0o700))
 	}
 	require.NoError(t, os.WriteFile(conf, []byte("[engine]\ncgroup_manager = \"cgroupfs\"\nevents_logger = \"file\"\n"), 0o644))
-	podman := func(runDir string, args ...string) (string, error) {
+	podman := func(runDir string, args ...string) (string, string, error) {
+		var stdout, stderr bytes.Buffer
 		cmd := exec.Command("podman", args...)
 		cmd.Env = append(os.Environ(), "HOME="+home, "XDG_RUNTIME_DIR="+runDir, "CONTAINERS_CONF_OVERRIDE="+conf)
-		out, err := cmd.CombinedOutput()
-		return string(out), err
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		return stdout.String(), stderr.String(), err
 	}
 	t.Cleanup(func() {
 		_ = os.Chmod(parent, 0o755) // ignored: cleanup only
-		if _, err := podman(newDir, "system", "reset", "--force"); err != nil {
-			_, _ = podman(oldDir, "system", "reset", "--force") // ignored: cleanup only
+		if _, _, err := podman(newDir, "system", "reset", "--force"); err != nil {
+			_, _, _ = podman(oldDir, "system", "reset", "--force") // ignored: cleanup only
 		}
 	})
-	if out, err := podman(oldDir, "info", "--format", "{{.Store.RunRoot}}"); err != nil {
+	if stdout, stderr, err := podman(oldDir, "info", "--format", "{{.Store.RunRoot}}"); err != nil {
 		if os.Getenv("NOVA_CONTRACT_STRICT") == "1" {
-			t.Fatalf("podman is here but rootless podman does not run (NOVA_CONTRACT_STRICT): %v %s", err, out)
+			t.Fatalf("podman is here but rootless podman does not run (NOVA_CONTRACT_STRICT): %v %s%s", err, stdout, stderr)
 		}
-		t.Skipf("rootless podman does not run here: %v %s", err, out)
+		t.Skipf("rootless podman does not run here: %v %s%s", err, stdout, stderr)
 	}
 
 	// the user manager gone: the run dir the database names is gone, and its parent is not the login's
 	require.NoError(t, os.RemoveAll(oldDir))
 	require.NoError(t, os.Chmod(parent, 0o555))
-	out, err := podman(newDir, "info", "--format", "{{.Store.RunRoot}}")
-	require.Error(t, err, "the witness: with its run dir gone, podman refuses (amd-1, 2026-12-11): %s", out)
-	assert.Contains(t, out, "not writable")
+	stdout, stderr, err := podman(newDir, "info", "--format", "{{.Store.RunRoot}}")
+	require.Error(t, err, "the witness: with its run dir gone, podman refuses (amd-1, 2026-12-11): %s%s", stdout, stderr)
+	assert.Contains(t, stdout+stderr, "not writable")
 
 	// the play: the old run dir made again (containers.yml, as root), then the reset as the login against it
 	um := roleTaskFile(t, "user-manager-off.yml")
@@ -97,8 +101,8 @@ func TestFunctionalPodmanResetOntoTheNewRunDir(t *testing.T) {
 	// the user manager gone again: podman on the new run dir alone
 	require.NoError(t, os.RemoveAll(oldDir))
 	require.NoError(t, os.Chmod(parent, 0o555))
-	out, err = podman(newDir, "info", "--format", "{{.Store.RunRoot}}")
-	require.NoError(t, err, out)
-	lines := strings.Split(strings.TrimSpace(out), "\n")
+	stdout, stderr, err = podman(newDir, "info", "--format", "{{.Store.RunRoot}}")
+	require.NoError(t, err, "%s%s", stdout, stderr)
+	lines := strings.Split(strings.TrimSpace(stdout), "\n")
 	assert.Equal(t, filepath.Join(newDir, "containers"), lines[len(lines)-1], "the new run root, the old one gone")
 }
