@@ -144,3 +144,91 @@ func checkRunnerLinks(t *testing.T, dir, unit string) {
 	require.NoError(t, err)
 	require.True(t, info.IsDir(), "preserve a locally warmed SDK")
 }
+
+// The cache server's address: the play's cache tasks against a synthetic enrolled configuration. A file with no cache
+// section gets one appended and keeps every other byte; a second run changes nothing; a cache section on another
+// address is set to loopback, its other keys kept; false turns the cache off. The token is never printed.
+func TestFunctionalForgejoRunnerCache(t *testing.T) {
+	t.Parallel()
+	const install = forgejoRole + "/tasks/install.yml"
+	const token = "f00dfeed0123456789abcdef0123456789abcdef"
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "team.yml")
+	enrolled := "log:\n  level: info\nrunner:\n  capacity: 1\n  labels:\n    - self-hosted:host\nserver:\n  connections:\n" +
+		"    team:\n      url: https://forge.example/\n      uuid: 61383136-3764-6434-3232-373839313336\n      token: " + token + "\n"
+	var tasks []map[string]any
+	for _, name := range []string{"Read the enrolled", "The enrolled configuration was", "The cache settings", "Require a configuration",
+		"The cache section wanted", "Set the cache server", "The cache setting was", "Report the cache"} {
+		task := roleTask(t, install, name)
+		delete(task, "become")
+		if c, ok := task["ansible.builtin.copy"].(map[string]any); ok {
+			delete(c, "owner")
+			delete(c, "group")
+		}
+		tasks = append(tasks, task)
+	}
+	defaults, err := os.ReadFile(forgejoRole + "/defaults/main.yml")
+	require.NoError(t, err)
+	vars := map[string]any{}
+	require.NoError(t, yaml.Unmarshal(defaults, &vars))
+	vars["fj_unit"] = "nova-forgejo-team"
+	vars["fj_config"] = conf
+	vars["fj_enrollment"] = map[string]any{"stat": map[string]any{"mode": "0600"}}
+	play := []map[string]any{{"hosts": "all", "connection": "local", "gather_facts": false, "vars": vars, "tasks": tasks}}
+	b, err := yaml.Marshal(play)
+	require.NoError(t, err)
+	file := filepath.Join(dir, "cache.yml")
+	require.NoError(t, os.WriteFile(file, b, 0o600))
+	run := func(extra ...string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		args := []string{"-i", "one,", "--diff"}
+		for _, v := range extra {
+			if v == "--check" {
+				args = append(args, v)
+				continue
+			}
+			args = append(args, "-e", v)
+		}
+		cmd := exec.CommandContext(ctx, "ansible-playbook", append(args, file)...)
+		cmd.Env = append(os.Environ(), "HOME="+dir, "ANSIBLE_LOCAL_TEMP="+filepath.Join(dir, "tmp"), "ANSIBLE_NOCOLOR=1")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		require.NotContains(t, string(out), token, "the registration's token must never be printed")
+		return string(out)
+	}
+	read := func() (string, map[string]any) {
+		t.Helper()
+		b, err := os.ReadFile(conf)
+		require.NoError(t, err)
+		info, err := os.Stat(conf)
+		require.NoError(t, err)
+		require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+		doc := map[string]any{}
+		require.NoError(t, yaml.Unmarshal(b, &doc), string(b))
+		return string(b), doc
+	}
+	require.NoError(t, os.WriteFile(conf, []byte(enrolled), 0o600))
+	out := run("--check")
+	require.Contains(t, out, "was enabled=default host=any now enabled=True host=127.0.0.1 (check: would set)")
+	text, _ := read()
+	require.Equal(t, enrolled, text, "check mode writes nothing")
+	out = run()
+	require.Contains(t, out, "host=127.0.0.1 set")
+	text, doc := read()
+	require.True(t, strings.HasPrefix(text, enrolled), "the enrolled bytes are kept as they were:\n%s", text)
+	require.Equal(t, map[string]any{"enabled": true, "host": "127.0.0.1"}, doc["cache"])
+	require.Contains(t, run(), "changed=0")
+
+	require.NoError(t, os.WriteFile(conf, []byte(enrolled+"cache:\n  enabled: true\n  host: 0.0.0.0\n  dir: /var/cache/act\n"), 0o600))
+	require.Contains(t, run(), "was enabled=True host=0.0.0.0 now enabled=True host=127.0.0.1 set")
+	_, doc = read()
+	require.Equal(t, map[string]any{"enabled": true, "host": "127.0.0.1", "dir": "/var/cache/act"}, doc["cache"])
+	require.Equal(t, token, doc["server"].(map[string]any)["connections"].(map[string]any)["team"].(map[string]any)["token"])
+	require.Contains(t, run(), "changed=0")
+
+	require.Contains(t, run(`{"forgejo_runner_cache_enabled":false}`), "now enabled=False host=127.0.0.1 set")
+	_, doc = read()
+	require.Equal(t, false, doc["cache"].(map[string]any)["enabled"])
+}

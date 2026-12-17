@@ -12,3 +12,10 @@ forgejo_runner_preinstalled: false
 forgejo_runner_per_commit_seconds: 0
 # Relative to /opt/nova/sdk. The runner maintains its own writable sdk directory.
 forgejo_runner_sdk_links: []
+# The runner's cache server (actions/cache, setup-go's cache), which listens on cache.host: on every address when the
+# enrolled configuration names none. The play sets cache.host to this loopback address in that configuration, so the
+# jobs on this machine (host executor) reach it and nothing else does; false sets cache.enabled: false instead.
+forgejo_runner_cache_host: 127.0.0.1
+forgejo_runner_cache_enabled: true
+# A configuration change restarts a running runner once no job runs in its unit: polled every 30 s this many times.
+forgejo_runner_idle_retries: 360
