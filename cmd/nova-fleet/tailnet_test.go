@@ -135,7 +135,6 @@ func TestUptimeMonitorReachesOnlyWhatItChecks(t *testing.T) {
 		`["tag:monitor"] ["tcp:443"]`:                                   true,
 		`["tag:infra"] ["tcp:80","tcp:443"]`:                            true,
 		`["tag:control"] ["tcp:6379","tcp:5432"]`:                       true,
-		`["tag:virtualgo"] ["tcp:40201"]`:                               true, // the Virtual Go gateway's /config
 		`["tag:control","tag:runner","tag:git","tag:infra"] ["icmp:*"]`: true,
 	}
 	got := map[string]bool{}

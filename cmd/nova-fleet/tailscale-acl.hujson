@@ -16,8 +16,8 @@
 	//                    sovereign alone, by git-gate). Its publish sshd (:2201) was retired 2026-12-17.
 	//   tag:cofounders   a host the cofounders' group reaches whole (hetzner1, hetzner2; git-robot by tag:git-robot)
 	//   tag:uptime   the uptime monitor: Gatus and ntfy; reaches only what it checks
-	//   tag:virtualgo  the Virtual Go game backend (virtualgo): its gateway's tailnet listener (:40201), which only
-	//                  the web host's nginx forwarder and the uptime monitor reach
+	//   tag:virtualgo  the Virtual Go game backend (virtualgo), which serves virtualgo.net itself; no grant names it as a
+	//                  destination (web's forwarder to its :40201 listener was retired 2026-12-17)
 	// People are named once, in groups; no rule names a person.
 	"groups": {
 		// Patrick, Glenn's cofounder at Robot Game Developers (Glenn, 2026-12-14): git-robot, hetzner1 and hetzner2, nothing else.
@@ -70,9 +70,6 @@
 		// virtualgo fetches sovereign from git-mas for Stella's guarded site deploys (sovereign virtualgo/deploy-site.yml,
 		// the gate restored after the 2026-12-17 reinstall; its one key read-only on sovereign alone, from= its tailnet address).
 		{"src": ["tag:virtualgo"], "dst": ["tag:git-mas"], "ip": ["tcp:22"]},
-		// The web host forwards virtualgo.net's game routes (/config, /connect, /ws, /exchange) to the Virtual Go gateway:
-		// its tailnet-only listener on virtualgo (:40201, to the gateway on virtualgo's loopback :40200), nothing else there.
-		{"src": ["tag:web-publish"], "dst": ["tag:virtualgo"], "ip": ["tcp:40201"]},
 		// The cofounders' devices reach git-robot, hetzner1 and hetzner2 on every port, and nothing else; nothing reaches theirs.
 		{"src": ["group:cofounders"], "dst": ["tag:git-robot", "tag:cofounders"], "ip": ["*"]},
 		// The uptime monitor's checks, and nothing else: git-gate's ssh banner and Forgejo's web on the git hosts;
@@ -83,8 +80,6 @@
 		{"src": ["tag:uptime"], "dst": ["tag:infra"], "ip": ["tcp:80", "tcp:443"]},
 		// a TCP connect to the bus (redis) and the store (postgres) on the control node;
 		{"src": ["tag:uptime"], "dst": ["tag:control"], "ip": ["tcp:6379", "tcp:5432"]},
-		// the Virtual Go gateway's /config through its tailnet listener;
-		{"src": ["tag:uptime"], "dst": ["tag:virtualgo"], "ip": ["tcp:40201"]},
 		// and ICMP echo to every host it watches.
 		{"src": ["tag:uptime"], "dst": ["tag:control", "tag:runner", "tag:git", "tag:infra"], "ip": ["icmp:*"]},
 		// Each Linux machine's hourly security check pushes its result to Gatus on the uptime monitor (nova-fleet
@@ -140,8 +135,8 @@
 		},
 		{
 			"src": "tag:web-publish",
-			"accept": ["tag:git-mas:22", "tag:virtualgo:40201"],
-			"deny": ["tag:virtualgo:22", "tag:virtualgo:40200", "tag:virtualgo:40100", "tag:git-mas:443", "tag:git-mas:2222", "tag:git-robot:22", "tag:control:22", "tag:control:5432", "tag:control:6379", "tag:runner:22", "tag:infra:22", "tag:nova:22"],
+			"accept": ["tag:git-mas:22"],
+			"deny": ["tag:virtualgo:22", "tag:virtualgo:40201", "tag:virtualgo:40200", "tag:virtualgo:40100", "tag:git-mas:443", "tag:git-mas:2222", "tag:git-robot:22", "tag:control:22", "tag:control:5432", "tag:control:6379", "tag:runner:22", "tag:infra:22", "tag:nova:22"],
 		},
 		{
 			"src": "tag:git",
@@ -158,7 +153,7 @@
 		{
 			"src": "tag:uptime",
 			"accept": ["tag:git:22", "tag:git:443", "tag:monitor:443", "tag:infra:80", "tag:infra:443", "tag:control:6379", "tag:control:5432"],
-			"deny": ["tag:control:22", "tag:runner:22", "tag:infra:22", "tag:git:2222", "tag:runner:9100", "tag:nova:22", "tag:nova:8096", "tag:infra:25"],
+			"deny": ["tag:control:22", "tag:runner:22", "tag:infra:22", "tag:git:2222", "tag:runner:9100", "tag:nova:22", "tag:nova:8096", "tag:infra:25", "tag:virtualgo:40201"],
 		},
 		{
 			"src": "tag:monitor",
