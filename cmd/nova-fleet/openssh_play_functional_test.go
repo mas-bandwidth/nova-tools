@@ -189,3 +189,96 @@ func TestFunctionalOpenSSHPreflightNamesTheIdentityType(t *testing.T) {
 	gate := listText(opensshTask(t, "the proof identity is one the proofs can use")["ansible.builtin.assert"].(map[string]any)["that"])
 	assert.Contains(t, gate, "(openssh_preflight.stdout | trim) in nova_sshd_pubkey_add")
 }
+
+// The reversed witness for the host key: the play's own tasks, from the host key read through the config sshd -t
+// validates, run by ansible on localhost against a key the "new build" cannot read, with an sshd whose -t always fails.
+// The run must roll back, and the old key must be at the live path again with the new one beside it as .unproven,
+// never the new key left where the running older sshd would load it on its next restart.
+func TestFunctionalOpenSSHValidateFailurePutsTheHostKeyBack(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("ansible-playbook"); err != nil {
+		t.Skip("ansible-core is not installed on this machine; openssh_play_test.go still runs")
+	}
+	dir := t.TempDir()
+	prefix := filepath.Join(dir, "build")
+	require.NoError(t, os.MkdirAll(filepath.Join(prefix, "bin"), 0o755))
+	// the new build's ssh-keygen: it cannot read the old key (-l fails) and makes a new one (-f <file>)
+	fake := "#!/bin/sh\ncase \" $* \" in *\" -l \"*) exit 1 ;; esac\nwhile [ $# -gt 0 ]; do [ \"$1\" = -f ] && f=$2; shift; done\n" +
+		"echo NEWKEY > \"$f\"\necho 'ssh-mldsa44-ed25519 AAAANEW root@x' > \"$f.pub\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(prefix, "bin", "ssh-keygen"), []byte(fake), 0o755))
+	hk := filepath.Join(dir, "ssh_host_mldsa44_ed25519_key")
+	require.NoError(t, os.WriteFile(hk, []byte("OLDKEY\n"), 0o600))
+	require.NoError(t, os.WriteFile(hk+".pub", []byte("ssh-mldsa44-ed25519@openssh.com AAAAOLD root@x\n"), 0o644))
+
+	var top []map[string]any
+	var block, rescue []any
+	for _, raw := range opensshPlay(t)["tasks"].([]any) {
+		task := raw.(map[string]any)
+		switch asText(task["name"]) {
+		case "the post-quantum host key as it is", "whether the new build reads it":
+			top = append(top, task)
+		case "switch, proven, or put back":
+			block, rescue = anyList(task["block"]), anyList(task["rescue"])
+		}
+	}
+	require.Len(t, top, 2)
+	var tasks []any
+	for _, b := range block {
+		task := b.(map[string]any)
+		if c, ok := task["ansible.builtin.copy"].(map[string]any); ok && os.Getuid() != 0 {
+			c2 := map[string]any{}
+			for k, v := range c {
+				if k != "owner" && k != "group" { // a login cannot chown to root; the validate is what must fail
+					c2[k] = v
+				}
+			}
+			task = map[string]any{}
+			for k, v := range b.(map[string]any) {
+				task[k] = v
+			}
+			task["ansible.builtin.copy"] = c2
+		}
+		tasks = append(tasks, task)
+		if asText(task["name"]) == "the new sshd's config (the distro's, plus the post-quantum key type)" {
+			break
+		}
+	}
+	var put []any
+	for _, r := range rescue {
+		n := asText(r.(map[string]any)["name"])
+		if n == "the post-quantum host key set aside this run, put back" || n == "rolled back" {
+			put = append(put, r)
+		}
+	}
+	require.Len(t, put, 2)
+	play := []map[string]any{{"hosts": "localhost", "gather_facts": false, "vars": map[string]any{
+		"openssh_hostkey": hk, "openssh_prefix": prefix, "openssh_sshd": "/usr/bin/false",
+		"openssh_conf_new": filepath.Join(dir, "nova-sshd.conf"), "openssh_known": filepath.Join(dir, "known"),
+		"openssh_target": "x", "nova_openssh_hostkey_type": "mldsa44-ed25519", "nova_openssh_version": "10.6p2",
+		"nova_sshd_kex": []string{"mlkem768x25519-sha256"}, "nova_sshd_pubkey_add": []string{"ssh-mldsa44-ed25519"},
+		"nova_sshd_hostkey_add": []string{"ssh-mldsa44-ed25519"}},
+		"tasks": append([]any{top[0], top[1]}, map[string]any{"name": "switch, proven, or put back", "block": tasks, "rescue": put})}}
+	b, err := yaml.Marshal(play)
+	require.NoError(t, err)
+	pb := filepath.Join(dir, "hostkey.yml")
+	require.NoError(t, os.WriteFile(pb, b, 0o644))
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ansible-playbook", "-i", "localhost,", "-c", "local", "-e", `{"ansible_become": false}`, pb)
+	cmd.Env = append(os.Environ(), "ANSIBLE_NOCOLOR=1", "ANSIBLE_LOCAL_TEMP="+filepath.Join(dir, "tmp"))
+	out, err := cmd.CombinedOutput()
+	require.Error(t, err, "%s", out)
+	assert.Contains(t, string(out), "failed to validate", "the validate, not an earlier step, is what failed")
+	assert.Contains(t, string(out), "OPENSSH ROLLED-BACK")
+	got, err := os.ReadFile(hk)
+	require.NoError(t, err)
+	assert.Equal(t, "OLDKEY\n", string(got), "the key the running sshd reads is back at the live path")
+	pub, err := os.ReadFile(hk + ".pub")
+	require.NoError(t, err)
+	assert.Contains(t, string(pub), "AAAAOLD")
+	unproven, err := os.ReadFile(hk + ".unproven")
+	require.NoError(t, err)
+	assert.Equal(t, "NEWKEY\n", string(unproven), "the new key is kept beside it, never deleted")
+	_, err = os.Stat(hk + ".unreadable")
+	assert.True(t, os.IsNotExist(err), "nothing is left set aside")
+}

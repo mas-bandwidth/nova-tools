@@ -199,6 +199,44 @@ func TestOpenSSHPreflightAndHostKeyRestore(t *testing.T) {
 	assert.True(t, strings.HasSuffix(asText(d["nova_openssh_proof_store"]), "/.config/nova-secrets/store"), "the git store, not the stale ~/.local/share copy")
 }
 
+// The host key set aside is put back by the rescue whatever fails after it: the set-aside is the first task of the
+// block that rescue guards, and the new key, the config sshd -t validates, the -T answer and the unit are all inside
+// it. Before, they ran ahead of the block, and a failure there left a key the running older build cannot read at the
+// live path, so a later restart dropped the post-quantum host key (Aurora's review of #6666).
+func TestOpenSSHHostKeySetAsideIsUnderTheRescue(t *testing.T) {
+	t.Parallel()
+	var block []any
+	var rescue []any
+	for _, raw := range opensshPlay(t)["tasks"].([]any) {
+		task := raw.(map[string]any)
+		if asText(task["name"]) == "switch, proven, or put back" {
+			block, rescue = anyList(task["block"]), anyList(task["rescue"])
+		}
+	}
+	require.NotEmpty(t, block)
+	var names []string
+	for _, b := range block {
+		names = append(names, asText(b.(map[string]any)["name"]))
+	}
+	assert.Equal(t, "a post-quantum host key the new build cannot read, set aside (.unreadable) to be made again", names[0])
+	for _, want := range []string{
+		"the post-quantum host key (made on the machine; the private half never leaves it)",
+		"the new sshd's config (the distro's, plus the post-quantum key type)",
+		"the new sshd's answer",
+		"it takes the post-quantum key type and only the post-quantum kex",
+		"the unit",
+		"the revert, recording the distro units as they are before the switch",
+		"the dead-man's switch (the revert in {{ nova_openssh_deadman }} s unless cancelled)",
+	} {
+		assert.Contains(t, names, want)
+	}
+	var rescued []string
+	for _, r := range rescue {
+		rescued = append(rescued, asText(r.(map[string]any)["name"]))
+	}
+	assert.Contains(t, rescued, "the post-quantum host key set aside this run, put back")
+}
+
 // The post-quantum proof offers that one identity only and never writes the private key anywhere: it goes from the
 // environment into a throwaway agent on stdin, and the variable is unset before ssh runs.
 func TestOpenSSHProofOffersOnlyThePQIdentity(t *testing.T) {
@@ -463,9 +501,11 @@ func TestKexIsWhatEachSSHDKnows(t *testing.T) {
 	o, err := os.ReadFile("openssh.yml")
 	require.NoError(t, err)
 	conf := string(o)
-	assert.Contains(t, conf, "          KexAlgorithms {{ nova_sshd_kex | join(',') }}\n"+
-		"          PubkeyAcceptedAlgorithms +{{ nova_sshd_pubkey_add | join(',') }}\n"+
-		"          HostKeyAlgorithms ^{{ nova_sshd_hostkey_add | join(',') }}\n"+
-		"          Include /etc/ssh/sshd_config\n", "nova-sshd's list before the distro's config")
+	_, byName, _ := opensshOrder(t)
+	newConf := asText(byName["the new sshd's config (the distro's, plus the post-quantum key type)"]["ansible.builtin.copy"].(map[string]any)["content"])
+	assert.Contains(t, newConf, "KexAlgorithms {{ nova_sshd_kex | join(',') }}\n"+
+		"PubkeyAcceptedAlgorithms +{{ nova_sshd_pubkey_add | join(',') }}\n"+
+		"HostKeyAlgorithms ^{{ nova_sshd_hostkey_add | join(',') }}\n"+
+		"Include /etc/ssh/sshd_config\n", "nova-sshd's list before the distro's config")
 	assert.Contains(t, conf, "| split(' ') | last | split(',')) == nova_sshd_kex")
 }
