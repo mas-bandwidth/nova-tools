@@ -9,6 +9,7 @@
 #   sudoers_main: the SHA-256 of /etc/sudoers
 #   sudo_members: the members the groups sudo, admin and wheel may have, as <group>:<login>
 #   public:   the <port>/<proto> sockets that may listen on an address that is not loopback, link-local or the tailnet's
+#   public_procs: <process>/<proto> whose listeners may be on any port (a daemon whose ports are random)
 #   firewall: ufw (active, incoming denied by default), nft (an input chain with policy drop) or none
 #   recovery_units, recovery_test (optional): this machine's own, in place of the defaults below
 # Example (a vars file given with -e @<file>):

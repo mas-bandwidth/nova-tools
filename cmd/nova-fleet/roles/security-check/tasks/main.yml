@@ -23,6 +23,7 @@
       - security_check_entry.firewall | default('') in ['ufw', 'nft', 'none']
       - (security_check_entry.public | default([]) | reject('match', '^[0-9]{1,5}/(tcp|udp)$') | list | length) == 0
       - (security_check_entry.logins | default([]) | reject('match', '^[a-z_][a-z0-9_.-]*[$]?$') | list | length) == 0
+      - (security_check_entry.public_procs | default([]) | reject('match', '^[A-Za-z0-9_.-]+/(tcp|udp)$') | list | length) == 0
       - security_check_entry.sudoers | default({}) is mapping
       - (security_check_entry.sudoers | default({}) | reject('match', '^[A-Za-z0-9_.~-]+$') | list | length) == 0
       - (security_check_entry.sudoers | default({}) | dict2items | map(attribute='value') | map('string') | reject('match', '^[0-9a-f]{64}$') | list | length) == 0

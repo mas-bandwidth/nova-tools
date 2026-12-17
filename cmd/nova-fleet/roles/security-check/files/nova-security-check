@@ -22,7 +22,8 @@
 #             sudoers line with its SHA-256 (README: comments only, as sudo reads it too); /etc/sudoers and each file
 #             must be a regular file; every member of the groups sudo, admin and wheel is a sudo_member line
 #   public    every tcp or udp socket listening on an address that is not loopback, link-local or the tailnet's
-#             (100.64.0.0/10, fd7a:115c:a1e0::/48, or bound to tailscale0) is a public <port>/<proto> line
+#             (100.64.0.0/10, fd7a:115c:a1e0::/48, or bound to tailscale0) is a public <port>/<proto> line, or its
+#             process and protocol a public_proc <process>/<proto> line (a daemon whose ports are random)
 #   firewall  firewall ufw: ufw is active and denies (or rejects) incoming by default; firewall nft: an input hook
 #             chain has policy drop; firewall none: not checked
 #   push      with $ETC/push.conf (url, endpoint) and $ETC/push.header (root 0600, one "Authorization: Bearer
@@ -60,7 +61,7 @@ sha() { { sha256sum "$1" 2>/dev/null || shasum -a 256 "$1" 2>/dev/null; } | awk 
 
 # ---- the expected values ----
 PQ=" " LOGINS=" " SUDOERS=" " PUBLIC=" " MAIN=" " RECOVERY_UNITS=" " ACCEPTS=" " KEYFILES=""
-FIREWALL=none SUDOERS_MAIN="" SUDO_MEMBERS=" " RECOVERY_PORT="" RECOVERY_BIN="" RECOVERY_CFG="" MIN_UID=1000 CONF_OK=0
+FIREWALL=none PUBLIC_PROCS=" " SUDOERS_MAIN="" SUDO_MEMBERS=" " RECOVERY_PORT="" RECOVERY_BIN="" RECOVERY_CFG="" MIN_UID=1000 CONF_OK=0
 if [ -r "$CONF" ]; then
 	CONF_OK=1
 	while read -r k a b; do
@@ -75,6 +76,7 @@ if [ -r "$CONF" ]; then
 		sudoers_main) SUDOERS_MAIN=$a ;;
 		sudo_member) SUDO_MEMBERS="$SUDO_MEMBERS$a " ;;
 		public) PUBLIC="$PUBLIC$a " ;;
+		public_proc) PUBLIC_PROCS="$PUBLIC_PROCS$a " ;;
 		firewall) FIREWALL=$a ;;
 		main_sshd) MAIN="$MAIN$a " ;;
 		sshd_accepts) ACCEPTS="$ACCEPTS$a " ;;
@@ -382,7 +384,7 @@ if [ "$CONF_OK" = 1 ]; then
 			proc = "?"; if (match($0, /users:\(\("[^"]*"/)) proc = substr($0, RSTART + 9, RLENGTH - 10)
 			print port "/" $1 "\t" local "\t" proc
 		}' "$WORK/ss" | sort -u | while IFS="$(printf '\t')" read -r pp local proc; do
-			has "$PUBLIC" "$pp" || red public "unexpected public listener $pp on $local ($proc)"
+			has "$PUBLIC" "$pp" || has "$PUBLIC_PROCS" "$proc/${pp#*/}" || red public "unexpected public listener $pp on $local ($proc)"
 		done
 	fi
 

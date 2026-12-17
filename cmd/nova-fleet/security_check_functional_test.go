@@ -409,6 +409,14 @@ udp UNCONN 0 0 5.161.73.119:5353 0.0.0.0:* users:(("avahi",pid=21,fd=3))
 		require.NoError(t, syscall.Mkfifo(s.path("root/etc/sudoers"), 0o644))
 		s.red("logins: /etc/sudoers is not a regular file")
 	}},
+	{"a daemon on random public ports is red unless its process and protocol are a public_proc line", func(t *testing.T, s *sc) {
+		s.appendTo("stub/ss-tulnp", `udp UNCONN 0 0 0.0.0.0:56510 0.0.0.0:* users:(("tailscaled",pid=7,fd=80))
+tcp LISTEN 0 4096 0.0.0.0:7000 0.0.0.0:* users:(("tailscaled",pid=7,fd=81))
+`)
+		s.red("public: unexpected public listener 56510/udp on 0.0.0.0:56510 (tailscaled)", "public: unexpected public listener 7000/tcp on 0.0.0.0:7000 (tailscaled)")
+		s.appendTo("root/etc/nova-security/expected.conf", "public_proc tailscaled/udp\n")
+		s.red("public: unexpected public listener 7000/tcp on 0.0.0.0:7000 (tailscaled)")
+	}},
 	{"a missing expected.conf is red, never a silent green", func(t *testing.T, s *sc) {
 		s.remove("root/etc/nova-security/expected.conf")
 		s.red("config: nothing was checked: the expected values are missing or unreadable")
