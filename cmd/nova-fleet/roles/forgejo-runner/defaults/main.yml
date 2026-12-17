@@ -1,0 +1,6 @@
+---
+# Instance is a short local alias. The connection and job labels live in
+# /etc/forgejo-runner/<alias>.yml on the selected host, never in inventory.
+forgejo_runner_instance: ""
+forgejo_runner_version: ""
+forgejo_runner_sha256: ""

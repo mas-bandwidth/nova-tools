@@ -1,0 +1,63 @@
+---
+- name: Check enrollment metadata without reading the configuration
+  become: true
+  ansible.builtin.stat:
+    path: "{{ fj_config }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: fj_enrollment
+
+- name: Require an administrator-provisioned private configuration
+  ansible.builtin.assert:
+    that:
+      - fj_enrollment.stat.exists
+      - fj_enrollment.stat.isreg
+      - fj_enrollment.stat.uid == 0
+      - fj_enrollment.stat.mode in ['0400', '0600']
+      - fj_enrollment.stat.size > 0
+    fail_msg: >-
+      Provision {{ fj_config }} as a private root-owned file (0400 or 0600) first.
+      run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
+    quiet: true
+
+- name: Install the verified runner for this instance only
+  become: true
+  ansible.builtin.get_url:
+    url: "https://code.forgejo.org/forgejo/runner/releases/download/v{{ forgejo_runner_version }}/forgejo-runner-{{ forgejo_runner_version }}-linux-{{ fj_arch }}"
+    checksum: "sha256:{{ forgejo_runner_sha256 }}"
+    dest: "/usr/local/bin/{{ fj_unit }}"
+    owner: root
+    group: root
+    mode: "0755"
+    use_netrc: false
+  register: fj_binary
+
+- name: Install the isolated service
+  become: true
+  ansible.builtin.template:
+    src: runner.service.j2
+    dest: "/etc/systemd/system/{{ fj_unit }}.service"
+    owner: root
+    group: root
+    mode: "0644"
+  register: fj_service
+
+# Check mode does not create the unit. Asking systemd to enable it would
+# fail on a new host. A normal run never interrupts an existing job.
+- name: Enable and start the runner without bouncing an active process
+  become: true
+  ansible.builtin.systemd_service:
+    name: "{{ fj_unit }}.service"
+    daemon_reload: true
+    enabled: true
+    state: started
+  when: not ansible_check_mode or not fj_service.changed
+
+- name: Report the instance and the next verification
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }} {{ fj_unit }} {{ forgejo_runner_version }}
+      {% if ansible_check_mode %}(check: nothing changed)
+      {% else %}verify a job on this runner; drain before restarting an existing runner to pick up changes{% endif %}

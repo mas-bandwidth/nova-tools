@@ -27,6 +27,7 @@ func TestPlaysTargetTheirGroups(t *testing.T) {
 		"ci-rules":             {workers},
 		"nexus-bwrap-apparmor": {"runner"},
 		"github-runners":       {"runner"},
+		"forgejo-runners":      {"runner:!managed:!windows"},
 		"audit":                {toolchain},
 		"runner-packages":      {toolchain},
 		"sdk-toolchain":        {toolchain},
