@@ -88,8 +88,14 @@ SystemCallErrorNumber=EPERM
 # 2026-12-03: a job wrote the login's home and a sibling runner's directory); ProtectHome=read-only closes that.
 ProtectSystem=strict
 ProtectHome=read-only
+# Self-bind each private temp source at its own path too: inside the unit's mount namespace each source is a mount point
+# (EBUSY on rmdir), so nothing in the unit can unlink the directory inode and leave /srv/runner-tmp, /var/tmp or /tmp
+# failing mkdir with ENOENT while the unit runs.
+BindPaths={{ github_runner_job_temp }}
 BindPaths={{ github_runner_job_temp }}:{{ github_runner_tmpdir }}
+BindPaths={{ github_runner_var_tmp }}
 BindPaths={{ github_runner_var_tmp }}:/var/tmp
+BindPaths={{ github_runner_tmp }}
 BindPaths={{ github_runner_tmp }}:/tmp
 {% for p in github_runner_write_paths %}
 ReadWritePaths={{ p }}
@@ -113,6 +119,15 @@ IOWeight=10000
 CPUAffinity={{ github_runner_cpus }}
 {% endif %}
 Nice=-10
+# Recreate the mount point (root's) and this runner's own bind-mount sources and per-runner writable directories (as the
+# runner login, never as root inside its home) in the host mount namespace (+) before ExecStart sets up BindPaths= and
+# ReadWritePaths=: the runner or a job can remove _work or its _temp, _tmp and _var-tmp subdirectories while the unit
+# runs, which otherwise leaves a restart or reboot failing 226/NAMESPACE. Any symlink or non-directory at a managed path
+# is unlinked first so BindPaths= never chases a link planted inside the writable runner directory.
+{% if github_runner_sandbox | bool %}
+ExecStartPre=+/usr/bin/install -d -o root -g root -m 0755 "{{ github_runner_tmpdir }}"
+{% endif %}
+ExecStartPre=+:runuser -u "{{ github_runner_user }}" -- /bin/sh -ec 'v=$1; shift; for p in "$@" "$v"; do [ -n "$p" ] || continue; if [ -L "$p" ] || { [ -e "$p" ] && [ ! -d "$p" ]; }; then rm -f -- "$p"; fi; done; mkdir -p -- "$@"; chmod 0755 -- "$@"; [ -z "$v" ] || { mkdir -p -- "$v" && chmod 0700 -- "$v"; }' sh "{{ github_runner_var_tmp if github_runner_sandbox | bool else '' }}" "{{ github_runner_dir }}/_work"{% if github_runner_sandbox | bool %} "{{ github_runner_tmp }}" "{{ github_runner_dir }}/_cache" "{{ github_runner_dir }}/_cache/ansible" "{{ github_runner_dir }}/_cache/ansible/tmp"{% if github_runner_user != ansible_facts['user_id'] %} "{{ github_runner_rust_homes }}" "{{ github_runner_rust_homes }}/{{ github_runner_dir | basename }}" "{{ github_runner_rustup_home }}" "{{ github_runner_cargo_home }}"{% endif %}{% endif %} "{{ github_runner_job_temp }}"
 ExecStart={{ github_runner_dir }}/run.sh
 Restart=always
 RestartSec=10
