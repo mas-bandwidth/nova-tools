@@ -98,12 +98,19 @@ nova-secrets rekey --store <dir> --key <file> --keys <file> --verify-key <file> 
   again as it was: a file sealed to its new keys already is opened with --verify-key and kept. The store must have
   no change git has not committed but a stopped rekey's own. Pushing is yours. Needs sops 3.12 or later.
 
+nova-secrets policy --store <dir> --policy <file>
+  Check every seat's names (<seat>.yaml and <seat>.grants.yaml, the plaintext keys only: no key, no value read) against
+  a grant policy: one rule per line, NAME-PATTERN SEAT-PATTERN[,SEAT-PATTERN...] (shell patterns; - for no seat; #
+  comments). The first rule whose name pattern matches decides; a name no rule matches is a finding (deny by default).
+  Prints SECRETS POLICY FINDING seat=<s> name=<n> file=<f> over-grant rule=<line>|unlisted per finding, refused
+  (reason=over-grant) when there is one; else SECRETS POLICY OK seats=<n> names=<n> on stderr.
+
 --store defaults to $NOVA_SECRETS_STORE, else ~/.config/nova-secrets/store; --key to $NOVA_SECRETS_KEY, else
 ~/.config/nova-secrets/<seat>.key; --pins to $NOVA_SECRETS_PINS, else ~/.config/nova-secrets/pins. The current
 directory is never assumed. --as defaults to $NOVA_SECRETS_SEAT, else the short hostname; --sops
 to sops on PATH. No verb prints a value. Exit codes: 0 done, 2 refused (exec: 125). A refusal is one stderr line,
 SECRETS <VERB> REFUSED reason=<r>: <why>, r one of no-store no-seat no-key not-recipient no-name no-sops
-no-command sops git other, and for set, grant, rekey and the files they read no-pin key-changed untrusted-rule
+no-command sops git other over-grant, and for set, grant, rekey and the files they read no-pin key-changed untrusted-rule
 wrong-recipients duplicate-name not-regular grants-changed recovery-key partial mixed-recipients not-verified.
 A seat file is sealed to keys of one kind: post-quantum (age1pq1..., age-keygen -pq) or classic (age1...), never both.
 `
@@ -232,7 +239,7 @@ func (t tool) main(args []string) int {
 	}
 	var err error
 	if run, ok := map[string]func(tool, []string) error{"init": tool.initStore, "names": tool.names, "exec": tool.exec, "set": tool.set,
-		"seat add": tool.seatAdd, "seat list": tool.seatList, "seat remove": tool.seatRemove, "grant": tool.grant, "rekey": tool.rekey}[verb]; ok {
+		"seat add": tool.seatAdd, "seat list": tool.seatList, "seat remove": tool.seatRemove, "grant": tool.grant, "rekey": tool.rekey, "policy": tool.policy}[verb]; ok {
 		err = run(t, rest)
 	} else if verb == "seat" {
 		verb, err = "seat add", bad("the seat verbs are: seat add <seat> <age-public-key> --store <dir>, seat list --store <dir>, and seat remove <seat> --store <dir>")
@@ -259,11 +266,11 @@ func (t tool) main(args []string) int {
 }
 
 func (t tool) unknownVerb(verb string) int {
-	fmt.Fprintf(t.stderr, "nova-secrets: unknown verb %q (init, seat add, seat list, seat remove, set, grant, names, exec, rekey); run: nova-secrets help\n", verb)
+	fmt.Fprintf(t.stderr, "nova-secrets: unknown verb %q (init, seat add, seat list, seat remove, set, grant, names, exec, rekey, policy); run: nova-secrets help\n", verb)
 	return 2
 }
 
-type opts struct{ store, as, key, sops, only, recovery, to, pins, pub, keys, verify string }
+type opts struct{ store, as, key, sops, only, recovery, to, pins, pub, keys, verify, policy string }
 
 // parse reads flags after the verb's positional arguments (npos of them) and
 // fills in the defaults; also names inputs the caller found missing, so one refusal names them all.
@@ -273,7 +280,7 @@ func (t tool) parse(verb string, args []string, npos int, needKey bool, also ...
 	}
 	fs := flag.NewFlagSet(verb, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	for name, p := range map[string]*string{"store": &o.store, "as": &o.as, "key": &o.key, "sops": &o.sops, "only": &o.only, "recovery": &o.recovery, "to": &o.to, "pins": &o.pins, "pub": &o.pub, "keys": &o.keys, "verify-key": &o.verify} {
+	for name, p := range map[string]*string{"store": &o.store, "as": &o.as, "key": &o.key, "sops": &o.sops, "only": &o.only, "recovery": &o.recovery, "to": &o.to, "pins": &o.pins, "pub": &o.pub, "keys": &o.keys, "verify-key": &o.verify, "policy": &o.policy} {
 		fs.StringVar(p, name, "", "")
 	}
 	if err = fs.Parse(args); err != nil {
@@ -286,7 +293,7 @@ func (t tool) parse(verb string, args []string, npos int, needKey bool, also ...
 		return o, nil, bad("%s", msg)
 	}
 	takes := map[string]string{"init": "store recovery pins", "seat add": "store", "seat list": "store", "seat remove": "store pins", "names": "store as",
-		"set": "store key pins as recovery sops", "grant": "to pins store key as pub recovery sops", "exec": "only store key as sops", "rekey": "store key keys verify-key pins sops"}[verb]
+		"set": "store key pins as recovery sops", "grant": "to pins store key as pub recovery sops", "exec": "only store key as sops", "rekey": "store key keys verify-key pins sops", "policy": "store policy"}[verb]
 	fs.Visit(func(f *flag.Flag) {
 		if err == nil && !slices.Contains(strings.Fields(takes), f.Name) {
 			err = bad("unknown flag --%s", f.Name)
@@ -335,7 +342,7 @@ func (t tool) parse(verb string, args []string, npos int, needKey bool, also ...
 	if o.sops == "" {
 		o.sops = "sops"
 	}
-	noSeat := verb == "init" || verb == "rekey" || strings.HasPrefix(verb, "seat ")
+	noSeat := verb == "init" || verb == "rekey" || verb == "policy" || strings.HasPrefix(verb, "seat ")
 	if o.as == "" && !noSeat {
 		o.as = t.ownSeat() // an empty name fails the seat check below
 	}

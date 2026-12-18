@@ -263,6 +263,29 @@ machine is not this tool's to find. A single value is removed from a seat with
 sops, which seals the file again to its own recipients:
 `sops unset "$secrets_dir/web.yaml" '["LABEL"]'`.
 
+### policy: check grants against a written rule
+
+`policy` reads every seat file's plaintext names (no key, no sops, no value) and checks each against a grant policy,
+one rule per line: a name pattern, then the seats that may hold it (shell patterns, comma separated; `-` for none).
+The first rule whose name pattern matches decides; a name no rule names is a finding, so a new secret needs a rule
+before any seat holds it. Run it before pushing a grant, and on a schedule after.
+
+```
+# grant-policy
+SIGN_*_PUB     *
+SIGN_*         signer
+DNS_API_TOKEN  control
+MODEL_*        *
+```
+
+```
+nova-secrets policy --store "$secrets_dir" --policy grant-policy
+SECRETS POLICY FINDING seat=bench-1 name=SIGN_K1 file=bench-1.grants.yaml over-grant rule=3
+SECRETS POLICY REFUSED reason=over-grant: 1 of 9 held name(s) are not allowed by grant-policy
+```
+
+A store with no finding prints `SECRETS POLICY OK seats=<n> names=<n>` on stderr and exits 0.
+
 ## Clone a private repository on a fleet machine
 
 On a machine `nova-fleet join` set up, every shell of the login, including a
