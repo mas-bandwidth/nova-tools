@@ -110,7 +110,7 @@
       FORGEJO-CACHE {{ inventory_hostname }} {{ fj_unit }}
       was enabled={{ fj_cache_now.enabled | default('default') }} host={{ fj_cache_now.host | default('any') }}
       now enabled={{ fj_cache_want.enabled }} host={{ fj_cache_want.host | default('-') }}
-      {{ ('(check: would set)' if ansible_check_mode else 'set') if fj_config_file is changed else 'ok' }}
+      {{ ('(check: would set)' if ansible_check_mode else 'set') if (fj_config_file is changed and fj_cache_now != fj_cache_want) else 'ok' }}
 
 - name: Report the job labels and capacity
   ansible.builtin.debug:
