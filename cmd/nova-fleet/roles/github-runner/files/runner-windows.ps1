@@ -37,9 +37,13 @@
 #             runner folder in it closed to every account but SYSTEM, Administrators and that runner's own service
 #             account (and the GITHUB_ActionsRunner_* group config.cmd grants, while the service account is its only
 #             member): owner Administrators, nothing inherited, no allow entry for anyone else (a deny entry is kept),
-#             so no other local user can change what a runner's service runs. .cache (the release zips) and
-#             retired-<date> (an unpack moved aside) are SYSTEM's and Administrators' (and NETWORK SERVICE's in the
-#             second). The base holds nothing else: any other file or folder (a Directory.Build.targets, a folder no
+#             so no other local user can change what a runner's service runs. The base also gives each runner's
+#             service account a list-only entry (ReadAndExecute, this folder only, inherited by nothing): a runner
+#             lists every folder from its _work up to the drive before a job and fails the job when one cannot be
+#             read (2026-12-18: a first seal took Authenticated Users' entry and with it the runners'
+#             read). It is set on every run, a stale one (no runner runs as that account) taken away. .cache (the
+#             release zips) and retired-<date> (an unpack moved aside) are SYSTEM's and Administrators' (and NETWORK
+#             SERVICE's in the second). The base holds nothing else: any other file or folder (a Directory.Build.targets, a folder no
 #             runner service runs from and not in -Names) is RUNNER-DIR-STRAY (exit 11), nothing changed. The first
 #             run (no trusted marker: <-Dir>\.nova-sealed, a file of SYSTEM's or Administrators' inheriting nothing)
 #             first proves nothing was planted while the base was open (each runner folder but _work: no owner and no
@@ -333,7 +337,7 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 // NovaAce: one ACE as the checks read it. InheritOnly: it does not apply to the place itself; ToFiles: files made in a
-// folder inherit it.
+// folder inherit it; ToFolders: folders made in it inherit it.
 public sealed class NovaAce {
   public string Sid;
   public bool Allow;
@@ -341,6 +345,7 @@ public sealed class NovaAce {
   public long Rights;
   public bool InheritOnly;
   public bool ToFiles;
+  public bool ToFolders;
 }
 // NovaFacts: what the checks read of one place. Error: it is there and its security could not be read.
 public sealed class NovaFacts {
@@ -385,6 +390,7 @@ public sealed class NovaDisk : INovaTree {
         a.Rights = (long)(uint)(int)r.FileSystemRights;
         a.InheritOnly = (r.PropagationFlags & PropagationFlags.InheritOnly) != 0;
         a.ToFiles = (r.InheritanceFlags & InheritanceFlags.ObjectInherit) != 0;
+        a.ToFolders = (r.InheritanceFlags & InheritanceFlags.ContainerInherit) != 0;
         aces.Add(a);
       }
       f.Aces = aces.ToArray();
@@ -407,6 +413,16 @@ public static class NovaTree {
   public const long AnyWrite = FileWrite | 0x4;
   // The rights on a folder that let someone replace what is in it: DELETE_CHILD, WRITE_DAC, WRITE_OWNER, GENERIC_ALL.
   public const long Replace = 0x40 | 0x40000 | 0x80000 | 0x10000000;
+  // ReadAndExecute on a folder: list it, pass through it, read its attributes and permissions (FILE_LIST_DIRECTORY,
+  // FILE_READ_EA, FILE_TRAVERSE, FILE_READ_ATTRIBUTES, READ_CONTROL, SYNCHRONIZE); nothing that makes or changes a
+  // file.
+  public const long List = 0x1 | 0x8 | 0x20 | 0x80 | 0x20000 | 0x100000;
+
+  // Lists: a's is a list-only entry: an allow entry of the place's own, for the place itself only (inherited by nothing
+  // made in it), granting nothing beyond List.
+  public static bool Lists(NovaAce a) {
+    return a.Allow && !a.Inherited && !a.InheritOnly && !a.ToFiles && !a.ToFolders && (a.Rights & ~List) == 0;
+  }
 
   // Sealed: null when f holds what a sealed place holds, else why. The sealed directory itself (top): inheritance off,
   // its owner and every ACE's SID in allowed. Below it: its owner in allowed, inheritance on and no ACE of its own.
@@ -512,12 +528,18 @@ public static class NovaTree {
   // explicitOnly the inherited entries are not read (what a folder about to be sealed inherits goes with the seal);
   // else why.
   public static string Closed(NovaFacts f, string[] allowed, bool explicitOnly) {
+    return Closed(f, allowed, explicitOnly, new string[0]);
+  }
+  // Closed, where listers may also hold a list-only entry (Lists) and nothing more.
+  public static string Closed(NovaFacts f, string[] allowed, bool explicitOnly, string[] listers) {
     if (f.Missing) { return "missing=yes"; }
     if (f.Error != null) { return "unreadable=" + f.Error; }
     if (Array.IndexOf(allowed, f.Owner) < 0) { return "owner=" + f.Owner; }
     foreach (NovaAce a in f.Aces) {
       if (!a.Allow || (explicitOnly && a.Inherited)) { continue; }
-      if (Array.IndexOf(allowed, a.Sid) < 0) { return "ace=" + a.Sid; }
+      if (Array.IndexOf(allowed, a.Sid) >= 0) { continue; }
+      if (Array.IndexOf(listers, a.Sid) >= 0 && Lists(a)) { continue; }
+      return "ace=" + a.Sid;
     }
     return null;
   }
@@ -525,8 +547,13 @@ public static class NovaTree {
   // dir, is Closed to allowed; sealed (not before), dir itself must also inherit nothing. before reads explicit
   // entries only (the check before a first seal). Else "<path> <why>". A folder that cannot be listed is not closed.
   public static string Walk(INovaTree t, string dir, string[] allowed, string[] skip, bool before) {
+    return Walk(t, dir, allowed, skip, before, new string[0]);
+  }
+  // Walk, where dir itself (only) may also give listers a list-only entry (Lists): the runners' base, which each
+  // runner's service must list and pass through to reach its own folder.
+  public static string Walk(INovaTree t, string dir, string[] allowed, string[] skip, bool before, string[] listers) {
     NovaFacts top = t.Read(dir);
-    string why = Closed(top, allowed, before);
+    string why = Closed(top, allowed, before, listers);
     if (why == null && !before && !top.Protected) { why = "inherited=yes"; }
     if (why != null) { return dir + " " + why; }
     Stack<string> todo = new Stack<string>();
@@ -1006,7 +1033,7 @@ switch ($Action) {
         catch { $groupWhy += "$($c.FullName) group $($grp.Name) members unreadable ($($_.Exception.GetType().Name): an orphaned member?)"; continue }
         if ($members.Count -eq 1 -and $members[0] -eq $sid) { $allow += $g }
       }
-      $runners += [pscustomobject]@{ Path = $c.FullName; Allow = [string[]]($Sealers + $allow); Grant = $allow }
+      $runners += [pscustomobject]@{ Path = $c.FullName; Allow = [string[]]($Sealers + $allow); Grant = $allow; Sid = $sid }
     }
     if ($stray.Count -gt 0) {
       "RUNNER-DIR-STRAY $($stray -join '; '): in $Dir, which holds only runner folders, .cache, retired-<date> and the seal marker; nothing was changed; move it out or delete it (Remove-Item -LiteralPath <path> -Recurse -Force) and run again"; exit 11
@@ -1031,6 +1058,33 @@ switch ($Action) {
       }
       Set-Acl -LiteralPath $p -AclObject $acl
     }
+    # Set-Listers PATH SIDS: on PATH (the sealed base) each of SIDS, and no one else of its kind, holds a list-only
+    # entry: ReadAndExecute on the folder itself, inherited by nothing in it. A runner's service lists every folder
+    # from its _work up to the drive (actions/runner IOUtil.ValidateExecutePermission) and fails its jobs when one
+    # cannot be read; this gives it that and nothing more (no file in the base, no other runner's folder). A list-only
+    # entry of an account no runner runs as now is taken away; any other entry is left for the proof below. True when
+    # it changed.
+    function Set-Listers([string]$p, [string[]]$sids) {
+      $acl = Get-Acl -LiteralPath $p
+      $changed = $false
+      $have = @()
+      foreach ($r in @($acl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]))) {
+        $s = $r.IdentityReference.Value
+        if ($r.AccessControlType -ne 'Allow' -or $Sealers -contains $s) { continue }
+        if ($r.InheritanceFlags -ne 'None' -or ([int]$r.FileSystemRights -band (-bnot 0x1200A9)) -ne 0) { continue }
+        if ($sids -contains $s) { if ([int]$r.FileSystemRights -eq 0x1200A9) { $have += $s }; continue }
+        [void]$acl.RemoveAccessRuleSpecific($r); $changed = $true
+      }
+      foreach ($s in $sids) {
+        if ($have -contains $s) { continue }
+        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier $s),
+          'ReadAndExecute', 'None', 'None', 'Allow')))
+        $changed = $true
+      }
+      if ($changed) { Set-Acl -LiteralPath $p -AclObject $acl }
+      $changed
+    }
+    $listers = [string[]]@($runners | ForEach-Object { $_.Sid } | Sort-Object -Unique)
     $did = 'ok'
     $sealed = 0
     if ($first) {
@@ -1068,8 +1122,11 @@ switch ($Action) {
         }
       }
     }
-    # every run: the base and each folder in it closed, each runner folder whole but _work
-    $why = [NovaTree]::Walk($Disk, $Dir, [string[]]$Sealers, [string[]]@($runners | ForEach-Object { Split-Path -Leaf $_.Path }) + @($others | ForEach-Object { Split-Path -Leaf $_.Path }), $false)
+    # every run, sealed: each runner's account may list the base (this folder only), so its jobs can start
+    if (Set-Listers $Dir $listers) { $did = 'set' }
+    # every run: the base and each folder in it closed (but the runners' list-only entries on the base itself), each
+    # runner folder whole but _work
+    $why = [NovaTree]::Walk($Disk, $Dir, [string[]]$Sealers, [string[]]@($runners | ForEach-Object { Split-Path -Leaf $_.Path }) + @($others | ForEach-Object { Split-Path -Leaf $_.Path }), $false, $listers)
     if (-not $why) { foreach ($t in $others) { $why = [NovaTree]::Walk($Disk, $t.Path, $t.Allow, [string[]]@(), $false); if ($why) { break } } }
     if (-not $why) { foreach ($t in $runners) { $why = [NovaTree]::Walk($Disk, $t.Path, $t.Allow, $skip, $false); if ($why) { break } } }
     if ($why) {
