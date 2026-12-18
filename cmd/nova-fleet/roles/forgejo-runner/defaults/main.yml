@@ -32,6 +32,13 @@ forgejo_runner_binary_src: ""
 # With static_user, make the dedicated system account when it is absent (Linux; nologin, no home but its state
 # directory). On a Mac the play always makes its login: launchd has no dynamic user.
 forgejo_runner_make_user: false
+# A Mac: pinned toolchains under the runner login's home, each a release archive (url, sha256 of the archive, dest
+# relative to the home, optional check: one shell line run in dest after an install). Installed by the login itself,
+# the digest checked before unpacking; a dest whose marker names the digest is left as it is. Not on Linux.
+#   - { url: https://github.com/shader-slang/slang/releases/download/v2026.20/slang-2026.20-macos-aarch64.tar.gz,
+#       sha256: 07fa8833fdbb343c3674c84fdd885910f495f3daaaa0c732b32980151e8b58c4, dest: slang/2026.20,
+#       check: bin/slangc -version }
+forgejo_runner_toolchains: []
 # A Mac: the runner login's uid, and its own group's gid, a free id from 400 to 499 (required on a Mac).
 forgejo_runner_uid: 0
 # A Mac: the PATH of the runner and its jobs. The login reads no person's home; Homebrew's prefix is world-readable.

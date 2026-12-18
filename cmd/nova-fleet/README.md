@@ -709,6 +709,23 @@ restarts it once the daemon has no child process (a job's steps are its children
 system/com.nova.nova-forgejo-<alias>`, remove the plist, the executable, `/etc/forgejo-runner/<alias>.yml`, the login
 and its group (`dscl . -delete`) and its home, and have the administrator retire the registration.
 
+Pinned toolchains the jobs expect in the runner's home (virtualgo's Slang at `~/slang/2026.20`) are
+`forgejo_runner_toolchains`: each a release archive (`url`, https), the archive's `sha256`, a `dest` relative to the
+login's home, and an optional `check` (one shell line run in `dest` after an install). The login itself downloads it
+(`sudo -u`, never root writing in a home its jobs can write), the digest is checked before anything is unpacked, and the
+tree is unpacked beside `dest` and moved into place whole, with a marker naming the digest; a `dest` whose marker names
+the pin is left as it is. Nothing goes outside the home (no Homebrew, nothing in /usr/local). Check mode says what it
+would install. The line `FORGEJO-TOOLCHAIN <machine> <unit> <dest> ok|installed|would install` shows each. Not on Linux.
+Undo: remove `dest` from the login's home.
+
+```yaml
+forgejo_runner_toolchains:
+  - url: https://github.com/shader-slang/slang/releases/download/v2026.20/slang-2026.20-macos-aarch64.tar.gz
+    sha256: 07fa8833fdbb343c3674c84fdd885910f495f3daaaa0c732b32980151e8b58c4
+    dest: slang/2026.20
+    check: bin/slangc -version
+```
+
 Check mode plans the install. Only an apply verifies downloaded bytes.
 An apply enables the unit and starts it if stopped. For an update, drain
 jobs before restarting the service to pick up a new binary or configuration.

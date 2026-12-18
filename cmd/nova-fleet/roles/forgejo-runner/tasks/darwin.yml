@@ -69,6 +69,10 @@
       {{ (fj_login.stdout_lines | select('match', '^CHANGED ') | map('regex_replace', '^CHANGED ', '') | join('; ')) or 'ok' }}
       {{ '(check: nothing changed)' if ansible_check_mode and fj_login is changed else '' }}
 
+- name: The pinned toolchains in the login's home
+  ansible.builtin.include_tasks: toolchains.yml
+  when: forgejo_runner_toolchains | length > 0 and not (ansible_check_mode and fj_login is changed)
+
 - name: The enrolled configuration, its cache server, labels and capacity
   ansible.builtin.include_tasks: config.yml
 

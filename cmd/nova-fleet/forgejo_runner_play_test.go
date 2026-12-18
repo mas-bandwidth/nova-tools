@@ -88,3 +88,40 @@ func TestForgejoRunnerDarwin(t *testing.T) {
 	}
 	assert.NotContains(t, strings.ToLower(string(tmpl)), "/users/glenn")
 }
+
+// TestForgejoRunnerToolchains: a Mac runner's pinned toolchains (virtualgo's Slang) go under its own login's home,
+// installed by that login (sudo -u, never root writing where jobs write), the archive's SHA-256 checked before it is
+// unpacked and moved into place only whole; never on Linux; a destination is a relative path under the home.
+func TestForgejoRunnerToolchains(t *testing.T) {
+	t.Parallel()
+	const tasks = forgejoRole + "/tasks/toolchains.yml"
+	inst := roleTask(t, tasks, "Install the pinned toolchains")
+	script := asText(inst["ansible.builtin.shell"])
+	for _, want := range []string{`sudo -n -u "$FJ_LOGIN" -H`, `shasum -a 256 "$f.part"`, `[ "$got" != "$FJ_SHA" ]`,
+		`mktemp -d "$parent/.stage.XXXXXX"`, `mv "$stage" "$dest"`, `--proto "=$FJ_PROTO"`, "MISMATCH", `if [ "$DRY" = 1 ]`} {
+		assert.Contains(t, script, want)
+	}
+	// the digest is checked before tar runs
+	assert.Less(t, strings.Index(script, "MISMATCH"), strings.Index(script, "tar -xf"))
+	for _, never := range []string{"/usr/local", "/opt/homebrew", "brew ", "pkill", "killall"} {
+		assert.NotContains(t, script, never)
+	}
+	env := inst["environment"].(map[string]any)
+	assert.Equal(t, "https", env["FJ_PROTO"])
+	assert.Equal(t, false, inst["check_mode"], "check mode runs it with DRY=1, which writes nothing")
+	inc := roleTask(t, forgejoRole+"/tasks/darwin.yml", "The pinned toolchains")
+	assert.Equal(t, "toolchains.yml", inc["ansible.builtin.include_tasks"])
+	linux := roleTask(t, forgejoRole+"/tasks/main.yml", "Refuse toolchains on Linux")
+	assert.Equal(t, "ansible_facts['system'] == 'Linux'", linux["when"])
+	shape := roleTask(t, forgejoRole+"/tasks/main.yml", "Accept only pinned toolchains")["ansible.builtin.assert"].(map[string]any)["that"]
+	text := strings.Join(func() []string {
+		var out []string
+		for _, s := range shape.([]any) {
+			out = append(out, asText(s))
+		}
+		return out
+	}(), "\n")
+	for _, want := range []string{"item.url is match('^https://", "item.sha256 is match('^[0-9a-f]{64}", "item.dest is match('^[A-Za-z0-9]"} {
+		assert.Contains(t, text, want)
+	}
+}
