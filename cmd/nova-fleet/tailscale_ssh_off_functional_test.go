@@ -129,13 +129,15 @@ func TestFunctionalTailscaleSSHOffKeepsTheControlNodesWayIn(t *testing.T) {
 		return out
 	}
 	vars := func(r *playRun, runSSH, want bool, ips ...string) map[string]any {
-		return map[string]any{"ts_join": false, "ts_root_daemon": true, "nova_tailscale_ssh": want, "nova_control_ssh_pubkey": testControlKey,
+		return map[string]any{"ts_join": false, "ts_root_daemon": true, "nova_tailscale_ssh": want, "nova_control_ssh_pubkey": testControlKey, "nova_control_key_types": []string{"ssh-ed25519"},
 			"nova_sshd": filepath.Join(r.bin, "sshd"), "ts_self": map[string]any{"TailscaleIPs": ips},
 			"ts_prefs": map[string]any{"stdout": `{"RunSSH": ` + strconv.FormatBool(runSSH) + `}`}}
 	}
 	setup := func(t *testing.T, conf string) *playRun {
 		r := newPlayRun(t)
 		writeTailscaleFakes(t, r)
+		// the control node holds the key it authorizes (controlkey's guard): the fake agent lists it
+		require.NoError(t, os.WriteFile(r.agent, []byte(testControlKey+"\n"), 0o600))
 		if conf != "" {
 			require.NoError(t, os.WriteFile(filepath.Join(r.dir, "sshd.conf"), []byte(conf), 0o600))
 		}
