@@ -9,3 +9,7 @@ nova_nexus_bwrap_runners:
   - "{{ inventory_hostname }}-nexus-nightly-2"
 # nexus's CI keeps each runner's sandbox build here (nightly.yml: $HOME/.cache/nexus-ci/<runner>/sandbox-build).
 nova_nexus_bwrap_cache: "{{ github_runner_home }}/.cache/nexus-ci"
+# The owners a bwrap path may have, from / down (tasks/owned.yml): any other owner, or a directory group or other may
+# write, refuses the run. A runner login's home is never one, so on main the play refuses every runner path; the
+# root-owned bwrap (nova-tools rowan/nexus-bwrap-rootowned) is the way to a profile.
+nova_nexus_bwrap_trusted_uids: [0]
