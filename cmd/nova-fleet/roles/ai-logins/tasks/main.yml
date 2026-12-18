@@ -235,14 +235,20 @@
   changed_when: false
   check_mode: false
 
+# by its exact key, ssh-mldsa44-ed25519 too (ansible.posix.authorized_key 2.2.2 refuses that type), written as the login
 - name: that line, removed by its exact key
-  ansible.posix.authorized_key:
-    user: "{{ item.split(' ')[1] }}"
-    key: "{{ item.split(' ', 3)[3] }}"
-    state: absent
+  ansible.builtin.script:
+    cmd: >-
+      {{ role_path }}/../authorized-keys/files/home-file.sh keys absent {{ item.split(' ')[1] | quote }} -
+      {{ 'check' if ansible_check_mode else 'write' }} {{ item.split(' ', 3)[3] | b64encode | quote }}
+    executable: /bin/sh
   loop: "{{ ai_logins_foreign.stdout_lines | select('match', 'FOREIGN ') | list }}"
   loop_control: { label: "{{ item.split(' ')[1] }}: {{ item.split(' ')[2] }}'s key" }
   become: true
+  check_mode: false
+  register: ai_logins_foreign_removed
+  changed_when: ai_logins_foreign_removed.stdout is search('^HOME-FILE \S+ \S+ (changed|would-change)', multiline=true)
+  failed_when: ai_logins_foreign_removed.rc != 0 or ai_logins_foreign_removed.stdout is not search('^HOME-FILE ', multiline=true)
 
 # Every other login's keys against the record (cmd/nova-fleet/README.md, "ai-logins", "Every key on record"). A key is
 # on record when nova_authorized_keys names it for that login, when it is the control node's key (nova_control_key, the
@@ -321,16 +327,18 @@
          | list if nova_authorized_keys_exclusive | bool else [] }}
 
 - name: an unrecorded key, removed by its exact key (nova_authorized_keys_exclusive)
-  ansible.posix.authorized_key:
-    user: "{{ item.login }}"
-    path: "{{ item.path }}"
-    key: "{{ item.type }} {{ item.key }}"
-    state: absent
-    manage_dir: false
+  ansible.builtin.script:
+    cmd: >-
+      {{ role_path }}/../authorized-keys/files/home-file.sh keys absent {{ item.login | quote }} {{ item.path | quote }}
+      {{ 'check' if ansible_check_mode else 'write' }} {{ (item.type ~ ' ' ~ item.key) | b64encode | quote }}
+    executable: /bin/sh
   loop: "{{ ai_logins_prunable }}"
   loop_control: { label: "{{ item.login }}: {{ item.type }} {{ item.comment }}" }
   become: true
+  check_mode: false
   register: ai_logins_pruned
+  changed_when: ai_logins_pruned.stdout is search('^HOME-FILE \S+ \S+ (changed|would-change)', multiline=true)
+  failed_when: ai_logins_pruned.rc != 0 or ai_logins_pruned.stdout is not search('^HOME-FILE ', multiline=true)
 
 - name: every key of every login is on record
   ansible.builtin.assert:
@@ -348,6 +356,12 @@
       {%- set out = [] -%}
       {%- for k in ai_logins_unrecorded if k not in ai_logins_prunable -%}
       {%-   set _ = out.append(k.login ~ ' ' ~ k.path ~ ' ' ~ k.type ~ ' ' ~ k.comment) -%}
+      {%- endfor -%}
+      {#- a prune counts only when its own receipt says the key went: removed=1 or more (would-change under --check) -#}
+      {%- for r in ai_logins_pruned.results | default([]) if r.item is defined -%}
+      {%-   if not ((r.stdout | default('')) is search('^HOME-FILE [^ ]+ [^ ]+ (changed|would-change) added=0 removed=[1-9]', multiline=true)) -%}
+      {%-     set _ = out.append(r.item.login ~ ' ' ~ r.item.path ~ ' ' ~ r.item.type ~ ' ' ~ r.item.comment ~ ' (the prune did not remove it: ' ~ ((r.stdout | default(r.msg | default(''))) | trim | truncate(120)) ~ ')') -%}
+      {%-   endif -%}
       {%- endfor -%}
       {{ out }}
 

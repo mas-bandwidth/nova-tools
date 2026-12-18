@@ -46,9 +46,12 @@ func TestJoinLoginPlayBecomesRootThroughAFirstLogin(t *testing.T) {
 	src := asText(tasks[read]["ansible.builtin.slurp"].(map[string]any)["src"])
 	assert.Contains(t, src, "getent_passwd'][nova_join_root_user][4] ~ '/.ssh/authorized_keys'")
 	assert.NotContains(t, src, "/root/.ssh")
-	ak := tasks[keys]["ansible.posix.authorized_key"].(map[string]any)
-	assert.Equal(t, true, ak["exclusive"], "exactly these keys: a second run changes nothing, and no other key stays")
-	assert.Contains(t, asText(ak["key"]), "~ '\n' ~ hostvars['localhost']['nova_control_key']")
+	// exactly these keys (a second run changes nothing, and no other key stays), any type, written as the login
+	ak := asText(tasks[keys]["ansible.builtin.script"].(map[string]any)["cmd"])
+	assert.Contains(t, ak, "home-file.sh keys exact {{ join_login | quote }}")
+	assert.Contains(t, ak, "{{ join_keys_text | b64encode | quote }}")
+	// a double-quoted var, so the \n between the first login's keys and the control node's is a newline
+	assert.Contains(t, asText(tasks[keys]["vars"].(map[string]any)["join_keys_text"]), "~ '\n' ~ hostvars['localhost']['nova_control_key'] }}")
 }
 
 // TestTailscaleSSHIsOffAndTheControlNodeKeepsAWayIn: Tailscale SSH is off by default (it lets in a source node, so a
@@ -115,7 +118,8 @@ func TestTailscaleSSHIsOffAndTheControlNodeKeepsAWayIn(t *testing.T) {
 	assert.Equal(t, `^SSH-2\.0-OpenSSH`, asText(probe["search_regex"]), "a connection alone may be Tailscale SSH's")
 	assert.Nil(t, tasks[order[3]]["delegate_to"], "from the machine: over the tailnet Tailscale SSH answers, not sshd")
 	assert.Contains(t, strings.Join(asStrings(tasks[order[4]]["ansible.builtin.command"].(map[string]any)["argv"]), " "), "-T -C user={{ ansible_facts['user_id'] }},host=")
-	assert.Equal(t, "{{ nova_control_key }}", asText(tasks[order[6]]["ansible.posix.authorized_key"].(map[string]any)["key"]))
+	assert.Contains(t, asText(tasks[order[6]]["ansible.builtin.script"].(map[string]any)["cmd"]), "home-file.sh keys present {{ ansible_facts['user_id'] | quote }}")
+	assert.Contains(t, asText(tasks[order[6]]["ansible.builtin.script"].(map[string]any)["cmd"]), "{{ nova_control_key | b64encode | quote }}")
 	set := asText(tasks[order[7]]["ansible.builtin.command"].(map[string]any)["argv"])
 	assert.Contains(t, set, "['--ssh=true'] if (ts_root_daemon and nova_tailscale_ssh | bool)")
 

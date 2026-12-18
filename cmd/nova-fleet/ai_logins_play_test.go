@@ -115,8 +115,10 @@ func TestAILoginsRemoveAnAIKeyFromOtherLogins(t *testing.T) {
 	ai := asText(find["environment"].(map[string]any)["AI"])
 	assert.Contains(t, ai, "if not (e.sudo | default(false))", "a sudo AI may be root")
 	assert.Contains(t, ai, "{% for k in ([e.key] if e.key is string else e.key) %}", "every key an AI holds is looked for")
-	rm := all["that line, removed by its exact key"]["ansible.posix.authorized_key"].(map[string]any)
-	assert.Equal(t, "absent", rm["state"])
+	// by its exact key, written as the login: ansible.posix.authorized_key 2.2.2 refuses ssh-mldsa44-ed25519
+	rm := asText(all["that line, removed by its exact key"]["ansible.builtin.script"].(map[string]any)["cmd"])
+	assert.Contains(t, rm, "home-file.sh keys absent {{ item.split(' ')[1] | quote }} -")
+	assert.Contains(t, rm, "{{ item.split(' ', 3)[3] | b64encode | quote }}")
 	assert.Less(t, indexOf(t, order, "every entry is a name of its own"), indexOf(t, order, "that line, removed by its exact key"))
 }
 
@@ -177,10 +179,17 @@ func TestAILoginsHoldEveryLoginsKeysToTheRecord(t *testing.T) {
 	assert.Contains(t, prunable, "if nova_authorized_keys_exclusive | bool else []")
 	prune := all["an unrecorded key, removed by its exact key (nova_authorized_keys_exclusive)"]
 	assert.Equal(t, "{{ ai_logins_prunable }}", prune["loop"])
-	assert.Equal(t, "absent", prune["ansible.posix.authorized_key"].(map[string]any)["state"])
+	pc := asText(prune["ansible.builtin.script"].(map[string]any)["cmd"])
+	assert.Contains(t, pc, "home-file.sh keys absent {{ item.login | quote }} {{ item.path | quote }}", "from the file it was read in, authorized_keys2 too")
+	assert.Contains(t, pc, "{{ (item.type ~ ' ' ~ item.key) | b64encode | quote }}")
 
 	check := all["every key of every login is on record"]
 	assert.Contains(t, asText(check["ansible.builtin.assert"].(map[string]any)["fail_msg"]), "AI-LOGINS UNRECORDED")
+	// a prune counts only when its own receipt says the key went (third cold review): one that removed nothing stays named
+	left := asText(check["vars"].(map[string]any)["ai_logins_left"])
+	assert.Contains(t, left, "for r in ai_logins_pruned.results | default([]) if r.item is defined")
+	assert.Contains(t, left, "is search('^HOME-FILE [^ ]+ [^ ]+ (changed|would-change) added=0 removed=[1-9]', multiline=true)")
+	assert.Contains(t, left, "(the prune did not remove it: ")
 	d := aiLoginsDefaults(t)
 	assert.Equal(t, map[string]any{}, d["nova_authorized_keys"])
 	assert.Equal(t, false, d["nova_authorized_keys_exclusive"], "nothing is removed unless asked")

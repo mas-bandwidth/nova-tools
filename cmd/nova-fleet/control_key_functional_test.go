@@ -76,6 +76,22 @@ func (r *playRun) play(t *testing.T, vars map[string]any, facts bool, tasks []ma
 	return string(out), err
 }
 
+// ownHome makes this test's user a login whose home is the run's directory, for home-file.sh (getent, on PATH), and
+// puts the roles beside the play, where a play's {{ playbook_dir }}/roles/... finds them.
+func (r *playRun) ownHome(t *testing.T) {
+	t.Helper()
+	me, err := user.Current()
+	require.NoError(t, err)
+	line := me.Username + ":x:" + me.Uid + ":" + me.Gid + "::" + r.dir + ":/bin/sh\n"
+	getent := "#!/bin/sh\n[ \"$1\" = passwd ] || exit 2\nif [ $# -eq 1 ] || [ \"$2\" = " + me.Username + " ]; then printf '%s' '" + line + "'; exit 0; fi\nexit 2\n"
+	require.NoError(t, os.WriteFile(filepath.Join(r.bin, "getent"), []byte(getent), 0o755))
+	roles, err := filepath.Abs("roles")
+	require.NoError(t, err)
+	if _, err := os.Lstat(filepath.Join(r.dir, "roles")); os.IsNotExist(err) {
+		require.NoError(t, os.Symlink(roles, filepath.Join(r.dir, "roles")))
+	}
+}
+
 func (r *playRun) read(t *testing.T, rel string) string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(r.dir, rel))
@@ -158,6 +174,7 @@ func TestFunctionalJoinAuthorizesExactlyTheFirstKeysAndTheControlNode(t *testing
 		t.Run(from, func(t *testing.T) {
 			t.Parallel()
 			r := newPlayRun(t)
+			r.ownHome(t)
 			keys := filepath.Join(r.dir, ".ssh", "authorized_keys")
 			require.NoError(t, os.WriteFile(keys, []byte(testStrayKey+"\n"), 0o600))
 			first := "# the provider's key\n" + testFirstKey + "\n"
@@ -302,4 +319,41 @@ func TestFunctionalControlKeyIsPostQuantumAndHeld(t *testing.T) {
 		require.Error(t, err, out)
 		assert.Contains(t, out, "CONTROLKEY STOP localhost: the control node does not hold")
 	})
+}
+
+// 0006: join writes a post-quantum control key (ssh-mldsa44-ed25519), which ansible.posix.authorized_key 2.2.2 refused
+// as "invalid key specified"; exactly the first login's keys and it, as the login, and a second run changes nothing.
+func TestFunctionalJoinAuthorizesAPostQuantumControlKey(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile("join.yml")
+	require.NoError(t, err)
+	var plays []map[string]any
+	require.NoError(t, yaml.Unmarshal(b, &plays))
+	var task map[string]any
+	for _, p := range plays {
+		if asText(p["name"]) == "the login (Linux, as root, or as the first login through sudo)" {
+			tasks := flattenTasks(t, toTasks(p["tasks"]))
+			if i := taskIndex(tasks, "the authorized keys of {{ join_login }}"); i >= 0 {
+				task = tasks[i]
+			}
+		}
+	}
+	require.NotNil(t, task)
+	me, err := user.Current()
+	require.NoError(t, err)
+	r := newPlayRun(t)
+	r.ownHome(t)
+	require.NoError(t, os.WriteFile(filepath.Join(r.dir, ".ssh", "authorized_keys"), []byte(testStrayKey+"\n"), 0o600))
+	first := "# the provider's key\n" + testFirstKey + "\n"
+	vars := map[string]any{"join_login": me.Username, "join_user": map[string]any{"home": r.dir}, "join_ssh_dir": map[string]any{"changed": false},
+		"join_first_keys": map[string]any{"content": base64.StdEncoding.EncodeToString([]byte(first))}}
+	tasks := []map[string]any{{"ansible.builtin.set_fact": map[string]any{"nova_control_key": testControlKeyMLDSA44}}, task}
+	for run := 1; run <= 2; run++ {
+		out, err := r.play(t, vars, false, tasks)
+		require.NoError(t, err, out)
+		assert.Equal(t, testFirstKey+"\n"+testControlKeyMLDSA44+"\n", r.read(t, ".ssh/authorized_keys"), "run %d", run)
+		if run == 2 {
+			assert.Regexp(t, `localhost +: ok=\d+ +changed=0 `, out, "a second run changed something")
+		}
+	}
 }
