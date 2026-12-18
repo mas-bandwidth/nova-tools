@@ -19,3 +19,24 @@ forgejo_runner_cache_host: 127.0.0.1
 forgejo_runner_cache_enabled: true
 # A configuration change restarts a running runner once no job runs in its unit: polled every 30 s this many times.
 forgejo_runner_idle_retries: 360
+# The job labels the play declares, written as runner.labels in the enrolled configuration, each <name>:host (the host
+# executor). Empty leaves the enrolled labels as they are. A change restarts the runner once it runs no job, as the
+# cache setting does; the runner declares its labels to the instance at start.
+forgejo_runner_labels: []
+# runner.capacity in the enrolled configuration (jobs at once); 0 leaves the enrolled value.
+forgejo_runner_capacity: 0
+# A runner build on the control node (an absolute path), copied to the unit's executable path. Its SHA-256 is checked
+# against forgejo_runner_sha256 on the control node before the copy and on the machine after it. For a local build such
+# as the per-commit limit's, without hand-placing it first (forgejo_runner_preinstalled).
+forgejo_runner_binary_src: ""
+# With static_user, make the dedicated system account when it is absent (Linux; nologin, no home but its state
+# directory). On a Mac the play always makes its login: launchd has no dynamic user.
+forgejo_runner_make_user: false
+# A Mac: the runner login's uid, and its own group's gid, a free id from 400 to 499 (required on a Mac).
+forgejo_runner_uid: 0
+# A Mac: the PATH of the runner and its jobs. The login reads no person's home; Homebrew's prefix is world-readable.
+forgejo_runner_darwin_path: /opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
+# A Mac: the daemon's nice level, which its jobs inherit (0 to 20).
+forgejo_runner_nice: 5
+# A become task on a Mac starts in / (the github-runner role's reason: the ssh login's home is 0750).
+ansible_become_exe: "{{ 'cd / && sudo' if (ansible_facts['system'] | default('')) == 'Darwin' else 'sudo' }}"

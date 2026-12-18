@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- managed by nova-fleet forgejo-runners: instance {{ forgejo_runner_instance }} -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.nova.{{ fj_unit }}</string>
+	<key>UserName</key>
+	<string>{{ fj_unit }}</string>
+	<key>GroupName</key>
+	<string>{{ fj_unit }}</string>
+	<key>InitGroups</key>
+	<false/>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/bin/{{ fj_unit }}</string>
+		<string>daemon</string>
+		<string>-c</string>
+		<string>/Users/{{ fj_unit }}/runner.yml</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>/Users/{{ fj_unit }}</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/Users/{{ fj_unit }}</string>
+		<key>PATH</key>
+		<string>{{ forgejo_runner_darwin_path }}</string>
+{% if forgejo_runner_per_commit_seconds %}
+		<key>FORGEJO_RUNNER_PER_COMMIT_LIMIT</key>
+		<string>{{ forgejo_runner_per_commit_seconds }}s</string>
+{% endif %}
+	</dict>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>Nice</key>
+	<integer>{{ forgejo_runner_nice }}</integer>
+	<key>ProcessType</key>
+	<string>Standard</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ExitTimeOut</key>
+	<integer>300</integer>
+	<key>StandardOutPath</key>
+	<string>/Users/{{ fj_unit }}/runner.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/{{ fj_unit }}/runner.log</string>
+</dict>
+</plist>
