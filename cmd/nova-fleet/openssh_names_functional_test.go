@@ -55,13 +55,20 @@ func TestFunctionalOpenSSHNamesUnreadNeverRunsTheFile(t *testing.T) {
 
 	bin := filepath.Join(dir, "bin")
 	require.NoError(t, os.MkdirAll(bin, 0o755))
+	// The client is this machine's ssh, less ML-DSA: OpenSSH 10.6 (macOS 27's /usr/bin/ssh) knows
+	// ssh-mldsa44-ed25519, so the real list alone would leave evil's line unnamed. Only -Q goes through; any
+	// other call is recorded, so the file is never given to a client either.
+	clientRan := filepath.Join(dir, "CLIENT-RAN")
+	wrapper := filepath.Join(bin, "ssh-less-mldsa")
+	require.NoError(t, os.WriteFile(wrapper, []byte("#!/bin/sh\nif [ \"$1\" = -Q ] && [ $# -eq 2 ]; then\n  '"+client+
+		"' -Q \"$2\" | grep -v '^ssh-mldsa44-ed25519'\n  exit 0\nfi\ntouch '"+clientRan+"'\nexit 1\n"), 0o755))
 	passwd := "evil:x:2001:2001::" + evil + ":/bin/sh\ngood:x:2002:2002::" + good + ":/bin/sh\nlinked:x:2003:2003::" + linked + ":/bin/sh\nlinkedssh:x:2005:2005::" + linkedSSH + ":/bin/sh\nlinkedd:x:2006:2006::" + linkedD + ":/bin/sh\nnohome:x:2004:2004::" + filepath.Join(dir, "none") + ":/bin/sh\n"
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "getent"), []byte("#!/bin/sh\ncat <<'P'\n"+passwd+"P\n"), 0o755))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", script)
-	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "NOVA_SSH_CLIENT="+client, "TMPDIR="+dir)
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "NOVA_SSH_CLIENT="+wrapper, "TMPDIR="+dir)
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
@@ -73,4 +80,6 @@ func TestFunctionalOpenSSHNamesUnreadNeverRunsTheFile(t *testing.T) {
 	}, lines, "the retired name for its login, and each link named, never read through")
 	_, statErr := os.Stat(marker)
 	assert.True(t, os.IsNotExist(statErr), "the planted Match exec ran: the file was given to ssh")
+	_, statErr = os.Stat(clientRan)
+	assert.True(t, os.IsNotExist(statErr), "the client was run for more than -Q")
 }
