@@ -49,17 +49,30 @@ func TestAILoginsRefusesBeforeItWrites(t *testing.T) {
 
 func TestAILoginsAreTheirOwnAndOnlySudoWhereNamed(t *testing.T) {
 	t.Parallel()
-	all, _ := aiLoginsTasks(t)
+	all, order := aiLoginsTasks(t)
 	user := all["the login (bash, its own group and the AIs', password locked)"]["ansible.builtin.user"].(map[string]any)
 	assert.Equal(t, "{{ nova_ai_logins_group }}", user["groups"], "its own group and the AIs', no other")
 	assert.Equal(t, false, user["append"])
 	assert.Equal(t, true, user["password_lock"])
 	assert.Equal(t, "/bin/bash", user["shell"])
-	assert.Equal(t, "0700", all["its home (0700) and ~/.ssh (0700)"]["ansible.builtin.file"].(map[string]any)["mode"])
-	key := all["its own keys, and no other"]["ansible.builtin.copy"].(map[string]any)
-	assert.Equal(t, "{{ ([item.key] if item.key is string else item.key) | map('trim') | join('\n') }}\n", key["content"],
-		"the whole file: its own keys alone, one line or a list")
-	assert.Equal(t, "0600", key["mode"])
+	home := all["its home (0700)"]["ansible.builtin.file"].(map[string]any)
+	assert.Equal(t, "0700", home["mode"])
+	assert.Equal(t, false, home["follow"], "a linked home is never followed")
+	// the whole file, its own keys alone, written as the AI (home-file.sh keys exact): never as root into its home
+	key := asText(all["its own keys, and no other"]["ansible.builtin.script"].(map[string]any)["cmd"])
+	assert.Contains(t, key, "authorized-keys/files/home-file.sh keys exact {{ item.name | quote }} -")
+	assert.Contains(t, key, "{{ ai_logins_own_key_text | b64encode | quote }}")
+	// a double-quoted var, so join's \n is a newline: in the folded cmd it would stay a backslash and an n
+	assert.Equal(t, "{{ ([item.key] if item.key is string else item.key) | map('trim') | join('\n') }}",
+		all["its own keys, and no other"]["vars"].(map[string]any)["ai_logins_own_key_text"])
+	assert.Equal(t, false, all["its own keys, and no other"]["check_mode"], "check mode is the script's own (would-change)")
+	for _, w := range []string{"its home (0700)", "its own keys, and no other", "its own git identity"} {
+		assert.Less(t, indexOf(t, order, "an AI's home holds no link the plays would write through"), indexOf(t, order, w), "the links are read before %q", w)
+	}
+	links := asText(all["no link in the paths the plays write in an AI's home (lstat, as root)"]["ansible.builtin.script"].(map[string]any)["cmd"])
+	for _, rel := range []string{".ssh ", ".ssh/authorized_keys", ".ssh/config ", ".ssh/config.d ", ".ssh/config.d/nova-fleet", ".ssh/nova-fleet.known_hosts", ".gitconfig"} {
+		assert.Contains(t, links, rel)
+	}
 
 	sudo := all["a sudo login's drop-in, read by visudo before it is installed"]
 	drop := sudo["ansible.builtin.copy"].(map[string]any)
@@ -227,7 +240,7 @@ func TestAILoginsCheckShowsTheKeysOfALoginThatIsThere(t *testing.T) {
 	read := all["the logins there are (a read)"]
 	assert.Equal(t, "passwd", read["ansible.builtin.getent"].(map[string]any)["database"])
 	assert.Equal(t, false, read["check_mode"], "read in --check too")
-	for _, w := range []string{"its home (0700) and ~/.ssh (0700)", "its own keys, and no other"} {
+	for _, w := range []string{"its home (0700)", "its own keys, and no other"} {
 		assert.Less(t, indexOf(t, order, "the logins there are (a read)"), indexOf(t, order, w))
 		assert.Contains(t, asText(all[w]["when"]), "not ansible_check_mode or item.", w)
 		assert.Contains(t, asText(all[w]["when"]), "in (ansible_facts.getent_passwd | default({}))", w)

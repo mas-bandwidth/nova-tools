@@ -117,23 +117,61 @@
   check_mode: false
   when: ansible_check_mode
 
-- name: its home (0700) and ~/.ssh (0700)
-  ansible.builtin.file: { path: "/home/{{ item.0.name }}{{ item.1 }}", state: directory, owner: "{{ item.0.name }}", group: "{{ item.0.name }}", mode: "0700" }
-  loop: "{{ ai_logins_here | product(['', '/.ssh']) | list }}"
-  loop_control: { label: "/home/{{ item.0.name }}{{ item.1 }}" }
-  become: true
-  when: not ansible_check_mode or item.0.name in (ansible_facts.getent_passwd | default({}))
-
-- name: its own keys, and no other
-  ansible.builtin.copy:
-    dest: "/home/{{ item.name }}/.ssh/authorized_keys"
-    content: "{{ ([item.key] if item.key is string else item.key) | map('trim') | join('\n') }}\n"
-    owner: "{{ item.name }}"
-    group: "{{ item.name }}"
-    mode: "0600"
+# An AI's home is the AI's: it can make ~/.ssh, or any file in it, a link to /root/.ssh or /usr/local/bin. So before the
+# first write into it, every part of each path the plays write there is lstat'd as root, and a link refuses the run
+# (from the home down any link; above it one root does not own); and every write into the home is then made as the AI
+# itself (roles/authorized-keys/files/home-file.sh), so a link planted after this read reaches only what the AI could
+# already write. Cold review of the 2026-12-17 drift series, finding 1.
+- name: no link in the paths the plays write in an AI's home (lstat, as root)
+  ansible.builtin.script:
+    cmd: >-
+      {{ role_path }}/../authorized-keys/files/home-file.sh refuse-links {{ item.name | quote }}
+      .ssh .ssh/authorized_keys .ssh/config .ssh/config.d .ssh/config.d/nova-fleet .ssh/nova-fleet.known_hosts .gitconfig
+    executable: /bin/sh
   loop: "{{ ai_logins_here }}"
   loop_control: { label: "{{ item.name }}" }
   become: true
+  check_mode: false
+  register: ai_logins_links
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode or item.name in (ansible_facts.getent_passwd | default({}))
+
+- name: an AI's home holds no link the plays would write through
+  ansible.builtin.assert:
+    that: ai_logins_linked | length == 0
+    fail_msg: >-
+      AI-LOGINS REFUSED {{ inventory_hostname }}: {{ ai_logins_linked | join('; ') }}; nothing was written in any AI's home.
+      A link there is the AI's own doing: look at it, then remove it by hand as root (rm, never through the link)
+    quiet: true
+  vars:
+    ai_logins_linked: "{{ ai_logins_links.results | default([]) | selectattr('rc', 'defined') | rejectattr('rc', 'equalto', 0) | map(attribute='stdout_lines') | flatten | list }}"
+
+- name: its home (0700)
+  ansible.builtin.file: { path: "/home/{{ item.name }}", state: directory, owner: "{{ item.name }}", group: "{{ item.name }}", mode: "0700", follow: false }
+  loop: "{{ ai_logins_here }}"
+  loop_control: { label: "/home/{{ item.name }}" }
+  become: true
+  when: not ansible_check_mode or item.name in (ansible_facts.getent_passwd | default({}))
+
+# written as the AI: ~/.ssh made 0700 by it, a temp file beside the keys, renamed over them (home-file.sh keys exact)
+- name: its own keys, and no other
+  ansible.builtin.script:
+    cmd: >-
+      {{ role_path }}/../authorized-keys/files/home-file.sh keys exact {{ item.name | quote }} -
+      {{ 'check' if ansible_check_mode else 'write' }}
+      {{ ai_logins_own_key_text | b64encode | quote }}
+    executable: /bin/sh
+  vars:
+    # double-quoted, so join's \n is a newline (in the folded cmd above it would stay a backslash and an n)
+    ai_logins_own_key_text: "{{ ([item.key] if item.key is string else item.key) | map('trim') | join('\n') }}"
+  loop: "{{ ai_logins_here }}"
+  loop_control: { label: "{{ item.name }}" }
+  become: true
+  check_mode: false
+  register: ai_logins_own_keys
+  changed_when: ai_logins_own_keys.stdout is search('^HOME-FILE \S+ \S+ (changed|would-change)', multiline=true)
+  failed_when: ai_logins_own_keys.rc != 0 or ai_logins_own_keys.stdout is not search('^HOME-FILE ', multiline=true)
   when: not ansible_check_mode or item.name in (ansible_facts.getent_passwd | default({}))
 
 - name: its own git identity
