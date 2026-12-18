@@ -218,3 +218,38 @@ func TestAILoginsNeverOnAMachineThatMayHaveNone(t *testing.T) {
 	assert.Contains(t, msg, "AI-LOGINS {{ inventory_hostname }} NEVER none present")
 	assert.Contains(t, msg, "unrecorded={{ ai_logins_unrecorded | length }}")
 }
+
+// --check compares an AI login's keys and home where the login is there already, so a key the vars no longer name
+// (a rotation) shows as a diff; a login --check would only make is skipped (nothing to compare, no owner yet).
+func TestAILoginsCheckShowsTheKeysOfALoginThatIsThere(t *testing.T) {
+	t.Parallel()
+	all, order := aiLoginsTasks(t)
+	read := all["the logins there are (a read)"]
+	assert.Equal(t, "passwd", read["ansible.builtin.getent"].(map[string]any)["database"])
+	assert.Equal(t, false, read["check_mode"], "read in --check too")
+	for _, w := range []string{"its home (0700) and ~/.ssh (0700)", "its own keys, and no other"} {
+		assert.Less(t, indexOf(t, order, "the logins there are (a read)"), indexOf(t, order, w))
+		assert.Contains(t, asText(all[w]["when"]), "not ansible_check_mode or item.", w)
+		assert.Contains(t, asText(all[w]["when"]), "in (ansible_facts.getent_passwd | default({}))", w)
+	}
+}
+
+// A login the owner keeps by hand on a machine of nova_ai_logins_never (virtualgo: [stella]) fails nothing, is never
+// made there, and its own keys are its own; every other login there is still named.
+func TestAILoginsNeverKeepsOnlyTheNamedLogins(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, map[string]any{}, aiLoginsDefaults(t)["nova_ai_logins_never_kept"])
+	all, order := aiLoginsTasks(t)
+	gets := all["what this machine gets"]["ansible.builtin.set_fact"].(map[string]any)
+	assert.Contains(t, asText(gets["ai_logins_kept"]), "if inventory_hostname in nova_ai_logins_never else []", "only on a never machine")
+	assert.Less(t, indexOf(t, order, "the logins kept there by hand, as the read names them"), indexOf(t, order, "no AI login on a machine where none may exist"))
+	present := asText(all["no AI login on a machine where none may exist"]["vars"].(map[string]any)["ai_logins_present"])
+	assert.Contains(t, present, "reject('in', ai_logins_kept_here)")
+	audit := asText(all["the keys on record, and those that are not"]["ansible.builtin.set_fact"].(map[string]any)["ai_logins_unrecorded"]) +
+		asText(all["the keys on record, and those that are not"]["vars"].(map[string]any)["ai_logins_audit"])
+	// a login kept by hand is never made or removed, but its keys are still held to the record (nova_authorized_keys):
+	// the play does not write its file, so nothing else would ever read it (cold review, drift 2026-12-17)
+	assert.NotContains(t, audit, "ai_logins_kept", "a kept login's keys stay audited")
+	msg := asText(all["the receipt of a machine where no AI login may exist"]["ansible.builtin.debug"].(map[string]any)["msg"])
+	assert.Contains(t, msg, "kept={{ ai_logins_kept | join(',') or '-' }}")
+}

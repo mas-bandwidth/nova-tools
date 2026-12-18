@@ -2372,13 +2372,24 @@ AI-LOGINS NEVER <machine>: present login alice, /etc/sudoers.d/90-nova-ai-alice;
 The AI keys in other logins and every key on record (below) are held there as on any machine. Its line is:
 
 ```
-AI-LOGINS <machine> NEVER none present removed=<name-key-from-login,...|-> unrecorded=<n>
+AI-LOGINS <machine> NEVER none present kept=<names|-> removed=<name-key-from-login,...|-> unrecorded=<n>
 ```
+
+A login its owner keeps on such a machine by hand is named in `nova_ai_logins_never_kept` (`{virtualgo: [stella]}`):
+that login and its own `90-nova-ai-<name>` drop-in fail nothing and are named `kept=`; the play never makes, changes or
+removes them, and its `authorized_keys` is still held to `nova_authorized_keys` (the play writes nothing there, so
+the audit is the only reader: list the login's keys under its name, `stella: [...]`). Any other login of
+the list, of the play's comment or drop-in there still fails the run.
+
+`--check` reads the logins there are and compares the home, `~/.ssh` and `authorized_keys` of each AI login that is
+there already, so a key the vars no longer name shows as a diff before a run rewrites it; a login `--check` would only
+make is not compared (it has nothing yet).
 
 | Variable | Default | |
 |---|---|---|
 | `nova_ai_logins` | `[]` (refused) | the AIs, from the vars file |
 | `nova_ai_logins_never` | `[virtualgo, uptime]` | machines on which no AI login may exist; `-e '{"nova_ai_logins_never": [...]}'` replaces the list |
+| `nova_ai_logins_never_kept` | `{}` | a machine of `nova_ai_logins_never` -> the AI logins kept there by hand (named `kept=`, never made or removed) |
 | `nova_ai_logins_comment` | `nova-fleet ai-logins` | the logins' comment: how a run knows the logins it made |
 | `nova_ai_logins_sudoers` | `/etc/sudoers.d/90-nova-ai-` | a sudo login's drop-in, `<prefix><name>` |
 | `nova_authorized_keys` | `{}` | every other login's keys on record (below) |

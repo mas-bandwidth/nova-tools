@@ -44,6 +44,7 @@
     # a machine of nova_ai_logins_never gets no login at all; WSL's interop runs wsl.exe -u root for any login: there a
     # login is root, so only a sudo login is made
     ai_logins_never: "{{ inventory_hostname in nova_ai_logins_never }}"
+    ai_logins_kept: "{{ (nova_ai_logins_never_kept | default({})).get(inventory_hostname, []) if inventory_hostname in nova_ai_logins_never else [] }}"
     ai_logins_here: "{{ [] if inventory_hostname in nova_ai_logins_never else ((nova_ai_logins | selectattr('sudo', 'defined') | selectattr('sudo') | list) if 'microsoft' in (ansible_facts['kernel'] | lower) else nova_ai_logins) }}"
     ai_logins_sudo: "{{ nova_ai_logins | selectattr('sudo', 'defined') | selectattr('sudo') | map(attribute='name') | list }}"
 
@@ -53,7 +54,9 @@
 
 # A machine where no AI login may ever exist (nova_ai_logins_never): the play makes nothing there, and reads, before
 # anything is written, whether a login of the list, a login this play made (its comment) or a 90-nova-ai-* drop-in is
-# there. One is never removed here: the run fails naming each, and the admin decides.
+# there. One is never removed here: the run fails naming each, and the admin decides. A login the owner kept there by
+# hand (nova_ai_logins_never_kept[<machine>]) and its own drop-in are named kept= in the receipt and fail nothing; they
+# are never made, changed or removed by the play; its authorized_keys is still held to the record (nova_authorized_keys).
 - name: a machine where no AI login may exist, what is there
   ansible.builtin.shell: |
     {
@@ -71,6 +74,10 @@
   check_mode: false
   when: ai_logins_never | bool
 
+- name: the logins kept there by hand, as the read names them
+  ansible.builtin.set_fact:
+    ai_logins_kept_here: "{{ (ai_logins_kept | map('regex_replace', '^', 'login ') | list) + (ai_logins_kept | map('regex_replace', '^', nova_ai_logins_sudoers) | list) }}"
+
 - name: no AI login on a machine where none may exist
   ansible.builtin.assert:
     that: ai_logins_present | length == 0
@@ -81,7 +88,7 @@
       -l {{ inventory_hostname }}
     quiet: true
   vars:
-    ai_logins_present: "{{ ai_logins_never_read.stdout_lines | select('match', 'PRESENT ') | map('regex_replace', '^PRESENT ', '') | list }}"
+    ai_logins_present: "{{ ai_logins_never_read.stdout_lines | select('match', 'PRESENT ') | map('regex_replace', '^PRESENT ', '') | reject('in', ai_logins_kept_here) | list }}"
   when: ai_logins_never | bool
 
 - name: the AIs' group (sshd lets its members forward an agent, and gives it nothing else)
@@ -103,12 +110,19 @@
   loop_control: { label: "{{ item.name }}" }
   become: true
 
+# --check compares the home and keys of a login that is there already (a login --check would only make has nothing to
+# compare yet): the logins there are, read in --check too.
+- name: the logins there are (a read)
+  ansible.builtin.getent: { database: passwd }
+  check_mode: false
+  when: ansible_check_mode
+
 - name: its home (0700) and ~/.ssh (0700)
   ansible.builtin.file: { path: "/home/{{ item.0.name }}{{ item.1 }}", state: directory, owner: "{{ item.0.name }}", group: "{{ item.0.name }}", mode: "0700" }
   loop: "{{ ai_logins_here | product(['', '/.ssh']) | list }}"
   loop_control: { label: "/home/{{ item.0.name }}{{ item.1 }}" }
   become: true
-  when: not ansible_check_mode
+  when: not ansible_check_mode or item.0.name in (ansible_facts.getent_passwd | default({}))
 
 - name: its own keys, and no other
   ansible.builtin.copy:
@@ -120,7 +134,7 @@
   loop: "{{ ai_logins_here }}"
   loop_control: { label: "{{ item.name }}" }
   become: true
-  when: not ansible_check_mode
+  when: not ansible_check_mode or item.name in (ansible_facts.getent_passwd | default({}))
 
 - name: its own git identity
   ansible.builtin.include_tasks: git-identity.yml
@@ -370,6 +384,7 @@
   ansible.builtin.debug:
     msg: >-
       AI-LOGINS {{ inventory_hostname }} NEVER none present
+      kept={{ ai_logins_kept | join(',') or '-' }}
       removed={{ ai_logins_removed | join(',') or '-' }}
       unrecorded={{ ai_logins_unrecorded | length }}{{ (' ' ~ ('would-remove=' if ansible_check_mode else 'pruned=') ~ (ai_logins_pruned_names | join(',') or '-')) if nova_authorized_keys_exclusive | bool else '' }}
   vars:

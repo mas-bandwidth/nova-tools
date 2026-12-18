@@ -18,8 +18,9 @@
 # -e nova_authorized_keys_exclusive=true is removed (unrecorded=<n> pruned=<logins>). On a machine of
 # nova_ai_logins_never (default [virtualgo, uptime]) no AI login may ever exist: nothing is made there, a login of the list, a
 # login with this play's comment or a 90-nova-ai-* drop-in fails the run by name (AI-LOGINS NEVER <machine>: present
-# ...; none is removed), and the keys are still held to the record: AI-LOGINS <machine> NEVER none present removed=<...>
-# unrecorded=<n>.
+# ...; none is removed), and the keys are still held to the record: AI-LOGINS <machine> NEVER none present kept=<...>
+# removed=<...> unrecorded=<n>. A login named there by nova_ai_logins_never_kept (kept by hand) fails nothing and is
+# never made or removed. --check compares the keys of each AI login that is there already.
 #
 #   nova-fleet ai-logins --check --diff -- -e @<vars file>
 #   nova-fleet ai-logins -- -e @<vars file> -l <canary>
