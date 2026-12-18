@@ -41,10 +41,10 @@ const (
 )
 
 var (
-	releaseTag  = regexp.MustCompile(`^v[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.]+)?$`)
-	releaseRepo = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
-	hex64       = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	sumsLine    = regexp.MustCompile(`^[0-9a-f]{64} [ *][^\s/]+$`)
+	releaseTag   = regexp.MustCompile(`^v[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.]+)?$`)
+	releaseRepo  = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+	releaseHex64 = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	sumsLine     = regexp.MustCompile(`^[0-9a-f]{64} [ *][^\s/]+$`)
 )
 
 // releaseFetch reads one release file: file:// from disk (tests and local mirrors), https:// over the network. A
@@ -129,7 +129,7 @@ func releasePin(pins []byte, repo, tag string) (string, error) {
 			continue
 		}
 		f := strings.Fields(line)
-		if len(f) != 3 || !releaseRepo.MatchString(f[0]) || !releaseTag.MatchString(f[1]) || !hex64.MatchString(f[2]) {
+		if len(f) != 3 || !releaseRepo.MatchString(f[0]) || !releaseTag.MatchString(f[1]) || !releaseHex64.MatchString(f[2]) {
 			return "", fmt.Errorf("%s line %d is not <owner/repo> <tag> <sha256>", releasePinsFile, i+1)
 		}
 		if f[0] == repo && f[1] == tag {
