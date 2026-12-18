@@ -103,8 +103,8 @@ printf 'example-label\n' | nova-secrets set LABEL --store "$secrets_dir" --pins 
 ```
 
 ```text
-SECRETS SET OK as=web name=TOKEN file=web.yaml committed; run: git -C /tmp/tmp.k3Jd9x/store push
-SECRETS SET OK as=web name=LABEL file=web.yaml committed; run: git -C /tmp/tmp.k3Jd9x/store push
+SECRETS SET OK as=web name=TOKEN file=web.yaml committed; run: GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git -c credential.helper= -C /tmp/tmp.k3Jd9x/store push
+SECRETS SET OK as=web name=LABEL file=web.yaml committed; run: GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git -c credential.helper= -C /tmp/tmp.k3Jd9x/store push
 ```
 
 The value is one non-empty line on stdin. `set` encrypts it into `web.yaml`,
@@ -196,10 +196,10 @@ nova-secrets exec --only NOVA_BUS_PASSWORD --store "$secrets_dir" --key "$key_di
 ```
 
 ```text
-SECRETS SET OK as=web name=NOVA_BUS_PASSWORD file=web.yaml committed; run: git -C /tmp/tmp.k3Jd9x/store push
+SECRETS SET OK as=web name=NOVA_BUS_PASSWORD file=web.yaml committed; run: GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git -c credential.helper= -C /tmp/tmp.k3Jd9x/store push
 SECRETS SEAT ADD OK seat=db committed
 next: nova-secrets set DB_PASSWORD --as db --store /tmp/tmp.k3Jd9x/store --pins /tmp/tmp.k3Jd9x/pins
-SECRETS GRANT OK from=web to=db names=1 changed=1 committed; run: git -C /tmp/tmp.k3Jd9x/store push
+SECRETS GRANT OK from=web to=db names=1 changed=1 committed; run: GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git -c credential.helper= -C /tmp/tmp.k3Jd9x/store push
 SECRETS GRANT OK from=web to=db names=1 changed=0 unchanged
 SECRETS EXEC STARTING as=db keys=1 cmd=sh
 20
@@ -249,7 +249,7 @@ nova-secrets seat list --store "$secrets_dir"
 ```text
 SECRETS SEAT REMOVE REFUSED reason=other: this node granted db values (/tmp/tmp.k3Jd9x/pins/db.ledger); delete that ledger and the pin /tmp/tmp.k3Jd9x/pins/db.pub first, then run again
 exit 2
-SECRETS SEAT REMOVE OK seat=db rule=removed files=1 committed; run: git -C /tmp/tmp.k3Jd9x/store push
+SECRETS SEAT REMOVE OK seat=db rule=removed files=1 committed; run: GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git -c credential.helper= -C /tmp/tmp.k3Jd9x/store push
 web file=yes rule=yes
 SECRETS SEAT LIST OK seats=1
 ```

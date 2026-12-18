@@ -50,7 +50,7 @@ func TestGrantIsWriteOnly(t *testing.T) {
 	t.Parallel()
 	f := newFleet(t)
 	require.Equal(t, 0, f.main(f.first()...), f.stderr.String())
-	assert.Equal(t, "SECRETS GRANT OK from=ada to=bo names=1 changed=1 committed; run: git -C "+f.store+" push\n", f.stdout.String())
+	assert.Equal(t, "SECRETS GRANT OK from=ada to=bo names=1 changed=1 committed; run: GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git -c credential.helper= -C "+f.store+" push\n", f.stdout.String())
 	assert.Equal(t, []string{pubB, pubRec}, f.recipients("bo.grants.yaml"), "the granting key is no recipient")
 	assert.Equal(t, map[string]string{"NOVA_BUS_PASSWORD": "bus-sealed-one"}, f.open("bo.grants"))
 	enc := f.calls[slices.IndexFunc(f.calls, func(c call) bool { return c.name == "sops" && c.args[0] == "--config" })]
