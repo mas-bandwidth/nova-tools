@@ -1,0 +1,9 @@
+# The SHA-256 of each release's SHA256SUMS that install will take, one line each: <owner/repo> <tag> <sha256>.
+# A release's SHA256SUMS is fetched from the release itself, which anyone who can write the repository can replace;
+# this file is the repository's own word for it (cmd/nova-fleet/release_verify.go). Add a release's line in a PR
+# only after checking its SHA256SUMS against the release workflow's log (its "SHA256SUMS" step prints the file) or a
+# binary already proven. A release named here with a different SHA256SUMS fails, signed or not.
+#
+# v2.0.148: SHA256SUMS uploaded by github-actions[bot] 2026-12-17T20:40:20Z; its nova-fleet_v2.0.148_darwin_arm64 line
+# (cc15873a...660b6c) is the bytes of the control node's installed nova-fleet, read 2026-12-17.
+mas-bandwidth/nova-tools v2.0.148 8ec3b2b1b7fcf35ddde9c95d745e6655e8508c5915aadc42d93f69757bc9b3c5

@@ -61,7 +61,7 @@ machine unreachable; 2 could not run.
 
 // own are the variables up sets itself, and the switches that would skip a pillar: a -- -e naming one is refused.
 var own = []string{"nova_join_host", "nova_join_user", "nova_join_address", "nova_join_os", "nova_join_arch", "nova_join_roles", "nova_join_root_user",
-	"nova_seal_store", "nova_seal_seat", "nova_seal_key", "nova_store_hosts", "nova_bus_redis", "nova_tools_version", "nova_tools_local_dir",
+	"nova_seal_store", "nova_seal_seat", "nova_seal_key", "nova_store_hosts", "nova_bus_redis", "nova_tools_version", "nova_tools_local_dir", "nova_tools_sums_file",
 	"nova_tailscale_record_address", "nova_firewall", "github_runner_url", "github_runner_scope", "runner_count",
 	"nova_tailnet", "nova_pg_schema", "ansible_user", "ansible_host", "ansible_become"}
 
@@ -737,6 +737,17 @@ func (u *upRun) steps() int {
 	mark("health", u.machines...)
 	u.say("UP HEALTH %s", u.would("RUN"))
 	tools := []string{"-e", "nova_tools_version=" + u.tools}
+	if fi, err := os.Stat(u.tools); err != nil || !fi.IsDir() {
+		// a release: its SHA256SUMS only as pinned or signed (release_verify.go)
+		sums, done, err := releaseSums("https://github.com/mas-bandwidth/nova-tools/releases/download", "mas-bandwidth/nova-tools", u.tools)
+		if err != nil {
+			fmt.Fprintf(u.stderr, "nova-fleet up: --tools %s: RELEASE UNVERIFIED %v\n", u.tools, err)
+			return fail("tools", 1)
+		}
+		defer done()
+		ev, _ := json.Marshal(map[string]string{"nova_tools_sums_file": sums})
+		tools = append(tools, "-e", string(ev))
+	}
 	if fi, err := os.Stat(u.tools); err == nil && fi.IsDir() {
 		abs, _ := filepath.Abs(u.tools)
 		v, err := localVersion(abs)

@@ -313,6 +313,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if rest, err = installArgs(rest); err != nil {
 			return refuse(verb, "%v", err)
 		}
+		// a release's SHA256SUMS only as pinned or signed (release_verify.go); the play refuses a release without it
+		var done func()
+		if rest, done, err = releaseSumsArgs(rest); err != nil {
+			fmt.Fprintf(stderr, "nova-fleet install: RELEASE UNVERIFIED %v; nothing was installed\n", err)
+			return 1
+		}
+		defer done()
 	}
 	return runPlay(verb, rest, stdout, stderr, refuse)
 }

@@ -382,7 +382,7 @@ func TestUpOrder(t *testing.T) {
 		"git -C " + f.store + " push --quiet",
 		"secrets-refresh.yml -e nova_seal_store=" + f.store + " -l first,second\n",
 		"health.yml -l first,second\n",
-		"install.yml -e nova_tools_version=v2.0.0 -l first,second\n",
+		"install.yml -e nova_tools_version=v2.0.0 -e " + stubSumsEv + " -l first,second\n",
 		"github-runners.yml -e github_runner_url=https://github.com/o/r -e github_runner_scope=repo -e runner_count=2 -l first,second\n",
 		"nova-secrets exec --only NOVA_BUS_PASSWORD -- /bin/nova-bus who",
 	} {
@@ -962,7 +962,7 @@ func TestUpSeatKeyUsesTheBinDir(t *testing.T) {
 	existing(t, f, "")
 	code, out, errs := runArgs("up", "--tools", "v2.0.0", "second=203.0.113.8", "--", "-e", "nova_bin_dir={{ nova_home }}/.local/nova/bin")
 	if all := strings.Join(f.calls, "\n"); code != 0 || !strings.Contains(all, "sh -c 'PATH=$HOME/.local/nova/bin:$HOME/.local/bin:/opt/homebrew/bin:$PATH age-keygen -y $HOME/.config/nova-secrets/second.key'") ||
-		!strings.Contains(all, "install.yml -e nova_tools_version=v2.0.0 -l second -e nova_bin_dir={{ nova_home }}/.local/nova/bin") {
+		!strings.Contains(all, "install.yml -e nova_tools_version=v2.0.0 -e "+stubSumsEv+" -l second -e nova_bin_dir={{ nova_home }}/.local/nova/bin") {
 		t.Errorf("code %d\n%s\n%s\n%s", code, out, errs, all)
 	}
 	for _, dir := range []string{"/opt/nova bin", "$(true)", "{{ other }}/bin"} {

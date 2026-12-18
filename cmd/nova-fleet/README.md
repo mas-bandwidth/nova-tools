@@ -497,6 +497,15 @@ its digest before putting it in place. A binary that already holds the digest is
 nothing and `--check --diff` is clean. There is no default version, and a platform the release does not ship is
 refused before anything is written.
 
+`SHA256SUMS` comes from the same release as the assets, and a GitHub release can be rewritten by anyone who can write
+the repository, so nova-fleet takes it only when it is **pinned** (its SHA-256 on the line `<owner/repo> <tag> <sha256>`
+of `roles/nova-tools-install/files/release-pins.txt`, embedded in the binary) or **signed** (`SHA256SUMS.sig`, an
+`ssh-keygen -Y sign -n nova-tools-release` signature by a key in `roles/nova-tools-install/files/release-signers`).
+A pin that disagrees fails even with a good signature; no pin and no signature fails; a missing file fails
+(`RELEASE UNVERIFIED`, exit 1, nothing installed). The verified file reaches the play as `nova_tools_sums_file`, which
+the command line cannot set; the play refuses a release without it and checks the pin again. A release is pinned by a
+PR adding its line after its `SHA256SUMS` was checked against the release workflow's log (`cmd/nova-fleet/release_verify.go`).
+
 | Variable | Default | |
 |---|---|---|
 | `nova_tools_version` | none, required | the tag, `vX.Y.Z` |
@@ -3699,8 +3708,8 @@ is not `/var/lib/nova-trial` or under it, before it reads the machine.
 The `nova-sandbox` is the release's (`nova_tools_version`, required): downloaded into a directory of root's own
 (`0700`), checked there against the release's `SHA256SUMS`, its help read for `--system-roots`
 (`TRIAL-USERS-NO-MINIMAL` without it; under `--check` too), installed from there, and the installed file hashed again.
-`SHA256SUMS` comes from the same release, so this catches a download damaged on the way, not a release that was
-itself replaced. It is never copied from the login's `~/.local/bin`, and it is not `<nova_shared_dir>/bin`, which
+`SHA256SUMS` comes from the same release, so it is taken only when its SHA-256 is the one
+`roles/nova-tools-install/files/release-pins.txt` pins for the tag (`TRIAL-USERS-UNPINNED` otherwise). It is never copied from the login's `~/.local/bin`, and it is not `<nova_shared_dir>/bin`, which
 install refreshes from there.
 
 The trial's harness is the opencode the `opencode` role pins (`roles/opencode/defaults/main.yml`, read by the run

@@ -12,6 +12,10 @@ nova_tools_version: ""
 # release is laid out the same way (nova-fleet install --repo OWNER/NAME).
 nova_tools_repo: mas-bandwidth/nova-tools
 
+# The release's SHA256SUMS on the control node, as nova-fleet verified it (pinned in files/release-pins.txt or signed by
+# a key in files/release-signers): nova-fleet install --tag sets it, and refuses one given on the command line.
+nova_tools_sums_file: ""
+
 # Where the release assets live: <base>/<tag>/<asset> and <base>/<tag>/SHA256SUMS.
 nova_tools_release_url: "https://github.com/{{ nova_tools_repo }}/releases/download"
 

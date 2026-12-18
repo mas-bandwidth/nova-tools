@@ -265,7 +265,7 @@ func TestInstallRepoTagHosts(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, errs)
 	}
 	want := []string{"-i", inv, f.argv[2], "--check", "-e",
-		`{"nova_tools_names":[],"nova_tools_repo":"mas-bandwidth/nova-sprint","nova_tools_version":"v2.0.0"}`, "-l", "hetzner2,bench", "-v"}
+		`{"nova_tools_names":[],"nova_tools_repo":"mas-bandwidth/nova-sprint","nova_tools_version":"v2.0.0"}`, "-l", "hetzner2,bench", "-v", "-e", stubSumsEv}
 	if !slices.Equal(f.argv, want) {
 		t.Errorf("argv = %q, want %q", f.argv, want)
 	}

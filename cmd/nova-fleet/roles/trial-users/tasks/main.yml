@@ -155,8 +155,8 @@
 
 # nova-sandbox from the release, checked against its SHA256SUMS in a directory of root's own (0700) that no other login
 # can change between the check and the install, then its help read for --system-roots, the flag the rule pins: under
-# --check too, so a release without it fails the dry run. SHA256SUMS comes from the same release as the asset, so the
-# check catches a download damaged on the way, not a release that was itself replaced.
+# --check too, so a release without it fails the dry run. SHA256SUMS comes from the same release as the asset, so it
+# is checked against the in-repo pin first (a release replaced after it was pinned is refused).
 - name: the platform's release asset
   ansible.builtin.set_fact:
     trial_users_asset: >-
@@ -169,6 +169,23 @@
   register: trial_users_sums
   check_mode: false
   changed_when: false
+
+# That file is taken only as the repository pins it (roles/nova-tools-install/files/release-pins.txt, embedded in
+# nova-fleet; cmd/nova-fleet/release_verify.go): a release with no pin, or a SHA256SUMS that differs, is refused.
+- name: the release's checksum file is the one release-pins.txt pins
+  ansible.builtin.assert:
+    quiet: true
+    that: trial_users_pin is match('^[0-9a-f]{64}$') and (trial_users_sums.content | hash('sha256')) == trial_users_pin
+    fail_msg: >-
+      TRIAL-USERS-UNPINNED host={{ inventory_hostname }}: mas-bandwidth/nova-tools {{ nova_tools_version }}'s SHA256SUMS is
+      {{ 'not pinned' if trial_users_pin | length == 0 else 'not the pinned ' ~ trial_users_pin }} in roles/nova-tools-install/files/release-pins.txt;
+      run: nova-fleet trial-users -- -e nova_tools_version=<a pinned tag> -l {{ inventory_hostname }}
+  vars:
+    trial_users_pin: >-
+      {{ lookup('ansible.builtin.file', role_path ~ '/../nova-tools-install/files/release-pins.txt').splitlines()
+         | map('trim') | reject('match', '^(#|$)') | map('split')
+         | selectattr('0', 'equalto', 'mas-bandwidth/nova-tools') | selectattr('1', 'equalto', nova_tools_version)
+         | map(attribute='2') | first | default('') }}
 
 - name: the asset's digest
   ansible.builtin.set_fact:

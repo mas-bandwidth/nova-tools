@@ -26,13 +26,35 @@
     that: (nova_tools_os ~ '-' ~ nova_tools_arch) in ['darwin-arm64', 'linux-amd64', 'linux-arm64']
     fail_msg: "nova-tools-install: no release asset for {{ nova_tools_os }}-{{ nova_tools_arch }}"
 
-- name: the release's checksum file, read from the release (a read, so check mode runs it too)
-  ansible.builtin.uri:
-    url: "{{ nova_tools_release_url }}/{{ nova_tools_version }}/SHA256SUMS"
-    return_content: true
-  register: nova_tools_sums
-  check_mode: false
-  changed_when: false
+# The release's SHA256SUMS comes from the same release as its assets, so it is taken only as nova-fleet verified it:
+# pinned in files/release-pins.txt or signed by a key in files/release-signers (cmd/nova-fleet/release_verify.go).
+# nova-fleet hands the verified file over as nova_tools_sums_file; a release without it is refused, never fetched here.
+- name: the release's checksum file is the one nova-fleet verified
+  ansible.builtin.assert:
+    quiet: true
+    that: nova_tools_sums_file | default('') | length > 0
+    fail_msg: >-
+      nova-tools-install: {{ nova_tools_repo }} {{ nova_tools_version }}: no verified SHA256SUMS (nova_tools_sums_file); run it as
+      nova-fleet install --tag {{ nova_tools_version }}, which checks the release against files/release-pins.txt or its signature
+  when: nova_tools_local_dir | length == 0
+
+- name: the release's checksum file, read on the control node
+  ansible.builtin.set_fact:
+    nova_tools_sums: { content: "{{ lookup('ansible.builtin.file', nova_tools_sums_file, rstrip=False) }}" }
+  when: nova_tools_local_dir | length == 0
+
+# The pin again, here: a pinned release whose file differs is refused even if something upstream let it through.
+- name: a pinned release's checksum file is the pinned one
+  ansible.builtin.assert:
+    quiet: true
+    that: nova_tools_pin | length == 0 or (nova_tools_sums.content | hash('sha256')) == nova_tools_pin
+    fail_msg: "nova-tools-install: {{ nova_tools_repo }} {{ nova_tools_version }} SHA256SUMS is not the one files/release-pins.txt pins ({{ nova_tools_pin }})"
+  vars:
+    nova_tools_pin: >-
+      {{ lookup('ansible.builtin.file', role_path ~ '/files/release-pins.txt').splitlines()
+         | map('trim') | reject('match', '^(#|$)') | map('split')
+         | selectattr('0', 'equalto', nova_tools_repo) | selectattr('1', 'equalto', nova_tools_version)
+         | map(attribute='2') | first | default('') }}
   when: nova_tools_local_dir | length == 0
 
 # The local mode: binaries built on the control node, laid out as a release is (the file

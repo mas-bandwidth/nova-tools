@@ -1,0 +1,5 @@
+# The keys whose SHA256SUMS.sig install takes for a release not in release-pins.txt: an ssh allowed_signers file
+# (ssh-keygen(1) ALLOWED SIGNERS), each line limited to namespaces="nova-tools-release". Post-quantum keys only
+# (ssh-mldsa44-ed25519, checked by the control node's OpenSSH 10.6 ssh-keygen). The signature is made off GitHub
+# (ssh-keygen -Y sign -n nova-tools-release under nova-secrets exec), so a release-writer on GitHub cannot forge it.
+# Empty: no key is minted yet, so only pinned releases install.
