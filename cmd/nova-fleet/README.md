@@ -2959,6 +2959,7 @@ tail /Library/Logs/nova-files-watch.log            # a Mac: who held the files
 | `nova_health_disk_report`, `nova_health_disk_warn_pct`, `nova_health_disk_on_calendar` | `true`, `80`, every 6 hours | |
 | `nova_health_disk_clean`, `nova_health_disk_clean_dirs`, `nova_health_disk_clean_caches` | `true`, `/tmp`, `~/.cache/go-build` | |
 | `nova_health_disk_clean_age_min`, `nova_health_disk_clean_pressed_min`, `nova_health_disk_clean_on_calendar` | `2880`, `360`, hourly | minutes |
+| `nova_health_tmp_age` | `true` | `/etc/tmpfiles.d/tmp.conf` (`roles/health/files/tmp.conf`) over systemd's own: `/tmp` ages out at 2 days, everyone's entries, by `systemd-tmpfiles-clean.timer`; the `x` lines never age. An entry is skipped only while a process holds a BSD `flock` on it, never for being open; `--tags tmp-age` applies it alone; `false` removes it |
 | `nova_health_files_watch`, `nova_health_files_watch_interval`, `nova_health_files_watch_max`, `nova_health_files_watch_top` | `true`, `10`, `50000`, `10` | a Mac; seconds, open files, processes |
 | `nova_health_housekeeping_status` | `~/.nexus/server/housekeeping.status` | the HOUSEKEEPING line's file; empty: not read |
 | `nova_health_summary_host`, `nova_health_summary_path` | empty, empty | where a whole run writes its per-machine summary for `nova-config dash --health`; either empty: none is written |
