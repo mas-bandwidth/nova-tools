@@ -1,0 +1,5 @@
+---
+# The key types the control node's key may have (tasks/main.yml, "post-quantum"): Glenn 2026-12-17, ALL keys
+# post-quantum. join, tailscale, ai-logins and the WSL guest write this key into root's and the fleet login's
+# authorized_keys, so a classical key here would put a classical way in back on every machine they run on.
+nova_control_key_types: [ssh-mldsa44-ed25519]

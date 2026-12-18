@@ -14,6 +14,11 @@ nova_ai_logins: []
 # still held to nova_authorized_keys. virtualgo: a managed infra host, the Virtual Go game backend (the owner, 2026-12-14).
 # uptime: the uptime monitor (Gatus and ntfy), a managed infra host that reaches only what it checks.
 nova_ai_logins_never: [virtualgo, uptime]
+# A machine of nova_ai_logins_never -> the AI logins its owner keeps there by hand, by name (virtualgo: [stella], the
+# owner 2026-12-17). Such a login and its <nova_ai_logins_sudoers><name> drop-in fail nothing and are named kept= in
+# the receipt; the play never makes, changes or removes them, and its authorized_keys is still held to the record
+# (nova_authorized_keys: list the login's keys under its name).
+nova_ai_logins_never_kept: {}
 # The login's comment: how a run knows the logins it made (stale=).
 nova_ai_logins_comment: nova-fleet ai-logins
 # Where a sudo login's drop-in goes: <prefix><name>.

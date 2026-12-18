@@ -41,6 +41,9 @@
       vars:
         nbw_path: "{{ nova_nexus_bwrap_cache }}/{{ item }}/sandbox-build/sandbox/bwrap/bwrap"
 
+    - name: only a path no other login can change gets a profile (fail closed)
+      ansible.builtin.include_tasks: owned.yml
+
     - name: one profile per runner, attached to that runner's bwrap path and no other
       ansible.builtin.template:
         src: nexus-bwrap.j2

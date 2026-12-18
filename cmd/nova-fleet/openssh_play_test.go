@@ -554,3 +554,40 @@ func TestOpenSSHParameterizedOnAnsiblePortForHostAndWSLGuest(t *testing.T) {
 	assert.Contains(t, witLogin, "'-p', openssh_port | string")
 	assert.Contains(t, witLogin, "openssh_login_dest")
 }
+
+// amd-3 and every runner machine, 2026-12-17: once the client moved to 10.6p2, each AI login's fleet ssh config, written
+// by ssh-names under 10.5 (ssh-mldsa44-ed25519@openssh.com), stopped all its ssh. The run now names such logins after
+// the client is linked, outside the switch's block (its rescue would revert a good sshd over a client config), as a
+// read under --check too, and sends them to ssh-names. The file is an AI's own and the task is root's, so it is read
+// as text and never given to ssh: ssh -G would run a Match exec as root (openssh_names_functional_test.go proves it).
+func TestOpenSSHNamesTheLoginsWhoseFleetConfigTheNewClientCannotRead(t *testing.T) {
+	t.Parallel()
+	const readName = "each login whose fleet ssh config names an algorithm the client in /usr/local/bin does not know"
+	names, byName, rescue := opensshOrder(t)
+	client := indexOf(t, names, "the client in /usr/local/bin")
+	read := indexOf(t, names, readName)
+	stop := indexOf(t, names, "every login's fleet ssh config reads under this client")
+	receipt := indexOf(t, names, "the receipt")
+	assert.True(t, client < read && read < stop && stop < receipt, "order: %v", names)
+	assert.NotContains(t, rescue, readName)
+	for _, raw := range opensshPlay(t)["tasks"].([]any) {
+		task := raw.(map[string]any)
+		for _, b := range anyList(task["block"]) {
+			assert.NotEqual(t, readName, asText(b.(map[string]any)["name"]), "outside the switch's block")
+		}
+	}
+	r := byName[readName]
+	assert.Equal(t, false, r["check_mode"])
+	assert.Equal(t, false, r["changed_when"])
+	sh := asText(r["ansible.builtin.shell"])
+	assert.NotContains(t, sh, " -G", "an AI's file is never given to ssh as root")
+	assert.NotContains(t, sh, " -F ", "an AI's file is never given to ssh as root")
+	assert.Contains(t, sh, `"$c" -Q "$q"`, "the names the client knows come from the client alone")
+	assert.Contains(t, sh, `for p in "$h/.ssh" "$h/.ssh/config.d" "$f"; do`, "no part of the path is followed when a link")
+	assert.Contains(t, sh, `[ -L "$p" ] && { echo "$u: $p is a link`, "a link is named, a stop")
+	assert.Contains(t, sh, `$h/.ssh/config.d/nova-fleet`)
+	a := byName["every login's fleet ssh config reads under this client"]["ansible.builtin.assert"].(map[string]any)
+	assert.Equal(t, "openssh_names_unread.stdout_lines | length == 0", asText(a["that"]))
+	assert.Contains(t, asText(a["fail_msg"]), "OPENSSH SSH-NAMES OWED")
+	assert.Contains(t, asText(a["fail_msg"]), "run: nova-fleet ssh-names")
+}

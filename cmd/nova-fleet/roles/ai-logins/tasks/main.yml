@@ -44,6 +44,7 @@
     # a machine of nova_ai_logins_never gets no login at all; WSL's interop runs wsl.exe -u root for any login: there a
     # login is root, so only a sudo login is made
     ai_logins_never: "{{ inventory_hostname in nova_ai_logins_never }}"
+    ai_logins_kept: "{{ (nova_ai_logins_never_kept | default({})).get(inventory_hostname, []) if inventory_hostname in nova_ai_logins_never else [] }}"
     ai_logins_here: "{{ [] if inventory_hostname in nova_ai_logins_never else ((nova_ai_logins | selectattr('sudo', 'defined') | selectattr('sudo') | list) if 'microsoft' in (ansible_facts['kernel'] | lower) else nova_ai_logins) }}"
     ai_logins_sudo: "{{ nova_ai_logins | selectattr('sudo', 'defined') | selectattr('sudo') | map(attribute='name') | list }}"
 
@@ -53,7 +54,9 @@
 
 # A machine where no AI login may ever exist (nova_ai_logins_never): the play makes nothing there, and reads, before
 # anything is written, whether a login of the list, a login this play made (its comment) or a 90-nova-ai-* drop-in is
-# there. One is never removed here: the run fails naming each, and the admin decides.
+# there. One is never removed here: the run fails naming each, and the admin decides. A login the owner kept there by
+# hand (nova_ai_logins_never_kept[<machine>]) and its own drop-in are named kept= in the receipt and fail nothing; they
+# are never made, changed or removed by the play; its authorized_keys is still held to the record (nova_authorized_keys).
 - name: a machine where no AI login may exist, what is there
   ansible.builtin.shell: |
     {
@@ -71,6 +74,10 @@
   check_mode: false
   when: ai_logins_never | bool
 
+- name: the logins kept there by hand, as the read names them
+  ansible.builtin.set_fact:
+    ai_logins_kept_here: "{{ (ai_logins_kept | map('regex_replace', '^', 'login ') | list) + (ai_logins_kept | map('regex_replace', '^', nova_ai_logins_sudoers) | list) }}"
+
 - name: no AI login on a machine where none may exist
   ansible.builtin.assert:
     that: ai_logins_present | length == 0
@@ -81,7 +88,7 @@
       -l {{ inventory_hostname }}
     quiet: true
   vars:
-    ai_logins_present: "{{ ai_logins_never_read.stdout_lines | select('match', 'PRESENT ') | map('regex_replace', '^PRESENT ', '') | list }}"
+    ai_logins_present: "{{ ai_logins_never_read.stdout_lines | select('match', 'PRESENT ') | map('regex_replace', '^PRESENT ', '') | reject('in', ai_logins_kept_here) | list }}"
   when: ai_logins_never | bool
 
 - name: the AIs' group (sshd lets its members forward an agent, and gives it nothing else)
@@ -103,24 +110,69 @@
   loop_control: { label: "{{ item.name }}" }
   become: true
 
-- name: its home (0700) and ~/.ssh (0700)
-  ansible.builtin.file: { path: "/home/{{ item.0.name }}{{ item.1 }}", state: directory, owner: "{{ item.0.name }}", group: "{{ item.0.name }}", mode: "0700" }
-  loop: "{{ ai_logins_here | product(['', '/.ssh']) | list }}"
-  loop_control: { label: "/home/{{ item.0.name }}{{ item.1 }}" }
-  become: true
-  when: not ansible_check_mode
+# --check compares the home and keys of a login that is there already (a login --check would only make has nothing to
+# compare yet): the logins there are, read in --check too.
+- name: the logins there are (a read)
+  ansible.builtin.getent: { database: passwd }
+  check_mode: false
+  when: ansible_check_mode
 
-- name: its own keys, and no other
-  ansible.builtin.copy:
-    dest: "/home/{{ item.name }}/.ssh/authorized_keys"
-    content: "{{ ([item.key] if item.key is string else item.key) | map('trim') | join('\n') }}\n"
-    owner: "{{ item.name }}"
-    group: "{{ item.name }}"
-    mode: "0600"
+# An AI's home is the AI's: it can make ~/.ssh, or any file in it, a link to /root/.ssh or /usr/local/bin. So before the
+# first write into it, every part of each path the plays write there is lstat'd as root, and a link refuses the run
+# (from the home down any link; above it one root does not own); and every write into the home is then made as the AI
+# itself (roles/authorized-keys/files/home-file.sh), so a link planted after this read reaches only what the AI could
+# already write. Cold review of the 2026-12-17 drift series, finding 1.
+- name: no link in the paths the plays write in an AI's home (lstat, as root)
+  ansible.builtin.script:
+    cmd: >-
+      {{ role_path }}/../authorized-keys/files/home-file.sh refuse-links {{ item.name | quote }}
+      .ssh .ssh/authorized_keys .ssh/config .ssh/config.d .ssh/config.d/nova-fleet .ssh/nova-fleet.known_hosts .gitconfig
+    executable: /bin/sh
   loop: "{{ ai_logins_here }}"
   loop_control: { label: "{{ item.name }}" }
   become: true
-  when: not ansible_check_mode
+  check_mode: false
+  register: ai_logins_links
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode or item.name in (ansible_facts.getent_passwd | default({}))
+
+- name: an AI's home holds no link the plays would write through
+  ansible.builtin.assert:
+    that: ai_logins_linked | length == 0
+    fail_msg: >-
+      AI-LOGINS REFUSED {{ inventory_hostname }}: {{ ai_logins_linked | join('; ') }}; nothing was written in any AI's home.
+      A link there is the AI's own doing: look at it, then remove it by hand as root (rm, never through the link)
+    quiet: true
+  vars:
+    ai_logins_linked: "{{ ai_logins_links.results | default([]) | selectattr('rc', 'defined') | rejectattr('rc', 'equalto', 0) | map(attribute='stdout_lines') | flatten | list }}"
+
+- name: its home (0700)
+  ansible.builtin.file: { path: "/home/{{ item.name }}", state: directory, owner: "{{ item.name }}", group: "{{ item.name }}", mode: "0700", follow: false }
+  loop: "{{ ai_logins_here }}"
+  loop_control: { label: "/home/{{ item.name }}" }
+  become: true
+  when: not ansible_check_mode or item.name in (ansible_facts.getent_passwd | default({}))
+
+# written as the AI: ~/.ssh made 0700 by it, a temp file beside the keys, renamed over them (home-file.sh keys exact)
+- name: its own keys, and no other
+  ansible.builtin.script:
+    cmd: >-
+      {{ role_path }}/../authorized-keys/files/home-file.sh keys exact {{ item.name | quote }} -
+      {{ 'check' if ansible_check_mode else 'write' }}
+      {{ ai_logins_own_key_text | b64encode | quote }}
+    executable: /bin/sh
+  vars:
+    # double-quoted, so join's \n is a newline (in the folded cmd above it would stay a backslash and an n)
+    ai_logins_own_key_text: "{{ ([item.key] if item.key is string else item.key) | map('trim') | join('\n') }}"
+  loop: "{{ ai_logins_here }}"
+  loop_control: { label: "{{ item.name }}" }
+  become: true
+  check_mode: false
+  register: ai_logins_own_keys
+  changed_when: ai_logins_own_keys.stdout is search('^HOME-FILE \S+ \S+ (changed|would-change)', multiline=true)
+  failed_when: ai_logins_own_keys.rc != 0 or ai_logins_own_keys.stdout is not search('^HOME-FILE ', multiline=true)
+  when: not ansible_check_mode or item.name in (ansible_facts.getent_passwd | default({}))
 
 - name: its own git identity
   ansible.builtin.include_tasks: git-identity.yml
@@ -183,14 +235,20 @@
   changed_when: false
   check_mode: false
 
+# by its exact key, ssh-mldsa44-ed25519 too (ansible.posix.authorized_key 2.2.2 refuses that type), written as the login
 - name: that line, removed by its exact key
-  ansible.posix.authorized_key:
-    user: "{{ item.split(' ')[1] }}"
-    key: "{{ item.split(' ', 3)[3] }}"
-    state: absent
+  ansible.builtin.script:
+    cmd: >-
+      {{ role_path }}/../authorized-keys/files/home-file.sh keys absent {{ item.split(' ')[1] | quote }} -
+      {{ 'check' if ansible_check_mode else 'write' }} {{ item.split(' ', 3)[3] | b64encode | quote }}
+    executable: /bin/sh
   loop: "{{ ai_logins_foreign.stdout_lines | select('match', 'FOREIGN ') | list }}"
   loop_control: { label: "{{ item.split(' ')[1] }}: {{ item.split(' ')[2] }}'s key" }
   become: true
+  check_mode: false
+  register: ai_logins_foreign_removed
+  changed_when: ai_logins_foreign_removed.stdout is search('^HOME-FILE \S+ \S+ (changed|would-change)', multiline=true)
+  failed_when: ai_logins_foreign_removed.rc != 0 or ai_logins_foreign_removed.stdout is not search('^HOME-FILE ', multiline=true)
 
 # Every other login's keys against the record (cmd/nova-fleet/README.md, "ai-logins", "Every key on record"). A key is
 # on record when nova_authorized_keys names it for that login, when it is the control node's key (nova_control_key, the
@@ -269,16 +327,18 @@
          | list if nova_authorized_keys_exclusive | bool else [] }}
 
 - name: an unrecorded key, removed by its exact key (nova_authorized_keys_exclusive)
-  ansible.posix.authorized_key:
-    user: "{{ item.login }}"
-    path: "{{ item.path }}"
-    key: "{{ item.type }} {{ item.key }}"
-    state: absent
-    manage_dir: false
+  ansible.builtin.script:
+    cmd: >-
+      {{ role_path }}/../authorized-keys/files/home-file.sh keys absent {{ item.login | quote }} {{ item.path | quote }}
+      {{ 'check' if ansible_check_mode else 'write' }} {{ (item.type ~ ' ' ~ item.key) | b64encode | quote }}
+    executable: /bin/sh
   loop: "{{ ai_logins_prunable }}"
   loop_control: { label: "{{ item.login }}: {{ item.type }} {{ item.comment }}" }
   become: true
+  check_mode: false
   register: ai_logins_pruned
+  changed_when: ai_logins_pruned.stdout is search('^HOME-FILE \S+ \S+ (changed|would-change)', multiline=true)
+  failed_when: ai_logins_pruned.rc != 0 or ai_logins_pruned.stdout is not search('^HOME-FILE ', multiline=true)
 
 - name: every key of every login is on record
   ansible.builtin.assert:
@@ -296,6 +356,12 @@
       {%- set out = [] -%}
       {%- for k in ai_logins_unrecorded if k not in ai_logins_prunable -%}
       {%-   set _ = out.append(k.login ~ ' ' ~ k.path ~ ' ' ~ k.type ~ ' ' ~ k.comment) -%}
+      {%- endfor -%}
+      {#- a prune counts only when its own receipt says the key went: removed=1 or more (would-change under --check) -#}
+      {%- for r in ai_logins_pruned.results | default([]) if r.item is defined -%}
+      {%-   if not ((r.stdout | default('')) is search('^HOME-FILE [^ ]+ [^ ]+ (changed|would-change) added=0 removed=[1-9]', multiline=true)) -%}
+      {%-     set _ = out.append(r.item.login ~ ' ' ~ r.item.path ~ ' ' ~ r.item.type ~ ' ' ~ r.item.comment ~ ' (the prune did not remove it: ' ~ ((r.stdout | default(r.msg | default(''))) | trim | truncate(120)) ~ ')') -%}
+      {%-   endif -%}
       {%- endfor -%}
       {{ out }}
 
@@ -370,6 +436,7 @@
   ansible.builtin.debug:
     msg: >-
       AI-LOGINS {{ inventory_hostname }} NEVER none present
+      kept={{ ai_logins_kept | join(',') or '-' }}
       removed={{ ai_logins_removed | join(',') or '-' }}
       unrecorded={{ ai_logins_unrecorded | length }}{{ (' ' ~ ('would-remove=' if ansible_check_mode else 'pruned=') ~ (ai_logins_pruned_names | join(',') or '-')) if nova_authorized_keys_exclusive | bool else '' }}
   vars:

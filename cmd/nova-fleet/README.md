@@ -2343,7 +2343,7 @@ receipt's `git=<login>=<address> <unchanged|changed|would-change>...` names each
 A `90-nova-ai-*` drop-in whose name has no sudo in the list is removed. An AI without sudo is root through no other login: a line of any
 other login's `~/.ssh/authorized_keys` (root, the fleet login, a person's, a provider's) that holds any of those AIs'
 keys, or whose comment is the AI's name or starts with it and `-`, `@`, `.` or `_` (a key minted for it elsewhere, such
-as `<name>-fleet-<date>`), is removed by its exact key (`ansible.posix.authorized_key`, `state: absent`) and named in
+as `<name>-fleet-<date>`), is removed by its exact key (`home-file.sh keys absent`, as the login; any type) and named in
 `removed`. A sudo AI's keys elsewhere, each AI's own file, and a line with a forced command (`command="..."`, which gives no
 shell: a git gate) are left. On WSL, whose interop runs `wsl.exe -u root`
 for any login, only the sudo logins are made; the rest are `withheld`. Then each login is read back (`id -nG`,
@@ -2372,13 +2372,24 @@ AI-LOGINS NEVER <machine>: present login alice, /etc/sudoers.d/90-nova-ai-alice;
 The AI keys in other logins and every key on record (below) are held there as on any machine. Its line is:
 
 ```
-AI-LOGINS <machine> NEVER none present removed=<name-key-from-login,...|-> unrecorded=<n>
+AI-LOGINS <machine> NEVER none present kept=<names|-> removed=<name-key-from-login,...|-> unrecorded=<n>
 ```
+
+A login its owner keeps on such a machine by hand is named in `nova_ai_logins_never_kept` (`{virtualgo: [stella]}`):
+that login and its own `90-nova-ai-<name>` drop-in fail nothing and are named `kept=`; the play never makes, changes or
+removes them, and its `authorized_keys` is still held to `nova_authorized_keys` (the play writes nothing there, so
+the audit is the only reader: list the login's keys under its name, `stella: [...]`). Any other login of
+the list, of the play's comment or drop-in there still fails the run.
+
+`--check` reads the logins there are and compares the home, `~/.ssh` and `authorized_keys` of each AI login that is
+there already, so a key the vars no longer name shows as a diff before a run rewrites it; a login `--check` would only
+make is not compared (it has nothing yet).
 
 | Variable | Default | |
 |---|---|---|
 | `nova_ai_logins` | `[]` (refused) | the AIs, from the vars file |
 | `nova_ai_logins_never` | `[virtualgo, uptime]` | machines on which no AI login may exist; `-e '{"nova_ai_logins_never": [...]}'` replaces the list |
+| `nova_ai_logins_never_kept` | `{}` | a machine of `nova_ai_logins_never` -> the AI logins kept there by hand (named `kept=`, never made or removed) |
 | `nova_ai_logins_comment` | `nova-fleet ai-logins` | the logins' comment: how a run knows the logins it made |
 | `nova_ai_logins_sudoers` | `/etc/sudoers.d/90-nova-ai-` | a sudo login's drop-in, `<prefix><name>` |
 | `nova_authorized_keys` | `{}` | every other login's keys on record (below) |
@@ -2409,7 +2420,7 @@ machine's admin login (`nova_admin_login`, root or another; "The admin login"); 
 (`from="127.0.0.1,::1"`, comment `nova-localhost@<machine>`, github-runners); and a line with a forced command. Every
 other key fails the run, after the play's writes, naming each (`AI-LOGINS UNRECORDED <machine>: <login> <file> <type>
 <comment>; ...`). With `-e nova_authorized_keys_exclusive=true` each is removed by its exact key instead
-(`ansible.posix.authorized_key`, `state: absent`; `--check` lists them as `would-remove=`), but only from a login the
+(`home-file.sh keys absent`, as the login, any type; `--check` lists them as `would-remove=`), but only from a login the
 map lists (a login it does not list is never pruned: nothing says what it should hold, so its keys stay named), and
 never from a login the plays log in as while the control node's key is not in its file (the plays reach it some other
 way). The receipt adds `unrecorded=<n>` and, when exclusive, `pruned=<logins>`.

@@ -388,10 +388,18 @@
       when: ts_ssh_off
 
     - name: "the control node's key authorized for {{ ansible_facts['user_id'] | default('the login') }}"
-      ansible.posix.authorized_key:
-        user: "{{ ansible_facts['user_id'] }}"
-        key: "{{ nova_control_key }}"
-        state: present
+      # by exact line, written as the login (ssh-mldsa44-ed25519 too, which ansible.posix.authorized_key 2.2.2 refuses);
+      # ts_authorized_keys: the file, when not the login's ~/.ssh/authorized_keys (the tests' own)
+      ansible.builtin.script:
+        cmd: >-
+          {{ role_path }}/../authorized-keys/files/home-file.sh keys present {{ ansible_facts['user_id'] | quote }}
+          {{ ts_authorized_keys | default('-') | quote }} {{ 'check' if ansible_check_mode else 'write' }}
+          {{ nova_control_key | b64encode | quote }}
+        executable: /bin/sh
+      check_mode: false
+      register: ts_control_key_written
+      changed_when: ts_control_key_written.stdout is search('^HOME-FILE \S+ \S+ (changed|would-change)', multiline=true)
+      failed_when: ts_control_key_written.rc != 0 or ts_control_key_written.stdout is not search('^HOME-FILE ', multiline=true)
       when: ts_ssh_off
 
     # Tailscale SSH is turned on here, never off: off is the role's last step (ssh-off.yml), detached, since this

@@ -49,3 +49,37 @@ func TestControlKeyAcceptsPostQuantumMLDSA44AndRefusesRetiredSpelling(t *testing
 		assert.False(t, re.MatchString(refused), "want refused: %s", refused)
 	}
 }
+
+// The lock-out guard's shape: post-quantum types only by default, the type refused before the key is looked for, and
+// the look made on the control node itself, under --check too, never failing on its own (the assert names the stop).
+func TestControlKeyGuardIsPostQuantumAndHeldBeforeAnyWrite(t *testing.T) {
+	t.Parallel()
+	d, err := os.ReadFile("roles/controlkey/defaults/main.yml")
+	require.NoError(t, err)
+	var defaults map[string]any
+	require.NoError(t, yaml.Unmarshal(d, &defaults))
+	assert.Equal(t, []any{"ssh-mldsa44-ed25519"}, defaults["nova_control_key_types"])
+
+	b, err := os.ReadFile("roles/controlkey/tasks/main.yml")
+	require.NoError(t, err)
+	var tasks []map[string]any
+	require.NoError(t, yaml.Unmarshal(b, &tasks))
+	names := []string{}
+	for _, task := range tasks {
+		names = append(names, asText(task["name"]))
+	}
+	one := taskIndex(tasks, "the control node has one public key to authorize")
+	pq := taskIndex(tasks, "the control node's key is post-quantum (nova_control_key_types)")
+	look := taskIndex(tasks, "whether the control node holds that key (its agent, an identity file ssh -G names, or a key pair in ~/.ssh)")
+	held := taskIndex(tasks, "the control node holds the key it authorizes")
+	require.True(t, one >= 0 && pq > one && look > pq && held > look, "order: %v", names)
+	lt := tasks[look]
+	assert.Equal(t, "localhost", lt["delegate_to"])
+	assert.Equal(t, false, lt["check_mode"])
+	assert.Equal(t, false, lt["become"])
+	assert.Equal(t, false, lt["failed_when"])
+	sh := asText(lt["ansible.builtin.shell"])
+	assert.Contains(t, sh, `"$HOME"/.ssh/*.pub`, "a machine with no Host block, and join's localhost, still find the key")
+	assert.Contains(t, sh, `held "${p%.pub}"`, "the private half is proven, never the .pub alone")
+	assert.Contains(t, asText(tasks[held]["ansible.builtin.assert"].(map[string]any)["that"]), "controlkey_held.rc == 0")
+}

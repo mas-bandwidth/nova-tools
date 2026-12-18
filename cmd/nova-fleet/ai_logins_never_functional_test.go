@@ -19,7 +19,8 @@ import (
 // this machine gets, the read of what is there and its check, taken from roles/ai-logins/tasks/main.yml as they are)
 // through ansible-core on localhost, over a fake getent and drop-ins in the test's directory: a machine with nothing
 // of an AI's passes and makes no login; one with an AI's login, a login of the play's comment and a drop-in fails,
-// naming each, and nothing is removed.
+// naming each, and nothing is removed; a login its owner kept there by hand (nova_ai_logins_never_kept) and its own
+// drop-in fail nothing, while any other is still named.
 
 func TestFunctionalAILoginsNeverNamesWhatIsThere(t *testing.T) {
 	t.Parallel()
@@ -29,10 +30,11 @@ func TestFunctionalAILoginsNeverNamesWhatIsThere(t *testing.T) {
 	tasks := roleFileTasks(t, aiLoginsRole+"/tasks/main.yml")
 	gets := tasks[taskIndex(tasks, "what this machine gets")]
 	read := tasks[taskIndex(tasks, "a machine where no AI login may exist, what is there")]
+	kept := tasks[taskIndex(tasks, "the logins kept there by hand, as the read names them")]
 	check := tasks[taskIndex(tasks, "no AI login on a machine where none may exist")]
 	delete(read, "become")
 
-	run := func(t *testing.T, passwd string, dropins []string) (string, string, error) {
+	run := func(t *testing.T, passwd string, dropins []string, keep map[string]any) (string, string, error) {
 		dir := t.TempDir()
 		bin := filepath.Join(dir, "bin")
 		require.NoError(t, os.Mkdir(bin, 0o755))
@@ -48,13 +50,14 @@ func TestFunctionalAILoginsNeverNamesWhatIsThere(t *testing.T) {
 		play := []map[string]any{{
 			"hosts": "virtualgo", "connection": "local", "gather_facts": false,
 			"vars": map[string]any{
-				"ansible_facts":          map[string]any{"kernel": "6.8.0-generic"},
-				"nova_ai_logins":         []any{map[string]any{"name": "alice", "key": akAlice, "sudo": true}, map[string]any{"name": "bob", "key": akBench}},
-				"nova_ai_logins_never":   []any{"virtualgo"},
-				"nova_ai_logins_comment": "nova-fleet ai-logins",
-				"nova_ai_logins_sudoers": filepath.Join(sudoers, "90-nova-ai-"),
+				"ansible_facts":             map[string]any{"kernel": "6.8.0-generic"},
+				"nova_ai_logins":            []any{map[string]any{"name": "alice", "key": akAlice, "sudo": true}, map[string]any{"name": "bob", "key": akBench}},
+				"nova_ai_logins_never":      []any{"virtualgo"},
+				"nova_ai_logins_comment":    "nova-fleet ai-logins",
+				"nova_ai_logins_sudoers":    filepath.Join(sudoers, "90-nova-ai-"),
+				"nova_ai_logins_never_kept": keep,
 			},
-			"tasks": []any{gets, read, check,
+			"tasks": []any{gets, read, kept, check,
 				map[string]any{"ansible.builtin.debug": map[string]any{"msg": "HERE {{ ai_logins_here | map(attribute='name') | join(',') or '-' }} NEVER {{ ai_logins_never }}"}}},
 		}}
 		b, err := yaml.Marshal(play)
@@ -71,7 +74,7 @@ func TestFunctionalAILoginsNeverNamesWhatIsThere(t *testing.T) {
 
 	t.Run("none present", func(t *testing.T) {
 		t.Parallel()
-		out, _, err := run(t, "root:x:0:0::/root:/bin/bash\nnova:x:1000:1000:Nova:/home/nova:/bin/bash\n", nil)
+		out, _, err := run(t, "root:x:0:0::/root:/bin/bash\nnova:x:1000:1000:Nova:/home/nova:/bin/bash\n", nil, map[string]any{})
 		require.NoError(t, err, out)
 		assert.Contains(t, out, "HERE - NEVER True", "no login is made there")
 	})
@@ -79,11 +82,26 @@ func TestFunctionalAILoginsNeverNamesWhatIsThere(t *testing.T) {
 		t.Parallel()
 		passwd := "root:x:0:0::/root:/bin/bash\nalice:x:1001:1001:nova-fleet ai-logins:/home/alice:/bin/bash\n" +
 			"old-ai:x:1002:1002:nova-fleet ai-logins:/home/old-ai:/bin/bash\n"
-		out, sudoers, err := run(t, passwd, []string{"90-nova-ai-alice", "10-other"})
+		out, sudoers, err := run(t, passwd, []string{"90-nova-ai-alice", "10-other"}, map[string]any{})
 		require.Error(t, err, out)
 		assert.Contains(t, out, "AI-LOGINS NEVER virtualgo: present "+filepath.Join(sudoers, "90-nova-ai-alice")+", login alice, login old-ai;", out)
 		assert.NotContains(t, out, "10-other")
 		assert.NotContains(t, out, "login bob")
 		assert.FileExists(t, filepath.Join(sudoers, "90-nova-ai-alice"), "nothing is removed")
+	})
+	t.Run("kept by hand", func(t *testing.T) {
+		t.Parallel()
+		passwd := "root:x:0:0::/root:/bin/bash\nalice:x:1001:1001:nova-fleet ai-logins:/home/alice:/bin/bash\n"
+		out, sudoers, err := run(t, passwd, []string{"90-nova-ai-alice"}, map[string]any{"virtualgo": []any{"alice"}})
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "HERE - NEVER True", "a kept login is never made")
+		assert.FileExists(t, filepath.Join(sudoers, "90-nova-ai-alice"), "nothing is removed")
+	})
+	t.Run("kept elsewhere only", func(t *testing.T) {
+		t.Parallel()
+		passwd := "root:x:0:0::/root:/bin/bash\nalice:x:1001:1001:nova-fleet ai-logins:/home/alice:/bin/bash\nbob:x:1002:1002:nova-fleet ai-logins:/home/bob:/bin/bash\n"
+		out, _, err := run(t, passwd, nil, map[string]any{"virtualgo": []any{"alice"}, "uptime": []any{"bob"}})
+		require.Error(t, err, out)
+		assert.Contains(t, out, "AI-LOGINS NEVER virtualgo: present login bob;", "a login kept on another machine is still named here")
 	})
 }

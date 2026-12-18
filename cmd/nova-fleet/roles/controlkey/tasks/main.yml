@@ -38,3 +38,59 @@
          else (('ssh-add -L lists ' ~ (controlkey_listed | length) ~ ' keys (' ~ (controlkey_listed | map('regex_replace', '^.* ', '') | join(', ')) ~ ') and nova_control_ssh_pubkey does not say which')
                if controlkey_listed | length > 1
                else ('ssh-add -L listed none: ' ~ (controlkey_said | select | first | default('no answer')))) }}
+
+# The lock-out guard (drift 2026-12-17; Sovereign identity/access-model ReRun.tla, guard b). The record's key
+# (fleet-changes/ai-logins.control.yml) is the one join, tailscale, the WSL guest and ai-logins write, and the one ai-logins
+# treats as the plays' own way in when it prunes. On 12-17 the record still named the classical rowan@ key after the
+# fleet had moved to rowan-pq: a join or tailscale run would have put the classical key back, and an ai-logins run
+# with nova_authorized_keys_exclusive after it would have pruned rowan-pq as unrecorded. So the key must be
+# post-quantum, and the control node must hold its private half now (its agent, or an identity file its ssh would
+# use for this machine, whose public half is this key), before any play that included this role writes anything.
+- name: the control node's key is post-quantum (nova_control_key_types)
+  ansible.builtin.assert:
+    that: (nova_control_key.split() | first) in nova_control_key_types
+    fail_msg: >-
+      CONTROLKEY STOP {{ inventory_hostname }}: the control node's key is {{ nova_control_key.split() | first }}
+      {{ (nova_control_key.split() + ['', '', ''])[2] }}, not one of {{ nova_control_key_types | join(', ') }}; nothing was
+      changed. Name the control node's post-quantum key in nova_control_ssh_pubkey (fleet-changes/ai-logins.control.yml)
+    quiet: true
+
+# Where the private half may be: the agent; the identity files ssh -G names for this machine; and every key pair in
+# the control node's ~/.ssh (a .pub with its private file beside it). The last is what makes a machine with no Host
+# block, or join's own localhost connection (the control node's localhost block names another key), still find the
+# key: whichever file holds it, it is the private half that is proven, by ssh-keygen -y, never the .pub alone.
+- name: whether the control node holds that key (its agent, an identity file ssh -G names, or a key pair in ~/.ssh)
+  ansible.builtin.shell: |
+    set -u
+    if ssh-add -L 2>/dev/null | awk '{ print $2 }' | grep -qxF -- "$WANT"; then echo "HELD agent"; exit 0; fi
+    held() { [ -f "$1" ] && [ "$(ssh-keygen -y -P '' -f "$1" 2>/dev/null | awk '{ print $2 }')" = "$WANT" ]; }
+    for f in $(ssh -G "$TARGET" 2>/dev/null | awk '$1 == "identityfile" { print $2 }'); do
+      case "$f" in "~/"*) f="$HOME/${f#\~/}" ;; esac
+      held "$f" && { echo "HELD $f"; exit 0; }
+    done
+    for p in "$HOME"/.ssh/*.pub; do
+      [ -f "$p" ] || continue
+      [ "$(awk '{ print $2; exit }' "$p")" = "$WANT" ] || continue
+      held "${p%.pub}" && { echo "HELD ${p%.pub}"; exit 0; }
+    done
+    echo "NOT HELD"; exit 1
+  environment:
+    WANT: "{{ (nova_control_key.split() + [''])[1] }}"
+    TARGET: "{{ ansible_host | default(inventory_hostname) }}"
+  delegate_to: localhost
+  become: false
+  register: controlkey_held
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: the control node holds the key it authorizes
+  ansible.builtin.assert:
+    that: controlkey_held.rc == 0
+    fail_msg: >-
+      CONTROLKEY STOP {{ inventory_hostname }}: the control node does not hold {{ nova_control_key.split() | first }}
+      {{ (nova_control_key.split() + ['', '', ''])[2] }} (not in its agent, not an identity file ssh -G names for
+      {{ ansible_host | default(inventory_hostname) }}, and no key pair in ~/.ssh); nothing was changed. A play that wrote
+      it would authorize a key no one here can use, and ai-logins would then prune the one that logs in. Name the key
+      this node logs in with in nova_control_ssh_pubkey (fleet-changes/ai-logins.control.yml)
+    quiet: true

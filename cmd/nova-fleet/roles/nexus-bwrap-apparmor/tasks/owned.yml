@@ -1,0 +1,51 @@
+---
+# A profile flags=(unconfined) { userns, } is attached by path: whoever can put a program at that path, or swap a
+# directory above it, gets a user namespace with every capability. vision and intel, 2026-12-12: every profile this
+# play wrote under ~ghrunner/.cache/nexus-ci was removed for exactly that (fleet-changes
+# 2026-12-12-vision-nexus-bwrap-removed.md), and a later run of this play would have written them back. So a profile is
+# written only for a path whose every existing directory from / down, and the file itself where it exists, is owned by
+# a uid in nova_nexus_bwrap_trusted_uids (root's, by default) and writable by no group or other; a link counts by its
+# own owner. A part that does not exist yet refuses too: a login made later (useradd's home) would own it, so only a
+# bwrap that is there, with every directory above it, is judged. Any other path refuses the whole run before one file
+# is written (fail closed, under --check too).
+- name: every directory above each bwrap path, and the path itself
+  ansible.builtin.set_fact:
+    nbw_chain: >-
+      {%- set out = [] -%}
+      {%- for p in nbw_profiles | map(attribute='path') -%}
+      {%-   set parts = p.strip('/').split('/') -%}
+      {%-   set _ = out.append('/') -%}
+      {%-   for i in range(parts | length) -%}
+      {%-     set _ = out.append('/' ~ (parts[:i + 1] | join('/'))) -%}
+      {%-   endfor -%}
+      {%- endfor -%}
+      {{ out | unique | list }}
+
+- name: each of them, as it stands (a link is not followed)
+  ansible.builtin.stat: { path: "{{ item }}", follow: false, get_checksum: false }
+  register: nbw_chain_stat
+  loop: "{{ nbw_chain }}"
+  loop_control: { label: "{{ item }}" }
+
+- name: the ones a login other than the trusted could change
+  ansible.builtin.set_fact:
+    nbw_open: >-
+      {%- set out = [] -%}
+      {%- for r in nbw_chain_stat.results -%}
+      {%-   if not r.stat.exists -%}
+      {%-     set _ = out.append(r.item ~ ' (missing: who makes it later is unknown)') -%}
+      {%-   elif (r.stat.uid | int) not in (nova_nexus_bwrap_trusted_uids | map('int') | list)
+              or (not r.stat.islnk and (r.stat.wgrp or r.stat.woth)) -%}
+      {%-     set _ = out.append(r.item ~ ' (' ~ r.stat.pw_name | default(r.stat.uid) ~ ' ' ~ r.stat.mode ~ ')') -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: refuse a path another login could change
+  ansible.builtin.assert:
+    that: nbw_open | length == 0
+    fail_msg: >-
+      NEXUS-BWRAP REFUSED host={{ inventory_hostname }}: an unconfined userns profile would attach to a path another
+      login can change: {{ nbw_open | join(', ') }}; nothing written (the root-owned bwrap is
+      nova-tools rowan/nexus-bwrap-rootowned)
+    quiet: true

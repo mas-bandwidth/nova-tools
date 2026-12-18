@@ -1147,6 +1147,50 @@
       ansible.builtin.meta: end_host
       when: openssh_witness | bool
 
+    # ssh-names wrote each login's ~/.ssh/config.d/nova-fleet with the algorithm names the client of that day knew, and
+    # OpenSSH refuses a whole config over one name it does not know. amd-3 and every runner machine, 2026-12-17: the
+    # client moved to 10.6p2 at 16:18, which renamed ssh-mldsa44-ed25519@openssh.com, and from then every AI login's
+    # ssh there stopped at "Bad key types" until ssh-names ran again. So the run names each login whose fleet config
+    # holds an algorithm name the client in /usr/local/bin does not list (ssh -Q), as a stop only ssh-names clears.
+    # The file is an AI's own, so it is only read, by awk, as text: never given to ssh (ssh -G runs a Match exec, and
+    # this task is root), never followed through a link. It writes nothing, under --check too.
+    - name: each login whose fleet ssh config names an algorithm the client in /usr/local/bin does not know
+      ansible.builtin.shell: |
+        c=${NOVA_SSH_CLIENT:-/usr/local/bin/ssh}
+        [ -x "$c" ] || exit 0
+        known=$(mktemp) || exit 1
+        trap 'rm -f "$known"' EXIT
+        for q in kex key key-cert sig cipher mac; do "$c" -Q "$q" 2>/dev/null; done | sort -u >"$known"
+        [ -s "$known" ] || { echo "the client $c lists no algorithms (ssh -Q)" >&2; exit 1; }
+        getent passwd | while IFS=: read -r u _ _ _ _ h _; do
+          f="$h/.ssh/config.d/nova-fleet"
+          # a linked ~/.ssh, config.d or file is never read through, and is named: ssh-names refuses it too
+          for p in "$h/.ssh" "$h/.ssh/config.d" "$f"; do
+            [ -L "$p" ] && { echo "$u: $p is a link (not read; remove it, then run ssh-names)"; continue 2; }
+          done
+          [ -f "$f" ] || continue
+          bad=$(awk '{ gsub(/=/, " "); k = tolower($1) }
+            k ~ /^(kexalgorithms|hostkeyalgorithms|pubkeyacceptedalgorithms|pubkeyacceptedkeytypes|hostbasedacceptedalgorithms|hostbasedkeytypes|casignaturealgorithms|ciphers|macs)$/ {
+              n = split($2, a, ","); for (i = 1; i <= n; i++) { t = a[i]; sub(/^[-+^]/, "", t); if (t != "" && t !~ /[*?]/) print t } }' "$f" |
+            sort -u | grep -vxFf "$known" | tr '\n' ' ' | sed 's/ $//')
+          [ -n "$bad" ] && echo "$u: $bad"
+        done
+        exit 0
+      become: true
+      register: openssh_names_unread
+      changed_when: false
+      check_mode: false
+
+    - name: every login's fleet ssh config reads under this client
+      ansible.builtin.assert:
+        that: openssh_names_unread.stdout_lines | length == 0
+        fail_msg: >-
+          OPENSSH SSH-NAMES OWED {{ inventory_hostname }}: a fleet ssh config names what /usr/local/bin/ssh
+          ({{ nova_openssh_version }}) does not know, so that login's ssh stops on every command:
+          {{ openssh_names_unread.stdout_lines | join('; ') }}; sshd is as this run left it. run: nova-fleet ssh-names
+          (every machine; a write takes no -l)
+        quiet: true
+
     - name: the receipt
       ansible.builtin.debug:
         msg: >-
