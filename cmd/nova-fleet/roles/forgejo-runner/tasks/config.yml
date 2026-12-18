@@ -1,0 +1,121 @@
+---
+# The enrolled configuration, on Linux and on a Mac: an administrator provisions it (the registration's URL, uuid and
+# token); the play owns the cache server's address and, when given, the job labels and capacity.
+- name: Check enrollment metadata without reading the configuration
+  become: true
+  ansible.builtin.stat:
+    path: "{{ fj_config }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: fj_enrollment
+
+- name: Require an administrator-provisioned private configuration
+  ansible.builtin.assert:
+    that:
+      - fj_enrollment.stat.exists
+      - fj_enrollment.stat.isreg
+      - fj_enrollment.stat.uid == 0
+      - fj_enrollment.stat.mode in ['0400', '0600']
+      - fj_enrollment.stat.size > 0
+    fail_msg: >-
+      Provision {{ fj_config }} as a private root-owned file (0400 or 0600) first.
+      run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
+    quiet: true
+
+# The cache server binds cache.host, or every address when the enrolled configuration names none (a public listener on
+# a random port: the security check's red, amd-1 and amd-3, 2026-12-17). The play owns that one setting: cache.host is
+# set to forgejo_runner_cache_host (or cache.enabled to false). With forgejo_runner_labels or forgejo_runner_capacity
+# it owns runner.labels or runner.capacity too. The rest of the file is kept as enrolled: a file whose runner section is
+# already as wanted and that has no cache section gets one appended, byte for byte the rest; otherwise it is written
+# again from its parsed form, its other keys kept. The file holds the registration's token, so it is read and written
+# with no_log; only the cache's host and enabled, the labels and the capacity are shown.
+- name: Read the enrolled configuration (never logged)
+  become: true
+  ansible.builtin.slurp:
+    src: "{{ fj_config }}"
+  register: fj_config_raw
+  failed_when: false
+  no_log: true
+
+# no_log hides the whole result, the cause with it: the receipt says only the module's message
+- name: The enrolled configuration was read
+  ansible.builtin.assert:
+    that: not (fj_config_raw.failed | default(false)) and fj_config_raw.content is defined
+    fail_msg: "FORGEJO-CACHE {{ inventory_hostname }}: {{ fj_config }} not read: {{ fj_config_raw.msg | default('') | truncate(300) }}"
+    quiet: true
+
+- name: The cache settings, enrolled and wanted
+  ansible.builtin.set_fact:
+    fj_config_doc: "{{ fj_config_raw.content | b64decode | from_yaml }}"
+  no_log: true
+
+- name: Require a configuration that is a mapping with mapping or no cache and runner sections
+  ansible.builtin.assert:
+    that:
+      - fj_config_doc is mapping
+      - "'cache' not in fj_config_doc or fj_config_doc.cache is none or fj_config_doc.cache is mapping"
+      - "'runner' not in fj_config_doc or fj_config_doc.runner is none or fj_config_doc.runner is mapping"
+    fail_msg: >-
+      {{ fj_config }} is not a runner configuration this play can read (a mapping, cache a mapping); nothing was changed.
+      run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
+    quiet: true
+
+- name: The cache section wanted
+  ansible.builtin.set_fact:
+    fj_cache_now: "{{ {} if (fj_config_doc.cache | default(none)) is none else fj_config_doc.cache }}"
+    fj_cache_want: >-
+      {{ ({} if (fj_config_doc.cache | default(none)) is none else fj_config_doc.cache)
+      | combine({'enabled': true, 'host': forgejo_runner_cache_host}
+      if forgejo_runner_cache_enabled else {'enabled': false}) }}
+    fj_runner_now: "{{ {} if (fj_config_doc.runner | default(none)) is none else fj_config_doc.runner }}"
+    fj_runner_want: >-
+      {{ ({} if (fj_config_doc.runner | default(none)) is none else fj_config_doc.runner)
+      | combine({'labels': forgejo_runner_labels | product([':host']) | map('join') | list}
+      if forgejo_runner_labels | length > 0 else {})
+      | combine({'capacity': forgejo_runner_capacity} if forgejo_runner_capacity > 0 else {}) }}
+  no_log: true
+
+- name: Set the cache server's address, labels and capacity in the enrolled configuration (never logged)
+  become: true
+  ansible.builtin.copy:
+    content: |-
+      {% if 'cache' not in fj_config_doc and fj_runner_now == fj_runner_want %}
+      {{ (fj_config_raw.content | b64decode).rstrip() }}
+      {{ {'cache': fj_cache_want} | to_nice_yaml(indent=2, sort_keys=false) }}
+      {%- else %}
+      {{ fj_config_doc | combine({'cache': fj_cache_want})
+         | combine({'runner': fj_runner_want} if ('runner' in fj_config_doc or fj_runner_want | length > 0) else {})
+         | to_nice_yaml(indent=2, sort_keys=false, width=4096) }}
+      {%- endif %}
+    dest: "{{ fj_config }}"
+    owner: root
+    group: "{{ 'wheel' if fj_os == 'darwin' else 'root' }}"
+    mode: "{{ fj_enrollment.stat.mode }}"
+  register: fj_config_file
+  failed_when: false
+  no_log: true
+  when: fj_cache_now != fj_cache_want or fj_runner_now != fj_runner_want
+
+- name: The cache setting was written
+  ansible.builtin.assert:
+    that: not (fj_config_file.failed | default(false))
+    fail_msg: "FORGEJO-CACHE {{ inventory_hostname }}: {{ fj_config }} not written: {{ fj_config_file.msg | default('') | truncate(300) }}"
+    quiet: true
+
+- name: Report the cache server's address
+  ansible.builtin.debug:
+    msg: >-
+      FORGEJO-CACHE {{ inventory_hostname }} {{ fj_unit }}
+      was enabled={{ fj_cache_now.enabled | default('default') }} host={{ fj_cache_now.host | default('any') }}
+      now enabled={{ fj_cache_want.enabled }} host={{ fj_cache_want.host | default('-') }}
+      {{ ('(check: would set)' if ansible_check_mode else 'set') if (fj_config_file is changed and fj_cache_now != fj_cache_want) else 'ok' }}
+
+- name: Report the job labels and capacity
+  ansible.builtin.debug:
+    msg: >-
+      FORGEJO-LABELS {{ inventory_hostname }} {{ fj_unit }}
+      was labels={{ (fj_runner_now.labels | default([])) | join(',') }} capacity={{ fj_runner_now.capacity | default('default') }}
+      now labels={{ (fj_runner_want.labels | default([])) | join(',') }} capacity={{ fj_runner_want.capacity | default('default') }}
+      {{ ('(check: would set)' if ansible_check_mode else 'set') if (fj_config_file is changed and fj_runner_now != fj_runner_want) else 'ok' }}

@@ -322,7 +322,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `ai-logins` | one login per AI on every Linux machine: its own group, a 0700 home, its own public keys alone; `NOPASSWD` sudo only for the entries marked `sudo`, every other login in no privileged group and refused by sudo (all Linux machines but those of `nova_ai_logins_never`, default `virtualgo` and `uptime`, where any AI login present fails the run; on WSL only the sudo logins) | `nova_ai_logins` (`-e @<vars file>`), `nova_ai_logins_never` |
 | `audit` | every Linux bench and runner checked against `runner-requirements.tsv`, as the login CI jobs run as; read-only, a machine with a gap fails naming it | nothing; `-l` the machines |
 | `ci-rules` | the CI rules on every GitHub Actions runner a machine runs, whoever registered it (bench, runner and services groups) | nothing; `-l` the machines |
-| `forgejo-runners` | Install one Forgejo Actions runner on a selected Linux runner host | One host, one instance alias, a pinned release and a private enrolled configuration on that host |
+| `forgejo-runners` | Install one Forgejo Actions runner on a selected Linux or macOS runner host | One host, one instance alias, a pinned release or build and a private enrolled configuration on that host |
 | `github-runners` | GitHub Actions runners on every machine of the runner group, as its record's runner_scopes name them | the machine records' `runner_scopes` (or `github_runner_url`, `github_runner_scope` for one url); `gh` on the control node logged in with admin on each repository or organization |
 | `health` | guards that let a Linux machine get itself out of trouble, a disk report and clean, and a Mac's Go build cache trim (bench, runner and services groups); each machine's last housekeeping run, and the rented boxes past due and unattached volumes (the control node, read only) | nothing; `NOVA_PG_PASSWORD` and the AWS keys for the cost lines |
 | `install` | install one nova-tools release, by tag, on the machines named (bench, runner and services groups) | `nova_tools_version` (a tag `vX.Y.Z`; no default) |
@@ -677,6 +677,54 @@ only. A changed setting restarts a running runner once its unit runs no job
 (no process in its cgroup but the runner, three times 5 s apart, polled every
 30 s `forgejo_runner_idle_retries` times; still busy fails the run and leaves
 it running). Undo: remove the `cache` section and restart the drained runner.
+
+The job labels and capacity can be the play's too. `forgejo_runner_labels` (a list of names) is written as
+`runner.labels`, each `<name>:host` (the host executor; a name carrying its own executor is refused), and
+`forgejo_runner_capacity` (above 0) as `runner.capacity`; the rest of the runner section is kept. Left at their defaults
+(`[]`, `0`) the enrolled values stand. A change restarts the runner once it runs no job, as the cache setting does, and
+the runner declares its labels to the instance at start. The line `FORGEJO-LABELS <machine> <unit> was ... now ...`
+shows them.
+
+```yaml
+forgejo_runner_labels: [self-hosted, Linux, X64, fleet, tlc, long]
+forgejo_runner_capacity: 1
+```
+
+A local build can come from the control node: `forgejo_runner_binary_src` (an absolute path there) is checked against
+`forgejo_runner_sha256` before the copy and again on the machine after it, then used as a preinstalled build is
+(`forgejo_runner_per_commit_seconds` included). With `forgejo_runner_static_user`, `forgejo_runner_make_user: true`
+makes the system account `nova-forgejo-<alias>` (nologin, home its state directory) when it is absent.
+
+### On a Mac
+
+An Apple silicon Mac in the runner group gets one LaunchDaemon, `com.nova.nova-forgejo-<alias>`, run as its own hidden
+login `nova-forgejo-<alias>`: uid and its own group's gid `forgejo_runner_uid` (required, a free id from 400 to 499), no
+password or shell, in no other group (the play refuses one in admin, staff, com.apple.access_ssh or nexus-ai), home
+`/Users/nova-forgejo-<alias>` 0700. The play makes the login; check mode says what it would make and makes nothing. The
+enrolled configuration is provisioned as on Linux (root, 0600 or 0400, `/etc/forgejo-runner/<alias>.yml`); launchd has
+no credential hand-off, so the login gets its own 0400 copy in its home, which its jobs can read. The daemon's PATH is
+`forgejo_runner_darwin_path` (default Homebrew's prefix and the system's; the login reads no person's home), its nice
+level `forgejo_runner_nice` (default 5), and its log `~/runner.log`. A changed configuration, executable or LaunchDaemon
+restarts it once the daemon has no child process (a job's steps are its children). Undo: `launchctl bootout
+system/com.nova.nova-forgejo-<alias>`, remove the plist, the executable, `/etc/forgejo-runner/<alias>.yml`, the login
+and its group (`dscl . -delete`) and its home, and have the administrator retire the registration.
+
+Pinned toolchains the jobs expect in the runner's home (virtualgo's Slang at `~/slang/2026.20`) are
+`forgejo_runner_toolchains`: each a release archive (`url`, https), the archive's `sha256`, a `dest` relative to the
+login's home, and an optional `check` (one shell line run in `dest` after an install). The login itself downloads it
+(`sudo -u`, never root writing in a home its jobs can write), the digest is checked before anything is unpacked, and the
+tree is unpacked beside `dest` and moved into place whole, with a marker naming the digest; a `dest` whose marker names
+the pin is left as it is. Nothing goes outside the home (no Homebrew, nothing in /usr/local). Check mode says what it
+would install. The line `FORGEJO-TOOLCHAIN <machine> <unit> <dest> ok|installed|would install` shows each. Not on Linux.
+Undo: remove `dest` from the login's home.
+
+```yaml
+forgejo_runner_toolchains:
+  - url: https://github.com/shader-slang/slang/releases/download/v2026.20/slang-2026.20-macos-aarch64.tar.gz
+    sha256: 07fa8833fdbb343c3674c84fdd885910f495f3daaaa0c732b32980151e8b58c4
+    dest: slang/2026.20
+    check: bin/slangc -version
+```
 
 Check mode plans the install. Only an apply verifies downloaded bytes.
 An apply enables the unit and starts it if stopped. For an update, drain
