@@ -37,9 +37,17 @@ func TestWindowsRunnerFoldersSealed(t *testing.T) {
 		"[NovaTree]::Walk($Disk, $t.Path, $t.Allow, $skip, $false)",
 		"$skip = [string[]]@('_work')",
 		"($sid -ne 'S-1-5-20') -and ($Openers -contains $sid)",
+		// each runner's account lists the base, this folder only (2026-12-18: a first seal took
+		// Authenticated Users' entry and the runners' jobs failed reading C:\actions-runner)
+		"'ReadAndExecute', 'None', 'None', 'Allow'",
+		"$listers = [string[]]@($runners | ForEach-Object { $_.Sid } | Sort-Object -Unique)",
+		"if (Set-Listers $Dir $listers) { $did = 'set' }",
+		"$false, $listers)",
 	} {
 		assert.Contains(t, act, want)
 	}
+	assert.NotContains(t, act, "'S-1-5-11', 'ReadAndExecute'", "no list entry for Authenticated Users")
+	assert.Equal(t, 1, strings.Count(act, "'ReadAndExecute'"), "the one list-only grant, to the runners' accounts")
 	assert.NotContains(t, act, "[NovaTree]::Open(", "bin and externals inherit: walked as children of the sealed runner folder")
 	planted := strings.Index(act, "PLANTED")
 	runnersFirst := strings.Index(act, "foreach ($t in $runners) { Seal-Folder $t.Path $t.Grant; $sealed++ }")
@@ -48,6 +56,9 @@ func TestWindowsRunnerFoldersSealed(t *testing.T) {
 	assert.Less(t, planted, runnersFirst, "nothing planted, then sealed")
 	assert.Less(t, runnersFirst, base, "the runner folders before the base")
 	assert.Less(t, base, strings.Index(act, "RUNNER-DIR-DRIFT"), "sealed, then proved")
+	listed := strings.Index(act, "if (Set-Listers $Dir $listers)")
+	assert.Less(t, base, listed, "the base sealed, then its listers set (Seal-Folder takes every other allow entry)")
+	assert.Less(t, listed, strings.Index(act, "RUNNER-DIR-DRIFT"), "listers set on every run, then proved")
 
 	tasks := roleTaskFile(t, "wsl-windows.yml")
 	for path, ensure := range map[string]string{"": "", "; plain Windows host": " (plain Windows host)"} {
