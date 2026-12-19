@@ -10,7 +10,7 @@ StateDirectory={{ fj_unit }}
 StateDirectoryMode=0700
 WorkingDirectory=/var/lib/{{ fj_unit }}
 Environment=HOME=/var/lib/{{ fj_unit }}
-Environment=PATH=/opt/nova/sdk/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH={{ '/usr/local/lib/nova-forgejo-jobs/bin:' if forgejo_runner_job_memory_mib > 0 else '' }}/opt/nova/sdk/bin:/usr/local/bin:/usr/bin:/bin
 {% if forgejo_runner_per_commit_seconds %}
 Environment=FORGEJO_RUNNER_PER_COMMIT_LIMIT={{ forgejo_runner_per_commit_seconds }}s
 {% endif %}
@@ -29,6 +29,7 @@ PrivateTmp=yes
 ProtectHome=yes
 ProtectSystem=strict
 UMask=0077
+{% include 'runner-memory.j2' %}
 
 [Install]
 WantedBy=multi-user.target

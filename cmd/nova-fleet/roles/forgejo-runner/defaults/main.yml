@@ -19,3 +19,63 @@ forgejo_runner_cache_host: 127.0.0.1
 forgejo_runner_cache_enabled: true
 # A configuration change restarts a running runner once no job runs in its unit: polled every 30 s this many times.
 forgejo_runner_idle_retries: 360
+# The job labels the play declares, written as runner.labels in the enrolled configuration, each <name>:host (the host
+# executor). Empty leaves the enrolled labels as they are. A change restarts the runner once it runs no job, as the
+# cache setting does; the runner declares its labels to the instance at start.
+forgejo_runner_labels: []
+# runner.capacity in the enrolled configuration (jobs at once); 0 leaves the enrolled value.
+forgejo_runner_capacity: 0
+# A runner build on the control node (an absolute path), copied to the unit's executable path. Its SHA-256 is checked
+# against forgejo_runner_sha256 on the control node before the copy and on the machine after it. For a local build such
+# as the per-commit limit's, without hand-placing it first (forgejo_runner_preinstalled).
+forgejo_runner_binary_src: ""
+# With static_user, make the dedicated system account when it is absent (Linux; nologin, no home but its state
+# directory). On a Mac the play always makes its login: launchd has no dynamic user.
+forgejo_runner_make_user: false
+# A Mac: pinned toolchains under the runner login's home, each a release archive (url, sha256 of the archive, dest
+# relative to the home, optional check: one shell line run in dest after an install). Installed by the login itself,
+# the digest checked before unpacking; a dest whose marker names the digest is left as it is. Not on Linux.
+#   - { url: https://github.com/shader-slang/slang/releases/download/v2026.20/slang-2026.20-macos-aarch64.tar.gz,
+#       sha256: 07fa8833fdbb343c3674c84fdd885910f495f3daaaa0c732b32980151e8b58c4, dest: slang/2026.20,
+#       check: bin/slangc -version }
+forgejo_runner_toolchains: []
+# A Mac: the runner login's uid, and its own group's gid, a free id from 400 to 499 (required on a Mac).
+forgejo_runner_uid: 0
+# A Mac: the PATH of the runner and its jobs. The login reads no person's home; Homebrew's prefix is world-readable.
+forgejo_runner_darwin_path: /opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
+# A Mac: the daemon's nice level, which its jobs inherit (0 to 20).
+forgejo_runner_nice: 5
+# A become task on a Mac starts in / (the github-runner role's reason: the ssh login's home is 0750).
+ansible_become_exe: "{{ 'cd / && sudo' if (ansible_facts['system'] | default('')) == 'Darwin' else 'sudo' }}"
+# Linux: each job in a memory cgroup of its own (files/forgejo-job-shim.sh, which leads the runner's PATH): memory.max
+# this many MiB, no swap, memory.oom.group 1, so a job past it is OOM-killed whole and the runner and the other jobs go
+# on. The unit is delegated (Delegate=yes, the daemon in its own leaf "runner" by DelegateSubgroup=), its MemoryMax is
+# forgejo_runner_memory_percent of the machine and its MemoryHigh is never set: with no swap, a MemoryHigh throttles the
+# whole unit, runner included, instead of killing anything (amd-2 and amd-3 froze so on 2026-12-19). 0 sets none of it.
+forgejo_runner_job_memory_mib: 6144
+# Linux, with job memory: the unit's MemoryMax, this percent of the machine's memory. Two runners on one machine each
+# take their own percent: set it per runner so they add up to what the machine can give.
+forgejo_runner_memory_percent: 65
+# Linux, with job memory: the runner daemon's own share of the unit's MemoryMax, kept out of the jobs' sum. The capacity
+# is what fits: (MemoryMax - this) / forgejo_runner_job_memory_mib jobs. forgejo_runner_capacity 0 takes that number; a
+# capacity above it is refused (the jobs' limits would add up past the unit's).
+forgejo_runner_daemon_memory_mib: 1024
+# Linux, with job memory: the programs a step starts by name that the shim leads on PATH (each a link to it).
+forgejo_runner_job_shims: [bash, sh, node, python3, python]
+# Linux: adopt the layer-2b kit's runner instead of the play's own (forgejo-runner-<instance>.service, run as the login
+# fjrunner-<instance> in its home /home/fjrunner-<instance>, reading /etc/forgejo-runner-<instance>/config.yml itself
+# with the registration's token beside it as a credential, behind the network fence unit forgejo-runner-<instance>-net).
+# The play writes that whole unit (the kit's drop-in 50-l3.conf is folded in and removed), checks its executable by
+# SHA-256 and owns its labels, capacity and memory as for its own runners. The login, its home, the configuration, the
+# token and the fence stay the kit's: the play refuses a machine that lacks one.
+forgejo_runner_kit: false
+# The kit's executable, an absolute path (the play's own runner is /usr/local/bin/nova-forgejo-<instance>).
+forgejo_runner_kit_executable: ""
+# The kit's unit: Description=, the PATH its runner and jobs start with (the shim's directory goes first), AllowedCPUs=,
+# CPUWeight= and IOWeight= ("" and 0 leave them unset), and any more Environment= (NAME: value).
+forgejo_runner_kit_description: ""
+forgejo_runner_kit_path: /opt/nova/sdk/bin:/opt/nova/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+forgejo_runner_kit_allowed_cpus: ""
+forgejo_runner_kit_cpu_weight: 0
+forgejo_runner_kit_io_weight: 0
+forgejo_runner_kit_env: {}

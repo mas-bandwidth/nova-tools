@@ -1,0 +1,49 @@
+# {{ fj_unit }}: the layer-2b kit's runner, adopted by nova-fleet forgejo-runners. Written by the play: change its
+# variables and run it, never this file (a drop-in beside it is folded in and removed).
+[Unit]
+Description={{ forgejo_runner_kit_description or ('forgejo-runner ' ~ forgejo_runner_instance) }}
+After=network-online.target {{ fj_unit }}-net.service
+Wants=network-online.target
+Requires={{ fj_unit }}-net.service
+
+[Service]
+User={{ fj_login }}
+Group={{ fj_login }}
+WorkingDirectory=/home/{{ fj_login }}
+ExecStart={{ fj_exe }} daemon --config {{ fj_config }}
+# the registration secret: root-only on disk, handed to the service as a credential
+LoadCredential=runner-token:/etc/forgejo-runner-{{ forgejo_runner_instance }}/token
+Environment=PATH={{ '/usr/local/lib/nova-forgejo-jobs/bin:' if forgejo_runner_job_memory_mib > 0 else '' }}{{ forgejo_runner_kit_path }}
+{% if forgejo_runner_per_commit_seconds %}
+Environment=FORGEJO_RUNNER_PER_COMMIT_LIMIT={{ forgejo_runner_per_commit_seconds }}s
+{% endif %}
+{% for name, value in forgejo_runner_kit_env | dictsort %}
+Environment={{ name }}={{ value }}
+{% endfor %}
+# the job wall: the whole file system read-only, every other home invisible, its own home writable, a private /tmp
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindPaths=/home/{{ fj_login }}
+ReadWritePaths=/home/{{ fj_login }}
+PrivateTmp=yes
+NoNewPrivileges=yes
+{% if forgejo_runner_kit_allowed_cpus %}
+AllowedCPUs={{ forgejo_runner_kit_allowed_cpus }}
+{% endif %}
+{% if forgejo_runner_kit_cpu_weight %}
+CPUWeight={{ forgejo_runner_kit_cpu_weight }}
+{% endif %}
+{% if forgejo_runner_kit_io_weight %}
+IOWeight={{ forgejo_runner_kit_io_weight }}
+{% endif %}
+TasksMax=16384
+LimitMEMLOCK=infinity
+{% include 'runner-memory.j2' %}
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=5min
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

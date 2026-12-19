@@ -6,18 +6,48 @@
       - forgejo_runner_instance is string and forgejo_runner_instance is match('^[a-z][a-z0-9-]{0,15}\\Z')
       - forgejo_runner_static_user is boolean
       - forgejo_runner_preinstalled is boolean
+      - forgejo_runner_make_user is boolean
+      - forgejo_runner_binary_src is string
+      - forgejo_runner_binary_src == '' or forgejo_runner_binary_src is match('^/[A-Za-z0-9/._+-]+\\Z')
+      - forgejo_runner_binary_src == '' or '/../' not in (forgejo_runner_binary_src ~ '/')
+      - not (forgejo_runner_preinstalled and forgejo_runner_binary_src != '')
       - forgejo_runner_per_commit_seconds is integer and forgejo_runner_per_commit_seconds >= 0
-      - forgejo_runner_per_commit_seconds == 0 or forgejo_runner_preinstalled
+      - forgejo_runner_per_commit_seconds == 0 or forgejo_runner_preinstalled or forgejo_runner_binary_src != ''
       - forgejo_runner_sdk_links is sequence and forgejo_runner_sdk_links is not string and forgejo_runner_sdk_links is not mapping
+      - forgejo_runner_labels is sequence and forgejo_runner_labels is not string and forgejo_runner_labels is not mapping
+      - forgejo_runner_toolchains is sequence and forgejo_runner_toolchains is not string and forgejo_runner_toolchains is not mapping
+      - forgejo_runner_capacity is integer and forgejo_runner_capacity >= 0
+      - forgejo_runner_uid is integer
+      - forgejo_runner_nice is integer and forgejo_runner_nice >= 0 and forgejo_runner_nice <= 20
+      - forgejo_runner_darwin_path is string and forgejo_runner_darwin_path is match('^/[A-Za-z0-9/._+-]*(:/[A-Za-z0-9/._+-]*)*\\Z')
       - forgejo_runner_cache_enabled is boolean
       - forgejo_runner_cache_host is string and forgejo_runner_cache_host is match('^(127[.][0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,3}|::1)\\Z')
       - forgejo_runner_idle_retries is integer and forgejo_runner_idle_retries > 0
       - forgejo_runner_version is string
-      - forgejo_runner_preinstalled or forgejo_runner_version is match('^[0-9]+[.][0-9]+[.][0-9]+\\Z')
+      - forgejo_runner_preinstalled or forgejo_runner_binary_src != '' or forgejo_runner_version is match('^[0-9]+[.][0-9]+[.][0-9]+\\Z')
       - forgejo_runner_version is match('^[0-9]+[.][0-9]+[.][0-9]+([+.-][a-zA-Z0-9.-]+)?\\Z')
       - forgejo_runner_sha256 is string and forgejo_runner_sha256 is match('^[0-9a-f]{64}\\Z')
+      - forgejo_runner_job_memory_mib is integer and (forgejo_runner_job_memory_mib == 0 or forgejo_runner_job_memory_mib >= 256)
+      - forgejo_runner_memory_percent is integer and forgejo_runner_memory_percent >= 10 and forgejo_runner_memory_percent <= 95
+      - forgejo_runner_daemon_memory_mib is integer and forgejo_runner_daemon_memory_mib >= 128
+      - forgejo_runner_job_shims is sequence and forgejo_runner_job_shims is not string and forgejo_runner_job_shims is not mapping
+      - forgejo_runner_job_shims | select('match', '^[a-z][a-z0-9_.+-]{0,31}\\Z') | list | length == forgejo_runner_job_shims | length
+      - forgejo_runner_kit is boolean
+      - not forgejo_runner_kit or forgejo_runner_kit_executable is match('^/[A-Za-z0-9/._+-]+\\Z')
+      - not forgejo_runner_kit or '/../' not in (forgejo_runner_kit_executable ~ '/')
+      - not forgejo_runner_kit or forgejo_runner_preinstalled or forgejo_runner_binary_src != ''
+      - not forgejo_runner_kit or not forgejo_runner_static_user
+      - forgejo_runner_kit_description is string and forgejo_runner_kit_description is match('^[^\\n%]{0,120}\\Z')
+      - forgejo_runner_kit_path is string and forgejo_runner_kit_path is match('^/[A-Za-z0-9/._+-]*(:/[A-Za-z0-9/._+-]*)*\\Z')
+      - forgejo_runner_kit_allowed_cpus is string and forgejo_runner_kit_allowed_cpus is match('^([0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*)?\\Z')
+      - forgejo_runner_kit_cpu_weight is integer and forgejo_runner_kit_cpu_weight >= 0 and forgejo_runner_kit_cpu_weight <= 10000
+      - forgejo_runner_kit_io_weight is integer and forgejo_runner_kit_io_weight >= 0 and forgejo_runner_kit_io_weight <= 10000
+      - forgejo_runner_kit_env is mapping
+      - forgejo_runner_kit_env | dict2items | rejectattr('key', 'match', '^[A-Z][A-Z0-9_]{0,63}\\Z') | list | length == 0
+      - forgejo_runner_kit_env | dict2items | map(attribute='value') | map('string') | select('match', '^[^\\n"\\\\%$]*\\Z') | list | length == forgejo_runner_kit_env | length
+      - forgejo_runner_kit_env | dict2items | selectattr('key', 'in', ['PATH', 'FORGEJO_RUNNER_PER_COMMIT_LIMIT', 'NOVA_FORGEJO_JOB_MEMORY_MAX']) | list | length == 0
     fail_msg: >-
-      Select one Linux runner with an instance alias, release version and SHA-256.
+      Select one Linux or macOS runner with an instance alias, release version and SHA-256.
       run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
     quiet: true
 
@@ -31,21 +61,84 @@
     quiet: true
   loop: "{{ forgejo_runner_sdk_links }}"
 
+# A toolchain is a release archive unpacked by the runner's own login under its home (a Mac): never a path outside it
+- name: Accept only pinned toolchains under the runner login's home
+  ansible.builtin.assert:
+    that:
+      - item is mapping
+      - item.url is defined and item.url is string and item.url is match('^https://[A-Za-z0-9./_%+~:@=-]+\\Z')
+      - item.sha256 is defined and item.sha256 is string and item.sha256 is match('^[0-9a-f]{64}\\Z')
+      - item.dest is defined and item.dest is string and item.dest is match('^[A-Za-z0-9][A-Za-z0-9._+-]*(/[A-Za-z0-9][A-Za-z0-9._+-]*)*\\Z')
+      - item.check is not defined or (item.check is string and '\n' not in item.check)
+      - item.dest.split('/')[0] not in ['runner.yml', 'runner.log', 'Library', '.cache']
+    fail_msg: >-
+      Invalid toolchain {{ item | string | truncate(120) }}: url (https), sha256 (64 hex) and dest (a relative path under
+      the runner login's home); check, if given, one line run in dest.
+      run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
+    quiet: true
+  loop: "{{ forgejo_runner_toolchains }}"
+
+# A label is written as <name>:host, so a name never carries its own executor (a docker:// image would run jobs elsewhere)
+- name: Accept only plain job label names
+  ansible.builtin.assert:
+    that:
+      - item is string and item is match('^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\\Z')
+    fail_msg: >-
+      Invalid job label {{ item | string | truncate(80) }}: a name of letters, digits, '.', '_' and '-'; the play adds :host.
+      run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
+    quiet: true
+  loop: "{{ forgejo_runner_labels }}"
+
 - name: Identify the selected runner host
   ansible.builtin.setup:
     gather_subset: [min, service_mgr]
 
-- name: Require a supported Linux service host
+- name: Require a supported service host (Linux with systemd, or an Apple silicon Mac)
   ansible.builtin.assert:
     that:
-      - ansible_facts['system'] == 'Linux'
-      - ansible_facts['service_mgr'] == 'systemd'
-      - ansible_facts['architecture'] in ['x86_64', 'aarch64']
+      - >-
+        (ansible_facts['system'] == 'Linux' and ansible_facts['service_mgr'] == 'systemd'
+        and ansible_facts['architecture'] in ['x86_64', 'aarch64'])
+        or (ansible_facts['system'] == 'Darwin' and ansible_facts['architecture'] == 'arm64')
     quiet: true
+
+- name: Refuse toolchains on Linux (its runner account has no home of its own)
+  ansible.builtin.assert:
+    that:
+      - forgejo_runner_toolchains | length == 0
+    fail_msg: forgejo_runner_toolchains is for a Mac runner login's home; a Linux runner's toolchains come from its own play.
+    quiet: true
+  when: ansible_facts['system'] == 'Linux'
+
+- name: Refuse the kit's layout on a Mac (it is a Linux unit)
+  ansible.builtin.assert:
+    that:
+      - not forgejo_runner_kit
+    fail_msg: forgejo_runner_kit adopts the layer-2b kit's systemd unit; a Mac runner is the play's own LaunchDaemon.
+    quiet: true
+  when: ansible_facts['system'] == 'Darwin'
 
 - name: Install and start one instance
   ansible.builtin.include_tasks: install.yml
+  when: ansible_facts['system'] == 'Linux'
+  vars:
+    fj_unit: "{{ ('forgejo-runner-' if forgejo_runner_kit else 'nova-forgejo-') ~ forgejo_runner_instance }}"
+    fj_config: >-
+      {{ ('/etc/forgejo-runner-' ~ forgejo_runner_instance ~ '/config.yml') if forgejo_runner_kit
+      else ('/etc/forgejo-runner/' ~ forgejo_runner_instance ~ '.yml') }}
+    fj_exe: >-
+      {{ forgejo_runner_kit_executable if forgejo_runner_kit
+      else ('/usr/local/bin/nova-forgejo-' ~ forgejo_runner_instance) }}
+    fj_login: "fjrunner-{{ forgejo_runner_instance }}"
+    fj_os: linux
+    fj_arch: "{{ {'x86_64':'amd64', 'aarch64':'arm64'}[ansible_facts['architecture']] }}"
+
+- name: Install and start one instance on a Mac (a LaunchDaemon)
+  ansible.builtin.include_tasks: darwin.yml
+  when: ansible_facts['system'] == 'Darwin'
   vars:
     fj_unit: "nova-forgejo-{{ forgejo_runner_instance }}"
     fj_config: "/etc/forgejo-runner/{{ forgejo_runner_instance }}.yml"
-    fj_arch: "{{ {'x86_64':'amd64', 'aarch64':'arm64'}[ansible_facts['architecture']] }}"
+    fj_exe: "/usr/local/bin/nova-forgejo-{{ forgejo_runner_instance }}"
+    fj_os: darwin
+    fj_arch: arm64

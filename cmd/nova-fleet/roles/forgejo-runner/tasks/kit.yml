@@ -1,0 +1,51 @@
+---
+# The layer-2b kit's runner (forgejo_runner_kit): the play writes its unit, but its login, home, registration token and
+# network fence are the kit's. Each is checked here, before anything is written: a machine that lacks one is refused.
+- name: Look up the kit's runner login
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ fj_login }}"
+    fail_key: false
+  register: fj_kit_account
+
+- name: Require the kit's non-root runner login, its home its own
+  ansible.builtin.assert:
+    that:
+      - fj_kit_account.ansible_facts.getent_passwd[fj_login] is not none
+      - fj_kit_account.ansible_facts.getent_passwd[fj_login][1] | int > 0
+      - fj_kit_account.ansible_facts.getent_passwd[fj_login][4] == '/home/' ~ fj_login
+    fail_msg: >-
+      {{ fj_login }} is not the kit's runner login (non-root, home /home/{{ fj_login }}) on {{ inventory_hostname }};
+      the play adopts a kit runner, it does not make one.
+      run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
+    quiet: true
+
+- name: Inspect the kit's home, token and fence
+  become: true
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop:
+    - "/home/{{ fj_login }}"
+    - "/etc/forgejo-runner-{{ forgejo_runner_instance }}/token"
+    - "/etc/systemd/system/{{ fj_unit }}-net.service"
+  register: fj_kit_files
+
+# The home owned by root stops the runner at CHDIR (spot-ci-71..85, 2026-12-19); a token anyone else reads is a
+# registration anyone may use; a missing fence unit would stop the runner from starting (Requires=)
+- name: Require the kit's home (the login's), token (root's alone) and fence unit
+  ansible.builtin.assert:
+    that:
+      - fj_kit_files.results[0].stat.exists and fj_kit_files.results[0].stat.isdir
+      - fj_kit_files.results[0].stat.uid == fj_kit_account.ansible_facts.getent_passwd[fj_login][1] | int
+      - fj_kit_files.results[1].stat.exists and fj_kit_files.results[1].stat.isreg
+      - fj_kit_files.results[1].stat.uid == 0 and fj_kit_files.results[1].stat.mode in ['0400', '0600']
+      - fj_kit_files.results[2].stat.exists and fj_kit_files.results[2].stat.isreg
+    fail_msg: >-
+      {{ inventory_hostname }}: the kit's /home/{{ fj_login }} (owned by {{ fj_login }}),
+      /etc/forgejo-runner-{{ forgejo_runner_instance }}/token (root, 0600) and {{ fj_unit }}-net.service must exist first.
+      run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
+    quiet: true

@@ -21,6 +21,8 @@ func TestFunctionalForgejoRunner(t *testing.T) {
 	t.Parallel()
 	const main = forgejoRole + "/tasks/main.yml"
 	const install = forgejoRole + "/tasks/install.yml"
+	const config = forgejoRole + "/tasks/config.yml"
+	const binary = forgejoRole + "/tasks/binary.yml"
 	dir := t.TempDir()
 	src, err := filepath.Abs(forgejoRole + "/templates/runner.service.j2")
 	require.NoError(t, err)
@@ -36,6 +38,7 @@ func TestFunctionalForgejoRunner(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, yaml.Unmarshal(defaults, &vars))
 	vars["forgejo_runner_version"] = "13.0.0"
+	vars["fj_unit_memory_mib"] = 20359
 	vars["test_uid"] = "1001"
 	vars["fj_account"] = map[string]any{"ansible_facts": map[string]any{
 		"getent_passwd": map[string]any{"nova-forgejo-team": []string{"x", "{{ test_uid }}", "1001"}},
@@ -50,9 +53,9 @@ func TestFunctionalForgejoRunner(t *testing.T) {
 	play := []map[string]any{{
 		"hosts": "all", "connection": "local", "gather_facts": false, "vars": vars,
 		"tasks": []map[string]any{
-			roleTask(t, main, "Select a single"), roleTask(t, main, "Accept only"),
-			roleTask(t, install, "Require an administrator"), roleTask(t, install, "Require an existing"),
-			roleTask(t, install, "Verify the local"), render,
+			roleTask(t, main, "Select a single"), roleTask(t, main, "Accept only an SDK"), roleTask(t, main, "Accept only plain"),
+			roleTask(t, config, "Require an administrator"), roleTask(t, install, "Require an existing"),
+			roleTask(t, binary, "Verify the local"), render,
 		},
 	}}
 	b, err := yaml.Marshal(play)
@@ -77,8 +80,8 @@ func TestFunctionalForgejoRunner(t *testing.T) {
 		}
 		return string(out)
 	}
-	require.Contains(t, run("one,two,", "team", "0600", false), "Select one Linux runner")
-	require.Contains(t, run("one,", "../other", "0600", false), "Select one Linux runner")
+	require.Contains(t, run("one,two,", "team", "0600", false), "Select one Linux or macOS runner")
+	require.Contains(t, run("one,", "../other", "0600", false), "Select one Linux or macOS runner")
 	require.Contains(t, run("one,", "team", "0644", false), "private root-owned file")
 	_, err = os.Stat(dest)
 	require.ErrorIs(t, err, os.ErrNotExist)
@@ -89,14 +92,30 @@ func TestFunctionalForgejoRunner(t *testing.T) {
 		"LoadCredential=runner.yml:/etc/forgejo-runner/team.yml", "ExecStart=/usr/local/bin/nova-forgejo-team daemon -c %d/runner.yml"} {
 		require.Contains(t, string(unit), line+"\n")
 	}
+	// each job in a memory cgroup of its own: the unit delegated, the runner in its leaf, the shim first on PATH, and
+	// never a MemoryHigh (with no swap it throttled the whole unit instead of killing the job)
+	for _, line := range []string{"Delegate=yes", "DelegateSubgroup=runner", "MemoryHigh=infinity", "MemoryMax=20359M",
+		"MemorySwapMax=0", "OOMPolicy=continue", "Environment=NOVA_FORGEJO_JOB_MEMORY_MAX=6442450944",
+		"Environment=PATH=/usr/local/lib/nova-forgejo-jobs/bin:/opt/nova/sdk/bin:/usr/local/bin:/usr/bin:/bin"} {
+		require.Contains(t, string(unit), line+"\n")
+	}
 	require.Contains(t, run("one,", "team", "0600", true), "changed=0")
 	require.NotContains(t, string(unit), "PER_COMMIT_LIMIT")
 	require.NotContains(t, string(unit), "ExecStartPre=")
-	const custom = `{"forgejo_runner_static_user":true,"forgejo_runner_preinstalled":true,"forgejo_runner_version":"13.0.0+nova.7","forgejo_runner_per_commit_seconds":120,"forgejo_runner_sdk_links":["tool-1","dl/tool.tgz"]}`
+	const custom = `{"forgejo_runner_job_memory_mib":0,"forgejo_runner_static_user":true,"forgejo_runner_preinstalled":true,"forgejo_runner_version":"13.0.0+nova.7","forgejo_runner_per_commit_seconds":120,"forgejo_runner_sdk_links":["tool-1","dl/tool.tgz"]}`
 	for _, bad := range []string{`{"forgejo_runner_sdk_links":["dl/../x"]}`, `{"forgejo_runner_sdk_links":["bad;name"]}`} {
 		require.Contains(t, run("one,", "team", "0600", false, bad), "Invalid SDK link")
 	}
-	require.Contains(t, run("one,", "team", "0600", false, `{"forgejo_runner_per_commit_seconds":120}`), "Select one Linux runner")
+	require.Contains(t, run("one,", "team", "0600", false, `{"forgejo_runner_per_commit_seconds":120}`), "Select one Linux or macOS runner")
+	for _, bad := range []string{`{"forgejo_runner_labels":["tlc:docker://x"]}`, `{"forgejo_runner_labels":["a b"]}`, `{"forgejo_runner_labels":[""]}`} {
+		require.Contains(t, run("one,", "team", "0600", false, bad), "Invalid job label", bad)
+	}
+	for _, bad := range []string{`{"forgejo_runner_labels":"tlc"}`, `{"forgejo_runner_capacity":-1}`, `{"forgejo_runner_binary_src":"rel/path"}`,
+		`{"forgejo_runner_binary_src":"/a/../b"}`, `{"forgejo_runner_binary_src":"/a","forgejo_runner_preinstalled":true}`,
+		`{"forgejo_runner_darwin_path":"/bin</string>"}`, `{"forgejo_runner_nice":21}`} {
+		require.Contains(t, run("one,", "team", "0600", false, bad), "Select one Linux or macOS runner", bad)
+	}
+	run("one,", "team", "0600", true, `{"forgejo_runner_labels":["self-hosted","Linux","X64","fleet","tlc","long"],"forgejo_runner_capacity":1}`)
 	require.Contains(t, run("one,", "team", "0600", false, custom, "forgejo_runner_sha256="+strings.Repeat("b", 64)), "pinned root-owned executable")
 	require.Contains(t, run("one,", "team", "0600", false, custom, "test_uid=0"), "dedicated non-root account")
 	run("one,", "team", "0600", true, custom)
@@ -104,6 +123,10 @@ func TestFunctionalForgejoRunner(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(unit), "DynamicUser=no\n")
 	require.Contains(t, string(unit), "Environment=FORGEJO_RUNNER_PER_COMMIT_LIMIT=120s\n")
+	require.Contains(t, string(unit), "Environment=PATH=/opt/nova/sdk/bin:/usr/local/bin:/usr/bin:/bin\n")
+	for _, never := range []string{"Delegate", "MemoryHigh", "MemoryMax", "NOVA_FORGEJO_JOB_MEMORY_MAX"} {
+		require.NotContains(t, string(unit), never, "job memory 0 sets none of it")
+	}
 	checkRunnerLinks(t, dir, string(unit))
 }
 
@@ -150,7 +173,7 @@ func checkRunnerLinks(t *testing.T, dir, unit string) {
 // address is set to loopback, its other keys kept; false turns the cache off. The token is never printed.
 func TestFunctionalForgejoRunnerCache(t *testing.T) {
 	t.Parallel()
-	const install = forgejoRole + "/tasks/install.yml"
+	const install = forgejoRole + "/tasks/config.yml"
 	const token = "f00dfeed0123456789abcdef0123456789abcdef"
 	dir := t.TempDir()
 	conf := filepath.Join(dir, "team.yml")
@@ -158,7 +181,7 @@ func TestFunctionalForgejoRunnerCache(t *testing.T) {
 		"    team:\n      url: https://forge.example/\n      uuid: 61383136-3764-6434-3232-373839313336\n      token: " + token + "\n"
 	var tasks []map[string]any
 	for _, name := range []string{"Read the enrolled", "The enrolled configuration was", "The cache settings", "Require a configuration",
-		"The cache section wanted", "Set the cache server", "The cache setting was", "Report the cache"} {
+		"The cache section wanted", "Set the cache server", "The cache setting was", "Report the cache", "Report the job labels"} {
 		task := roleTask(t, install, name)
 		delete(task, "become")
 		if c, ok := task["ansible.builtin.copy"].(map[string]any); ok {
@@ -250,4 +273,90 @@ func TestFunctionalForgejoRunnerCache(t *testing.T) {
 		text, _ = read()
 		require.Equal(t, bad, text, "refused non-mapping cache section must not be overwritten: %s", suffix)
 	}
+}
+
+// The job labels and capacity: with forgejo_runner_labels the play writes runner.labels as <name>:host and with
+// forgejo_runner_capacity runner.capacity; the runner section's other keys, the cache section and the token are kept, a
+// second run changes nothing, and the defaults (no labels, capacity 0) leave an enrolled runner section as it is.
+func TestFunctionalForgejoRunnerLabels(t *testing.T) {
+	t.Parallel()
+	const config = forgejoRole + "/tasks/config.yml"
+	const token = "0123456789abcdef0123456789abcdeff00dfeed"
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "rgd.yml")
+	enrolled := "runner:\n  capacity: 2\n  timeout: 3h\n  labels:\n    - self-hosted:host\n    - fleet:host\ncache:\n  enabled: true\n" +
+		"  host: 127.0.0.1\nserver:\n  connections:\n    robothub:\n      url: https://forge.example/\n" +
+		"      uuid: 61383136-3764-6434-3232-373839313336\n      token: " + token + "\n"
+	var tasks []map[string]any
+	for _, name := range []string{"Read the enrolled", "The enrolled configuration was", "The cache settings", "Require a configuration",
+		"The cache section wanted", "Set the cache server", "The cache setting was", "Report the job labels"} {
+		task := roleTask(t, config, name)
+		delete(task, "become")
+		if c, ok := task["ansible.builtin.copy"].(map[string]any); ok {
+			delete(c, "owner")
+			delete(c, "group")
+		}
+		tasks = append(tasks, task)
+	}
+	defaults, err := os.ReadFile(forgejoRole + "/defaults/main.yml")
+	require.NoError(t, err)
+	vars := map[string]any{}
+	require.NoError(t, yaml.Unmarshal(defaults, &vars))
+	vars["fj_unit"], vars["fj_config"], vars["fj_os"] = "nova-forgejo-rgd", conf, "linux"
+	vars["fj_enrollment"] = map[string]any{"stat": map[string]any{"mode": "0600"}}
+	b, err := yaml.Marshal([]map[string]any{{"hosts": "all", "connection": "local", "gather_facts": false, "vars": vars, "tasks": tasks}})
+	require.NoError(t, err)
+	file := filepath.Join(dir, "labels.yml")
+	require.NoError(t, os.WriteFile(file, b, 0o600))
+	run := func(extra ...string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		args := []string{"-i", "one,"}
+		for _, v := range extra {
+			if v == "--check" {
+				args = append(args, v)
+				continue
+			}
+			args = append(args, "-e", v)
+		}
+		cmd := exec.CommandContext(ctx, "ansible-playbook", append(args, file)...)
+		cmd.Env = append(os.Environ(), "HOME="+dir, "ANSIBLE_LOCAL_TEMP="+filepath.Join(dir, "tmp"), "ANSIBLE_NOCOLOR=1")
+		out, err := cmd.CombinedOutput()
+		require.NotContains(t, string(out), token, "the registration's token must never be printed")
+		require.NoError(t, err, string(out))
+		return string(out)
+	}
+	doc := func() map[string]any {
+		t.Helper()
+		b, err := os.ReadFile(conf)
+		require.NoError(t, err)
+		d := map[string]any{}
+		require.NoError(t, yaml.Unmarshal(b, &d), string(b))
+		return d
+	}
+	require.NoError(t, os.WriteFile(conf, []byte(enrolled), 0o600))
+	require.Contains(t, run(), "changed=0", "the defaults leave the runner section as enrolled")
+	b, err = os.ReadFile(conf)
+	require.NoError(t, err)
+	require.Equal(t, enrolled, string(b))
+
+	const want = `{"forgejo_runner_labels":["self-hosted","Linux","X64","fleet","tlc","long"],"forgejo_runner_capacity":1}`
+	out := run("--check", want)
+	require.Contains(t, out, "was labels=self-hosted:host,fleet:host capacity=2 now labels=self-hosted:host,Linux:host,X64:host,fleet:host,tlc:host,long:host capacity=1 (check: would set)")
+	b, err = os.ReadFile(conf)
+	require.NoError(t, err)
+	require.Equal(t, enrolled, string(b), "check mode writes nothing")
+	require.Contains(t, run(want), "capacity=1 set")
+	d := doc()
+	r := d["runner"].(map[string]any)
+	require.Equal(t, []any{"self-hosted:host", "Linux:host", "X64:host", "fleet:host", "tlc:host", "long:host"}, r["labels"])
+	require.Equal(t, 1, r["capacity"])
+	require.Equal(t, "3h", r["timeout"], "the runner section's other keys are kept")
+	require.Equal(t, map[string]any{"enabled": true, "host": "127.0.0.1"}, d["cache"])
+	require.Equal(t, token, d["server"].(map[string]any)["connections"].(map[string]any)["robothub"].(map[string]any)["token"])
+	require.Contains(t, run(want), "changed=0")
+	require.Contains(t, run(`{"forgejo_runner_labels":["self-hosted","Linux","X64","fleet","tlc","long"]}`), "changed=0",
+		"capacity 0 keeps the written capacity")
+	require.Equal(t, 1, doc()["runner"].(map[string]any)["capacity"])
 }

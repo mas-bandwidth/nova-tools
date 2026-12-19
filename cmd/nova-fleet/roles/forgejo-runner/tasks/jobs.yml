@@ -1,0 +1,32 @@
+---
+# The shim (files/forgejo-job-shim.sh) and a link to it for each program a step starts by name. The unit's PATH starts
+# with the links' directory, so the runner finds them first; the shim finds the real program on the rest of PATH.
+- name: The directory of the job shim and its links
+  become: true
+  ansible.builtin.file:
+    path: /usr/local/lib/nova-forgejo-jobs/bin
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: The job shim
+  become: true
+  ansible.builtin.copy:
+    src: forgejo-job-shim.sh
+    dest: /usr/local/lib/nova-forgejo-jobs/shim
+    owner: root
+    group: root
+    mode: "0755"
+  register: fj_shim
+
+- name: A link to the shim for each program a step starts by name
+  become: true
+  ansible.builtin.file:
+    path: "/usr/local/lib/nova-forgejo-jobs/bin/{{ item }}"
+    src: ../shim
+    state: link
+    force: true
+    owner: root
+    group: root
+  loop: "{{ forgejo_runner_job_shims }}"
