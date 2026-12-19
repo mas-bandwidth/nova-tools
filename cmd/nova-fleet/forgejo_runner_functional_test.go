@@ -38,6 +38,7 @@ func TestFunctionalForgejoRunner(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, yaml.Unmarshal(defaults, &vars))
 	vars["forgejo_runner_version"] = "13.0.0"
+	vars["fj_unit_memory_mib"] = 20359
 	vars["test_uid"] = "1001"
 	vars["fj_account"] = map[string]any{"ansible_facts": map[string]any{
 		"getent_passwd": map[string]any{"nova-forgejo-team": []string{"x", "{{ test_uid }}", "1001"}},
@@ -91,10 +92,17 @@ func TestFunctionalForgejoRunner(t *testing.T) {
 		"LoadCredential=runner.yml:/etc/forgejo-runner/team.yml", "ExecStart=/usr/local/bin/nova-forgejo-team daemon -c %d/runner.yml"} {
 		require.Contains(t, string(unit), line+"\n")
 	}
+	// each job in a memory cgroup of its own: the unit delegated, the runner in its leaf, the shim first on PATH, and
+	// never a MemoryHigh (with no swap it throttled the whole unit instead of killing the job)
+	for _, line := range []string{"Delegate=yes", "DelegateSubgroup=runner", "MemoryHigh=infinity", "MemoryMax=20359M",
+		"MemorySwapMax=0", "OOMPolicy=continue", "Environment=NOVA_FORGEJO_JOB_MEMORY_MAX=6442450944",
+		"Environment=PATH=/usr/local/lib/nova-forgejo-jobs/bin:/opt/nova/sdk/bin:/usr/local/bin:/usr/bin:/bin"} {
+		require.Contains(t, string(unit), line+"\n")
+	}
 	require.Contains(t, run("one,", "team", "0600", true), "changed=0")
 	require.NotContains(t, string(unit), "PER_COMMIT_LIMIT")
 	require.NotContains(t, string(unit), "ExecStartPre=")
-	const custom = `{"forgejo_runner_static_user":true,"forgejo_runner_preinstalled":true,"forgejo_runner_version":"13.0.0+nova.7","forgejo_runner_per_commit_seconds":120,"forgejo_runner_sdk_links":["tool-1","dl/tool.tgz"]}`
+	const custom = `{"forgejo_runner_job_memory_mib":0,"forgejo_runner_static_user":true,"forgejo_runner_preinstalled":true,"forgejo_runner_version":"13.0.0+nova.7","forgejo_runner_per_commit_seconds":120,"forgejo_runner_sdk_links":["tool-1","dl/tool.tgz"]}`
 	for _, bad := range []string{`{"forgejo_runner_sdk_links":["dl/../x"]}`, `{"forgejo_runner_sdk_links":["bad;name"]}`} {
 		require.Contains(t, run("one,", "team", "0600", false, bad), "Invalid SDK link")
 	}
@@ -115,6 +123,10 @@ func TestFunctionalForgejoRunner(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(unit), "DynamicUser=no\n")
 	require.Contains(t, string(unit), "Environment=FORGEJO_RUNNER_PER_COMMIT_LIMIT=120s\n")
+	require.Contains(t, string(unit), "Environment=PATH=/opt/nova/sdk/bin:/usr/local/bin:/usr/bin:/bin\n")
+	for _, never := range []string{"Delegate", "MemoryHigh", "MemoryMax", "NOVA_FORGEJO_JOB_MEMORY_MAX"} {
+		require.NotContains(t, string(unit), never, "job memory 0 sets none of it")
+	}
 	checkRunnerLinks(t, dir, string(unit))
 }
 

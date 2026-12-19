@@ -707,6 +707,68 @@ A local build can come from the control node: `forgejo_runner_binary_src` (an ab
 (`forgejo_runner_per_commit_seconds` included). With `forgejo_runner_static_user`, `forgejo_runner_make_user: true`
 makes the system account `nova-forgejo-<alias>` (nologin, home its state directory) when it is absent.
 
+### Each job's memory (Linux)
+
+A job is OOM-killed alone when it passes its memory, and the runner and the other jobs go on. Each job runs in a cgroup
+of its own, `job-<id>` (its `RUNNER_TEMP`), with `memory.max` `forgejo_runner_job_memory_mib` (default 6144), no swap
+and `memory.oom.group` 1. The runner daemon runs in a leaf of its own, `runner`. The play sets up three pieces:
+
+* **The unit.** It is delegated (`Delegate=yes`, `DelegateSubgroup=runner`). Its `MemoryMax` is
+  `forgejo_runner_memory_percent` (default 65) of the machine's memory, `MemorySwapMax=0` and `OOMPolicy=continue`. It
+  never has a finite `MemoryHigh`. With no swap, a `MemoryHigh` throttles the whole unit, the runner with it, instead of
+  killing anything. That is how amd-2 and amd-3 froze on 2026-12-19: a burst of Frama-C proof jobs filled the unit's
+  one cgroup up to its `MemoryHigh` and nothing moved again.
+* **The shim** (`files/forgejo-job-shim.sh`, at `/usr/local/lib/nova-forgejo-jobs`). The runner's host executor starts
+  each step by looking its program up on PATH. The shim's directory leads the unit's PATH, with a link for each of
+  `forgejo_runner_job_shims` (bash, sh, node, python3, python). Each link moves the step into its job's cgroup, writes
+  the limit, then runs the real program. A step the shim cannot place runs in the runner's leaf and says so on stderr.
+  The unit's `MemoryMax` still bounds that step. `cmd/nova-fleet/tla/JobCgroup.tla` models the shims of concurrent
+  jobs.
+* **The capacity.** It is what fits: the unit's `MemoryMax`, less `forgejo_runner_daemon_memory_mib` (default 1024) for
+  the runner, divided by the job's memory. `forgejo_runner_capacity` 0 takes that number, and a capacity above it is
+  refused. Two runners on one machine each take their own percent, so set it for each.
+
+The line `FORGEJO-MEMORY <machine> <unit> machine=… unit MemoryMax=… job=… fits=… capacity=…` shows the numbers.
+`forgejo_runner_job_memory_mib: 0` sets none of this. A changed unit restarts the runner once it runs no job, as a
+changed configuration does. `daemon-reload` puts the new memory limits on the running unit at once.
+
+### The layer-2b kit's runner
+
+`forgejo_runner_kit: true` adopts a runner the layer-2b kit installed, so the play manages it from then on. The kit's
+runner is `forgejo-runner-<alias>.service`, run as the login `fjrunner-<alias>` in `/home/fjrunner-<alias>`. It reads
+`/etc/forgejo-runner-<alias>/config.yml` itself (root, group the login, 0640), with the registration's token beside it as
+a credential. It runs behind the network fence unit `forgejo-runner-<alias>-net`.
+
+The play writes the whole unit. It folds in and removes the kit's drop-in `50-l3.conf`. It checks the executable
+`forgejo_runner_kit_executable` by SHA-256, and it owns the labels, capacity and memory as for its own runners. The kit's
+other settings are variables:
+
+* `forgejo_runner_kit_description`
+* `forgejo_runner_kit_path` (the shim's directory goes first)
+* `forgejo_runner_kit_allowed_cpus`
+* `forgejo_runner_kit_cpu_weight`
+* `forgejo_runner_kit_io_weight`
+* `forgejo_runner_kit_env`
+
+The login, home, token and fence stay the kit's. The play refuses a machine that lacks one, or whose home is not the
+login's.
+
+```yaml
+forgejo_runner_instance: rgd
+forgejo_runner_kit: true
+forgejo_runner_preinstalled: true
+forgejo_runner_kit_executable: /opt/forgejo-runner/bin/forgejo-runner-13.3.0-nova.7-linux-amd64
+forgejo_runner_version: "13.3.0+nova.7"
+forgejo_runner_sha256: f5ccb323ac7041b72462ff2ef590ec20d21c4428654f1aa7219568380f986248
+forgejo_runner_per_commit_seconds: 120
+forgejo_runner_kit_description: forgejo-runner amd-2-rgd (robothub, robotgamedevelopers)
+forgejo_runner_kit_allowed_cpus: 4-7,12-15
+forgejo_runner_kit_cpu_weight: 10000
+forgejo_runner_kit_io_weight: 1000
+forgejo_runner_kit_env: {CCACHE_DIR: /home/fjrunner-rgd/.cache/framework-ccache, CCACHE_MAXSIZE: 20G}
+forgejo_runner_labels: [self-hosted, Linux, X64, fleet, tlc, emsdk, framac]
+```
+
 ### On a Mac
 
 An Apple silicon Mac in the runner group gets one LaunchDaemon, `com.nova.nova-forgejo-<alias>`, run as its own hidden

@@ -50,3 +50,5 @@ RentedReap.cfg	RentedReap.tla	pass	-	ignore-terminal
 RentedReapBrokenNoDeadline.cfg	RentedReap.tla	invariant	NotBeforeDeadline	ignore-terminal
 RentedReapBrokenStanding.cfg	RentedReap.tla	invariant	NeverStanding	ignore-terminal
 RentedReapBrokenUnmatched.cfg	RentedReap.tla	invariant	OnlyExact	ignore-terminal
+JobCgroup.cfg	JobCgroup.tla	pass	-	ignore-terminal
+JobCgroupBrokenLimitOnce.cfg	JobCgroup.tla	invariant	InsideIsLimited	ignore-terminal

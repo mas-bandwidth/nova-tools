@@ -1,5 +1,5 @@
 ---
-# The runner's executable, /usr/local/bin/<unit>: an upstream release downloaded and checked, a local build the
+# The runner's executable, fj_exe (/usr/local/bin/<unit>, or the kit's path): an upstream release downloaded and checked, a local build the
 # administrator placed (forgejo_runner_preinstalled), or a local build on the control node the play copies
 # (forgejo_runner_binary_src). The last two are checked by SHA-256 on the machine before a service uses them.
 - name: Check the control node's runner build against its pin
@@ -30,7 +30,7 @@
   become: true
   ansible.builtin.copy:
     src: "{{ forgejo_runner_binary_src }}"
-    dest: "/usr/local/bin/{{ fj_unit }}"
+    dest: "{{ fj_exe }}"
     owner: root
     group: "{{ 'wheel' if fj_os == 'darwin' else 'root' }}"
     mode: "0755"
@@ -40,7 +40,7 @@
 - name: Inspect the locally supplied runner
   become: true
   ansible.builtin.stat:
-    path: "/usr/local/bin/{{ fj_unit }}"
+    path: "{{ fj_exe }}"
     follow: false
     checksum_algorithm: sha256
     get_mime: false
@@ -57,7 +57,7 @@
       - fj_local.stat.mode in ['0555', '0755']
       - fj_local.stat.checksum == forgejo_runner_sha256
     fail_msg: >-
-      Install the pinned root-owned executable at /usr/local/bin/{{ fj_unit }}.
+      Install the pinned root-owned executable at {{ fj_exe }}.
       run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
     quiet: true
   when: >-
@@ -69,7 +69,7 @@
   ansible.builtin.get_url:
     url: "https://code.forgejo.org/forgejo/runner/releases/download/v{{ forgejo_runner_version }}/forgejo-runner-{{ forgejo_runner_version }}-{{ fj_os }}-{{ fj_arch }}"
     checksum: "sha256:{{ forgejo_runner_sha256 }}"
-    dest: "/usr/local/bin/{{ fj_unit }}"
+    dest: "{{ fj_exe }}"
     owner: root
     group: "{{ 'wheel' if fj_os == 'darwin' else 'root' }}"
     mode: "0755"

@@ -1,0 +1,46 @@
+---
+# With forgejo_runner_job_memory_mib, the unit's MemoryMax is forgejo_runner_memory_percent of the machine's memory and
+# the capacity is the jobs whose limits fit in it beside the daemon's share: a job past its own limit is killed, and the
+# jobs together never reach the unit's. Without it the capacity is forgejo_runner_capacity (0: the enrolled value).
+- name: Read the machine's memory
+  ansible.builtin.command: awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo
+  register: fj_meminfo
+  changed_when: false
+  check_mode: false
+  when: forgejo_runner_job_memory_mib > 0
+
+- name: The unit's memory and the capacity that fits
+  ansible.builtin.set_fact:
+    fj_unit_memory_mib: "{{ (fj_meminfo.stdout | int) * forgejo_runner_memory_percent // 100 }}"
+    fj_fits: >-
+      {{ ((fj_meminfo.stdout | int) * forgejo_runner_memory_percent // 100 - forgejo_runner_daemon_memory_mib)
+      // forgejo_runner_job_memory_mib }}
+  when: forgejo_runner_job_memory_mib > 0
+
+- name: Require room for one job at least, and no capacity past what fits
+  ansible.builtin.assert:
+    that:
+      - fj_fits | int >= 1
+      - forgejo_runner_capacity <= fj_fits | int
+    fail_msg: >-
+      {{ inventory_hostname }}: {{ fj_meminfo.stdout }} MiB, the unit {{ fj_unit_memory_mib }} MiB
+      ({{ forgejo_runner_memory_percent }}%), less {{ forgejo_runner_daemon_memory_mib }} MiB for the runner, fits
+      {{ fj_fits }} jobs of {{ forgejo_runner_job_memory_mib }} MiB, not forgejo_runner_capacity {{ forgejo_runner_capacity }}:
+      lower the capacity or the job's memory, or give the unit more.
+      run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
+    quiet: true
+  when: forgejo_runner_job_memory_mib > 0
+
+- name: The capacity
+  ansible.builtin.set_fact:
+    fj_capacity: >-
+      {{ (forgejo_runner_capacity if forgejo_runner_capacity > 0 else fj_fits | int)
+      if forgejo_runner_job_memory_mib > 0 else forgejo_runner_capacity }}
+
+- name: Report the memory
+  ansible.builtin.debug:
+    msg: >-
+      FORGEJO-MEMORY {{ inventory_hostname }} {{ fj_unit }}
+      {% if forgejo_runner_job_memory_mib > 0 %}machine={{ fj_meminfo.stdout }}M unit MemoryMax={{ fj_unit_memory_mib }}M
+      MemoryHigh=infinity swap=0 job={{ forgejo_runner_job_memory_mib }}M fits={{ fj_fits }} capacity={{ fj_capacity }}
+      {% else %}no job memory (forgejo_runner_job_memory_mib 0){% endif %}

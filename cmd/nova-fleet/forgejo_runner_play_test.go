@@ -42,7 +42,7 @@ func TestForgejoRunnerInstall(t *testing.T) {
 	assert.NotContains(t, wanted["fj_cache_want"], "default({}, true)")
 	assert.Contains(t, wanted["fj_runner_want"], "product([':host'])", "every label runs on the host executor")
 	restart := roleTask(t, tasks, "Restart the runner")
-	assert.Equal(t, "not ansible_check_mode and fj_config_file is changed and fj_started is not changed", restart["when"])
+	assert.Equal(t, "not ansible_check_mode and fj_started is not changed and (fj_config_file is changed or fj_service is changed or fj_dropin | default({}) is changed)", restart["when"])
 	assert.Contains(t, restart["ansible.builtin.shell"], "cgroup.procs", "a runner running a job is never restarted")
 	// a local build from the control node is checked by digest before the copy, and again on the machine after it
 	src := roleTask(t, binaryTasks, "Check the control node")
@@ -124,4 +124,51 @@ func TestForgejoRunnerToolchains(t *testing.T) {
 	for _, want := range []string{"item.url is match('^https://", "item.sha256 is match('^[0-9a-f]{64}", "item.dest is match('^[A-Za-z0-9]"} {
 		assert.Contains(t, text, want)
 	}
+}
+
+// TestForgejoRunnerJobMemory: each job in a memory cgroup of its own. The shim writes the job's limit in every try,
+// before it moves in, sweeps only by rmdir (which the kernel refuses for a cgroup with a process), and never kills.
+// The unit is delegated with the runner in its own leaf and never has a finite MemoryHigh; the kit's drop-in is folded
+// into the play's unit and removed; a unit change restarts the runner only when it runs no job.
+func TestForgejoRunnerJobMemory(t *testing.T) {
+	t.Parallel()
+	shim, err := os.ReadFile(forgejoRole + "/files/forgejo-job-shim.sh")
+	require.NoError(t, err)
+	s := string(shim)
+	assert.True(t, strings.HasPrefix(s, "#!/bin/sh\n"), "an absolute interpreter: the shim never finds itself as sh")
+	loop := s[strings.Index(s, "while [ \"$n\" -lt 5 ]"):]
+	assert.Less(t, strings.Index(loop, "memory.max"), strings.Index(loop, "cgroup.procs"), "the limit before the move, in every try")
+	assert.Contains(t, s, `rmdir "$d"`)
+	assert.Contains(t, s, "*/runner) root=/sys/fs/cgroup${cg%/runner}")
+	for _, never := range []string{"rm -r", "kill -", "pkill", "killall", "memory.high"} {
+		assert.NotContains(t, s, never)
+	}
+	jobs := forgejoRole + "/tasks/jobs.yml"
+	copied := roleTask(t, jobs, "The job shim")["ansible.builtin.copy"].(map[string]any)
+	assert.Equal(t, "/usr/local/lib/nova-forgejo-jobs/shim", copied["dest"])
+	assert.Equal(t, "0755", copied["mode"])
+	assert.Equal(t, "root", copied["owner"])
+	link := roleTask(t, jobs, "A link to the shim")["ansible.builtin.file"].(map[string]any)
+	assert.Equal(t, "../shim", link["src"])
+	mem, err := os.ReadFile(forgejoRole + "/templates/runner-memory.j2")
+	require.NoError(t, err)
+	for _, want := range []string{"Delegate=yes\n", "DelegateSubgroup=runner\n", "MemoryHigh=infinity\n", "MemorySwapMax=0\n", "OOMPolicy=continue\n"} {
+		assert.Contains(t, string(mem), want)
+	}
+	assert.Equal(t, 1, strings.Count(string(mem), "MemoryHigh="))
+	for _, tmpl := range []string{"runner.service.j2", "runner-kit.service.j2"} {
+		b, err := os.ReadFile(forgejoRole + "/templates/" + tmpl)
+		require.NoError(t, err)
+		assert.Contains(t, string(b), "{% include 'runner-memory.j2' %}", tmpl)
+		assert.Contains(t, string(b), "/usr/local/lib/nova-forgejo-jobs/bin:", tmpl)
+	}
+	install := forgejoRole + "/tasks/install.yml"
+	dropin := roleTask(t, install, "Remove the kit's drop-in")
+	assert.Equal(t, "forgejo_runner_kit", dropin["when"])
+	assert.Equal(t, "/etc/systemd/system/{{ fj_unit }}.service.d/50-l3.conf", dropin["ansible.builtin.file"].(map[string]any)["path"])
+	assert.Equal(t, "forgejo_runner_job_memory_mib > 0", roleTask(t, install, "Each job's own memory cgroup")["when"])
+	kit := forgejoRole + "/tasks/kit.yml"
+	files := roleTask(t, kit, "Inspect the kit's home")
+	assert.Equal(t, []any{"/home/{{ fj_login }}", "/etc/forgejo-runner-{{ forgejo_runner_instance }}/token",
+		"/etc/systemd/system/{{ fj_unit }}-net.service"}, files["loop"])
 }

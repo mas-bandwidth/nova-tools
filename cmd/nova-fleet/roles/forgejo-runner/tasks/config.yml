@@ -17,10 +17,13 @@
       - fj_enrollment.stat.exists
       - fj_enrollment.stat.isreg
       - fj_enrollment.stat.uid == 0
-      - fj_enrollment.stat.mode in ['0400', '0600']
+      - >-
+        fj_enrollment.stat.mode in ['0400', '0600'] or (forgejo_runner_kit | default(false)
+        and fj_enrollment.stat.mode in ['0440', '0640'] and fj_enrollment.stat.gr_name == fj_login)
       - fj_enrollment.stat.size > 0
     fail_msg: >-
-      Provision {{ fj_config }} as a private root-owned file (0400 or 0600) first.
+      Provision {{ fj_config }} as a private root-owned file (0400 or 0600; the kit's runner reads its own: group
+      {{ fj_login | default('-') }}, 0640) first.
       run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
     quiet: true
 
@@ -74,7 +77,8 @@
       {{ ({} if (fj_config_doc.runner | default(none)) is none else fj_config_doc.runner)
       | combine({'labels': forgejo_runner_labels | product([':host']) | map('join') | list}
       if forgejo_runner_labels | length > 0 else {})
-      | combine({'capacity': forgejo_runner_capacity} if forgejo_runner_capacity > 0 else {}) }}
+      | combine({'capacity': fj_capacity | default(forgejo_runner_capacity) | int}
+      if (fj_capacity | default(forgejo_runner_capacity) | int) > 0 else {}) }}
   no_log: true
 
 - name: Set the cache server's address, labels and capacity in the enrolled configuration (never logged)
@@ -91,7 +95,7 @@
       {%- endif %}
     dest: "{{ fj_config }}"
     owner: root
-    group: "{{ 'wheel' if fj_os == 'darwin' else 'root' }}"
+    group: "{{ 'wheel' if fj_os == 'darwin' else (fj_enrollment.stat.gr_name if forgejo_runner_kit | default(false) else 'root') }}"
     mode: "{{ fj_enrollment.stat.mode }}"
   register: fj_config_file
   failed_when: false

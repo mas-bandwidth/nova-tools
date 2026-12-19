@@ -1,4 +1,11 @@
 ---
+- name: The kit's runner, adopted (its login, home, token and fence stay the kit's)
+  ansible.builtin.include_tasks: kit.yml
+  when: forgejo_runner_kit
+
+- name: The machine's memory, the unit's and each job's, and the capacity that fits
+  ansible.builtin.include_tasks: memory.yml
+
 - name: The enrolled configuration, its cache server, labels and capacity
   ansible.builtin.include_tasks: config.yml
 
@@ -13,6 +20,10 @@
     password: "!"
   register: fj_made
   when: forgejo_runner_static_user and forgejo_runner_make_user
+
+- name: Each job's own memory cgroup, entered by the shim that leads the runner's PATH
+  ansible.builtin.include_tasks: jobs.yml
+  when: forgejo_runner_job_memory_mib > 0
 
 - name: Look up the dedicated service account
   ansible.builtin.getent:
@@ -40,12 +51,21 @@
 - name: Install the isolated service
   become: true
   ansible.builtin.template:
-    src: runner.service.j2
+    src: "{{ 'runner-kit.service.j2' if forgejo_runner_kit else 'runner.service.j2' }}"
     dest: "/etc/systemd/system/{{ fj_unit }}.service"
     owner: root
     group: root
     mode: "0644"
   register: fj_service
+
+# The kit's layer-3 drop-in set the executable and the per-commit limit; the unit above holds both now
+- name: Remove the kit's drop-in, folded into the unit
+  become: true
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ fj_unit }}.service.d/50-l3.conf"
+    state: absent
+  register: fj_dropin
+  when: forgejo_runner_kit
 
 # Check mode does not create the unit. Asking systemd to enable it would
 # fail on a new host. A normal run never interrupts an existing job.
@@ -60,8 +80,10 @@
   when: not ansible_check_mode or not fj_service.changed
 
 # A running runner reads its configuration only at start (LoadCredential), so a changed configuration (cache, labels,
-# capacity) restarts it, and only when its unit runs no job: no process in its cgroup but the runner itself (a
-# host-executor job's steps are its children), seen three times 5 s apart. The runner then stops taking tasks at SIGTERM
+# capacity) or unit (its delegation and PATH take effect only at start; daemon-reload above has already put its memory
+# limits on the running unit) restarts it, and only when its unit runs no job: no process in its cgroup or any cgroup
+# under it (each job's) but the runner itself (a host-executor job's steps are its children), seen three times 5 s
+# apart. The runner then stops taking tasks at SIGTERM
 # and gives a job that started in between shutdown_timeout to end. Still busy after the retries: the run fails and the
 # runner is left running.
 - name: Restart the runner for its new configuration once it runs no job
@@ -88,7 +110,9 @@
   delay: 30
   changed_when: fj_restart.stdout == 'RESTARTED'
   failed_when: fj_restart.rc != 0 or fj_restart.stdout != 'RESTARTED'
-  when: not ansible_check_mode and fj_config_file is changed and fj_started is not changed
+  when: >-
+    not ansible_check_mode and fj_started is not changed
+    and (fj_config_file is changed or fj_service is changed or fj_dropin | default({}) is changed)
 
 - name: Report the instance and the next verification
   ansible.builtin.debug:
