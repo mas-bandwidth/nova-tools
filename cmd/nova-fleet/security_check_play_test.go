@@ -176,3 +176,28 @@ func TestSecurityCheckWSLEntry(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(check), "-EncodedCommand", "the Windows script is passed encoded, so no quoting reaches Windows")
 }
+
+// A run with no push URL (a nexus_fleet run cannot hand over the key) never removes a machine's push files: the one
+// task that removes them is gated on the explicit opt-out nova_security_check_push_remove, which defaults to false.
+// security_check_push_play_functional_test.go runs those tasks through ansible-playbook.
+func TestSecurityCheckPushlessRunKeepsPushFiles(t *testing.T) {
+	t.Parallel()
+	removers := 0
+	for _, task := range securityCheckTasks(t) {
+		args, ok := task["ansible.builtin.file"].(map[string]any)
+		if !ok || asText(args["state"]) != "absent" {
+			continue
+		}
+		paths := append([]string{asText(args["path"])}, asList(task["loop"])...)
+		if !slices.ContainsFunc(paths, func(p string) bool { return strings.HasPrefix(p, "/etc/nova-security/push.") }) {
+			continue
+		}
+		removers++
+		assert.Contains(t, asText(task["when"]), "nova_security_check_push_remove | bool",
+			"task %q removes the push files without the explicit opt-out", asText(task["name"]))
+	}
+	assert.Equal(t, 1, removers)
+	b, err := os.ReadFile(securityCheckRole + "/defaults/main.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(b), "\nnova_security_check_push_remove: false\n")
+}
