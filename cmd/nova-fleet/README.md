@@ -1881,7 +1881,8 @@ one. On a Mac machine, open the Tailscale app once at its console and approve it
    <rule>` line for each rule of the live policy the file does not hold (`WOULD-REMOVE` under `--check`). A read with
    no ETag is refused: the write is always conditional. Your own devices (`autogroup:admin`) and the control node reach everything;
    a runner reaches the bus and the store on the control node (`tcp:6379`, `tcp:5432`), git-gate and Forgejo on the git
-   hosts (`tcp:22`, `tcp:443`), the inky servers, and the monitoring host's Loki; nothing on another runner, nothing on
+   hosts (`tcp:22`, `tcp:443`), the shared compiler cache on git-robot (`tcp:8099`; never on git-mas), the inky
+   servers, and the monitoring host's Loki; nothing on another runner, nothing on
    the managed hosts, and no sshd but the git hosts'. The uptime monitor (`tag:uptime`: Gatus and ntfy) reaches only what it
    checks: the git hosts' `tcp:22` and `tcp:443`, the monitoring host's `tcp:443`, the managed hosts' `tcp:80` and `tcp:443`, the
    control node's `tcp:6379` and `tcp:5432` (a connect check), and ICMP echo to the control node, runners, git and managed hosts; runners, git and managed hosts reach it on `tcp:8080` alone, to push their `security-check` result to Gatus. Each grant names the flow it serves. Its `tests` run on every
