@@ -79,3 +79,11 @@ nova_crash_restore_on_calendar: "*-*-* 05:00:00 UTC"
 nova_crash_restore_port: 55432
 # The newest stamp a restore may hold: the backup must be no older than this many hours, or the test is red.
 nova_crash_restore_max_age_hours: 26
+# Push the result to a Gatus external endpoint: the Gatus base URL ("" none: the machine's push files are left as they
+# are, so a run that cannot hand over the token never stops its pushes), the endpoint key (Gatus's <group>_<name>,
+# lower case), and the environment variable of the control node holding the push token (a random value minted into
+# nova-secrets; the Gatus side holds the same). nova_crash_restore_push_remove: true with no URL removes the files.
+nova_crash_restore_push_url: ""
+nova_crash_restore_push_endpoint: "crash_restore-test"
+nova_crash_restore_push_token_env: CRASH_RESTORE_PUSH_TOKEN
+nova_crash_restore_push_remove: false

@@ -60,6 +60,8 @@
 		// The crash database (tag:crash-db, beside its tag:infra): PostgreSQL from the control node (the play's proof, migrations by
 		// hand). The crash binaries' hosts are not deployed yet: their grant comes with their tag (2026-12-19).
 		{"src": ["tag:control"], "dst": ["tag:crash-db"], "ip": ["tcp:5432"]},
+		// The uptime monitor's reachability check of that port (Gatus: a TCP connect, no login; uptime/checks.yml "Crash").
+		{"src": ["tag:uptime"], "dst": ["tag:crash-db"], "ip": ["tcp:5432"]},
 		// Runners and sprint workers reach the bus (redis) and the sprint store (postgres) on the control node; nothing else there.
 		{"src": ["tag:runner", "tag:robot"], "dst": ["tag:control"], "ip": ["tcp:6379", "tcp:5432"]},
 		// Bench logins and the per-org git caches: git-gate over sshd; Forgejo HTTPS (and Forgejo runners). Both git hosts.
@@ -174,8 +176,8 @@
 		},
 		{
 			"src": "tag:uptime",
-			"accept": ["tag:git:22", "tag:git:443", "tag:monitor:443", "tag:infra:80", "tag:infra:443", "tag:control:6379", "tag:control:5432"],
-			"deny": ["tag:crash-db:5432", "tag:control:22", "tag:runner:22", "tag:infra:22", "tag:git:2222", "tag:runner:9100", "tag:nova:22", "tag:nova:8096", "tag:infra:25", "tag:virtualgo:40201"],
+			"accept": ["tag:git:22", "tag:git:443", "tag:monitor:443", "tag:infra:80", "tag:infra:443", "tag:control:6379", "tag:control:5432", "tag:crash-db:5432"],
+			"deny": ["tag:control:22", "tag:runner:22", "tag:infra:22", "tag:git:2222", "tag:runner:9100", "tag:nova:22", "tag:nova:8096", "tag:infra:25", "tag:virtualgo:40201"],
 		},
 		{
 			"src": "tag:monitor",
