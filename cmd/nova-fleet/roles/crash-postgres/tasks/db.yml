@@ -133,6 +133,13 @@
   changed_when: crash_ca.stdout == 'made'
   when: not ansible_check_mode
 
+- name: the CA certificate as one line (base64 of the PEM file), for the seal
+  ansible.builtin.shell: "set -o pipefail; base64 -w0 {{ crash_tls }}/ca.crt > {{ crash_tls }}/ca.crt.b64.new && if cmp -s {{ crash_tls }}/ca.crt.b64.new {{ crash_tls }}/ca.crt.b64; then rm {{ crash_tls }}/ca.crt.b64.new; else mv {{ crash_tls }}/ca.crt.b64.new {{ crash_tls }}/ca.crt.b64 && echo written; fi"
+  args: { executable: /bin/bash }
+  register: crash_ca_b64
+  changed_when: crash_ca_b64.stdout == 'written'
+  when: not ansible_check_mode
+
 - name: the server certificate as it is (its names, and whether it outlives the renewal window)
   ansible.builtin.shell: |
     c={{ crash_tls }}/server.crt

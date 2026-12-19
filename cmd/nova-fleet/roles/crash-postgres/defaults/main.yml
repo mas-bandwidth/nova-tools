@@ -46,8 +46,9 @@ nova_crash_pg_roles:
   - { role: crash_web_control, member_of: "",          login: true,  secret: CRASH_PG_WEB_CONTROL_PASSWORD }
   - { role: crash_export,      member_of: "",          login: true,  secret: CRASH_PG_EXPORT_PASSWORD }
   - { role: crash_maint,       member_of: crash_owner, login: true,  secret: CRASH_PG_MAINT_PASSWORD }
-# The CA root the clients verify the server with (sslmode=verify-full), sealed beside the passwords; "" not sealed.
-nova_crash_pg_ca_secret: CRASH_PG_CA_CERT
+# The CA root the clients verify the server with (sslmode=verify-full), sealed beside the passwords as one line, the
+# PEM file base64-encoded (nova-secrets takes no multi-line value); "" not sealed.
+nova_crash_pg_ca_secret: CRASH_PG_CA_CERT_BASE64
 # The backup cipher's passphrase, sealed so a restore needs nothing from the database machine; "" not sealed.
 nova_crash_pg_cipher_secret: CRASH_PG_BACKUP_CIPHER_PASS
 

@@ -2941,7 +2941,7 @@ only on the machines it is given; with neither variable it matches no host.
   against the CA and gets TLS 1.3; `sslmode=disable` is refused by `pg_hba`; nothing answers on the public address.
 
 With `nova_seal_store`, `nova_seal_seat` and `nova_seal_key`, each login role's password (`CRASH_PG_<ROLE>_PASSWORD`),
-the CA certificate (`CRASH_PG_CA_CERT`) and the cipher's passphrase (`CRASH_PG_BACKUP_CIPHER_PASS`) are sealed into
+the CA certificate (`CRASH_PG_CA_CERT_BASE64`, the PEM file base64-encoded on one line) and the cipher's passphrase (`CRASH_PG_BACKUP_CIPHER_PASS`) are sealed into
 that seat; none is ever shown.
 
 ```
