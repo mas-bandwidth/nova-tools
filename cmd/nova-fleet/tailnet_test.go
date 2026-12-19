@@ -127,6 +127,35 @@ func TestFleetPolicyGuardsRootAndTheControlNode(t *testing.T) {
 	}
 }
 
+// The shared ccache on git-robot (:8099) is reached by the robothub CI runners alone (tag:ci-runner, 2026-12-19): a
+// cache writer can poison objects CI links in, and benches and sprint workers (tag:runner) run code other AIs wrote.
+// tag:ci-runner opens nothing else, and nothing but the owners (admins, the control node, the laptop, the cofounders)
+// opens :8099 too.
+func TestSharedCcacheIsCIRunnersOnly(t *testing.T) {
+	t.Parallel()
+	owner := func(s any) bool {
+		return s == "autogroup:admin" || s == "tag:control" || s == "tag:nova" || s == "group:cofounders"
+	}
+	n := 0
+	for _, r := range fleetPolicy()["grants"].([]any) {
+		g := r.(map[string]any)
+		src, ip := g["src"].([]any), g["ip"].([]any)
+		opens := slices.ContainsFunc(ip, func(v any) bool { return v == "tcp:8099" || v == "*" })
+		if slices.Contains(src, any("tag:ci-runner")) {
+			n++
+			if canon(src) != `["tag:ci-runner"]` || canon(g["dst"]) != `["tag:git-robot"]` || canon(ip) != `["tcp:8099"]` {
+				t.Errorf("grant %s: tag:ci-runner opens only git-robot tcp:8099", canon(g))
+			}
+		} else if opens && slices.ContainsFunc(g["dst"].([]any), func(d any) bool { return d == "tag:git-robot" || d == "tag:git" }) &&
+			!slices.ContainsFunc(src, owner) {
+			t.Errorf("grant %s: opens the shared ccache to a source other than tag:ci-runner", canon(g))
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d grants from tag:ci-runner, want the one to the shared ccache", n)
+	}
+}
+
 // The uptime monitor reaches only what it checks: each grant from tag:uptime is one of these, and every one is there.
 func TestUptimeMonitorReachesOnlyWhatItChecks(t *testing.T) {
 	t.Parallel()
@@ -382,8 +411,11 @@ func TestUpTagRules(t *testing.T) {
 	if got := workerTags(r, "hetzner1"); !slices.Equal(got, []string{"tag:cofounders", "tag:runner"}) {
 		t.Errorf("hetzner1 = %v", got)
 	}
-	if got := workerTags(r, "amd-1"); !slices.Equal(got, []string{"tag:runner"}) {
+	if got := workerTags(r, "amd-1"); !slices.Equal(got, []string{"tag:ci-runner", "tag:runner"}) {
 		t.Errorf("amd-1 = %v", got)
+	}
+	if got := workerTags(r, "vision"); !slices.Equal(got, []string{"tag:runner"}) {
+		t.Errorf("vision = %v", got)
 	}
 	owners := fleetPolicy()["tagOwners"].(map[string]any)
 	for name, tags := range r.Service {
