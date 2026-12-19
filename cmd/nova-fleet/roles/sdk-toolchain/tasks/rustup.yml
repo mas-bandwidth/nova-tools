@@ -99,6 +99,26 @@
   changed_when: "'SDK-TOOLCHAIN-INSTALLED' in sdk_rust_toolchains.stdout or 'WOULD-INSTALL' in sdk_rust_toolchains.stdout"
   check_mode: false
 
+# The default is the first toolchain, the one <sdk>/bin links. A job run as the fleet login with this RUSTUP_HOME
+# (`rustup default stable`, dtolnay/rust-toolchain) once made `stable` the default on amd-1 (12-19), so a bare
+# `rustup run`, `cargo +<none>` or a rust-toolchain-less build got a toolchain no pin names; each run puts it back.
+- name: the first toolchain stays rustup's default
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      want='default_toolchain = "{{ sdk_rust_first.name }}-{{ sdk_rust_host }}"'
+      if grep -qxF "$want" "$RUSTUP_HOME/settings.toml" 2>/dev/null; then exit 0; fi
+      {% if ansible_check_mode %}
+      echo "SDK-TOOLCHAIN WOULD-SET rustup default {{ sdk_rust_first.name }} (was: $(grep '^default_toolchain' "$RUSTUP_HOME/settings.toml" 2>/dev/null || echo none))"
+      {% else %}
+      rustup default {{ sdk_rust_first.name | quote }} >/dev/null
+      echo SDK-TOOLCHAIN-SET rustup default {{ sdk_rust_first.name }}
+      {% endif %}
+  environment: "{{ sdk_rustup_env }}"
+  register: sdk_rustup_default
+  changed_when: sdk_rustup_default.stdout != ''
+  check_mode: false
+
 - name: the first toolchain's commands in the SDK's bin
   ansible.builtin.file: { src: "{{ sdk_rust_bin }}/{{ item }}", dest: "{{ sdk_dir }}/bin/{{ item }}", state: link, force: true }
   loop: "{{ nova_sdk_rustup.links }}"
