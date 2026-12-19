@@ -34,6 +34,9 @@
       - forgejo_runner_job_shims | select('match', '^[a-z][a-z0-9_.+-]{0,31}\\Z') | list | length == forgejo_runner_job_shims | length
       - forgejo_runner_threads_per_job is integer and forgejo_runner_threads_per_job >= 0
       - forgejo_runner_kit is boolean
+      - forgejo_runner_mirrors is sequence and forgejo_runner_mirrors is not string and forgejo_runner_mirrors is not mapping
+      - forgejo_runner_mirrors | select('match', '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\\Z') | list | length == forgejo_runner_mirrors | length
+      - forgejo_runner_mirrors | length == 0 or forgejo_runner_mirror_url is match('^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._-]+)+\\Z')
       - not forgejo_runner_kit or forgejo_runner_kit_executable is match('^/[A-Za-z0-9/._+-]+\\Z')
       - not forgejo_runner_kit or '/../' not in (forgejo_runner_kit_executable ~ '/')
       - not forgejo_runner_kit or forgejo_runner_preinstalled or forgejo_runner_binary_src != ''

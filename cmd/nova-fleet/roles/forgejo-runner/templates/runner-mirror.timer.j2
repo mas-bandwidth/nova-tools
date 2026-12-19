@@ -1,0 +1,10 @@
+# {{ fj_unit }}-mirror: every 3 minutes. Written by nova-fleet forgejo-runners.
+[Unit]
+Description={{ fj_unit }} local git mirror refresh, every 3 minutes
+
+[Timer]
+OnActiveSec=3min
+OnUnitInactiveSec=3min
+
+[Install]
+WantedBy=timers.target

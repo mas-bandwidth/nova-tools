@@ -25,6 +25,10 @@
   ansible.builtin.include_tasks: jobs.yml
   when: forgejo_runner_job_memory_mib > 0
 
+- name: Local git mirrors the jobs borrow objects from
+  ansible.builtin.include_tasks: mirrors.yml
+  when: forgejo_runner_mirrors | length > 0
+
 - name: Look up the dedicated service account
   ansible.builtin.getent:
     database: passwd

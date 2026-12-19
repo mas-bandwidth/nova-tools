@@ -83,3 +83,10 @@ forgejo_runner_kit_allowed_cpus: ""
 forgejo_runner_kit_cpu_weight: 0
 forgejo_runner_kit_io_weight: 0
 forgejo_runner_kit_env: {}
+# Linux: local bare mirrors the jobs borrow git objects from, so a checkout fetches only what they lack: each a repo name
+# under forgejo_runner_mirror_url, kept in <home>/mirror/<name>.git by a timer run as the runner login every 3 minutes
+# (files/forgejo-mirror-refresh.sh; never prunes). Once a mirror has synced, its objects directory is in the unit's
+# GIT_ALTERNATE_OBJECT_DIRECTORIES, which the host executor hands every job. A repository whose jobs clone their own
+# workspace locally must not be one (git drops alternates for local transport: basement, 2026-12-18).
+forgejo_runner_mirrors: []
+forgejo_runner_mirror_url: ""
