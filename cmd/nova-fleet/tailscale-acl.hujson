@@ -54,6 +54,9 @@
 		{"src": ["tag:runner", "tag:robot"], "dst": ["tag:control"], "ip": ["tcp:6379", "tcp:5432"]},
 		// Bench logins and the per-org git caches: git-gate over sshd; Forgejo HTTPS (and Forgejo runners). Both git hosts.
 		{"src": ["tag:runner"], "dst": ["tag:git"], "ip": ["tcp:22", "tcp:443"]},
+		// The shared ccache store on git-robot (nginx WebDAV, tailnet addresses only; 2026-12-19 shared-ccache): CI runners'
+		// compiler cache. Robot host only: the store holds objects of robotgamedevelopers' private repos.
+		{"src": ["tag:runner"], "dst": ["tag:git-robot"], "ip": ["tcp:8099"]},
 		// Robot-only workers: the robot git host only, never the other (caches are per-org).
 		{"src": ["tag:robot"], "dst": ["tag:git-robot"], "ip": ["tcp:22", "tcp:443"]},
 		// Sprint workers call the inky servers: the owner's laptop :8096, an inky runner :8097.
@@ -116,7 +119,7 @@
 		},
 		{
 			"src": "tag:runner",
-			"accept": ["tag:control:6379", "tag:control:5432", "tag:git:22", "tag:git:443", "tag:nova:8096", "tag:inky:8097", "tag:monitor:3100", "tag:uptime:8080"],
+			"accept": ["tag:control:6379", "tag:control:5432", "tag:git:22", "tag:git:443", "tag:nova:8096", "tag:inky:8097", "tag:monitor:3100", "tag:uptime:8080", "tag:git-robot:8099"],
 			"deny": [
 				"tag:control:22", "tag:control:8080", "tag:control:9100", "tag:control:5000", "tag:control:7000",
 				"tag:runner:22", "tag:runner:2022", "tag:runner:5432", "tag:runner:6379", "tag:runner:8080", "tag:runner:9100",
@@ -126,6 +129,7 @@
 				"tag:infra:22", "tag:infra:25", "tag:infra:80", "tag:infra:443", "tag:infra:465", "tag:infra:587", "tag:infra:993",
 				"tag:web-publish:22", "tag:web-publish:80", "tag:web-publish:443", "tag:web-publish:2201",
 				"tag:virtualgo:22", "tag:virtualgo:40200", "tag:virtualgo:40201", "tag:uptime:22", "tag:uptime:443",
+				"tag:git-mas:8099",
 			],
 		},
 		{
