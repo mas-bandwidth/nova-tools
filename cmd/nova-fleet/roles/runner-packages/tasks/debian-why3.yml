@@ -13,8 +13,8 @@
         [ -f "$c" ] && [ ! -L "$c" ] || continue
         grep -qx 'path = "/usr/bin/z3"' "$c" || continue
         u=$(stat -c %U "$c"); h=$(dirname "$c")
-        if [ ! -x "$bin/why3" ] || [ ! -x "$bin/z3" ] || [ -x /usr/bin/z3 ]; then echo "RUNNER-PACKAGES WHY3-Z3 LEFT $c"; continue; fi
-        {% if ansible_check_mode %}echo "RUNNER-PACKAGES WHY3-Z3 WOULD-DETECT $c"; continue{% endif %}
+        if [ ! -x "$bin/why3" ] || [ ! -x "$bin/z3" ] || { [ -x /usr/bin/z3 ] && [ {{ ansible_check_mode | ternary('check', 'run') }} = run ]; }; then echo "RUNNER-PACKAGES WHY3-Z3 LEFT $c"; continue; fi
+        if [ {{ ansible_check_mode | ternary('check', 'run') }} = check ]; then echo "RUNNER-PACKAGES WHY3-Z3 WOULD-DETECT $c"; continue; fi
         if runuser -u "$u" -- env -i HOME="$h" PATH="$bin:/usr/bin:/bin" why3 config detect >/dev/null 2>&1 \
            && ! grep -qx 'path = "/usr/bin/z3"' "$c"; then
           echo "RUNNER-PACKAGES WHY3-Z3 DETECTED $c"
