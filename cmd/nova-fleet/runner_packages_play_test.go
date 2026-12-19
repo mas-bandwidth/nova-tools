@@ -307,9 +307,10 @@ func TestRunnerPackagesRemovesOnlyTheNamedAbsent(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, yaml.Unmarshal(b, &vars))
 	assert.Equal(t, map[string][]string{"debian": {"ansible", "ansible-core", "prometheus-node-exporter",
-		"prometheus-node-exporter-collectors", "elixir", "erlang-nox", "erlang-base"}}, vars.Absent,
+		"prometheus-node-exporter-collectors", "elixir", "erlang-nox", "erlang-base", "z3"}}, vars.Absent,
 		"a runner's own ansible-playbook makes its functional tier run the play tests the others skip; "+
-			"node-exporter (*:9100) and the distro's epmd (*:4369) are public listeners no play wants")
+			"node-exporter (*:9100) and the distro's epmd (*:4369) are public listeners no play wants; "+
+			"the distro's Z3 4.13.3 answers unsat on satisfiable fp.to_real queries (Z3Prover/z3#9471)")
 	assert.Empty(t, vars.GPU, "no host joins render by default")
 }
 

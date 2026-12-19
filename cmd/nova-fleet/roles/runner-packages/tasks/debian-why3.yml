@@ -1,0 +1,30 @@
+---
+# Each login's Why3 prover list that names the distro's /usr/bin/z3 (nova_runner_packages_absent removes it) has its
+# provers detected again, as that login, with the shared SDK's bin first on PATH, so it names sdk-toolchain's Z3 pin and
+# its real version (Why3 trusts the version a conf stores). The conf's other settings stay. Where the shared SDK has no
+# why3 and z3 yet (sdk-toolchain runs after this play on a machine joining), the conf is named and left: its Z3 is then
+# missing, never the old one, and the next run detects it. Only ~/.why3.conf of a login in /home and root's.
+- name: the Why3 prover lists naming the distro's z3
+  ansible.builtin.shell:
+    cmd: |
+      set -u
+      bin={{ (nova_shared_dir ~ '/sdk/bin') | quote }}
+      for c in /root/.why3.conf /home/*/.why3.conf; do
+        [ -f "$c" ] && [ ! -L "$c" ] || continue
+        grep -qx 'path = "/usr/bin/z3"' "$c" || continue
+        u=$(stat -c %U "$c"); h=$(dirname "$c")
+        if [ ! -x "$bin/why3" ] || [ ! -x "$bin/z3" ] || [ -x /usr/bin/z3 ]; then echo "RUNNER-PACKAGES WHY3-Z3 LEFT $c"; continue; fi
+        {% if ansible_check_mode %}echo "RUNNER-PACKAGES WHY3-Z3 WOULD-DETECT $c"; continue{% endif %}
+        if runuser -u "$u" -- env -i HOME="$h" PATH="$bin:/usr/bin:/bin" why3 config detect >/dev/null 2>&1 \
+           && ! grep -qx 'path = "/usr/bin/z3"' "$c"; then
+          echo "RUNNER-PACKAGES WHY3-Z3 DETECTED $c"
+        else
+          echo "RUNNER-PACKAGES WHY3-Z3 FAILED $c"; rc=1
+        fi
+      done
+      exit ${rc:-0}
+    executable: /bin/bash
+  become: true
+  register: rp_why3
+  changed_when: "'DETECTED' in rp_why3.stdout"
+  check_mode: false

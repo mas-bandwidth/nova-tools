@@ -183,7 +183,6 @@ nova_runner_packages:
     - time
     - cbmc
     - cadical
-    - z3
     - gappa
     - sollya
     # clients of the stores the functional tier talks to, and redis-server, the server the redis tests start
@@ -243,8 +242,11 @@ nova_xcode_platforms: [iOS]
 # the distro's Erlang and Elixir socket-activate epmd on *:4369 (hulk's hand install), and the runners' Erlang and
 # Elixir are sdk-toolchain's in /opt/nova/sdk (first on the runners' PATH). apt also removes what depends on a named
 # package (erlang-base: every erlang-* package).
+# z3: the distro's is 4.13.3, which answers unsat on satisfiable fp.to_real queries (Z3Prover/z3#9471, fixed in 5.0.0)
+# and let Frama-C's WP prove `ensures \false`; the runners' Z3 is sdk-toolchain's pin in /opt/nova/sdk (first on their
+# PATH). Removing the z3 package leaves libz3 (another package) where something depends on it.
 nova_runner_packages_absent:
-  debian: [ansible, ansible-core, prometheus-node-exporter, prometheus-node-exporter-collectors, elixir, erlang-nox, erlang-base]
+  debian: [ansible, ansible-core, prometheus-node-exporter, prometheus-node-exporter-collectors, elixir, erlang-nox, erlang-base, z3]
 # Debian/Ubuntu: TLC's jar (TLA+ tools v1.7.4), root's at this path and readable by every login, pinned by its sha256.
 # A missing one is downloaded from the TLA+ release and checked against the pin before it lands; a jar that differs
 # from the pin is refused, never replaced. An empty sha256 skips it.

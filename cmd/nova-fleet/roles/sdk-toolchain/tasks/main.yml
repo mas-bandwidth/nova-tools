@@ -234,6 +234,30 @@
   loop: "{{ sdk_specs | rejectattr('wrapper', 'equalto', '') | list }}"
   loop_control: { label: "{{ item.name }}" }
 
+# Why3 keeps each prover's path and version in the login's ~/.why3.conf and trusts the stored version: a Z3 replaced
+# under the same path still shows the old version, and a conf naming the distro's /usr/bin/z3 (removed by
+# runner-packages) has none. Where the SDK has Why3 and the z3 pin, a conf whose Why3 does not list the pinned Z3 has its
+# provers detected again with the SDK's bin first on PATH (its other settings stay as they are); a login with no conf
+# gets one. ~/.why3.conf only: Frama-C's WP reads it, and a login with none detects at each run from PATH.
+- name: the login's Why3 prover list names the SDK's Z3
+  ansible.builtin.shell:
+    cmd: |
+      PATH={{ (sdk_dir ~ '/bin') | quote }}:$PATH; export PATH
+      if why3 config list-provers 2>/dev/null | grep -qx 'Z3 {{ sdk_z3.version }}'; then echo SDK-TOOLCHAIN-WHY3-Z3-OK; exit 0; fi
+      {% if ansible_check_mode %}echo SDK-TOOLCHAIN-WHY3-Z3-WOULD-DETECT; exit 0{% endif %}
+      why3 config detect >/dev/null 2>&1 || { echo "why3 config detect failed" >&2; exit 1; }
+      why3 config list-provers 2>/dev/null | grep -qx 'Z3 {{ sdk_z3.version }}' || { echo "Why3 still lists no Z3 {{ sdk_z3.version }}" >&2; exit 1; }
+      echo SDK-TOOLCHAIN-WHY3-Z3-DETECTED
+    executable: /bin/bash
+  vars:
+    sdk_z3: "{{ sdk_specs | selectattr('name', 'equalto', 'z3') | first }}"
+  register: sdk_why3_z3
+  changed_when: "'SDK-TOOLCHAIN-WHY3-Z3-OK' not in sdk_why3_z3.stdout"
+  check_mode: false
+  when: >-
+    sdk_specs | selectattr('name', 'equalto', 'z3') | list | length > 0
+    and sdk_specs | selectattr('name', 'equalto', 'frama-c') | list | length > 0
+
 - name: the extra .NET SDKs
   ansible.builtin.include_tasks: dotnet.yml
   when: sdk_specs | selectattr('name', 'equalto', 'dotnet') | list | length > 0
