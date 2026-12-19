@@ -46,6 +46,8 @@
       - forgejo_runner_kit_allowed_cpus is string and forgejo_runner_kit_allowed_cpus is match('^([0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*)?\\Z')
       - forgejo_runner_kit_cpu_weight is integer and forgejo_runner_kit_cpu_weight >= 0 and forgejo_runner_kit_cpu_weight <= 10000
       - forgejo_runner_kit_io_weight is integer and forgejo_runner_kit_io_weight >= 0 and forgejo_runner_kit_io_weight <= 10000
+      - forgejo_runner_cpu_weight is integer and forgejo_runner_cpu_weight >= 0 and forgejo_runner_cpu_weight <= 10000
+      - forgejo_runner_io_weight is integer and forgejo_runner_io_weight >= 0 and forgejo_runner_io_weight <= 10000
       - forgejo_runner_kit_env is mapping
       - forgejo_runner_kit_env | dict2items | rejectattr('key', 'match', '^[A-Z][A-Z0-9_]{0,63}\\Z') | list | length == 0
       - forgejo_runner_kit_env | dict2items | map(attribute='value') | map('string') | select('match', '^[^\\n"\\\\%$]*\\Z') | list | length == forgejo_runner_kit_env | length
