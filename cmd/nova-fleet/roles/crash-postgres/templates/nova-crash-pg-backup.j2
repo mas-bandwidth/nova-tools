@@ -1,0 +1,18 @@
+#!/bin/bash
+# /usr/local/sbin/nova-crash-pg-backup: managed by Ansible (fleet/crash-postgres.yml). Run as postgres by
+# nova-crash-pg-backup.service ({{ nova_crash_backup_on_calendar }}). The canary first: database {{ nova_crash_backup_canary_db }}
+# gets this run's time, so the restore test can prove the restore it reads is this backup; then a full backup of
+# stanza {{ nova_crash_backup_stanza }} (pgBackRest expires what retention lets go), then the repository's check.
+# The outcome is {{ nova_crash_pg_dir }}/backup/status (one line) and the journal.
+set -euo pipefail
+status={{ nova_crash_pg_dir }}/backup/status
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+fail() { echo "BACKUP FAIL $(now) $*" | tee "$status.tmp" >&2; mv -f "$status.tmp" "$status"; exit 1; }
+psql -X -qAt -v ON_ERROR_STOP=1 -d {{ nova_crash_backup_canary_db }} \
+  -c "insert into canary (id, stamp) values (1, now()) on conflict (id) do update set stamp = excluded.stamp" \
+  || fail "the canary could not be stamped"
+pgbackrest --stanza={{ nova_crash_backup_stanza }} --type=full backup || fail "pgbackrest backup rc=$?"
+pgbackrest --stanza={{ nova_crash_backup_stanza }} check || fail "pgbackrest check rc=$?"
+label=$(pgbackrest --stanza={{ nova_crash_backup_stanza }} --output=json info | sed -n 's/.*"label":"\([^"]*\)".*/\1/p' | tail -1)
+echo "BACKUP OK $(now) label=${label:-?}" | tee "$status.tmp"
+mv -f "$status.tmp" "$status"

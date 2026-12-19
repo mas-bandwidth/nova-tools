@@ -20,6 +20,9 @@
 #   nova-fleet audit -- -l <machine>
 - name: the fleet's runner requirements, checked as the runner login
   hosts: "{{ ('bench:runner:&' ~ nova_join_host) if nova_join_host is defined else 'bench:runner' }}"   # join: the machine joining, when it is a bench or runner
+  pre_tasks:
+    - name: a service-only machine is refused before anything (roles/service-only)
+      ansible.builtin.include_role: { name: service-only }
   gather_facts: true
   gather_subset: [min]
   vars:

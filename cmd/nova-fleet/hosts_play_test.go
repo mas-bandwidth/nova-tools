@@ -12,7 +12,7 @@ import (
 // hosts_play_test.go pins the hosts each play targets (D13, 2026-11-07: install reached a seat-only machine and the
 // VPN server, machine rows with roles=- and runners=0, because the software plays targeted all). A play that puts
 // software or units on a machine targets the fleet's worker groups, bench, runner and services; only the tailnet, the
-// join, sshd, openssh, the AIs' logins, the prompt, the login's ssh names and the read-only security check may reach a managed machine (the inventory group managed),
+// join, sshd, openssh, the AIs' logins, the prompt, the login's ssh names, the read-only security check and the crash database (crash-postgres, only the machines it is given) may reach a managed machine (the inventory group managed),
 // which needs those and nothing else: the seat and the push of the secrets store leave it out, so it never holds the
 // fleet's secrets (2026-12-03). A new play adds its row here.
 func TestPlaysTargetTheirGroups(t *testing.T) {
@@ -47,12 +47,13 @@ func TestPlaysTargetTheirGroups(t *testing.T) {
 		"recovery-sshd":        {"all:!windows"}, // the way in when nova-sshd is broken: every Linux machine, managed ones too
 		"prompt":               {"all:!windows"},
 		"push-guard":           {workers},
-		"trial-assets":         {"bench"},                 // the control node's fetch is delegated to localhost, once (-l would leave out a play of its own)
-		"trial-users":          {"bench"},                 // the benches, where trial walls run
-		"ai-users-macos":       {"all:!windows:!managed"}, // every Mac; a row not darwin ends before it connects
-		"windows-runners":      {workers + ":windows"},    // and plain Windows hosts, which are in group windows only
-		"mail-relay":           {"all:!windows"},          // only the machines nova_mail_relay names; every other ends at its first task
-		"security-check":       {"all:!windows"},          // read-only; a machine that is not Linux ends at its first task
+		"trial-assets":         {"bench"},                                                                                                        // the control node's fetch is delegated to localhost, once (-l would leave out a play of its own)
+		"trial-users":          {"bench"},                                                                                                        // the benches, where trial walls run
+		"ai-users-macos":       {"all:!windows:!managed"},                                                                                        // every Mac; a row not darwin ends before it connects
+		"windows-runners":      {workers + ":windows"},                                                                                           // and plain Windows hosts, which are in group windows only
+		"mail-relay":           {"all:!windows"},                                                                                                 // only the machines nova_mail_relay names; every other ends at its first task
+		"security-check":       {"all:!windows"},                                                                                                 // read-only; a machine that is not Linux ends at its first task
+		"crash-postgres":       {"{{ nova_crash_db_hosts | default('!all') }}", "{{ nova_crash_restore_hosts | default('!all') }}", "localhost"}, // only the machines named; none by default
 	}
 	for _, name := range plays(tree) {
 		allowed, ok := want[name]

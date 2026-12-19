@@ -1,0 +1,152 @@
+---
+# The restore-test machine (crash-postgres.yml, second play): pgBackRest and the PostgreSQL server of the same major
+# (no cluster of its own is made for it), a login of its own (nova_crash_restore_user, no shell, no sudo), its own key
+# for the repository's read-only login, and the nightly restore test (templates/nova-crash-restore-test.j2) with its
+# timer. The cipher's passphrase is read from the database machine (crash_db_source) and written here, never shown.
+# A run starts the test once and prints its outcome.
+- name: a Debian-family machine
+  ansible.builtin.assert:
+    that: ansible_facts['os_family'] == 'Debian'
+    fail_msg: "CRASH-RESTORE STOP {{ inventory_hostname }} is {{ ansible_facts['os_family'] }}: crash-postgres.yml installs with apt"
+    quiet: true
+
+- name: the repository's read-only login and the database machine are named
+  ansible.builtin.assert:
+    that:
+      - nova_crash_restore_sftp_user is match('^[a-z0-9][a-z0-9_-]*$')
+      - nova_crash_backup_known_hosts | length > 0
+      - crash_db_source | length > 0
+      - nova_crash_restore_user is match('^[a-z_][a-z0-9_-]{0,30}$')
+    fail_msg: >-
+      CRASH-RESTORE STOP {{ inventory_hostname }}: give nova_crash_restore_sftp_user, nova_crash_backup_known_hosts and the database
+      machines (nova_crash_db_hosts, whose first is read for the cipher's passphrase)
+    quiet: true
+
+- name: the paths
+  ansible.builtin.set_fact:
+    crash_restore_key: "{{ nova_crash_restore_dir }}/.ssh/nova-crash-restore"
+
+- name: whether postgresql-{{ nova_crash_pg_version }} is installed already
+  ansible.builtin.command: "dpkg-query -W -f '${Status}' postgresql-{{ nova_crash_pg_version }}"
+  register: crash_r_pg
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# a machine that has no server yet gets it without a cluster: postgresql-common makes <version>/main at install unless
+# told not to, and this machine needs only the binaries
+- name: no main cluster made by the install (only where the server is not installed yet)
+  ansible.builtin.copy:
+    dest: /etc/postgresql-common/createcluster.d/50-nova-crash-restore.conf
+    content: "# managed by Ansible (fleet/crash-postgres.yml): the restore-test machine needs the server's binaries, not a cluster\ncreate_main_cluster = false\n"
+    owner: root
+    group: root
+    mode: "0644"
+  when: "'install ok installed' not in crash_r_pg.stdout"
+
+- name: postgresql-{{ nova_crash_pg_version }} (postgres.yml's source rules)
+  ansible.builtin.include_role: { name: postgres, tasks_from: packages.yml }
+  vars: { nova_pg_version: "{{ nova_crash_pg_version }}", nova_pg_source: "{{ nova_crash_pg_source }}" }
+
+- name: pgBackRest and jq
+  ansible.builtin.apt: { name: [pgbackrest, jq], state: present }
+
+- name: the restore login (a system user, no shell, no password, no group but its own)
+  ansible.builtin.user:
+    name: "{{ nova_crash_restore_user }}"
+    system: true
+    home: "{{ nova_crash_restore_dir }}"
+    create_home: true
+    shell: /usr/sbin/nologin
+    password: "!"
+    groups: []
+    append: false
+
+- name: its directories (its own, 0700)
+  ansible.builtin.file: { path: "{{ item }}", state: directory, owner: "{{ nova_crash_restore_user }}", group: "{{ nova_crash_restore_user }}", mode: "0700" }
+  loop: ["{{ nova_crash_restore_dir }}", "{{ nova_crash_restore_dir }}/.ssh", "{{ nova_crash_restore_dir }}/lock", "{{ nova_crash_restore_dir }}/log", "{{ nova_crash_restore_dir }}/spool"]
+  when: not ansible_check_mode
+
+- name: its key for the repository's read-only login (ed25519, made here; only its public half is shown)
+  ansible.builtin.command: "sudo -n -u {{ nova_crash_restore_user }} ssh-keygen -q -t ed25519 -N '' -C '{{ nova_crash_restore_user }}@{{ inventory_hostname }} crash-postgres restore test' -f {{ crash_restore_key }}"
+  args: { creates: "{{ crash_restore_key }}" }
+
+- name: its public half
+  ansible.builtin.command: "cat {{ crash_restore_key }}.pub"
+  register: crash_restore_pub
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: the repository's host keys (given, never learnt)
+  ansible.builtin.copy:
+    dest: "{{ nova_crash_restore_dir }}/backup.known_hosts"
+    content: "{{ nova_crash_backup_known_hosts | join('\n') }}\n"
+    owner: root
+    group: "{{ nova_crash_restore_user }}"
+    mode: "0644"
+  when: not ansible_check_mode
+
+- name: the cipher's passphrase, read on the database machine (never shown)
+  ansible.builtin.slurp: { src: "{{ nova_crash_pg_dir }}/backup-cipher.pass" }
+  delegate_to: "{{ crash_db_source }}"
+  register: crash_restore_cipher_file
+  no_log: true
+  check_mode: false
+
+- name: the passphrase was read (its length only)
+  ansible.builtin.assert:
+    that: (crash_restore_cipher_file.content | b64decode | trim | length) >= 32
+    fail_msg: "CRASH-RESTORE STOP {{ inventory_hostname }}: no cipher passphrase on {{ crash_db_source }} ({{ nova_crash_pg_dir }}/backup-cipher.pass): run the database play first"
+    quiet: true
+
+- name: the restore's pgbackrest.conf (root:{{ nova_crash_restore_user }} 0640; it holds the passphrase)
+  ansible.builtin.template: { src: restore-pgbackrest.conf.j2, dest: "{{ nova_crash_restore_dir }}/pgbackrest.conf", owner: root, group: "{{ nova_crash_restore_user }}", mode: "0640" }
+  vars: { crash_restore_cipher: "{{ crash_restore_cipher_file.content | b64decode | trim }}" }
+  no_log: true
+  register: crash_r_conf
+  when: not ansible_check_mode
+
+- name: the restore's pgbackrest.conf was written (the cause redacted)
+  ansible.builtin.assert:
+    that: crash_r_conf is skipped or not (crash_r_conf.failed | default(false))
+    fail_msg: "CRASH-RESTORE FAIL {{ inventory_hostname }}: {{ nova_crash_restore_dir }}/pgbackrest.conf could not be written"
+    quiet: true
+
+- name: the restore test
+  ansible.builtin.template: { src: nova-crash-restore-test.j2, dest: /usr/local/sbin/nova-crash-restore-test, owner: root, group: root, mode: "0755" }
+
+- name: its unit and timer
+  ansible.builtin.template: { src: "{{ item }}.j2", dest: "/etc/systemd/system/{{ item }}", owner: root, group: root, mode: "0644" }
+  loop: [nova-crash-restore-test.service, nova-crash-restore-test.timer]
+  register: crash_r_units
+
+- name: the timer, enabled and started
+  ansible.builtin.systemd_service: { name: nova-crash-restore-test.timer, enabled: true, state: started, daemon_reload: "{{ crash_r_units is changed }}" }
+  when: not ansible_check_mode
+
+- name: the test, run now (a backup that has not been restored is not counted as one)
+  ansible.builtin.systemd_service: { name: nova-crash-restore-test.service, state: started }
+  register: crash_r_run
+  failed_when: false
+  when: not ansible_check_mode and (nova_crash_restore_run | default(true) | bool)
+
+- name: its outcome
+  ansible.builtin.shell: "journalctl -u nova-crash-restore-test.service -n 50 --no-pager -o cat | grep '^RESTORE-TEST' | tail -1; cat {{ nova_crash_restore_dir }}/status.json 2>/dev/null"
+  register: crash_r_out
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: the receipt
+  ansible.builtin.debug:
+    msg: >-
+      {{ 'CRASH-RESTORE CHECK ' ~ inventory_hostname ~ ' (check: nothing changed)' if ansible_check_mode else (crash_r_out.stdout_lines | first | default('CRASH-RESTORE ' ~ inventory_hostname ~ ' no outcome yet')) }}
+      restore-key={{ crash_restore_pub.stdout | default('?') }}
+
+- name: a test that ran red fails the run, after the receipt
+  ansible.builtin.assert:
+    that: crash_r_run is skipped or (crash_r_out.stdout_lines | first | default('')) is match('^RESTORE-TEST OK')
+    fail_msg: "CRASH-RESTORE FAIL {{ inventory_hostname }}: {{ crash_r_out.stdout_lines | first | default('no outcome') }}"
+    quiet: true
+  when: not ansible_check_mode

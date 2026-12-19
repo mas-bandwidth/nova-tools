@@ -1,0 +1,446 @@
+---
+# The database machine (crash-postgres.yml, first play): PostgreSQL <nova_crash_pg_version> listening on the tailnet
+# addresses only, TLS 1.3 with the machine's own CA, the crash roles and database, pgBackRest's WAL archive and nightly
+# full backup to the SFTP repository, and the proofs read on this machine. The Debian cluster
+# <version>/<cluster> is adopted: this play owns its conf.d/nova-crash.conf and pg_hba.conf, the roles and database of
+# its list, the canary database, /etc/pgbackrest and its own units, and nothing else. It never drops a role, a
+# database or a backup.
+- name: a Debian-family machine
+  ansible.builtin.assert:
+    that: ansible_facts['os_family'] == 'Debian'
+    fail_msg: "CRASH-PG STOP {{ inventory_hostname }} is {{ ansible_facts['os_family'] }}: crash-postgres.yml installs with apt"
+    quiet: true
+
+- name: the backup repository is named (host, login, its host keys)
+  ansible.builtin.assert:
+    that:
+      - nova_crash_backup_sftp_host is match('^[a-z0-9][a-z0-9.-]*$')
+      - nova_crash_backup_sftp_user is match('^[a-z0-9][a-z0-9_-]*$')
+      - nova_crash_backup_known_hosts | length > 0
+      - nova_crash_backup_known_hosts | reject('match', '^\[' ~ (nova_crash_backup_sftp_host | regex_escape) ~ '\]:' ~ nova_crash_backup_sftp_port ~ ' (ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) AAAA[A-Za-z0-9+/=]+$') | list | length == 0
+      - nova_crash_backup_stanza is match('^[a-z][a-z0-9_-]*$')
+    fail_msg: >-
+      CRASH-PG STOP {{ inventory_hostname }}: give the repository as nova_crash_backup_sftp_host, nova_crash_backup_sftp_user and
+      nova_crash_backup_known_hosts (each "[host]:port type key", read from a machine that already trusts the host; never learnt here)
+    quiet: true
+
+- name: the role list, checked before anything changes (crash_roles)
+  ansible.builtin.include_tasks: roles.yml
+
+- name: the tailnet addresses
+  ansible.builtin.shell: "tailscale ip -4 && tailscale ip -6"
+  register: crash_ts
+  changed_when: false
+  check_mode: false
+
+- name: the addresses, the paths, the unit
+  ansible.builtin.set_fact:
+    crash_listen: "{{ crash_ts.stdout_lines | select('match', '^(100\\.|fd7a:)') | list }}"
+    crash_dns: "{{ ansible_host }}"
+    crash_unit: "postgresql@{{ nova_crash_pg_version }}-{{ nova_crash_pg_cluster }}"
+    crash_conf_dir: "/etc/postgresql/{{ nova_crash_pg_version }}/{{ nova_crash_pg_cluster }}"
+    crash_tls: "{{ nova_crash_pg_dir }}/tls"
+    crash_tls_pg: "{{ nova_crash_pg_dir }}/tls-postgres"
+    crash_backup_key: /var/lib/postgresql/.ssh/nova-crash-backup
+    crash_psql: "sudo -n -u postgres psql -X -qAt -v ON_ERROR_STOP=1"
+
+- name: two tailnet addresses and a tailnet name
+  ansible.builtin.assert:
+    that:
+      - crash_listen | length == 2
+      - crash_dns is match('^[a-z0-9-]+\\.[a-z0-9-]+\\.ts\\.net$')
+    fail_msg: "CRASH-PG STOP {{ inventory_hostname }}: tailnet addresses {{ crash_listen }} and name {{ crash_dns }}; the machine must be joined (nova-fleet join) first"
+    quiet: true
+
+- name: postgresql-{{ nova_crash_pg_version }} and its client (postgres.yml's source rules)
+  ansible.builtin.include_role: { name: postgres, tasks_from: packages.yml }
+  vars: { nova_pg_version: "{{ nova_crash_pg_version }}", nova_pg_source: "{{ nova_crash_pg_source }}" }
+
+- name: pgBackRest
+  ansible.builtin.apt: { name: [pgbackrest], state: present }
+  register: crash_pgbr_pkg
+
+- name: the clusters on this machine
+  ansible.builtin.shell: command -v pg_lsclusters >/dev/null && pg_lsclusters -h || true
+  register: crash_clusters
+  changed_when: false
+  check_mode: false
+
+- name: the cluster's line
+  ansible.builtin.set_fact:
+    crash_cluster_line: "{{ crash_clusters.stdout_lines | select('match', '^' ~ nova_crash_pg_version ~ '\\s+' ~ nova_crash_pg_cluster ~ '\\s') | list }}"
+
+- name: no cluster yet, under --check
+  ansible.builtin.debug:
+    msg: "CRASH-PG CHECK {{ inventory_hostname }} cluster {{ nova_crash_pg_version }}/{{ nova_crash_pg_cluster }} WOULD-CREATE (check: nothing changed; a run creates and configures it)"
+  changed_when: true
+  when: crash_cluster_line | length == 0 and ansible_check_mode
+
+- name: the rest needs the cluster
+  ansible.builtin.meta: end_host
+  when: crash_cluster_line | length == 0 and ansible_check_mode
+
+- name: "the cluster {{ nova_crash_pg_version }}/{{ nova_crash_pg_cluster }}"
+  ansible.builtin.command: "pg_createcluster {{ nova_crash_pg_version }} {{ nova_crash_pg_cluster }}"
+  when: crash_cluster_line | length == 0
+
+- name: postgresql.conf includes conf.d
+  ansible.builtin.command: grep -Eq "^include_dir[[:space:]]*=[[:space:]]*'conf.d'" {{ crash_conf_dir }}/postgresql.conf
+  register: crash_include
+  changed_when: false
+  failed_when: crash_include.rc != 0
+  check_mode: false
+
+- name: the play's directories
+  ansible.builtin.file: { path: "{{ item.path }}", state: directory, owner: "{{ item.owner }}", group: "{{ item.owner }}", mode: "{{ item.mode }}" }
+  loop:
+    - { path: "{{ nova_crash_pg_dir }}", owner: root, mode: "0755" }
+    - { path: "{{ crash_tls }}", owner: root, mode: "0700" }
+    - { path: "{{ crash_tls_pg }}", owner: postgres, mode: "0700" }
+    - { path: "{{ nova_crash_pg_dir }}/backup", owner: postgres, mode: "0700" }
+    - { path: /var/lib/postgresql/.ssh, owner: postgres, mode: "0700" }
+    - { path: /etc/pgbackrest, owner: root, mode: "0755" }
+    - { path: /etc/pgbackrest/conf.d, owner: root, mode: "0755" }
+
+# ---- secrets made once on this machine: they leave it only through nova-secrets (the seal) ----
+- name: a password per login role, and the backup cipher's passphrase (made once; an empty file is made again)
+  ansible.builtin.shell: "test -s {{ nova_crash_pg_dir }}/{{ item }} && exit 0; umask 077; t=$(mktemp {{ nova_crash_pg_dir }}/{{ item }}.XXXXXX) && trap 'rm -f \"$t\"' EXIT && openssl rand -hex 32 > \"$t\" && mv \"$t\" {{ nova_crash_pg_dir }}/{{ item }} && echo made"
+  loop: "{{ (crash_roles | selectattr('login') | map(attribute='name') | map('regex_replace', '$', '.pass') | list) + ['backup-cipher.pass'] }}"
+  register: crash_pass
+  changed_when: crash_pass.stdout == 'made'
+  no_log: true
+  failed_when: false
+
+- name: every secret file is there (the cause redacted)
+  ansible.builtin.assert:
+    that: crash_pass.results | map(attribute='rc', default=0) | select('ne', 0) | list | length == 0
+    fail_msg: "CRASH-PG FAIL {{ inventory_hostname }}: a password or passphrase file could not be made in {{ nova_crash_pg_dir }}"
+    quiet: true
+
+# ---- TLS: the machine's CA (ECDSA P-384, ten years) and the server certificate it signs (tailnet name and addresses) ----
+- name: the CA, made once (its key never leaves this machine)
+  ansible.builtin.shell: |
+    set -e
+    test -s {{ crash_tls }}/ca.key && test -s {{ crash_tls }}/ca.crt && exit 0
+    umask 077
+    openssl ecparam -name secp384r1 -genkey -noout -out {{ crash_tls }}/ca.key
+    openssl req -x509 -new -key {{ crash_tls }}/ca.key -sha384 -days 3650 -subj "/CN={{ inventory_hostname }} crash-postgres CA" \
+      -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -out {{ crash_tls }}/ca.crt
+    chmod 0644 {{ crash_tls }}/ca.crt
+    echo made
+  args: { executable: /bin/bash }
+  register: crash_ca
+  changed_when: crash_ca.stdout == 'made'
+  when: not ansible_check_mode
+
+- name: the server certificate as it is (its names, and whether it outlives the renewal window)
+  ansible.builtin.shell: |
+    c={{ crash_tls }}/server.crt
+    test -s "$c" && test -s {{ crash_tls }}/server.key || { echo absent; exit 0; }
+    openssl verify -CAfile {{ crash_tls }}/ca.crt "$c" >/dev/null 2>&1 || { echo unverified; exit 0; }
+    openssl x509 -in "$c" -noout -checkend {{ nova_crash_pg_cert_renew_days * 86400 }} >/dev/null || { echo expiring; exit 0; }
+    cat {{ crash_tls }}/server.names 2>/dev/null || echo unnamed
+  args: { executable: /bin/bash }
+  register: crash_cert_now
+  changed_when: false
+  check_mode: false
+
+# the names it was made for are kept beside it (server.names), as openssl prints an IPv6 address in another form
+- name: the names the certificate must carry
+  ansible.builtin.set_fact:
+    crash_san_want: "{{ (['DNS:' ~ crash_dns] + (crash_listen | map('regex_replace', '^', 'IP:') | list)) }}"
+
+- name: plan the certificate
+  ansible.builtin.set_fact:
+    crash_cert_make: "{{ crash_cert_now.stdout | trim != crash_san_want | join(',') }}"
+
+- name: the server key and certificate, made when absent, expiring, or not for these names (the key made here)
+  ansible.builtin.shell: |
+    set -e
+    cd {{ crash_tls }}
+    umask 077
+    openssl ecparam -name secp384r1 -genkey -noout -out server.key.new
+    openssl req -new -key server.key.new -subj "/CN={{ crash_dns }}" -out server.csr
+    printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=%s\n' \
+      "{{ crash_san_want | join(',') }}" > server.ext
+    openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -sha384 -days {{ nova_crash_pg_cert_days }} -extfile server.ext -out server.crt.new
+    mv server.key.new server.key && mv server.crt.new server.crt && rm -f server.csr server.ext
+    echo '{{ crash_san_want | join(',') }}' > server.names
+  args: { executable: /bin/bash }
+  when: crash_cert_make | bool and not ansible_check_mode
+  notify: restart crash postgresql
+
+- name: the copies postgres reads (key 0600, certificate 0644, owned by postgres)
+  ansible.builtin.copy: { src: "{{ crash_tls }}/{{ item.f }}", dest: "{{ crash_tls_pg }}/{{ item.f }}", remote_src: true, owner: postgres, group: postgres, mode: "{{ item.m }}" }
+  loop: [{ f: server.key, m: "0600" }, { f: server.crt, m: "0644" }, { f: ca.crt, m: "0644" }]
+  loop_control: { label: "{{ item.f }}" }
+  notify: restart crash postgresql
+  when: not ansible_check_mode
+
+# ---- the server's files ----
+- name: conf.d/nova-crash.conf (a change restarts the cluster)
+  ansible.builtin.template: { src: nova-crash.conf.j2, dest: "{{ crash_conf_dir }}/conf.d/nova-crash.conf", owner: postgres, group: postgres, mode: "0644" }
+  register: crash_conf
+  notify: restart crash postgresql
+
+- name: pg_hba.conf (a change reloads the cluster)
+  ansible.builtin.template: { src: nova-crash-pg-hba.conf.j2, dest: "{{ crash_conf_dir }}/pg_hba.conf", owner: postgres, group: postgres, mode: "0640" }
+  register: crash_hba
+  notify: reload crash postgresql
+
+# ---- pgBackRest: its config, the cipher's passphrase, the repository's host keys, the database's own key ----
+- name: /etc/pgbackrest/pgbackrest.conf
+  ansible.builtin.template: { src: pgbackrest.conf.j2, dest: /etc/pgbackrest/pgbackrest.conf, owner: root, group: postgres, mode: "0640" }
+  register: crash_pgbr_conf
+
+- name: the cipher's passphrase, conf.d/nova-crash-cipher.conf (from the file made above; never a log)
+  ansible.builtin.shell: |
+    set -e
+    f=/etc/pgbackrest/conf.d/nova-crash-cipher.conf
+    want=$(printf '[global]\nrepo1-cipher-pass=%s\n' "$(tr -d '\n' < {{ nova_crash_pg_dir }}/backup-cipher.pass)")
+    if [ -f "$f" ] && [ "$(cat "$f")" = "$want" ]; then exit 0; fi
+    umask 027; printf '%s\n' "$want" > "$f.new" && chown root:postgres "$f.new" && chmod 0640 "$f.new" && mv "$f.new" "$f" && echo written
+  args: { executable: /bin/bash }
+  register: crash_cipher_conf
+  changed_when: crash_cipher_conf.stdout == 'written'
+  no_log: true
+  when: not ansible_check_mode
+
+- name: the passphrase file was written (the cause redacted)
+  ansible.builtin.assert:
+    that: crash_cipher_conf is skipped or crash_cipher_conf.rc == 0
+    fail_msg: "CRASH-PG FAIL {{ inventory_hostname }}: /etc/pgbackrest/conf.d/nova-crash-cipher.conf could not be written (rc={{ crash_cipher_conf.rc | default('?') }})"
+    quiet: true
+
+- name: the repository's host keys (given, never learnt)
+  ansible.builtin.copy:
+    dest: /etc/pgbackrest/nova-crash-backup.known_hosts
+    content: "{{ nova_crash_backup_known_hosts | join('\n') }}\n"
+    owner: root
+    group: postgres
+    mode: "0644"
+
+- name: the database's own key for the repository (ed25519, made here as postgres; only its public half is shown)
+  ansible.builtin.command: "sudo -n -u postgres ssh-keygen -q -t ed25519 -N '' -C 'postgres@{{ inventory_hostname }} crash-postgres backup' -f {{ crash_backup_key }}"
+  args: { creates: "{{ crash_backup_key }}" }
+
+- name: its public half
+  ansible.builtin.command: "cat {{ crash_backup_key }}.pub"
+  register: crash_backup_pub
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+# ---- running, at boot; the restart or reload now, so the roles below are proven with the new files ----
+- name: running
+  ansible.builtin.systemd_service: { name: "{{ crash_unit }}", state: started }
+
+- name: the umbrella unit is enabled (it starts every auto cluster at boot)
+  ansible.builtin.systemd_service: { name: postgresql, enabled: true }
+
+- name: any restart or reload, now
+  ansible.builtin.meta: flush_handlers
+
+# ---- roles and database: read the server, change only what differs ----
+- name: the roles the server has (name|login)
+  ansible.builtin.shell: |
+    {{ crash_psql }} -d postgres <<'SQL'
+    select rolname || '|' || rolcanlogin::char from pg_roles where rolname in ('{{ crash_roles | map(attribute='name') | join("','") }}') order by 1;
+    SQL
+  register: crash_roles_read
+  changed_when: false
+  check_mode: false
+
+- name: create or alter the roles whose attributes differ
+  ansible.builtin.command: >-
+    {{ crash_psql }} -d postgres -c "{{ 'CREATE' if line | length == 0 else 'ALTER' }} ROLE {{ item.name }} WITH
+    {{ 'LOGIN' if item.login else 'NOLOGIN' }} NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+  vars:
+    line: "{{ crash_roles_read.stdout_lines | select('match', '^' ~ item.name ~ '\\|') | list }}"
+  loop: "{{ crash_roles }}"
+  loop_control: { label: "{{ item.name }}" }
+  when: line | length == 0 or line[0] != item.name ~ '|' ~ ('t' if item.login else 'f')
+
+- name: the memberships (crash_migrate and crash_maint in crash_owner)
+  ansible.builtin.shell: |
+    {{ crash_psql }} -d postgres <<'SQL'
+    select count(*) from pg_auth_members m where m.member = '{{ item.name }}'::regrole and m.roleid = '{{ item.member_of }}'::regrole;
+    SQL
+  loop: "{{ crash_roles | selectattr('member_of') | list }}"
+  loop_control: { label: "{{ item.name }} in {{ item.member_of }}" }
+  register: crash_member_read
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: grant the memberships that are missing
+  ansible.builtin.command: "{{ crash_psql }} -d postgres -c \"GRANT {{ item.item.member_of }} TO {{ item.item.name }}\""
+  loop: "{{ crash_member_read.results | default([]) }}"
+  loop_control: { label: "{{ item.item.name }} in {{ item.item.member_of }}" }
+  when: item.stdout | default('0') != '1'
+
+- name: the databases (name|owner)
+  ansible.builtin.shell: |
+    {{ crash_psql }} -d postgres <<'SQL'
+    select datname || '|' || pg_get_userbyid(datdba) from pg_database where datname in ('{{ nova_crash_pg_db }}', '{{ nova_crash_backup_canary_db }}') order by 1;
+    SQL
+  register: crash_db_read
+  changed_when: false
+  check_mode: false
+
+- name: "the database {{ nova_crash_pg_db }}, owned by crash_owner"
+  ansible.builtin.command: >-
+    {{ crash_psql }} -d postgres -c "{{ ('CREATE DATABASE ' ~ nova_crash_pg_db ~ ' OWNER crash_owner ENCODING UTF8 TEMPLATE template0')
+    if (crash_db_read.stdout_lines | select('match', '^' ~ nova_crash_pg_db ~ '\\|') | list | length == 0)
+    else ('ALTER DATABASE ' ~ nova_crash_pg_db ~ ' OWNER TO crash_owner') }}"
+  when: (nova_crash_pg_db ~ '|crash_owner') not in crash_db_read.stdout_lines
+
+- name: "connect to {{ nova_crash_pg_db }}: the login roles only (PUBLIC's default taken back)"
+  ansible.builtin.shell: |
+    {{ crash_psql }} -d postgres <<'SQL'
+    REVOKE ALL ON DATABASE {{ nova_crash_pg_db }} FROM PUBLIC;
+    GRANT CONNECT ON DATABASE {{ nova_crash_pg_db }} TO {{ crash_roles | selectattr('login') | map(attribute='name') | join(', ') }};
+    SQL
+  register: crash_connect
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: "the canary database {{ nova_crash_backup_canary_db }} (postgres's; the backup stamps it, the restore test reads it)"
+  ansible.builtin.shell: |
+    set -e
+    {{ crash_psql }} -d postgres -c "select 1 from pg_database where datname = '{{ nova_crash_backup_canary_db }}'" | grep -q 1 \
+      || { {{ crash_psql }} -d postgres -c "CREATE DATABASE {{ nova_crash_backup_canary_db }} OWNER postgres"; echo made; }
+    {{ crash_psql }} -d {{ nova_crash_backup_canary_db }} -c "CREATE TABLE IF NOT EXISTS canary (id int PRIMARY KEY, stamp timestamptz NOT NULL); REVOKE ALL ON DATABASE {{ nova_crash_backup_canary_db }} FROM PUBLIC"
+  args: { executable: /bin/bash }
+  register: crash_canary
+  changed_when: "'made' in crash_canary.stdout"
+  when: not ansible_check_mode
+
+# ---- passwords: proven over the tailnet address with TLS; set only where the proof fails (file to stdin, never argv) ----
+- name: each login role answers with its file's password over TLS on the tailnet address
+  ansible.builtin.shell: "PGPASSWORD=\"$(tr -d '\\n' < {{ nova_crash_pg_dir }}/{{ item.name }}.pass)\" PGSSLMODE=require PGCONNECT_TIMEOUT=5 psql -X -w -qAt -h {{ crash_listen[0] }} -p {{ nova_crash_pg_port }} -U {{ item.name }} -d {{ nova_crash_pg_db }} -c 'select 1'"
+  loop: "{{ crash_roles | selectattr('login') | list }}"
+  loop_control: { label: "{{ item.name }}" }
+  register: crash_pw_test
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+- name: set the password of each role whose proof failed
+  ansible.builtin.shell: |
+    set -o pipefail
+    printf "ALTER ROLE %s WITH PASSWORD '%s';\n" "{{ item.item.name }}" "$(tr -d '\n' < {{ nova_crash_pg_dir }}/{{ item.item.name }}.pass)" | {{ crash_psql }} -d postgres
+  args: { executable: /bin/bash }
+  loop: "{{ crash_pw_test.results }}"
+  loop_control: { label: "{{ item.item.name }}" }
+  when: item.rc != 0
+  no_log: true
+  register: crash_pw_set
+  failed_when: false
+
+- name: every password was set (the cause redacted)
+  ansible.builtin.assert:
+    that: crash_pw_test.results | length == crash_roles | selectattr("login") | list | length and crash_pw_set.results | map(attribute='rc', default=0) | select('ne', 0) | list | length == 0
+    fail_msg: "CRASH-PG FAIL {{ inventory_hostname }}: ALTER ROLE failed for {{ crash_pw_set.results | rejectattr('rc', 'undefined') | rejectattr('rc', 'equalto', 0) | map(attribute='item.item.name') | join(',') }}"
+    quiet: true
+
+# ---- the nightly backup ----
+- name: the backup script
+  ansible.builtin.template: { src: nova-crash-pg-backup.j2, dest: /usr/local/sbin/nova-crash-pg-backup, owner: root, group: root, mode: "0755" }
+
+- name: the backup unit and timer
+  ansible.builtin.template: { src: "{{ item }}.j2", dest: "/etc/systemd/system/{{ item }}", owner: root, group: root, mode: "0644" }
+  loop: [nova-crash-pg-backup.service, nova-crash-pg-backup.timer]
+  register: crash_units
+
+- name: the timer, enabled and started
+  ansible.builtin.systemd_service: { name: nova-crash-pg-backup.timer, enabled: true, state: started, daemon_reload: "{{ crash_units is changed }}" }
+  when: not ansible_check_mode
+
+# ---- the repository: the stanza made once, then pgBackRest's own check (WAL reaches the repository) ----
+- name: the repository's answer (pgbackrest info, as postgres)
+  ansible.builtin.command: "sudo -n -u postgres pgbackrest --stanza={{ nova_crash_backup_stanza }} --output=json info"
+  register: crash_info
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: the repository, parsed
+  ansible.builtin.set_fact:
+    crash_stanza: "{{ ((crash_info.stdout | from_json)[0] | default({})) if (crash_info.rc == 0 and crash_info.stdout | trim is match('^\\[')) else {} }}"
+
+# status 0 ok, 1 missing stanza path, 2 no valid backups, 3 missing stanza data; anything else (99: the repository did
+# not answer) is a gap
+- name: the repository answered
+  ansible.builtin.set_fact:
+    crash_repo_ok: "{{ (crash_stanza.status.code | default(-1)) in [0, 1, 2, 3] }}"
+
+- name: the stanza, made where the repository has none
+  ansible.builtin.command: "sudo -n -u postgres pgbackrest --stanza={{ nova_crash_backup_stanza }} stanza-create"
+  register: crash_stanza_create
+  when: crash_repo_ok and (crash_stanza.status.code | default(-1)) in [1, 3] and not ansible_check_mode
+  failed_when: false
+
+- name: pgBackRest's check (archive_command delivers a WAL segment to the repository)
+  ansible.builtin.command: "sudo -n -u postgres pgbackrest --stanza={{ nova_crash_backup_stanza }} check"
+  register: crash_check
+  changed_when: false
+  failed_when: false
+  when: crash_repo_ok and not ansible_check_mode
+
+- name: the first full backup, where the repository has none yet
+  ansible.builtin.systemd_service: { name: nova-crash-pg-backup.service, state: started }
+  register: crash_first_backup
+  failed_when: false
+  when: crash_repo_ok and not ansible_check_mode and (crash_check.rc | default(1)) == 0 and (crash_stanza.backup | default([]) | length) == 0
+
+- name: the last backup's status line
+  ansible.builtin.command: "cat {{ nova_crash_pg_dir }}/backup/status"
+  register: crash_backup_status
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# ---- proofs on this machine: TLS 1.3 with the post-quantum group, nothing listening but the tailnet ----
+- name: the TLS handshake a client gets (openssl, the post-quantum group asked first)
+  ansible.builtin.shell: >-
+    openssl s_client -connect {{ crash_listen[0] }}:{{ nova_crash_pg_port }} -starttls postgres -tls1_3
+    -groups {{ nova_crash_pg_ssl_groups }} -servername {{ crash_dns }} -verify_return_error -CAfile {{ crash_tls }}/ca.crt
+    -verify_hostname {{ crash_dns }} </dev/null 2>&1 | grep -E -o 'Negotiated TLS1.3 group: [A-Za-z0-9]+|New, TLSv1.3|Verify return code: [0-9]+' | sort -u | tr '\n' ';'
+  register: crash_tls_proof
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: what listens on the PostgreSQL port
+  ansible.builtin.shell: "ss -Hltn 'sport = :{{ nova_crash_pg_port }}' | awk '{print $4}' | sort | tr '\\n' ' '"
+  register: crash_ss
+  changed_when: false
+  check_mode: false
+
+- name: what is wrong
+  ansible.builtin.set_fact:
+    crash_gaps: >-
+      {{ ([] if crash_ss.stdout | trim | length > 0 and (crash_ss.stdout.split() | reject('match', '^(100\\.|\\[fd7a:)') | list | length == 0) else ['listens on ' ~ (crash_ss.stdout | trim or 'nothing')])
+       + ([] if 'X25519MLKEM768' in crash_tls_proof.stdout and 'TLSv1.3' in crash_tls_proof.stdout and 'Verify return code: 0' in crash_tls_proof.stdout else ['tls: ' ~ crash_tls_proof.stdout])
+       + ([] if crash_repo_ok else ['the repository does not answer (authorize ' ~ (crash_backup_pub.stdout | default('?')) ~ ' for ' ~ nova_crash_backup_sftp_user ~ '): ' ~ (crash_info.stderr | default('') | trim | truncate(300))])
+       + ([] if not crash_repo_ok or (crash_check.rc | default(0)) == 0 else ['pgbackrest check rc=' ~ crash_check.rc ~ ': ' ~ ((crash_check.stdout_lines | default([])) + (crash_check.stderr_lines | default([]))) | select('search', 'ERROR') | first | default('') | truncate(300)])
+       + ([] if crash_first_backup is skipped or (crash_backup_status.stdout | default('')) is match('^BACKUP OK') else ['first backup failed: ' ~ (crash_backup_status.stdout | default('no status'))]) }}
+
+- name: the receipt
+  ansible.builtin.debug:
+    msg: >-
+      {% if ansible_check_mode %}CRASH-PG CHECK {{ inventory_hostname }} (check: nothing changed)
+      {% elif crash_gaps | length == 0 %}CRASH-PG OK {{ inventory_hostname }} version={{ nova_crash_pg_version }} db={{ nova_crash_pg_db }}
+      listen={{ crash_listen | join(',') }}:{{ nova_crash_pg_port }} tls={{ crash_tls_proof.stdout | trim }} roles={{ crash_roles | length }}
+      repo={{ nova_crash_backup_sftp_user }}@{{ nova_crash_backup_sftp_host }}:{{ nova_crash_backup_repo_path }} backup={{ crash_backup_status.stdout | default('none') }}
+      {% else %}CRASH-PG FAIL {{ inventory_hostname }} {{ crash_gaps | join('; ') }}{% endif %}
+      backup-key={{ crash_backup_pub.stdout | default('?') }}
+
+- name: a run with a gap is red, after the receipt
+  ansible.builtin.assert:
+    that: crash_gaps | length == 0
+    fail_msg: "CRASH-PG FAIL {{ inventory_hostname }} {{ crash_gaps | join('; ') }}"
+    quiet: true
+  when: not ansible_check_mode

@@ -18,6 +18,9 @@
 #   nova-fleet push-guard -- -e @<vars file>
 - name: each seat login's git pre-push hook
   hosts: bench:runner:services   # where install puts nova-fleet, which the hook runs; a managed machine (group managed) has none
+  pre_tasks:
+    - name: a service-only machine is refused before anything (roles/service-only)
+      ansible.builtin.include_role: { name: service-only }
   gather_facts: true
   gather_subset: [min]
   become: false

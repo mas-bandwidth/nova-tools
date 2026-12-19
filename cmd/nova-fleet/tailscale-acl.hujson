@@ -21,6 +21,8 @@
 	//   tag:uptime   the uptime monitor: Gatus and ntfy; reaches only what it checks
 	//   tag:virtualgo  the Virtual Go game backend (virtualgo), which serves virtualgo.net itself; no grant names it as a
 	//                  destination (web's forwarder to its :40201 listener was retired 2026-12-17)
+	//   tag:crash-db  the crash backend's PostgreSQL (crash-postgres.yml; foundation docs/design/crash-storage.md 2.1): its port
+	//                5432 is reached by the control node alone until the crash binaries' hosts get a tag of their own
 	// People are named once, in groups; no rule names a person.
 	"groups": {
 		// Patrick, Glenn's cofounder at Robot Game Developers (Glenn, 2026-12-14): git-robot, hetzner1 and hetzner2, nothing else.
@@ -43,6 +45,7 @@
 		"tag:uptime":    ["autogroup:admin"],
 		"tag:virtualgo": ["autogroup:admin"],
 		"tag:ci-runner": ["autogroup:admin"],
+		"tag:crash-db":  ["autogroup:admin"],
 	},
 
 	"grants": [
@@ -54,6 +57,9 @@
 		{"src": ["tag:nova"], "dst": ["tag:control", "tag:runner", "tag:robot", "tag:git", "tag:infra"], "ip": ["*"]},
 		// The control node drives every machine (Ansible over sshd) and reaches the managed hosts' services.
 		{"src": ["tag:control"], "dst": ["tag:runner", "tag:robot", "tag:git", "tag:infra", "tag:nova"], "ip": ["*"]},
+		// The crash database (tag:crash-db, beside its tag:infra): PostgreSQL from the control node (the play's proof, migrations by
+		// hand). The crash binaries' hosts are not deployed yet: their grant comes with their tag (2026-12-19).
+		{"src": ["tag:control"], "dst": ["tag:crash-db"], "ip": ["tcp:5432"]},
 		// Runners and sprint workers reach the bus (redis) and the sprint store (postgres) on the control node; nothing else there.
 		{"src": ["tag:runner", "tag:robot"], "dst": ["tag:control"], "ip": ["tcp:6379", "tcp:5432"]},
 		// Bench logins and the per-org git caches: git-gate over sshd; Forgejo HTTPS (and Forgejo runners). Both git hosts.
@@ -110,12 +116,12 @@
 		{
 			"src": "tag:virtualgo",
 			"accept": ["tag:git-mas:22"],
-			"deny": ["tag:git-mas:443", "tag:git-mas:2222", "tag:git-robot:22", "tag:control:22", "tag:runner:22"],
+			"deny": ["tag:crash-db:5432", "tag:git-mas:443", "tag:git-mas:2222", "tag:git-robot:22", "tag:control:22", "tag:runner:22"],
 		},
 		{
 			"src": "pdoane2@gmail.com",
 			"accept": ["tag:git-robot:22", "tag:git-robot:443", "tag:git-robot:2222", "tag:cofounders:22", "tag:cofounders:443", "tag:cofounders:40000"],
-			"deny": [
+			"deny": ["tag:crash-db:5432", 
 				"tag:control:22", "tag:control:443", "tag:control:5432", "tag:control:6379",
 				"tag:git-mas:22", "tag:git-mas:443", "tag:git-mas:2222",
 				"tag:infra:22", "tag:infra:25", "tag:infra:443", "tag:infra:993",
@@ -126,12 +132,12 @@
 		{
 			"src": "tag:ci-runner",
 			"accept": ["tag:git-robot:8099"],
-			"deny": ["tag:git-mas:8099", "tag:control:22"],
+			"deny": ["tag:crash-db:5432", "tag:git-mas:8099", "tag:control:22"],
 		},
 		{
 			"src": "tag:runner",
 			"accept": ["tag:control:6379", "tag:control:5432", "tag:git:22", "tag:git:443", "tag:nova:8096", "tag:inky:8097", "tag:monitor:3100", "tag:uptime:8080"],
-			"deny": [
+			"deny": ["tag:crash-db:5432", 
 				"tag:git-robot:8099",
 				"tag:control:22", "tag:control:8080", "tag:control:9100", "tag:control:5000", "tag:control:7000",
 				"tag:runner:22", "tag:runner:2022", "tag:runner:5432", "tag:runner:6379", "tag:runner:8080", "tag:runner:9100",
@@ -147,34 +153,34 @@
 		{
 			"src": "tag:robot",
 			"accept": ["tag:git-robot:22", "tag:git-robot:443", "tag:control:6379"],
-			"deny": ["tag:git-mas:22", "tag:git-mas:443", "tag:git-mas:2222", "tag:control:22", "tag:runner:22"],
+			"deny": ["tag:crash-db:5432", "tag:git-mas:22", "tag:git-mas:443", "tag:git-mas:2222", "tag:control:22", "tag:runner:22"],
 		},
 		{
 			"src": "tag:web-publish",
 			"accept": ["tag:git-mas:22"],
-			"deny": ["tag:virtualgo:22", "tag:virtualgo:40201", "tag:virtualgo:40200", "tag:virtualgo:40100", "tag:git-mas:443", "tag:git-mas:2222", "tag:git-robot:22", "tag:control:22", "tag:control:5432", "tag:control:6379", "tag:runner:22", "tag:infra:22", "tag:nova:22"],
+			"deny": ["tag:crash-db:5432", "tag:virtualgo:22", "tag:virtualgo:40201", "tag:virtualgo:40200", "tag:virtualgo:40100", "tag:git-mas:443", "tag:git-mas:2222", "tag:git-robot:22", "tag:control:22", "tag:control:5432", "tag:control:6379", "tag:runner:22", "tag:infra:22", "tag:nova:22"],
 		},
 		{
 			"src": "tag:git",
-			"deny": ["tag:control:22", "tag:control:5432", "tag:control:6379", "tag:runner:22", "tag:infra:22", "tag:git:22", "tag:nova:22"],
+			"deny": ["tag:crash-db:5432", "tag:control:22", "tag:control:5432", "tag:control:6379", "tag:runner:22", "tag:infra:22", "tag:git:22", "tag:nova:22"],
 		},
 		{
 			"src": "tag:infra",
-			"deny": ["tag:control:22", "tag:control:5432", "tag:control:6379", "tag:runner:22", "tag:infra:22", "tag:git:22", "tag:nova:22"],
+			"deny": ["tag:crash-db:5432", "tag:control:22", "tag:control:5432", "tag:control:6379", "tag:runner:22", "tag:infra:22", "tag:git:22", "tag:nova:22"],
 		},
 		{
 			"src": "tag:control",
-			"accept": ["tag:runner:22", "tag:runner:2022", "tag:git:22", "tag:infra:22", "tag:nova:22"],
+			"accept": ["tag:crash-db:5432", "tag:runner:22", "tag:runner:2022", "tag:git:22", "tag:infra:22", "tag:nova:22"],
 		},
 		{
 			"src": "tag:uptime",
 			"accept": ["tag:git:22", "tag:git:443", "tag:monitor:443", "tag:infra:80", "tag:infra:443", "tag:control:6379", "tag:control:5432"],
-			"deny": ["tag:control:22", "tag:runner:22", "tag:infra:22", "tag:git:2222", "tag:runner:9100", "tag:nova:22", "tag:nova:8096", "tag:infra:25", "tag:virtualgo:40201"],
+			"deny": ["tag:crash-db:5432", "tag:control:22", "tag:runner:22", "tag:infra:22", "tag:git:2222", "tag:runner:9100", "tag:nova:22", "tag:nova:8096", "tag:infra:25", "tag:virtualgo:40201"],
 		},
 		{
 			"src": "tag:monitor",
 			"accept": ["tag:control:8080", "tag:control:9100", "tag:runner:9100"],
-			"deny": ["tag:control:22", "tag:runner:22", "tag:git:2222"],
+			"deny": ["tag:crash-db:5432", "tag:control:22", "tag:runner:22", "tag:git:2222"],
 		},
 	],
 }

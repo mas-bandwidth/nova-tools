@@ -1,0 +1,98 @@
+#!/bin/bash
+# /usr/local/sbin/nova-crash-restore-test: managed by Ansible (fleet/crash-postgres.yml). Run as {{ nova_crash_restore_user }} by
+# nova-crash-restore-test.service ({{ nova_crash_restore_on_calendar }}). A backup that has not been restored is not counted
+# as a backup (foundation docs/design/crash-storage.md 2.1), so every night:
+#   1. the latest full backup of stanza {{ nova_crash_backup_stanza }} is restored from the repository (read-only login)
+#      into a fresh directory, to the end of that backup (--type=immediate), WAL fetched from the repository;
+#   2. a throwaway cluster is started on it: a unix socket in that directory, port {{ nova_crash_restore_port }}, no TCP
+#      address, no archiving, local trust (the directory is this login's alone);
+#   3. checks: recovery ends; database {{ nova_crash_backup_canary_db }} holds the stamp the backup wrote just before it
+#      started; the stamp is no older than {{ nova_crash_restore_max_age_hours }} h; every table of every database
+#      reads whole (count(*)); where crashstore is installed, `crashstore migrate --check` on {{ nova_crash_pg_db }};
+#   4. the cluster is stopped and the directory removed, pass or fail.
+# The outcome: {{ nova_crash_restore_dir }}/status.json and one line in the journal (RESTORE-TEST OK|FAIL ...). With
+# {{ nova_crash_restore_dir }}/push.conf (url, endpoint) and push.header (an Authorization line), the result is pushed to that
+# Gatus external endpoint, as nova-security-check pushes its own, so a failed or missed test reads red there.
+set -uo pipefail
+D={{ nova_crash_restore_dir }}
+CONF=$D/pgbackrest.conf
+BIN=/usr/lib/postgresql/{{ nova_crash_pg_version }}/bin
+PORT={{ nova_crash_restore_port }}
+STANZA={{ nova_crash_backup_stanza }}
+RUN=$D/run
+started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+label="" stamp="" age="" tables=0 rows=0 detail=""
+
+stop() {
+  if [ -f "$RUN/data/postmaster.pid" ]; then "$BIN/pg_ctl" -D "$RUN/data" -m immediate -w -t 60 stop >/dev/null 2>&1; fi
+  rm -rf "$RUN"
+}
+finish() {   # finish <ok|fail> <detail>
+  local ok=$1; detail=$2
+  stop
+  printf '{"status":"%s","at":"%s","backup":"%s","canary_stamp":"%s","canary_age_s":"%s","tables":%d,"rows":%d,"detail":"%s"}\n' \
+    "$ok" "$started" "$label" "$stamp" "$age" "$tables" "$rows" "${detail//\"/\'}" > "$D/status.json.tmp" && mv -f "$D/status.json.tmp" "$D/status.json"
+  echo "RESTORE-TEST $( [ "$ok" = ok ] && echo OK || echo FAIL ) backup=$label canary=$stamp age_s=$age tables=$tables rows=$rows $detail"
+  if [ -r "$D/push.conf" ] && [ -r "$D/push.header" ]; then
+    url=$(awk '$1 == "url" { print $2 }' "$D/push.conf"); endpoint=$(awk '$1 == "endpoint" { print $2 }' "$D/push.conf")
+    enc=$(printf '%s' "$detail" | jq -sRr @uri)
+    curl -fsS -m 20 -X POST -H "@$D/push.header" "${url%/}/api/v1/endpoints/$endpoint/external?success=$( [ "$ok" = ok ] && echo true || echo false )&error=$enc" >/dev/null \
+      || echo "RESTORE-TEST push to $endpoint failed" >&2
+  fi
+  [ "$ok" = ok ]; exit $?
+}
+psql_() { "$BIN/psql" -X -qAt -v ON_ERROR_STOP=1 -h "$RUN" -p "$PORT" -U postgres "$@"; }
+
+rm -rf "$RUN"; mkdir -m 0700 "$RUN" || finish fail "cannot make $RUN"
+info=$(pgbackrest --config="$CONF" --stanza="$STANZA" --output=json info) || finish fail "pgbackrest info failed"
+label=$(jq -r '.[0].backup | map(select(.type == "full")) | last | .label // empty' <<<"$info")
+bstart=$(jq -r '.[0].backup | map(select(.type == "full")) | last | .timestamp.start // empty' <<<"$info")
+[ -n "$label" ] && [ -n "$bstart" ] || finish fail "no full backup in the repository"
+
+pgbackrest --config="$CONF" --stanza="$STANZA" --pg1-path="$RUN/data" --set="$label" --type=immediate \
+  --target-action=promote restore >"$RUN/restore.log" 2>&1 || finish fail "pgbackrest restore rc=$?: $(tail -1 "$RUN/restore.log")"
+
+# The data directory holds no postgresql.conf (Debian keeps it in /etc): the throwaway cluster gets its own.
+cat > "$RUN/data/postgresql.conf" <<CONF
+listen_addresses = ''
+port = $PORT
+unix_socket_directories = '$RUN'
+archive_mode = off
+ssl = off
+shared_buffers = 128MB
+max_connections = 20
+hba_file = '$RUN/data/pg_hba.conf'
+ident_file = '$RUN/data/pg_ident.conf'
+CONF
+printf 'local all all trust\n' > "$RUN/data/pg_hba.conf"
+: > "$RUN/data/pg_ident.conf"
+"$BIN/pg_ctl" -D "$RUN/data" -l "$RUN/postgres.log" -w -t 900 start >/dev/null || finish fail "the restored cluster did not start: $(tail -1 "$RUN/postgres.log")"
+for _ in $(seq 1 300); do
+  [ "$(psql_ -d postgres -c 'select pg_is_in_recovery()' 2>/dev/null)" = f ] && break
+  sleep 2
+done
+[ "$(psql_ -d postgres -c 'select pg_is_in_recovery()')" = f ] || finish fail "recovery did not end"
+
+stamp=$(psql_ -d {{ nova_crash_backup_canary_db }} -c "select to_char(stamp at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') from canary where id = 1") || finish fail "no canary database or row"
+sepoch=$(psql_ -d {{ nova_crash_backup_canary_db }} -c "select extract(epoch from stamp)::bigint from canary where id = 1")
+[ -n "$sepoch" ] || finish fail "the canary row is empty"
+age=$(( $(date -u +%s) - sepoch ))
+[ "$sepoch" -le "$bstart" ] || finish fail "the canary ($stamp) is newer than the backup's start ($bstart): not this backup"
+[ $(( bstart - sepoch )) -le 3600 ] || finish fail "the canary ($stamp) is over an hour older than the backup's start: the stamp failed"
+[ "$age" -le $(( {{ nova_crash_restore_max_age_hours }} * 3600 )) ] || finish fail "the latest backup is ${age}s old (over {{ nova_crash_restore_max_age_hours }} h)"
+
+for db in $(psql_ -d postgres -c "select datname from pg_database where datallowconn and not datistemplate order by 1"); do
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    n=$(psql_ -d "$db" -c "select count(*) from $rel") || finish fail "$db: $rel does not read"
+    tables=$((tables + 1)); rows=$((rows + n))
+  done < <(psql_ -d "$db" -c "select format('%I.%I', schemaname, relname) from pg_stat_user_tables order by 1") || finish fail "$db: its tables could not be listed"
+done
+if command -v crashstore >/dev/null 2>&1; then
+  crashstore migrate --check --store "host=$RUN port=$PORT user=postgres dbname={{ nova_crash_pg_db }} sslmode=disable" >"$RUN/migrate.log" 2>&1 \
+    || finish fail "crashstore migrate --check: $(tail -1 "$RUN/migrate.log")"
+  detail="migrate-check=ok"
+else
+  detail="migrate-check=absent (crashstore not installed here yet)"
+fi
+finish ok "$detail"

@@ -203,7 +203,7 @@ func TestAILoginsHoldEveryLoginsKeysToTheRecord(t *testing.T) {
 // by name, and its keys are still held to the record, with a receipt line of its own.
 func TestAILoginsNeverOnAMachineThatMayHaveNone(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, []any{"virtualgo", "uptime"}, aiLoginsDefaults(t)["nova_ai_logins_never"])
+	assert.Equal(t, []any{"virtualgo", "uptime", "crash"}, aiLoginsDefaults(t)["nova_ai_logins_never"])
 	all, order := aiLoginsTasks(t)
 	gets := all["what this machine gets"]["ansible.builtin.set_fact"].(map[string]any)
 	assert.Equal(t, "{{ inventory_hostname in nova_ai_logins_never }}", gets["ai_logins_never"])

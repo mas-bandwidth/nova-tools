@@ -35,6 +35,9 @@
 #   nova-fleet trial-assets -- -e nova_trial_parts=coursier -l bench     (the coursier cache alone: no commit)
 - name: what schema's benchmark trial walls read, on each bench
   hosts: bench
+  pre_tasks:
+    - name: a service-only machine is refused before anything (roles/service-only)
+      ansible.builtin.include_role: { name: service-only }
   gather_facts: true
   gather_subset: [min]
   environment:

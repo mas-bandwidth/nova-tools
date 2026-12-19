@@ -1,0 +1,6 @@
+---
+- name: restart crash postgresql
+  ansible.builtin.systemd_service: { name: "postgresql@{{ nova_crash_pg_version }}-{{ nova_crash_pg_cluster }}", state: restarted }
+
+- name: reload crash postgresql
+  ansible.builtin.systemd_service: { name: "postgresql@{{ nova_crash_pg_version }}-{{ nova_crash_pg_cluster }}", state: reloaded }

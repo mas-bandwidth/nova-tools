@@ -70,6 +70,9 @@
 # restarted=<names> (would-restart=<names> under --check).
 - name: service units from the service records
   hosts: bench:runner:services   # the fleet's workers, never all: a managed machine (group managed: roles -, no runners) runs no unit (D13, 2026-11-07)
+  pre_tasks:
+    - name: a service-only machine is refused before anything (roles/service-only)
+      ansible.builtin.include_role: { name: service-only }
   gather_facts: true
   gather_subset: [min]
   vars:

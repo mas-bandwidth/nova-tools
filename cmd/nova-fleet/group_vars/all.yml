@@ -415,6 +415,11 @@ nova_ai_git_domain: robotgamedevelopers.ai
 #   relay_port  587
 #   domains     the recipient domains the relay sends to; every other recipient is refused (error transport)
 #   alert_to    the load watch's recipients (roles/load-watch); none: no load watch
+# The service-only machines (roles/service-only): each serves one thing and is never a CI runner, a sprint worker, a
+# bench, a seat or a home for AI logins; the plays that make those refuse them by name. virtualgo: the Virtual Go game
+# backend; uptime: the uptime monitor; crash: the crash backend's PostgreSQL (crash-postgres.yml; the owner, 2026-12-19).
+nova_service_only_hosts: [virtualgo, uptime, crash]
+
 nova_mail_relay:
   virtualgo:
     sender: alerts@virtualgo.net

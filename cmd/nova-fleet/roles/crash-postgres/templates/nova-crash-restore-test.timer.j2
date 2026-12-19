@@ -1,0 +1,11 @@
+# /etc/systemd/system/nova-crash-restore-test.timer: managed by Ansible (fleet/crash-postgres.yml).
+# {{ nova_crash_restore_on_calendar }}, after the backup ({{ nova_crash_backup_on_calendar }}); Persistent catches up a missed run.
+[Unit]
+Description=nova-crash-restore-test ({{ nova_crash_restore_on_calendar }})
+
+[Timer]
+OnCalendar={{ nova_crash_restore_on_calendar }}
+Persistent=true
+
+[Install]
+WantedBy=timers.target
