@@ -1,7 +1,7 @@
 ------------------------------ MODULE JobCgroup ------------------------------
 (***************************************************************************)
 (* The forgejo-runner role's job shim (roles/forgejo-runner/files/         *)
-(* forgejo-job-shim.sh): each step of a job, as it starts, moves itself    *)
+(* forgejo-job-shim.py): each step of a job, as it starts, moves itself    *)
 (* into its job's own cgroup under the runner's delegated cgroup, with the *)
 (* job's memory limit. Shims of different jobs run at once.                *)
 (*                                                                         *)

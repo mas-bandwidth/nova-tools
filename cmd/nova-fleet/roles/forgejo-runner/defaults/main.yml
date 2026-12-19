@@ -47,7 +47,7 @@ forgejo_runner_darwin_path: /opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
 forgejo_runner_nice: 5
 # A become task on a Mac starts in / (the github-runner role's reason: the ssh login's home is 0750).
 ansible_become_exe: "{{ 'cd / && sudo' if (ansible_facts['system'] | default('')) == 'Darwin' else 'sudo' }}"
-# Linux: each job in a memory cgroup of its own (files/forgejo-job-shim.sh, which leads the runner's PATH): memory.max
+# Linux: each job in a memory cgroup of its own (files/forgejo-job-shim.py, which leads the runner's PATH): memory.max
 # this many MiB, no swap, memory.oom.group 1, so a job past it is OOM-killed whole and the runner and the other jobs go
 # on. The unit is delegated (Delegate=yes, the daemon in its own leaf "runner" by DelegateSubgroup=), its MemoryMax is
 # forgejo_runner_memory_percent of the machine and its MemoryHigh is never set: with no swap, a MemoryHigh throttles the
@@ -60,6 +60,10 @@ forgejo_runner_memory_percent: 65
 # is what fits: (MemoryMax - this) / forgejo_runner_job_memory_mib jobs. forgejo_runner_capacity 0 takes that number; a
 # capacity above it is refused (the jobs' limits would add up past the unit's).
 forgejo_runner_daemon_memory_mib: 1024
+# Linux: the runner's threads each job is given. The capacity is at most the runner's threads (its kit unit's
+# AllowedCPUs, else the machine's) over this; 0 leaves the capacity to memory alone. Jobs that each start a JVM per CPU
+# (TLC trace checks) ran past the 2-minute rule four at once on amd-3's 8 threads; at 6 threads a job they take 15-50 s.
+forgejo_runner_threads_per_job: 0
 # Linux, with job memory: the programs a step starts by name that the shim leads on PATH (each a link to it).
 forgejo_runner_job_shims: [bash, sh, node, python3, python]
 # Linux: adopt the layer-2b kit's runner instead of the play's own (forgejo-runner-<instance>.service, run as the login

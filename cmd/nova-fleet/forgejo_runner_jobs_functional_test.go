@@ -64,15 +64,28 @@ func TestFunctionalForgejoRunnerMemory(t *testing.T) {
 	vars["fj_unit"] = "forgejo-runner-rgd"
 	vars["fj_meminfo"] = map[string]any{"stdout": "{{ test_mib }}"}
 	vars["test_mib"] = "31322" // amd-2 and amd-3: MemTotal 32074416 kB
+	vars["fj_nproc"] = map[string]any{"stdout": "16"}
 	var tasks []map[string]any
-	for _, name := range []string{"The unit's memory", "Require room", "The capacity", "Report the memory"} {
+	for _, name := range []string{"The unit's memory", "The runner's threads", "The threads' fit", "Require room", "The capacity", "Report the memory"} {
 		tasks = append(tasks, roleTask(t, memory, name))
 	}
 	run := forgejoPlay(t, t.TempDir(), vars, tasks)
 	// 31322 MiB * 65% = 20359; less 1024 for the runner = 19335; / 6144 = 3 jobs
-	require.Contains(t, run(true), "machine=31322M unit MemoryMax=20359M MemoryHigh=infinity swap=0 job=6144M fits=3 capacity=3")
-	require.Contains(t, run(true, `{"forgejo_runner_capacity":2}`), "fits=3 capacity=2")
-	require.Contains(t, run(false, `{"forgejo_runner_capacity":4}`), "fits 3 jobs of 6144 MiB, not forgejo_runner_capacity 4")
+	out := run(true)
+	require.Contains(t, out, "machine=31322M unit MemoryMax=20359M MemoryHigh=infinity swap=0 job=6144M fits=3")
+	require.Contains(t, out, "capacity=3")
+	require.Contains(t, run(true, `{"forgejo_runner_capacity":2}`), "capacity=2")
+	// the threads: the kit unit's AllowedCPUs (4-7,12-15: 8) at 4 a job fit 2, fewer than memory's 3; the machine's 16 fit 4
+	kit := `{"forgejo_runner_kit":true,"forgejo_runner_kit_allowed_cpus":"4-7,12-15","forgejo_runner_threads_per_job":4}`
+	out = run(true, kit)
+	require.Contains(t, out, "threads=8 per-job=4 cpu-fits=2")
+	require.Contains(t, out, "capacity=2")
+	require.Contains(t, run(false, kit, `{"forgejo_runner_capacity":3}`), "8 threads fit 2 jobs of 4")
+	out = run(true, `{"forgejo_runner_threads_per_job":4}`)
+	require.Contains(t, out, "threads=16 per-job=4 cpu-fits=4")
+	require.Contains(t, out, "capacity=3", "memory's 3 is the smaller")
+	require.Contains(t, run(true, `{"forgejo_runner_job_memory_mib":0}`, `{"forgejo_runner_threads_per_job":8}`), "capacity=2")
+	require.Contains(t, run(false, `{"forgejo_runner_capacity":4}`), "fits 3 jobs of 6144 MiB;  not forgejo_runner_capacity 4")
 	require.Contains(t, run(false, "test_mib=4000"), "fits 0 jobs")
 	require.Contains(t, run(true, `{"forgejo_runner_job_memory_mib":0}`, `{"forgejo_runner_capacity":4}`), "no job memory")
 	read := roleTask(t, memory, "Read the machine's memory")

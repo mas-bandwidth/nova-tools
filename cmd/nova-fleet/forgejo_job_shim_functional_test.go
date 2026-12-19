@@ -16,19 +16,24 @@ import (
 
 // TestFunctionalForgejoJobShim runs the job shim as a step would start: through a link named for the program, its
 // directory first on PATH. Outside a runner's delegated leaf (here) it runs the real program as it is, job or no job,
-// with nothing on stderr; a program found nowhere else on PATH is exit 127, never the shim again.
+// with nothing on stderr. The environment reaches the program as it came, hyphenated names too (an action's inputs:
+// INPUT_JAVA-VERSION, which a shell shim dropped), with the shim's directory taken off PATH. A program found nowhere else
+// on PATH is exit 127, never the shim again.
 func TestFunctionalForgejoJobShim(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("the shim reads /proc and cgroup v2: Linux only")
 	}
+	if _, err := os.Stat("/usr/bin/python3"); err != nil {
+		t.Fatal("the shim runs as /usr/bin/python3, which a Linux runner must have:", err)
+	}
 	dir := t.TempDir()
-	src, err := os.ReadFile(forgejoRole + "/files/forgejo-job-shim.sh")
+	src, err := os.ReadFile(forgejoRole + "/files/forgejo-job-shim.py")
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "shim"), src, 0o755))
 	bin := filepath.Join(dir, "bin")
 	require.NoError(t, os.Mkdir(bin, 0o755))
-	for _, name := range []string{"sh", "no-such-program-here"} {
+	for _, name := range []string{"sh", "env", "no-such-program-here"} {
 		require.NoError(t, os.Symlink("../shim", filepath.Join(bin, name)))
 	}
 	run := func(path string, env []string, args ...string) (string, string, int) {
@@ -56,16 +61,16 @@ func TestFunctionalForgejoJobShim(t *testing.T) {
 	require.Equal(t, "in-job\n", out, "outside a delegated leaf a job's step runs as it is")
 	require.Empty(t, errs)
 	require.Zero(t, code)
-	// the shim's own directory twice and with a slash: still skipped, so the real sh is found
-	out, _, code = run(bin+"/:"+bin+":/usr/bin:/bin", job, "sh", "-c", "echo twice")
-	require.Equal(t, "twice\n", out)
-	require.Zero(t, code)
+	// an action's inputs, hyphenated, reach the real program; PATH loses the shim's directory, twice listed or slashed
+	out, errs, code = run(bin+"/:"+bin+":/usr/bin:/bin", append(job, "INPUT_JAVA-VERSION=21", "INPUT_IF-NO-FILES-FOUND=error",
+		"PYTHONPATH="+dir+"/nowhere"), "env")
+	require.Zero(t, code, errs)
+	require.Contains(t, out, "INPUT_JAVA-VERSION=21\n")
+	require.Contains(t, out, "INPUT_IF-NO-FILES-FOUND=error\n")
+	require.Contains(t, out, "PYTHONPATH="+dir+"/nowhere\n", "the job's variables pass as they came")
+	require.Contains(t, out, "PATH=/usr/bin:/bin\n")
+	require.False(t, strings.Contains(out, bin), "what the step starts finds the real programs")
 	_, errs, code = run(path, job, "no-such-program-here")
 	require.Equal(t, 127, code)
 	require.Contains(t, errs, "no-such-program-here: not found on PATH")
-	// a nested shell keeps the shim first on PATH and passes through it again
-	out, _, code = run(path, job, "sh", "-c", `case ":$PATH:" in *":`+bin+`:"*) echo kept ;; esac`)
-	require.Equal(t, "kept\n", out)
-	require.Zero(t, code)
-	require.False(t, strings.Contains(string(src), "\r"))
 }

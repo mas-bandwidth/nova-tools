@@ -718,15 +718,22 @@ and `memory.oom.group` 1. The runner daemon runs in a leaf of its own, `runner`.
   never has a finite `MemoryHigh`. With no swap, a `MemoryHigh` throttles the whole unit, the runner with it, instead of
   killing anything. That is how amd-2 and amd-3 froze on 2026-12-19: a burst of Frama-C proof jobs filled the unit's
   one cgroup up to its `MemoryHigh` and nothing moved again.
-* **The shim** (`files/forgejo-job-shim.sh`, at `/usr/local/lib/nova-forgejo-jobs`). The runner's host executor starts
+* **The shim** (`files/forgejo-job-shim.py`, at `/usr/local/lib/nova-forgejo-jobs`). The runner's host executor starts
   each step by looking its program up on PATH. The shim's directory leads the unit's PATH, with a link for each of
   `forgejo_runner_job_shims` (bash, sh, node, python3, python). Each link moves the step into its job's cgroup, writes
-  the limit, then runs the real program. A step the shim cannot place runs in the runner's leaf and says so on stderr.
+  the limit, then execs the real program with the environment as it came and the shim's directory off PATH. It is
+  Python (`/usr/bin/python3 -IS`, which the play requires), never a shell: a shell drops environment names that are
+  not identifiers, and an action's inputs are such names (`INPUT_JAVA-VERSION`). The shell shim of 2026-12-19 emptied
+  every JavaScript action's inputs on amd-2 and amd-3 for ten minutes. A step the shim cannot place runs in the runner's leaf and says so on stderr.
   The unit's `MemoryMax` still bounds that step. `cmd/nova-fleet/tla/JobCgroup.tla` models the shims of concurrent
   jobs.
 * **The capacity.** It is what fits: the unit's `MemoryMax`, less `forgejo_runner_daemon_memory_mib` (default 1024) for
   the runner, divided by the job's memory. `forgejo_runner_capacity` 0 takes that number, and a capacity above it is
   refused. Two runners on one machine each take their own percent, so set it for each.
+* **Threads.** `forgejo_runner_threads_per_job` (default 0, off) caps the capacity at the runner's threads (the kit
+  unit's `AllowedCPUs`, else `nproc`) over it; the capacity is the smaller fit. foundation's TLC trace jobs start a JVM
+  per case at once: four of them on amd-3's 8 threads ran past the 2-minute rule, while at 6 threads a job they take
+  15-50 s.
 
 The line `FORGEJO-MEMORY <machine> <unit> machine=… unit MemoryMax=… job=… fits=… capacity=…` shows the numbers.
 `forgejo_runner_job_memory_mib: 0` sets none of this. A changed unit restarts the runner once it runs no job, as a
