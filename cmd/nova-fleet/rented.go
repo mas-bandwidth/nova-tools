@@ -26,7 +26,8 @@ then RENTED TOTAL machines=<n> rate=<usd an hour> cost=<usd> unknown=<n> past=<n
 price times the hours since rented_at (a stopped box bills less: its disk only); unknown, when either is
 missing, and then not in the total, which counts it in unknown; price_from=recalled is a price not read
 from the provider; PAST marks a box kept beyond its return_by (a box with none, such as a standing
-hetzner box, is never PAST). A nova-config on PATH older than the
+hetzner box, is never PAST). A record with its closed line written is a returned box: no rented verb lists,
+counts, checks, reaps or renews it. A nova-config on PATH older than the
 rented rows has no rented verb, and its refusal is passed on. --json prints the same as one object.
 
 check: one line per finding, then RENTED STANDING lines and RENTED CHECK findings=<n> ... at=<time>.
@@ -110,7 +111,8 @@ func machines(cfg string, run cmdFunc) ([]machineRow, error) {
 // cmdFunc runs a program to its end: its stdout, stderr and exit code (outCmd).
 type cmdFunc func(bin string, args, env []string) (string, string, int)
 
-// record reads the rented rows through nova-config at cfg, with the caller's environment.
+// record reads the open rented rows through nova-config at cfg, with the caller's environment. A row with its closed
+// line written is a returned box, kept only as history, so every rented verb leaves it out.
 func record(cfg string, run cmdFunc) ([]rentedRow, error) {
 	out, why, c := run(cfg, []string{"rented", "list", "--json"}, os.Environ())
 	if c != 0 {
@@ -124,7 +126,9 @@ func record(cfg string, run cmdFunc) ([]rentedRow, error) {
 	}
 	var rows []rentedRow
 	for _, it := range v.Items {
-		rows = append(rows, it.Fields)
+		if it.Fields.Closed == "" {
+			rows = append(rows, it.Fields)
+		}
 	}
 	return rows, nil
 }
