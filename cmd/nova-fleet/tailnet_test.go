@@ -165,6 +165,7 @@ func TestUptimeMonitorReachesOnlyWhatItChecks(t *testing.T) {
 		`["tag:infra"] ["tcp:80","tcp:443"]`:                            true,
 		`["tag:control"] ["tcp:6379","tcp:5432"]`:                       true,
 		`["tag:control","tag:runner","tag:git","tag:infra"] ["icmp:*"]`: true,
+		`["tag:crash-db"] ["tcp:5432"]`:                                 true,
 	}
 	got := map[string]bool{}
 	for _, r := range fleetPolicy()["grants"].([]any) {
@@ -434,9 +435,9 @@ func TestUpTagRules(t *testing.T) {
 	}
 }
 
-// The crash database (tag:crash-db, 2026-12-19): its PostgreSQL port is opened to the control node alone (the owners'
-// own devices reach every managed host whole); no other source gets 5432 or every port on it, and the policy's own
-// tests say so for every non-owner source.
+// The crash database (tag:crash-db, 2026-12-19): its PostgreSQL port is opened to the control node and to the uptime
+// monitor (a TCP connect, no login) alone (the owners' own devices reach every managed host whole); no other source
+// gets 5432 or every port on it, and the policy's own tests say so for every other non-owner source.
 func TestCrashDbIsControlOnly(t *testing.T) {
 	p := fleetPolicy()
 	if canon(p["tagOwners"].(map[string]any)["tag:crash-db"]) != `["autogroup:admin"]` {
@@ -450,12 +451,12 @@ func TestCrashDbIsControlOnly(t *testing.T) {
 			continue
 		}
 		n++
-		if canon(g["src"]) != `["tag:control"]` || canon(g["ip"]) != `["tcp:5432"]` {
-			t.Errorf("grant %s: tag:crash-db is reached by the control node on tcp:5432 only", canon(g))
+		if (canon(g["src"]) != `["tag:control"]` && canon(g["src"]) != `["tag:uptime"]`) || canon(g["ip"]) != `["tcp:5432"]` {
+			t.Errorf("grant %s: tag:crash-db is reached by the control node and the uptime monitor on tcp:5432 only", canon(g))
 		}
 	}
-	if n != 1 {
-		t.Errorf("%d grants to tag:crash-db, want the control node's one", n)
+	if n != 2 {
+		t.Errorf("%d grants to tag:crash-db, want the control node's and the uptime monitor's", n)
 	}
 	denied := map[string]bool{}
 	for _, r := range p["tests"].([]any) {
@@ -464,11 +465,11 @@ func TestCrashDbIsControlOnly(t *testing.T) {
 		if d, _ := tc["deny"].([]any); slices.Contains(d, any("tag:crash-db:5432")) {
 			denied[src] = true
 		}
-		if a, _ := tc["accept"].([]any); slices.Contains(a, any("tag:crash-db:5432")) && src != "tag:control" {
+		if a, _ := tc["accept"].([]any); slices.Contains(a, any("tag:crash-db:5432")) && src != "tag:control" && src != "tag:uptime" {
 			t.Errorf("policy test: %s accepts tag:crash-db:5432", src)
 		}
 	}
-	for _, src := range []string{"tag:runner", "tag:robot", "tag:git", "tag:infra", "tag:uptime", "tag:monitor", "tag:web-publish", "tag:virtualgo", "tag:ci-runner", "pdoane2@gmail.com"} {
+	for _, src := range []string{"tag:runner", "tag:robot", "tag:git", "tag:infra", "tag:monitor", "tag:web-publish", "tag:virtualgo", "tag:ci-runner", "pdoane2@gmail.com"} {
 		if !denied[src] {
 			t.Errorf("the policy's tests do not deny %s tag:crash-db:5432", src)
 		}

@@ -113,6 +113,47 @@
     fail_msg: "CRASH-RESTORE FAIL {{ inventory_hostname }}: {{ nova_crash_restore_dir }}/pgbackrest.conf could not be written"
     quiet: true
 
+- name: the push token is in the control node's environment (read, never shown)
+  ansible.builtin.assert:
+    that: lookup('ansible.builtin.env', nova_crash_restore_push_token_env) | length >= 32
+    fail_msg: >-
+      CRASH-RESTORE STOP {{ inventory_hostname }}: {{ nova_crash_restore_push_token_env }} is missing from the environment;
+      run: nova-secrets exec --only {{ nova_crash_restore_push_token_env }} -- nova-fleet crash-postgres -- <the same arguments>
+    quiet: true
+  when: nova_crash_restore_push_url | length > 0
+
+- name: where the result is pushed
+  ansible.builtin.copy:
+    dest: "{{ nova_crash_restore_dir }}/push.conf"
+    owner: root
+    group: "{{ nova_crash_restore_user }}"
+    mode: "0640"
+    content: "url {{ nova_crash_restore_push_url }}\nendpoint {{ nova_crash_restore_push_endpoint }}\n"
+  when: nova_crash_restore_push_url | length > 0
+
+- name: the push token (root:{{ nova_crash_restore_user }} 0640; never in a diff or log)
+  ansible.builtin.copy:
+    dest: "{{ nova_crash_restore_dir }}/push.header"
+    owner: root
+    group: "{{ nova_crash_restore_user }}"
+    mode: "0640"
+    content: "Authorization: Bearer {{ lookup('ansible.builtin.env', nova_crash_restore_push_token_env) }}\n"
+  no_log: true
+  diff: false
+  register: crash_r_header
+  when: nova_crash_restore_push_url | length > 0
+
+- name: the push token was written (its error, never its content)
+  ansible.builtin.assert:
+    that: crash_r_header is skipped or not (crash_r_header.failed | default(false))
+    fail_msg: "CRASH-RESTORE STOP {{ inventory_hostname }}: {{ nova_crash_restore_dir }}/push.header not written"
+    quiet: true
+
+- name: push turned off on purpose (nova_crash_restore_push_remove)
+  ansible.builtin.file: { path: "{{ nova_crash_restore_dir }}/{{ item }}", state: absent }
+  loop: [push.conf, push.header]
+  when: nova_crash_restore_push_url | length == 0 and nova_crash_restore_push_remove | bool
+
 - name: the restore test
   ansible.builtin.template: { src: nova-crash-restore-test.j2, dest: /usr/local/sbin/nova-crash-restore-test, owner: root, group: root, mode: "0755" }
 
@@ -143,6 +184,7 @@
     msg: >-
       {{ 'CRASH-RESTORE CHECK ' ~ inventory_hostname ~ ' (check: nothing changed)' if ansible_check_mode else (crash_r_out.stdout_lines | first | default('CRASH-RESTORE ' ~ inventory_hostname ~ ' no outcome yet')) }}
       restore-key={{ crash_restore_pub.stdout | default('?') }}
+      push={{ 'on' if nova_crash_restore_push_url | length > 0 else ('removed' if nova_crash_restore_push_remove | bool else 'unchanged') }}
 
 - name: a test that ran red fails the run, after the receipt
   ansible.builtin.assert:

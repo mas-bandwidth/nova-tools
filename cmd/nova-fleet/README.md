@@ -2942,8 +2942,13 @@ only on the machines it is given; with neither variable it matches no host.
   throwaway cluster on a unix socket in a fresh directory, recovery must end, the canary must be the backup's own stamp
   and no older than 26 hours, every table of every database must read, `crashstore migrate --check` runs where
   crashstore is installed, and the directory is removed. The outcome is `/var/lib/nova-crash-restore/status.json` and
-  `RESTORE-TEST OK|FAIL` in the journal; with `push.conf` and `push.header` beside it the result is pushed to Gatus as
-  `security-check` pushes its own. A run starts the test once.
+  `RESTORE-TEST OK|FAIL` in the journal. With `nova_crash_restore_push_url` (a Gatus base URL) the play writes
+  `push.conf` and `push.header` beside it (root:crashrestore 0640; the token is the control node's
+  `nova_crash_restore_push_token_env`, default `CRASH_RESTORE_PUSH_TOKEN`, a random value minted into nova-secrets, never on a command
+  line) and each result is pushed to the Gatus external endpoint `nova_crash_restore_push_endpoint` (default
+  `crash_restore-test`) as `security-check` pushes its own: `success=true`, or `success=false` with the cause. Give the
+  endpoint a heartbeat of a little over a day, so a night the test never ran reads red too. No URL leaves the push files as
+  they are (`push=unchanged`); `-e nova_crash_restore_push_remove=true` removes them. A run starts the test once.
 - **The proof** (control node): each login role connects to the machine's tailnet name with `sslmode=verify-full`
   against the CA and gets TLS 1.3; `sslmode=disable` is refused by `pg_hba`; nothing answers on the public address.
 
