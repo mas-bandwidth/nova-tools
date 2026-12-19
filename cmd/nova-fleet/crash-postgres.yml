@@ -39,7 +39,7 @@
       ansible.builtin.include_role: { name: seal, tasks_from: check }
   tasks:
     - name: the database machine
-      ansible.builtin.include_role: { name: crash-postgres, tasks_from: db.yml }
+      ansible.builtin.include_role: { name: crash-postgres, tasks_from: db.yml, public: true }
 
     - name: the seals (each login role's password, the CA certificate, the cipher's passphrase)
       ansible.builtin.include_role:
