@@ -1,4 +1,4 @@
-# purpose: Install one checksum-pinned Forgejo runner on a selected Linux runner host.
+# purpose: Install one checksum-pinned Forgejo runner on a selected Linux or macOS runner host.
 # nova-fleet forgejo-runners --check --diff -- -l bench-1 -e @runner.yml
 # nova-fleet forgejo-runners -- -l bench-1 -e @runner.yml
 # The public settings are in roles/forgejo-runner/defaults/main.yml. An administrator
