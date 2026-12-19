@@ -1,0 +1,26 @@
+#!/bin/bash
+# gate-sync prep (root; ExecStartPre=+ of gate-sync-reconcile.service):
+#  1. every gate repo of the org gets hooks/post-receive -> /usr/local/lib/gate-sync/post-receive, unless it has its
+#     own post-receive (left intact, logged);
+#  2. a gate repo with no Forgejo copy gets an empty private repo made in the org (a short-lived scoped admin token
+#     from the layer-1 kit's fjlib.sh, revoked at exit), which the sync then fills.
+set -euo pipefail
+. /etc/gate-sync.conf
+HOOK=/usr/local/lib/gate-sync/post-receive
+missing=()
+for g in "$SRC_ROOT/$ORG"/*.git; do
+  [ -L "$g" ] && continue
+  h=$g/hooks/post-receive
+  if [ -L "$h" ] && [ "$(readlink "$h")" = "$HOOK" ]; then :
+  elif [ -e "$h" ] || [ -L "$h" ]; then echo "prep: $(basename "$g") has its own post-receive; left intact, not synced on push"
+  else ln -s "$HOOK" "$h" && chown -h git:git "$h" && echo "prep: hook installed in $(basename "$g")"; fi
+  n=$(basename "$g")
+  [ -d "/srv/forgejo/repos/$ORG/$n" ] || missing+=("${n%.git}")
+done
+[ ${#missing[@]} -eq 0 ] && exit 0
+cd /root/forgejo-setup; . ./site.env; . ./fjlib.sh
+fj_token_begin write:organization,write:repository,read:user
+for n in "${missing[@]}"; do
+  api -X POST "$FJ_API/orgs/$ORG/repos" -d "{\"name\":\"$n\",\"private\":true,\"auto_init\":false,\"has_actions\":true}" >/dev/null \
+    && echo "prep: created $ORG/$n on Forgejo (empty, private); the sync fills it" || echo "prep: ERROR creating $ORG/$n"
+done

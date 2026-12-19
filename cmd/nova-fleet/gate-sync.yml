@@ -1,0 +1,35 @@
+# purpose: the git gate's copy to Forgejo on each git host nova_gate_sync names (gate-sync: the post-receive signal, the drain and the 5-minute reconcile, with no start limit and a self-heal), and a watch that pushes to Gatus whether pushes still reach Forgejo
+#
+# gate-sync.yml (cmd/nova-fleet/README.md, "gate-sync"). On git-robot (robothub) and git-mas (mashub) every push the
+# git gate accepts is copied into the org's Forgejo, so Forgejo's push and PR triggers fire (fleet change 2026-12-12,
+# made by hand then; this play has kept it since 2026-12-19). Each gate repo's hooks/post-receive spools its name;
+# gate-sync.path starts gate-sync.service, which waits nova_gate_sync_coalesce_sec (one drain per burst) and drains
+# the spool as the login fjsync (loopback to Forgejo only, /srv/git read-only); gate-sync-reconcile.timer runs every
+# repo every 5 minutes as the backstop, first healing gate-sync.path if it is not active. Neither service has a start
+# limit: 2026-12-19 19:12Z a burst of pushes hit systemd's default (5 starts in 10 s), gate-sync.path failed with its
+# service, and pushes waited 43 minutes for the reconcile and a hand reset. A repo that fails for a reason that may
+# pass is tried again within the run (nova_gate_sync_retry_delays). Then the watch (gate-sync-watch.timer, every
+# minute): red when the last reconcile that synced every repo, a push waiting in the spool or gate-sync.path's
+# inactivity is older than nova_gate_sync_watch_lag_min (15), pushed to the Gatus external endpoint
+# nova_gate_sync_push_endpoint (gate-sync_<machine>) as security-check pushes its own. The Forgejo bot and its token
+# are the 2026-12-12 kit's, made once; a machine without the token stops by name.
+#
+#   nova-fleet gate-sync --check --diff -- -l git-robot
+#   nova-secrets exec --only NOVA_SECURITY_CHECK_PUSH_KEY -- nova-fleet gate-sync -- -e nova_gate_sync_push_url=http://uptime.tailbd3740.ts.net:8080
+- name: the git gate's copy to Forgejo, and its watch
+  hosts: all:!windows
+  gather_facts: false   # a machine nova_gate_sync does not name ends before anything reaches it
+  become: false
+  tasks:
+    - name: the machine's site entry (nova_gate_sync)
+      ansible.builtin.set_fact:
+        gate_sync: "{{ nova_gate_sync[inventory_hostname] | default({}) }}"
+
+    - name: a machine nova_gate_sync does not name ends here
+      ansible.builtin.meta: end_host
+      when: gate_sync | length == 0
+
+    - name: gate-sync
+      ansible.builtin.include_role:
+        name: gate-sync
+        apply: { become: true }

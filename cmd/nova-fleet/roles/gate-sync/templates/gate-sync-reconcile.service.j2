@@ -1,0 +1,45 @@
+# managed by nova-fleet (gate-sync.yml, roles/gate-sync); first made by hand as fleet change 2026-12-12.
+# The backstop: every repo; first gate-sync.path healed, then hooks and missing Forgejo repos (root prep).
+[Unit]
+Description=gate-sync: reconcile every git-gate repo with Forgejo
+After=forgejo.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStartPre=+/usr/local/lib/gate-sync/heal
+ExecStartPre=+/usr/local/lib/gate-sync/prep
+# step 4: lift a protection rule only for a verified gate force push the bot was refused; put it back after the run
+ExecStartPre=+/usr/local/lib/gate-sync/protect lift
+ExecStart=/usr/local/lib/gate-sync/gate_sync.py reconcile
+ExecStopPost=+/usr/local/lib/gate-sync/protect restore
+User=fjsync
+Group=fjsync
+SupplementaryGroups=git
+Environment=HOME=/var/lib/gate-sync
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/var/lib/gate-sync /var/spool/gate-sync
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+TimeoutStartSec=1h
+Nice=5

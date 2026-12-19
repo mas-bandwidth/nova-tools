@@ -348,6 +348,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `windows-runners` | a WSL machine held running from boot with its `SYSTEM` self-heal watchdog, unattended Windows settings, out-of-band Windows OpenSSH, and any Windows-side GitHub Actions runners | the record's `windows_runners` and `windows_admin_runners`; `gh` on the control node logged in with admin on each repository or organization; each admin runner's password in the machine's seat |
 | `trial-users` | one unprivileged trial user per nova-reserve slot on each Linux bench `trial_users_hosts` names (`trial1`..`trialN`, a scratch, input and output directory each, hard limits), root's `nova-sandbox` from the release, `nova-trial-reset` and the pinned opencode (`/opt/nova/trial/bin/opencode`, the trial's harness), and a sudoers rule that lets the login run that `nova-sandbox` as them, only with `--system-roots minimal --net-deny`, and `nova-trial-reset` as root (bench group; `-l` required) | `trial_users_hosts`, `nova_tools_version`, `nova_reserve_slots`, `trial_users_logins` |
 | `ai-users-macos` | each AI its own hidden, password-less, non-admin user on every Mac (`stella`, `johnny`, `emma`, `alex`, `aurora`, uid = gid 451..455, a private group each, all in `nexus-ai` (gid 450) with the login), home `/Users/<name>` its own `0700`, the login's home no looser than `0750`; ssh as itself with its own key only, agent forwarding to fleet machines only and sshd forwarding an agent for the AIs only; the Nexus server's launch-as-user sudo rule (`/etc/sudoers.d/nexus-ai`, the person runs one fixed command as each AI, never as root) and its runtime root; on the control node each AI's seat keys copied into its own `~/.config/nova-secrets` (every machine whose row is darwin) | `nova_ai_logins` (ai-logins' vars file) |
+| `gate-sync` | the git gate's copy to Forgejo on each git host `nova_gate_sync` names (git-robot, git-mas): the post-receive signal, a drain per burst of pushes and the 5-minute reconcile as the login `fjsync`, neither with a start limit, the reconcile healing the path unit first; a repo that fails for a reason that may pass retried in the run; and a watch every minute, pushed to Gatus, red when pushes have not reached Forgejo for `nova_gate_sync_watch_lag_min` (15) minutes | `nova_gate_sync` (group_vars/all.yml); the Forgejo bot's token from the 2026-12-12 kit on the machine; for the push, `nova_gate_sync_push_url` and its key in the environment |
 | `mail-relay` | a send-only mail relay at `/usr/sbin/sendmail` (postfix null client: no listener, one sender forced on envelope and From, only the domains listed, one recipient per message, STARTTLS and SASL to one host) and a load watch that mails through it, on each machine `nova_mail_relay` names (Linux) | `nova_mail_relay` (group_vars/all.yml); the password's variable in the environment: `nova-secrets exec --only <its secret> -- nova-fleet mail-relay -- -l <machine>` |
 | `tailscale` | each machine on the tailnet, its address the MagicDNS name, its firewall closed to all but the tailnet | `TAILSCALE_AUTHKEY` in the environment for a machine not on the tailnet (`up` mints it) |
 
@@ -1980,6 +1981,58 @@ the envelope sender exactly `sender`, DKIM signed by its domain where the relay 
 the same; a recipient outside `domains` is bounced at once; `cat /etc/postfix/nova-relay-sasl` is refused.
 **Rollback.** `systemctl disable --now nova-load-watch.timer postfix`, `apt-get purge postfix`, and remove
 `/etc/postfix/nova-relay-*`, `/usr/local/sbin/nova-load-watch`, `/etc/nova/load-watch.conf` and the two units.
+
+## gate-sync
+
+Each git host serves its org's repos from the git gate (`/srv/git/<org>/<repo>.git`, sovereign's git play), and its
+Forgejo (robothub on git-robot, mashub on git-mas) holds a copy, so Forgejo's push and PR triggers fire. gate-sync
+keeps the copy: made by hand on 2026-12-12 (the forgejo-l4 kit), kept by this play since 2026-12-19. The machines are
+`nova_gate_sync` (`group_vars/all.yml`): `org`, `domain` (the Forgejo's public name, reached on loopback at `port`,
+default 3443, with the TLS name check on), `bot` (default `gate-sync`), `no_actions` (public repos that keep GitHub
+Actions). The play writes:
+
+| Path | |
+|---|---|
+| `/usr/local/lib/gate-sync/gate_sync.py` | `drain` (the repos the spool names), `reconcile` (every repo), `repo NAME`: per repo the gate's heads and tags force-pushed where Forgejo differs, refs it synced and the gate deleted removed with a lease, refs only Forgejo has never touched; a repo that fails for a reason that may pass (ls-remote or push exits non-zero, an LFS call fails) tried again after each of `RETRY_DELAYS` (`nova_gate_sync_retry_delays`, 5 and 30 s) in the same run; a ref Forgejo refused is left to the reconcile's `protect lift`. Each drain and reconcile writes `/var/lib/gate-sync/status-<cmd>.json` (when it ran, what it left unsynced, `last_ok`) |
+| `post-receive` | each gate repo's `hooks/post-receive` links here: it adds `/var/spool/gate-sync/<org>+<repo>.git` and nothing else |
+| `cred` | git's credential helper: the token from `/var/lib/gate-sync/token` (fjsync 0400), never on a command line |
+| `heal`, `prep`, `protect` | the reconcile's root steps: `heal` starts `gate-sync.path` again (reset first) if it is not active; `prep` puts the hook in new gate repos and makes a missing Forgejo repo; `protect` lifts a branch rule for one verified gate force push and restores it |
+| `gate-sync-watch` | the watch (below) |
+| `/etc/gate-sync.conf` | the site file (names only) |
+| units | `gate-sync.path` (the spool not empty) starts `gate-sync.service` (waits `nova_gate_sync_coalesce_sec`, 2 s, so a burst is one drain, then drains as `fjsync`: loopback only, `/srv/git` read-only); `gate-sync-reconcile.timer` (5 minutes after each run); both services `StartLimitIntervalSec=0`; `gate-sync-watch.timer` (every minute) |
+
+**Why no start limit.** 2026-12-19 19:11-19:12Z a script pushed nova-stella one ref every ~1.8 s; each push started a
+drain (each ~0.7 s and green), systemd's default limit (5 starts in 10 s) was hit at 19:12:23 (`gate-sync.service:
+Start request repeated too quickly`, `gate-sync.path: Failed with result 'unit-start-limit-hit'`), and a path unit
+whose service hit its limit stays failed. The reconcile kept Forgejo within 5 minutes, but pushes no longer started a
+drain until a hand reset at 19:55. Now the services have no limit, the 2 s wait spaces starts and folds a burst into
+one drain, the reconcile heals the path unit, and the watch says so if all of that fails.
+
+**The watch.** `gate-sync-watch` (root, writes nothing) is red when, for over `nova_gate_sync_watch_lag_min` (15:
+three missed reconciles) minutes, the newest reconcile that synced every repo is that old (or none has), a push has
+waited in the spool, or `gate-sync.path` has not been active. It prints `GATE-SYNC-WATCH green|red <why> push=<ok|failed|off>`
+(`journalctl -u gate-sync-watch`) and, with `nova_gate_sync_push_url` (a Gatus base URL), pushes the result to the
+Gatus external endpoint `nova_gate_sync_push_endpoint` (default `gate-sync_<machine>`: group `Gate sync`) as
+`security-check` pushes its own: `success=true`, or `success=false` with the cause. Each machine's token is
+`sha256("<key>:gate-sync:<machine>")` from the control node's `nova_gate_sync_push_key_env` (default
+`NOVA_SECURITY_CHECK_PUSH_KEY`) in `/etc/gate-sync-watch/push.header` (root 0600); the Gatus side (sovereign
+`uptime/`) derives the same. Give the endpoint a heartbeat of a few runs (5 minutes), so a watch that stops reads red
+too. No URL leaves the push files as they are (`push=unchanged`); `-e nova_gate_sync_push_remove=true` removes them.
+`gate-sync-watch --no-push` checks and prints only; `--status-dir D --spool-dir S` reads another state (the alarm's
+test: a copy of the status with an old `last_ok`, pushed for real, turns the endpoint red without touching the sync).
+
+The Forgejo side (the restricted bot user, its team, its one `write:repository` token) is the kit's, made once; a
+machine without `/var/lib/gate-sync/token` stops the run by name. The run clears a failed state left on the units,
+runs one reconcile and one watch, and ends with `GATE-SYNC <machine> start-limit=0/<burst> active=active,active,active
+push=<on|unchanged|removed> GATE-SYNC-WATCH green ...`; a red reconcile or watch fails the run after it.
+
+```
+nova-fleet gate-sync --check --diff -- -l git-robot
+nova-secrets exec --only NOVA_SECURITY_CHECK_PUSH_KEY -- nova-fleet gate-sync -- -e nova_gate_sync_push_url=http://uptime.tailbd3740.ts.net:8080
+```
+
+**Rollback.** Run the previous release's files from the kit (`/root/gate-sync-setup/install-gate-sync.sh` keeps the
+token) and `systemctl disable --now gate-sync-watch.timer`; remove `/etc/gate-sync-watch` and the watch's units.
 
 ## tailscale
 

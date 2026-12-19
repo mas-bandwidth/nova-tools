@@ -1,0 +1,11 @@
+#!/bin/sh
+# gate-sync (fleet change 2026-12-12, forgejo-l4): a symlink to this file is each gate repo's hooks/post-receive.
+# It only tells gate-sync.path that this repo changed (one empty spool file per repo, so pushes coalesce). It runs as
+# the git login inside git-gate's receive-pack, never fails or slows the push, and reaches no network.
+cat >/dev/null
+d=$(pwd -P)
+name=${d##*/}
+org=${d%/*}; org=${org##*/}
+case "$name$org" in *[!A-Za-z0-9._+-]*) exit 0 ;; esac
+: > "/var/spool/gate-sync/$org+$name" 2>/dev/null
+exit 0

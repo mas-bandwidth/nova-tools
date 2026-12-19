@@ -1,0 +1,46 @@
+# managed by nova-fleet (gate-sync.yml, roles/gate-sync); first made by hand as fleet change 2026-12-12.
+# Push spooled gate repos to Forgejo. Loopback only; /srv/git read-only.
+[Unit]
+Description=gate-sync: copy pushed git-gate repos to Forgejo
+After=forgejo.service
+# No start limit. 2026-12-19 19:12Z a script pushed nova-stella one ref every ~1.8 s; each push started a drain, the
+# default limit (5 starts in 10 s) was hit, and gate-sync.path failed with its service for 43 minutes. The drain is
+# cheap and the wait below spaces starts at least {{ nova_gate_sync_coalesce_sec }} s apart, so no limit is needed.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+# Let a burst of pushes land first, so one drain takes them all (and a drain that fails before it empties the spool
+# starts again at most once per wait, never in a tight loop).
+ExecStartPre=/bin/sleep {{ nova_gate_sync_coalesce_sec }}
+ExecStart=/usr/local/lib/gate-sync/gate_sync.py drain
+User=fjsync
+Group=fjsync
+SupplementaryGroups=git
+Environment=HOME=/var/lib/gate-sync
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/var/lib/gate-sync /var/spool/gate-sync
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+TimeoutStartSec=1h
+Nice=5

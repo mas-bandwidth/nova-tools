@@ -420,6 +420,20 @@ nova_ai_git_domain: robotgamedevelopers.ai
 # backend; uptime: the uptime monitor; crash: the crash backend's PostgreSQL (crash-postgres.yml; the owner, 2026-12-19).
 nova_service_only_hosts: [virtualgo, uptime, crash]
 
+# The git hosts whose gate is copied to their Forgejo (gate-sync.yml): the org, the Forgejo's public name (reached on
+# loopback at port), and the public repos that keep GitHub Actions (Forgejo Actions off for them).
+nova_gate_sync:
+  git-robot:
+    org: robotgamedevelopers
+    domain: robothub.robotgamedevelopers.ai
+    port: 3443
+    no_actions: [nexus, prax, sprint-bench, inky, tachikoma, rocketnet]
+  git-mas:
+    org: mas-bandwidth
+    domain: mashub.mas-bandwidth.com
+    port: 3443
+    no_actions: []
+
 nova_mail_relay:
   virtualgo:
     sender: alerts@virtualgo.net

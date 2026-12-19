@@ -1,0 +1,120 @@
+#!/bin/bash
+# gate-sync protect (root; fleet change 2026-12-12, forgejo-l4 step 4): Forgejo branch protection that still lets the
+# gate win. Forgejo 17 refuses every non-fast-forward to a protected branch, for every user (there is no force-push
+# allowlist), but the gate is canonical and the gate-sync bot must replicate a gate force push. So:
+#   protect lift      (ExecStartPre=+ of gate-sync-reconcile.service) for each <repo>.rejected marker the bot wrote,
+#                     check against the gate and Forgejo's own bare repo that the branch really is a gate force push
+#                     (gate sha is current, Forgejo's sha is not its ancestor); then save the matching rule(s) to
+#                     /var/lib/gate-sync-protect (root 0700) and delete them, so this reconcile's push lands.
+#   protect restore   (ExecStopPost=+, after every reconcile, success or not) put every saved rule back; a save is kept
+#                     until its rule is back, so a failed restore is retried 5 minutes later.
+#   protect apply REPO [BRANCH]    the standard rule (below); protect remove REPO [BRANCH]; protect list
+# Standard rule: only the bot pushes (push allowlist gate-sync), nobody merges on Forgejo (merge allowlist empty: a
+# change lands through git-gate, then syncs), and it applies to site admins too. Short-lived scoped admin token from
+# the layer-1 fjlib.sh, minted only when there is work and revoked at exit. Prints no secret.
+set -euo pipefail
+. /etc/gate-sync.conf
+SAVE=/var/lib/gate-sync-protect
+MARKS=/var/lib/gate-sync/state/$ORG
+cmd=${1:-}; shift || true
+install -d -m 0700 -o root -g root "$SAVE"
+case "$cmd" in
+  lift) compgen -G "$MARKS/*.rejected" >/dev/null || exit 0 ;;
+  restore) compgen -G "$SAVE/*.json" >/dev/null || exit 0 ;;
+  apply|remove|list) ;;
+  *) echo "usage: protect lift | restore | apply REPO [BRANCH] | remove REPO [BRANCH] | list" >&2; exit 2 ;;
+esac
+cd /root/forgejo-setup; . ./site.env; . ./fjlib.sh
+fj_token_begin write:repository,read:organization,read:user
+python3 -I - "$FJ_AUTH" "$FORGEJO_DOMAIN" "$FORGEJO_HTTP_PORT" "$ORG" "$SRC_ROOT" "$BOT" "$SAVE" "$MARKS" "$cmd" "$@" <<'PY'
+import fnmatch, glob, http.client, json, os, re, ssl, subprocess, sys, urllib.parse
+hdr, dom, port, org, src, bot, save, marks, cmd, *args = sys.argv[1:]
+auth = open(hdr).read().strip().split(": ", 1)[1]
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+STANDARD = {"enable_push": True, "enable_push_whitelist": True, "push_whitelist_usernames": [bot],
+            "push_whitelist_teams": [], "push_whitelist_deploy_keys": False,
+            "enable_merge_whitelist": True, "merge_whitelist_usernames": [], "merge_whitelist_teams": [],
+            "apply_to_admins": True, "enable_status_check": False, "required_approvals": 0,
+            "block_on_outdated_branch": False}
+def call(m, p, b=None):
+    c = http.client.HTTPSConnection("127.0.0.1", int(port), context=ssl._create_unverified_context(), timeout=60)
+    c.request(m, "/api/v1" + p, json.dumps(b) if b is not None else None,
+              {"Authorization": auth, "Content-Type": "application/json", "Host": dom})
+    r = c.getresponse(); d = r.read()
+    return r.status, (json.loads(d) if d[:1] in (b"[", b"{") else d.decode(errors="replace")[:200])
+def q(s): return urllib.parse.quote(s, safe="")
+def rules(repo):
+    st, d = call("GET", f"/repos/{org}/{repo}/branch_protections")
+    if st != 200: raise SystemExit(f"protect: {repo}: list rules: {st} {d}")
+    return d
+def git(gitdir, *a):
+    r = subprocess.run(["git", "-c", "safe.directory=*", "-C", gitdir, *a], capture_output=True, text=True)
+    return r.returncode, r.stdout.strip()
+def savefile(repo, rule): return os.path.join(save, f"{repo}+{q(rule)}.json")
+
+if cmd == "lift":
+    for m in sorted(glob.glob(os.path.join(marks, "*.rejected"))):
+        repo = os.path.basename(m)[:-len(".rejected")]
+        if not NAME.match(repo): print(f"protect: ignored marker {m!r}"); continue
+        heads = json.load(open(m))
+        gate_dir = os.path.join(src, org, repo + ".git"); forge_dir = f"/srv/forgejo/repos/{org.lower()}/{repo.lower()}.git"
+        branches = []
+        for ref, sha in heads.items():
+            if not ref.startswith("refs/heads/") or not re.fullmatch(r"[0-9a-f]{40,64}", sha): continue
+            rc, cur = git(gate_dir, "rev-parse", "--verify", "-q", ref)
+            if rc or cur != sha: print(f"protect: {repo} {ref}: marker is stale (gate moved); not lifted"); continue
+            rc, fsha = git(forge_dir, "rev-parse", "--verify", "-q", ref)
+            if rc: print(f"protect: {repo} {ref}: not on Forgejo yet; not a force push"); continue
+            has = git(gate_dir, "cat-file", "-e", fsha + "^{commit}")[0] == 0
+            if has and git(gate_dir, "merge-base", "--is-ancestor", fsha, sha)[0] == 0:
+                print(f"protect: {repo} {ref}: a fast-forward ({fsha[:10]}..{sha[:10]}); not lifted"); continue
+            branches.append((ref[len("refs/heads/"):], fsha, sha))
+        if not branches: continue
+        for rule in rules(repo):
+            name = rule["rule_name"] or rule.get("branch_name")
+            hit = [b for b in branches if b[0] == name or fnmatch.fnmatchcase(b[0], name)]
+            if not hit: continue
+            f = savefile(repo, name)
+            if not os.path.exists(f):
+                fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "w") as fh: json.dump(rule, fh, sort_keys=True)
+            st, d = call("DELETE", f"/repos/{org}/{repo}/branch_protections/{q(name)}")
+            print(f"protect: {repo}: rule {name!r} lifted for gate force push "
+                  + ", ".join(f"{b} {o[:10]}->{n[:10]}" for b, o, n in hit) + f" (DELETE {st}); restored after this reconcile")
+elif cmd == "restore":
+    for f in sorted(glob.glob(os.path.join(save, "*.json"))):
+        repo = os.path.basename(f).split("+", 1)[0]
+        rule = json.load(open(f))
+        name = rule["rule_name"] or rule.get("branch_name")
+        body = {k: v for k, v in rule.items() if k not in ("created_at", "updated_at")}
+        st, d = call("POST", f"/repos/{org}/{repo}/branch_protections", body)
+        if st != 201 and any(r["rule_name"] == name for r in rules(repo)): st = "exists"
+        if st in (201, "exists"):
+            os.unlink(f); print(f"protect: {repo}: rule {name!r} restored ({st})")
+        else:
+            print(f"protect: ERROR {repo}: rule {name!r} not restored: {st} {d}; kept {f}, retried next reconcile")
+elif cmd in ("apply", "remove"):
+    repo = args[0]; branch = args[1] if len(args) > 1 else "main"
+    assert NAME.match(repo) and re.fullmatch(r"[A-Za-z0-9._/*-]+", branch), (repo, branch)
+    have = [r for r in rules(repo) if r["rule_name"] == branch]
+    if cmd == "remove":
+        st, d = (call("DELETE", f"/repos/{org}/{repo}/branch_protections/{q(branch)}") if have else ("absent", ""))
+        print(f"{repo} {branch}: removed ({st})")
+    else:
+        if have: st, d = call("PATCH", f"/repos/{org}/{repo}/branch_protections/{q(branch)}", STANDARD)
+        else: st, d = call("POST", f"/repos/{org}/{repo}/branch_protections", dict(STANDARD, rule_name=branch, branch_name=branch))
+        keys = ("rule_name", "enable_push", "enable_push_whitelist", "push_whitelist_usernames", "enable_merge_whitelist",
+                "merge_whitelist_usernames", "apply_to_admins")
+        print(f"{repo} {branch}: {'updated' if have else 'created'} {st}", {k: d.get(k) for k in keys} if isinstance(d, dict) else d)
+elif cmd == "list":
+    page = 1
+    while True:
+        st, d = call("GET", f"/orgs/{org}/repos?limit=50&page={page}")
+        if not d: break
+        for r in d:
+            for rule in rules(r["name"]):
+                print(r["name"], rule["rule_name"], "push:", rule["push_whitelist_usernames"], "merge:",
+                      rule["merge_whitelist_usernames"] if rule["enable_merge_whitelist"] else "any-writer",
+                      "admins:", rule["apply_to_admins"])
+        page += 1
+PY
