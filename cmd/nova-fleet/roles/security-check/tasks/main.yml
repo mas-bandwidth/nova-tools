@@ -104,11 +104,13 @@
     fail_msg: "SECURITY-CHECK STOP {{ inventory_hostname }}: /etc/nova-security/push.header not written: {{ security_check_header.msg | default('?') | regex_replace(':[^ ]*$', '') }}"
   when: nova_security_check_push_url | length > 0
 
-- name: no push configured, none left from an earlier run
+# No push URL leaves the push files as they are: a run that cannot hand over the key (nexus_fleet, a run without
+# nova-secrets exec) must never cut a machine off from Gatus. Removal is the explicit opt-out alone.
+- name: push turned off on purpose (nova_security_check_push_remove), none left from an earlier run
   ansible.builtin.file: { path: "{{ item }}", state: absent }
   loop: [/etc/nova-security/push.conf, /etc/nova-security/push.header]
   become: true
-  when: nova_security_check_push_url | length == 0
+  when: nova_security_check_push_url | length == 0 and nova_security_check_push_remove | bool
 
 - name: the oneshot unit
   ansible.builtin.copy:
@@ -177,7 +179,7 @@
     msg: >-
       SECURITY-CHECK {{ inventory_hostname }} status={{ security_check_result.status | default('none') }}
       findings={{ security_check_result.findings | default([]) | length }} at={{ security_check_result.checked_at | default('never') }}
-      push={{ 'on' if nova_security_check_push_url | length > 0 else 'off' }}
+      push={{ 'on' if nova_security_check_push_url | length > 0 else ('removed' if nova_security_check_push_remove | bool else 'unchanged') }}
       {{- ' (check: nothing changed)' if ansible_check_mode else '' }}
   vars:
     security_check_result: "{{ security_check_status.stdout | default('{}', true) | from_json if security_check_status.rc == 0 else {} }}"

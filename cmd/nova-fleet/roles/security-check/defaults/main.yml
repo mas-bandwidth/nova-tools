@@ -55,6 +55,9 @@ nova_security_check_delay: 5min
 nova_security_check_push_url: ""
 nova_security_check_push_endpoint: "security_{{ inventory_hostname }}"
 nova_security_check_push_key_env: NOVA_SECURITY_CHECK_PUSH_KEY
+# With no push URL the machine's push files (push.conf, push.header) are left as they are, so a run that cannot hand
+# over the key never stops a machine's pushes; true removes them (turning a machine's push off on purpose).
+nova_security_check_push_remove: false
 
 # A WSL distro's Windows (an entry with windows:): interop's PowerShell, WSL's Hyper-V VM creator and the tailnet's
 # ranges the rule nova-wsl-tailnet must admit (the tailscale role's nova_wsl_powershell, nova_wsl_vmcreator and

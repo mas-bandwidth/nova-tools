@@ -3093,7 +3093,7 @@ values `/etc/nova-security/expected.conf` (from `nova_security_check_expect`) an
 `nova-security-check.service` and prints
 
 ```
-SECURITY-CHECK <machine> status=<green|red> findings=<n> at=<time> push=<on|off>
+SECURITY-CHECK <machine> status=<green|red> findings=<n> at=<time> push=<on|unchanged|removed>
 ```
 
 A red machine then fails the play with each finding, and so does a run whose unit exited non-zero (`SECURITY-CHECK RED host=<machine>: <check>: <detail> | ...`).
@@ -3144,7 +3144,9 @@ and first findings. Give the endpoint a heartbeat of about two runs, so a machin
 machine gets its own token, `sha256("<key>:<machine>")` from the control node's `nova_security_check_push_key_env`
 (default `NOVA_SECURITY_CHECK_PUSH_KEY`), in `/etc/nova-security/push.header` (root 0600, handed to curl as a header
 file, so it is on no command line); the Gatus side derives the same, and one machine cannot push for another. A
-failed push is a `push` finding.
+failed push is a `push` finding. A run with no `nova_security_check_push_url` (empty, or not given) leaves a machine's
+`push.conf` and `push.header` as they are (`push=unchanged`), so a run that cannot hand over the key does not stop that
+machine's pushes; `-e nova_security_check_push_remove=true` with no URL removes both (`push=removed`).
 
 ```
 nova-fleet security-check --check -- -e @<vars file> -l bench-1
