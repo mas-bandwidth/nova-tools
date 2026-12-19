@@ -1,0 +1,25 @@
+---
+# The shared SDK (nova_shared_dir/sdk, the fleet login's: roles/nova-tools-install/tasks/shared.yml makes it, and
+# sdk-toolchain, which never becomes root, installs into it) holds nothing another login owns: a tree an older hand-made
+# SDK left (glenn's bin and dl on vision) makes the login's sdk-toolchain fail with "Destination .../dl is not writable".
+# Where that directory is the login's, every entry under it owned by someone else is handed to the login (symlinks
+# themselves, never what they point at), except emsdk, the pinned Emscripten (sdk-toolchain's emsdk pin, or a root-owned
+# one made by hand), which stays as its owner left it so the AI logins read it and none can write it. Modes are not
+# touched: sdk-toolchain's own readability check names what a login cannot read. Run this before sdk-toolchain.
+- name: the shared SDK's entries all the fleet login's
+  ansible.builtin.shell:
+    cmd: |
+      set -u
+      sdk={{ (nova_shared_dir ~ '/sdk') | quote }}
+      me={{ ansible_facts['user_id'] | quote }}
+      [ -d "$sdk" ] && [ ! -L "$sdk" ] && [ "$(stat -c %U "$sdk")" = "$me" ] || { echo "RUNNER-PACKAGES SDK-OWNER SKIPPED (no shared SDK of $me)"; exit 0; }
+      n=$(find "$sdk" -path "$sdk/emsdk" -prune -o ! -user "$me" -print | wc -l)
+      [ "$n" -gt 0 ] || { echo "RUNNER-PACKAGES SDK-OWNER OK"; exit 0; }
+      if [ {{ ansible_check_mode | ternary('check', 'run') }} = check ]; then echo "RUNNER-PACKAGES SDK-OWNER WOULD-CHOWN $n entries of $sdk to $me"; exit 0; fi
+      find "$sdk" -path "$sdk/emsdk" -prune -o ! -user "$me" -exec chown -h "$me": {} +
+      echo "RUNNER-PACKAGES SDK-OWNER CHOWNED $n entries of $sdk to $me"
+    executable: /bin/bash
+  become: true
+  register: rp_sdk_owner
+  changed_when: "'CHOWNED' in rp_sdk_owner.stdout or 'WOULD-CHOWN' in rp_sdk_owner.stdout"
+  check_mode: false
