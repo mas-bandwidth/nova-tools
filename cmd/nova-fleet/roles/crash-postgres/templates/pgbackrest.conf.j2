@@ -8,6 +8,7 @@ repo1-sftp-host-port={{ nova_crash_backup_sftp_port }}
 repo1-sftp-host-user={{ nova_crash_backup_sftp_user }}
 repo1-sftp-private-key-file={{ crash_backup_key }}
 repo1-sftp-public-key-file={{ crash_backup_key }}.pub
+repo1-sftp-host-key-hash-type=sha256
 repo1-sftp-host-key-check-type=strict
 repo1-sftp-known-host=/etc/pgbackrest/nova-crash-backup.known_hosts
 repo1-path={{ nova_crash_backup_repo_path }}
