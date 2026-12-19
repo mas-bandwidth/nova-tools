@@ -43,7 +43,7 @@ finish() {   # finish <ok|fail> <detail>
 }
 psql_() { "$BIN/psql" -X -qAt -v ON_ERROR_STOP=1 -h "$RUN" -p "$PORT" -U postgres "$@"; }
 
-rm -rf "$RUN"; mkdir -m 0700 "$RUN" || finish fail "cannot make $RUN"
+rm -rf "$RUN"; mkdir -m 0700 "$RUN" "$RUN/data" || finish fail "cannot make $RUN"
 info=$(pgbackrest --config="$CONF" --stanza="$STANZA" --output=json info) || finish fail "pgbackrest info failed"
 label=$(jq -r '.[0].backup | map(select(.type == "full")) | last | .label // empty' <<<"$info")
 bstart=$(jq -r '.[0].backup | map(select(.type == "full")) | last | .timestamp.start // empty' <<<"$info")

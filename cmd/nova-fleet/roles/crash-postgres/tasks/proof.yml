@@ -69,7 +69,7 @@
   ansible.builtin.set_fact:
     crash_p_ok: "{{ crash_p_login.results | map(attribute='stdout') | list }}"
     crash_p_gaps: >-
-      {{ (crash_p_login.results | rejectattr('stdout', 'match', '^[a-z_]+\\|t\\|TLSv1\\.3$') | map(attribute='item.item') | list | map('regex_replace', '^', 'no TLS 1.3 login: ') | list)
+      {{ (crash_p_login.results | rejectattr('stdout', 'match', '^[a-z_]+\|t\|TLSv1\.3$') | map(attribute='item.item') | list | map('regex_replace', '^', 'no TLS 1.3 login: ') | list)
        + ([] if crash_p_plain.rc != 0 and ('reject' in crash_p_plain.stderr or 'no pg_hba.conf entry' in crash_p_plain.stderr) else ['a plain connection was not refused by pg_hba: rc=' ~ crash_p_plain.rc ~ ' ' ~ (crash_p_plain.stderr | default('') | regex_replace('password[^ ]*', '') | truncate(200))])
        + ([] if crash_p_pub is skipped or (crash_p_pub.failed | default(false)) or (crash_p_pub.msg | default('')) is search('Timeout|timed out') else ['the public address ' ~ crash_p_public ~ ' answers on ' ~ nova_crash_pg_port]) }}
 

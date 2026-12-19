@@ -291,7 +291,7 @@
 - name: "the database {{ nova_crash_pg_db }}, owned by crash_owner"
   ansible.builtin.command: >-
     {{ crash_psql }} -d postgres -c "{{ ('CREATE DATABASE ' ~ nova_crash_pg_db ~ ' OWNER crash_owner ENCODING UTF8 TEMPLATE template0')
-    if (crash_db_read.stdout_lines | select('match', '^' ~ nova_crash_pg_db ~ '\\|') | list | length == 0)
+    if (crash_db_read.stdout_lines | select('match', '^' ~ nova_crash_pg_db ~ '\|') | list | length == 0)
     else ('ALTER DATABASE ' ~ nova_crash_pg_db ~ ' OWNER TO crash_owner') }}"
   when: (nova_crash_pg_db ~ '|crash_owner') not in crash_db_read.stdout_lines
 
@@ -422,7 +422,7 @@
 - name: what is wrong
   ansible.builtin.set_fact:
     crash_gaps: >-
-      {{ ([] if crash_ss.stdout | trim | length > 0 and (crash_ss.stdout.split() | reject('match', '^(100\\.|\\[fd7a:)') | list | length == 0) else ['listens on ' ~ (crash_ss.stdout | trim or 'nothing')])
+      {{ ([] if crash_ss.stdout | trim | length > 0 and (crash_ss.stdout.split() | reject('match', '^(100\.|\[fd7a:)') | list | length == 0) else ['listens on ' ~ (crash_ss.stdout | trim or 'nothing')])
        + ([] if 'X25519MLKEM768' in crash_tls_proof.stdout and 'TLSv1.3' in crash_tls_proof.stdout and 'Verify return code: 0' in crash_tls_proof.stdout else ['tls: ' ~ crash_tls_proof.stdout])
        + ([] if crash_repo_ok else ['the repository does not answer (authorize ' ~ (crash_backup_pub.stdout | default('?')) ~ ' for ' ~ nova_crash_backup_sftp_user ~ '): ' ~ (crash_info.stderr | default('') | trim | truncate(300))])
        + ([] if not crash_repo_ok or (crash_check.rc | default(0)) == 0 else ['pgbackrest check rc=' ~ crash_check.rc ~ ': ' ~ ((crash_check.stdout_lines | default([])) + (crash_check.stderr_lines | default([]))) | select('search', 'ERROR') | first | default('') | truncate(300)])
