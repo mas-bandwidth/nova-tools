@@ -89,8 +89,16 @@
     group: "{{ fj_unit }}"
     mode: "0400"
   register: fj_runtime
+  failed_when: false
   no_log: true
   when: not (ansible_check_mode and fj_login is changed)
+
+# no_log hides the whole result, the cause with it: the receipt says only the module's message
+- name: The login's copy of the enrolled configuration was written
+  ansible.builtin.assert:
+    that: not (fj_runtime.failed | default(false))
+    fail_msg: "FORGEJO-CONFIG {{ inventory_hostname }}: /Users/{{ fj_unit }}/runner.yml not written: {{ fj_runtime.msg | default('') | truncate(300) }}"
+    quiet: true
 
 - name: Install the LaunchDaemon
   become: true
