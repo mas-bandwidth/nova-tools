@@ -925,6 +925,23 @@ nova_sdk_tools:
       [ -e "$HOME/.why3.conf" ] || opam exec --switch=default -- why3 config detect >/dev/null 2>&1 || true
     linux: {}
 
+  # Z3, the SMT prover Frama-C's WP asks through Why3 (proofs/framac in virtualgo and basement), from the GitHub
+  # release, its digest the release asset's. Not the distro's 4.13.3 (removed by runner-packages): Z3 before 5.0.0
+  # answers unsat on satisfiable fp.to_real queries (Z3Prover/z3#9471, fixed in 5.0.0), and WP proved `ensures \false`
+  # through it. Why3 1.8.2 knows Z3 up to 4.13 by name and uses 5.x with its z3_487 driver ("version 5.5.0 is not
+  # recognized", added all the same). The login's ~/.why3.conf is re-detected below when its Z3 is not this one. The
+  # glibc-2.43 build: every Linux bench and runner is Ubuntu 26.04 (glibc 2.43).
+  - name: z3
+    version: "5.5.0"
+    dir: z3-5.5.0
+    probe: bin/z3
+    links: [bin/z3]
+    run: |
+      "$dest/bin/z3" --version | grep -q '^Z3 version 5\.5\.0 '
+    linux:
+      url: https://github.com/Z3Prover/z3/releases/download/z3-5.5.0/z3-5.5.0-x64-glibc-2.43.zip
+      sha256: fad139a681b8cbf5bb3a26e910238235b4a7a6e4dff592e76dc15321f128740e
+
   # MrDocs, for rocketnet's C++ API reference (tools/docs/mrdocs.sh takes the mrdocs on PATH at its pinned version).
   # The digest is the release asset's on GitHub.
   - name: mrdocs
