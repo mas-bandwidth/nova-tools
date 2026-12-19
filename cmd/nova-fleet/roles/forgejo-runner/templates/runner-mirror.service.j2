@@ -1,0 +1,26 @@
+# {{ fj_unit }}-mirror: refresh {{ fj_unit }}'s local git mirrors ({{ forgejo_runner_mirrors | join(' ') }}). Written by
+# nova-fleet forgejo-runners.
+[Unit]
+Description={{ fj_unit }} local git mirror refresh
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User={{ fj_run_user }}
+Group={{ fj_run_user }}
+Environment=MIRROR_DIR={{ fj_mirror_dir }}
+Environment=MIRROR_URL={{ forgejo_runner_mirror_url }}
+Environment="MIRROR_REPOS={{ forgejo_runner_mirrors | join(' ') }}"
+Environment=MIRROR_TOKEN={{ fj_mirror_token }}
+Environment=HOME={{ fj_mirror_dir }}
+ExecStart=/usr/local/lib/nova-forgejo-jobs/mirror-refresh
+Nice=10
+IOWeight=50
+TimeoutStartSec=30min
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindPaths={{ fj_mirror_dir }}
+ReadWritePaths={{ fj_mirror_dir }}
+PrivateTmp=yes
+NoNewPrivileges=yes

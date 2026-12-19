@@ -120,6 +120,7 @@ func TestFunctionalForgejoRunnerKit(t *testing.T) {
 	vars["forgejo_runner_instance"] = "rgd"
 	vars["forgejo_runner_sha256"] = sha
 	vars["fj_unit_memory_mib"] = 20359
+	vars["fj_alternates"] = "/home/fjrunner-rgd/mirror/virtualgo.git/objects:/home/fjrunner-rgd/mirror/fixed3d.git/objects"
 	vars["fj_enrollment"] = map[string]any{"stat": map[string]any{
 		"exists": true, "isreg": true, "uid": 0, "mode": "{{ test_mode }}", "gr_name": "{{ test_group }}", "size": 1,
 	}}
@@ -147,6 +148,7 @@ func TestFunctionalForgejoRunnerKit(t *testing.T) {
 		"CPUWeight=10000", "IOWeight=1000", "Delegate=yes", "DelegateSubgroup=runner", "MemoryHigh=infinity",
 		"MemoryMax=20359M", "MemorySwapMax=0", "OOMPolicy=continue", "Environment=NOVA_FORGEJO_JOB_MEMORY_MAX=6442450944",
 		"KillMode=mixed", "TimeoutStopSec=5min", "Restart=always",
+		"Environment=GIT_ALTERNATE_OBJECT_DIRECTORIES=/home/fjrunner-rgd/mirror/virtualgo.git/objects:/home/fjrunner-rgd/mirror/fixed3d.git/objects",
 	} {
 		require.Contains(t, unit, line+"\n")
 	}
