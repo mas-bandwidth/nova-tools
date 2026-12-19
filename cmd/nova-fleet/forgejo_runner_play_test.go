@@ -175,3 +175,33 @@ func TestForgejoRunnerJobMemory(t *testing.T) {
 	assert.Equal(t, []any{"/home/{{ fj_login }}", "/etc/forgejo-runner-{{ forgejo_runner_instance }}/token",
 		"/etc/systemd/system/{{ fj_unit }}-net.service"}, files["loop"])
 }
+
+// TestForgejoRunnerMirrors: the runner's local mirrors are refreshed as its own login (never root writing where jobs
+// read), with the read token the administrator provisioned (refused when missing or readable by others), never pruned,
+// and named to the jobs only once synced.
+func TestForgejoRunnerMirrors(t *testing.T) {
+	t.Parallel()
+	const tasks = forgejoRole + "/tasks/mirrors.yml"
+	refresh, err := os.ReadFile(forgejoRole + "/files/forgejo-mirror-refresh.sh")
+	require.NoError(t, err)
+	r := string(refresh)
+	assert.Contains(t, r, `touch "$d/synced"`)
+	assert.Contains(t, r, "GIT_CONFIG_NOSYSTEM=1")
+	for _, never := range []string{"--prune", "gc --prune", "rm -r"} {
+		assert.NotContains(t, r, never)
+	}
+	token := roleTask(t, tasks, "Require the administrator-provisioned read token")["ansible.builtin.assert"].(map[string]any)["that"]
+	var lines []string
+	for _, l := range token.([]any) {
+		lines = append(lines, asText(l))
+	}
+	assert.Contains(t, strings.Join(lines, "\n"), "fj_mirror_token_stat.stat.mode in ['0440', '0640']")
+	alt := asText(roleTask(t, tasks, "The jobs' alternates")["ansible.builtin.set_fact"].(map[string]any)["fj_alternates"])
+	assert.Contains(t, alt, "selectattr('stat.exists')", "only synced mirrors are named to the jobs")
+	unit, err := os.ReadFile(forgejoRole + "/templates/runner-mirror.service.j2")
+	require.NoError(t, err)
+	for _, want := range []string{"User={{ fj_run_user }}", "ProtectSystem=strict", "ReadWritePaths={{ fj_mirror_dir }}", "NoNewPrivileges=yes"} {
+		assert.Contains(t, string(unit), want+"\n")
+	}
+	assert.Equal(t, "forgejo_runner_mirrors | length > 0", roleTask(t, forgejoRole+"/tasks/install.yml", "Local git mirrors")["when"])
+}

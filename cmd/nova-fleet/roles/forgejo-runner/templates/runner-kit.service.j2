@@ -20,6 +20,9 @@ Environment=FORGEJO_RUNNER_PER_COMMIT_LIMIT={{ forgejo_runner_per_commit_seconds
 {% for name, value in forgejo_runner_kit_env | dictsort %}
 Environment={{ name }}={{ value }}
 {% endfor %}
+{% if fj_alternates | default('') %}
+Environment=GIT_ALTERNATE_OBJECT_DIRECTORIES={{ fj_alternates }}
+{% endif %}
 # the job wall: the whole file system read-only, every other home invisible, its own home writable, a private /tmp
 ProtectSystem=strict
 ProtectHome=tmpfs

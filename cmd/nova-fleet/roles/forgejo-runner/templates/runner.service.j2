@@ -20,6 +20,9 @@ ExecStartPre=/usr/bin/mkdir -p sdk/dl
 ExecStartPre=/bin/sh -ec 'test -e sdk/{{ entry }} || { test -e /opt/nova/sdk/{{ entry }} && ln -sT /opt/nova/sdk/{{ entry }} sdk/{{ entry }}; }'
 {% endfor %}
 {% endif %}
+{% if fj_alternates | default('') %}
+Environment=GIT_ALTERNATE_OBJECT_DIRECTORIES={{ fj_alternates }}
+{% endif %}
 LoadCredential=runner.yml:{{ fj_config }}
 ExecStart=/usr/local/bin/{{ fj_unit }} daemon -c %d/runner.yml
 Restart=on-failure

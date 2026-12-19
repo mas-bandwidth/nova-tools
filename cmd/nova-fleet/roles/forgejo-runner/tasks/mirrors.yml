@@ -1,0 +1,98 @@
+---
+# Local bare mirrors (forgejo_runner_mirrors), refreshed every 3 minutes as the runner login. Their read token is the
+# administrator's to provision, as the enrolled configuration is: root, group the login, 0640. The first sync runs here,
+# so the jobs are named only mirrors that have synced (GIT_ALTERNATE_OBJECT_DIRECTORIES in the unit).
+- name: The mirrors' place, login and token
+  ansible.builtin.set_fact:
+    fj_run_user: "{{ fj_login if forgejo_runner_kit else fj_unit }}"
+    fj_mirror_dir: "{{ ('/home/' ~ fj_login) if forgejo_runner_kit else ('/var/lib/' ~ fj_unit) }}/mirror"
+    fj_mirror_token: >-
+      {{ ('/etc/forgejo-runner-' ~ forgejo_runner_instance ~ '/mirror.token') if forgejo_runner_kit
+      else ('/etc/forgejo-runner/' ~ forgejo_runner_instance ~ '.mirror.token') }}
+
+- name: Inspect the mirrors' read token
+  become: true
+  ansible.builtin.stat:
+    path: "{{ fj_mirror_token }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: fj_mirror_token_stat
+
+- name: Require the administrator-provisioned read token (root, group the runner login, 0640)
+  ansible.builtin.assert:
+    that:
+      - fj_mirror_token_stat.stat.exists and fj_mirror_token_stat.stat.isreg and fj_mirror_token_stat.stat.size > 0
+      - fj_mirror_token_stat.stat.uid == 0 and fj_mirror_token_stat.stat.gr_name == fj_run_user
+      - fj_mirror_token_stat.stat.mode in ['0440', '0640']
+    fail_msg: >-
+      Provision {{ fj_mirror_token }} (a read token for {{ forgejo_runner_mirror_url }}; root, group {{ fj_run_user }},
+      0640) first.
+      run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
+    quiet: true
+
+- name: The mirrors' directory
+  become: true
+  ansible.builtin.file:
+    path: "{{ fj_mirror_dir }}"
+    state: directory
+    owner: "{{ fj_run_user }}"
+    group: "{{ fj_run_user }}"
+    mode: "0750"
+
+- name: The mirror refresh
+  become: true
+  ansible.builtin.copy:
+    src: forgejo-mirror-refresh.sh
+    dest: /usr/local/lib/nova-forgejo-jobs/mirror-refresh
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: The mirror refresh's service and timer
+  become: true
+  ansible.builtin.template:
+    src: "runner-mirror.{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ fj_unit }}-mirror.{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [service, timer]
+
+- name: Sync the mirrors now (the first clone may take minutes), then every 3 minutes
+  become: true
+  ansible.builtin.systemd_service:
+    name: "{{ fj_unit }}-mirror.service"
+    daemon_reload: true
+    state: started
+  register: fj_mirror_sync
+  when: not ansible_check_mode
+
+- name: The timer
+  become: true
+  ansible.builtin.systemd_service:
+    name: "{{ fj_unit }}-mirror.timer"
+    enabled: true
+    state: started
+  when: not ansible_check_mode
+
+- name: The mirrors that have synced
+  become: true
+  ansible.builtin.stat:
+    path: "{{ fj_mirror_dir }}/{{ item }}.git/synced"
+  loop: "{{ forgejo_runner_mirrors }}"
+  register: fj_mirror_synced
+
+- name: The jobs' alternates
+  ansible.builtin.set_fact:
+    fj_alternates: >-
+      {{ fj_mirror_synced.results | selectattr('stat.exists') | map(attribute='item')
+      | map('regex_replace', '^(.*)$', fj_mirror_dir ~ '/\1.git/objects') | join(':') }}
+
+- name: Report the mirrors
+  ansible.builtin.debug:
+    msg: >-
+      FORGEJO-MIRRORS {{ inventory_hostname }} {{ fj_unit }} dir={{ fj_mirror_dir }}
+      synced={{ fj_mirror_synced.results | selectattr('stat.exists') | map(attribute='item') | join(',') or '-' }}
+      of {{ forgejo_runner_mirrors | join(',') }}{{ ' (check: would sync)' if ansible_check_mode else '' }}
