@@ -50,7 +50,7 @@
       loop: >-
         {{ (crash_roles | selectattr('login') | map(attribute='name') | map('regex_replace', '^', nova_crash_pg_dir ~ '/') | map('regex_replace', '$', '.pass')
              | zip(crash_roles | selectattr('login') | map(attribute='secret')) | list)
-           + ([[nova_crash_pg_dir ~ '/tls/ca.crt', nova_crash_pg_ca_secret]] if nova_crash_pg_ca_secret else [])
+           + ([[nova_crash_pg_dir ~ '/tls/ca.crt.b64', nova_crash_pg_ca_secret]] if nova_crash_pg_ca_secret else [])
            + ([[nova_crash_pg_dir ~ '/backup-cipher.pass', nova_crash_pg_cipher_secret]] if nova_crash_pg_cipher_secret else []) }}
       loop_control: { loop_var: crash_seal_pair, label: "{{ crash_seal_pair[1] }}" }
 

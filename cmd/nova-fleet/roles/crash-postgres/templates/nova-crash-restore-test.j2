@@ -60,13 +60,14 @@ unix_socket_directories = '$RUN'
 archive_mode = off
 ssl = off
 shared_buffers = 128MB
-max_connections = 20
+# at least the primary's, or recovery aborts ("insufficient parameter settings")
+max_connections = {{ nova_crash_pg_max_connections }}
 hba_file = '$RUN/data/pg_hba.conf'
 ident_file = '$RUN/data/pg_ident.conf'
 CONF
 printf 'local all all trust\n' > "$RUN/data/pg_hba.conf"
 : > "$RUN/data/pg_ident.conf"
-"$BIN/pg_ctl" -D "$RUN/data" -l "$RUN/postgres.log" -w -t 900 start >/dev/null || finish fail "the restored cluster did not start: $(tail -1 "$RUN/postgres.log")"
+"$BIN/pg_ctl" -D "$RUN/data" -l "$RUN/postgres.log" -w -t 900 start >/dev/null || finish fail "the restored cluster did not start: $(grep -m1 -E 'FATAL|PANIC' "$RUN/postgres.log" || tail -1 "$RUN/postgres.log")"
 for _ in $(seq 1 300); do
   [ "$(psql_ -d postgres -c 'select pg_is_in_recovery()' 2>/dev/null)" = f ] && break
   sleep 2
