@@ -739,6 +739,11 @@ The line `FORGEJO-MEMORY <machine> <unit> machine=… unit MemoryMax=… job=…
 `forgejo_runner_job_memory_mib: 0` sets none of this. A changed unit restarts the runner once it runs no job, as a
 changed configuration does. `daemon-reload` puts the new memory limits on the running unit at once.
 
+The play's own unit takes `forgejo_runner_cpu_weight` and `forgejo_runner_io_weight` (0, the default, leaves systemd's
+100). On a machine whose GitHub runners carry the github-runner role's `CPUWeight=10000`, give the robothub runner
+10000 too: at 100, a busy GitHub job leaves it about 1% of the CPU under contention (amd-1-rgd, 12-19: its jobs ran 3-20
+times slower than on the other runners and hit the 2-minute rule).
+
 ### The layer-2b kit's runner
 
 `forgejo_runner_kit: true` adopts a runner the layer-2b kit installed, so the play manages it from then on. The kit's

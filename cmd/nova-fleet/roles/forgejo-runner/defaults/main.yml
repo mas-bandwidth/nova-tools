@@ -83,6 +83,12 @@ forgejo_runner_kit_allowed_cpus: ""
 forgejo_runner_kit_cpu_weight: 0
 forgejo_runner_kit_io_weight: 0
 forgejo_runner_kit_env: {}
+# Linux, the play's own unit (nova-forgejo-<instance>): its CPUWeight= and IOWeight= (0 leaves them unset, systemd's 100).
+# A runner on a machine whose GitHub runners have the github-runner role's CPUWeight=10000 (amd-1) needs 10000 too, or
+# a busy GitHub job leaves it 1% of the CPU: amd-1-rgd's jobs ran 3-20x slower than elsewhere 12-19 13-18Z while
+# rocketnet's planted-violations job ran about 20 TLC JVMs, and hit the 120 s per-commit limit.
+forgejo_runner_cpu_weight: 0
+forgejo_runner_io_weight: 0
 # Linux: local bare mirrors the jobs borrow git objects from, so a checkout fetches only what they lack: each a repo name
 # under forgejo_runner_mirror_url, kept in <home>/mirror/<name>.git by a timer run as the runner login every 3 minutes
 # (files/forgejo-mirror-refresh.sh; never prunes). Once a mirror has synced, its objects directory is in the unit's

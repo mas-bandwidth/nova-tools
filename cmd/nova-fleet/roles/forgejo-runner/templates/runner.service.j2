@@ -32,6 +32,12 @@ PrivateTmp=yes
 ProtectHome=yes
 ProtectSystem=strict
 UMask=0077
+{% if forgejo_runner_cpu_weight %}
+CPUWeight={{ forgejo_runner_cpu_weight }}
+{% endif %}
+{% if forgejo_runner_io_weight %}
+IOWeight={{ forgejo_runner_io_weight }}
+{% endif %}
 {% include 'runner-memory.j2' %}
 
 [Install]

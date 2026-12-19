@@ -165,6 +165,14 @@ func TestForgejoRunnerJobMemory(t *testing.T) {
 		assert.Contains(t, string(b), "{% include 'runner-memory.j2' %}", tmpl)
 		assert.Contains(t, string(b), "/usr/local/lib/nova-forgejo-jobs/bin:", tmpl)
 	}
+	// the play's own unit takes a CPU and IO weight, unset by default, as the kit's unit does
+	own, err := os.ReadFile(forgejoRole + "/templates/runner.service.j2")
+	require.NoError(t, err)
+	assert.Contains(t, string(own), "{% if forgejo_runner_cpu_weight %}\nCPUWeight={{ forgejo_runner_cpu_weight }}\n{% endif %}")
+	assert.Contains(t, string(own), "{% if forgejo_runner_io_weight %}\nIOWeight={{ forgejo_runner_io_weight }}\n{% endif %}")
+	defs, err := os.ReadFile(forgejoRole + "/defaults/main.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(defs), "\nforgejo_runner_cpu_weight: 0\nforgejo_runner_io_weight: 0\n")
 	install := forgejoRole + "/tasks/install.yml"
 	dropin := roleTask(t, install, "Remove the kit's drop-in")
 	assert.Equal(t, "forgejo_runner_kit", dropin["when"])
