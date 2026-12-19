@@ -1044,6 +1044,65 @@ nova_sdk_tools:
       DOTNET_ROLL_FORWARD=Major exec "{{ sdk_dir }}/bin/dotnet" "{{ sdk_dir }}/sharpfuzz-2.2.0/.store/sharpfuzz.commandline/2.2.0/sharpfuzz.commandline/2.2.0/tools/net8.0/any/SharpFuzz.CommandLine.dll" "$@"
     linux: {}
 
+  # The pinned Emscripten (virtualgo render/web/tools/install_emsdk.sh): emsdk d7b4130688bfa348392b921ab04015aa15c4f154
+  # (not a tag, so a script and not a git tool), Emscripten 6.0.13 with its bundled node 24.19.0, installed in place (the
+  # emsdk tree is relocatable but is built where it stays), its shared cache prebuilt (the MINIMAL libraries and the
+  # emdawnwebgpu port). Not linked into bin: `. <sdk>/emsdk/env.sh` activates it, writing nothing in the SDK. emcc locks
+  # and writes its cache even to read it, so a login that cannot write the shared cache (every login but the fleet
+  # login, which owns the tree, or root, which may own it by hand) gets its own EM_CACHE, ~/.cache/emscripten-6.0.13,
+  # seeded once from the shared one (about 660 MB). env.sh is written last, the probe, as the hand-made install on
+  # vision wrote it, so that install is adopted as it is.
+  - name: emsdk
+    version: "6.0.13"
+    dir: emsdk
+    probe: env.sh
+    links: []
+    kind: script
+    run: grep -qx '"6.0.13"' upstream/emscripten/emscripten-version.txt
+    build: |
+      export PATH="/usr/bin:/bin:$PATH" HOME="$stage/home" EMSDK_QUIET=1
+      mkdir -p "$HOME" "$dest"
+      cd "$dest"
+      git init -q .
+      git fetch -q --depth 1 https://github.com/emscripten-core/emsdk d7b4130688bfa348392b921ab04015aa15c4f154
+      git checkout -q --detach FETCH_HEAD
+      [ "$(git rev-parse HEAD)" = d7b4130688bfa348392b921ab04015aa15c4f154 ] || { echo "SDK-TOOLCHAIN emsdk: not d7b4130"; exit 1; }
+      ./emsdk install 6.0.13 >"$stage/emsdk.log" 2>&1 || { tail -20 "$stage/emsdk.log"; exit 1; }
+      ./emsdk activate 6.0.13 >>"$stage/emsdk.log" 2>&1 || { tail -20 "$stage/emsdk.log"; exit 1; }
+      # the shared cache, prebuilt, so a login's own cache is seeded with the libraries and the port
+      ( . ./emsdk_env.sh >/dev/null 2>&1
+        embuilder build MINIMAL >>"$stage/emsdk.log" 2>&1 || { tail -20 "$stage/emsdk.log"; exit 1; }
+        printf '#include <webgpu/webgpu.h>\nint main(void){return wgpuCreateInstance(0)==0;}\n' >"$stage/t.c"
+        em++ -O2 --use-port=emdawnwebgpu -x c++ "$stage/t.c" -o "$stage/t.js" >>"$stage/emsdk.log" 2>&1 || { tail -20 "$stage/emsdk.log"; exit 1; } )
+      rm -rf upstream/emscripten/cache/build
+      find upstream/emscripten/cache -name '*.lock' -delete
+      chmod -R u+rwX,go+rX,go-w .
+      cat >env.sh <<'EOF'
+      # Pinned Emscripten for the fleet: emsdk d7b4130688bfa348392b921ab04015aa15c4f154, Emscripten 6.0.13
+      # (the pin in virtualgo render/web/tools/install_emsdk.sh), made by sdk-toolchain (nova_sdk_tools emsdk).
+      # Usage: source <sdk>/emsdk/env.sh   (bash, zsh or sh)
+      #
+      # emcc locks and writes its cache even to read it, so a login that cannot write the shared cache gets its own
+      # EM_CACHE (~/.cache/emscripten-6.0.13), seeded once from the shared, prebuilt one (sysroot, MINIMAL libraries,
+      # the emdawnwebgpu port): about 660 MB, a few seconds.
+      export EMSDK="{{ sdk_dir }}/emsdk"
+      [ -n "${BASH_SOURCE-}" ] || BASH_SOURCE="$EMSDK/emsdk_env.sh"  # dash has no BASH_SOURCE for emsdk_env.sh to find itself by
+      EMSDK_QUIET=1 . "$EMSDK/emsdk_env.sh" >/dev/null 2>&1
+      if [ ! -w "$EMSDK/upstream/emscripten/cache" ]; then
+          export EM_CACHE="${EM_CACHE:-$HOME/.cache/emscripten-6.0.13}"
+          if [ ! -d "$EM_CACHE" ]; then
+              mkdir -p "$(dirname "$EM_CACHE")" &&
+              _nova_em_tmp=$(mktemp -d "$EM_CACHE.seed-XXXXXX") &&
+              cp -a "$EMSDK/upstream/emscripten/cache/." "$_nova_em_tmp/" &&
+              chmod -R u+w "$_nova_em_tmp" &&
+              { mv -T "$_nova_em_tmp" "$EM_CACHE" 2>/dev/null || rm -rf "$_nova_em_tmp"; }
+              unset _nova_em_tmp
+          fi
+      fi
+      command -v emcc >/dev/null 2>&1 || echo "env.sh: emcc not on PATH after activating $EMSDK" >&2
+      EOF
+    linux: {}
+
   # TLC's jar, TLA+ tools v1.7.4, as <sdk>/tla/tla2tools.jar: nexus's nightly model checks look for it there first
   # ($HOME/sdk/tla/tla2tools.jar; on a Mac only there), and benches run TLC from it. The same file and digest as
   # runner-packages' /opt/tla/tla2tools.jar (nova_runner_tla_jar_sha256). The directory is that fixed name, not the
