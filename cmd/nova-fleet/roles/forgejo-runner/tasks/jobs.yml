@@ -1,5 +1,20 @@
 ---
-# The shim (files/forgejo-job-shim.sh) and a link to it for each program a step starts by name. The unit's PATH starts
+# The shim runs as /usr/bin/python3 -IS (a shell would drop the action inputs' hyphenated environment names)
+- name: Look for the shim's interpreter
+  ansible.builtin.stat:
+    path: /usr/bin/python3
+  register: fj_shim_python
+
+- name: Require the shim's interpreter, /usr/bin/python3
+  ansible.builtin.assert:
+    that: fj_shim_python.stat.exists and fj_shim_python.stat.executable
+    fail_msg: >-
+      {{ inventory_hostname }} has no /usr/bin/python3, which the job shim runs as; install it (runner-packages) or set
+      forgejo_runner_job_memory_mib 0.
+      run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
+    quiet: true
+
+# The shim (files/forgejo-job-shim.py) and a link to it for each program a step starts by name. The unit's PATH starts
 # with the links' directory, so the runner finds them first; the shim finds the real program on the rest of PATH.
 - name: The directory of the job shim and its links
   become: true
@@ -13,7 +28,7 @@
 - name: The job shim
   become: true
   ansible.builtin.copy:
-    src: forgejo-job-shim.sh
+    src: forgejo-job-shim.py
     dest: /usr/local/lib/nova-forgejo-jobs/shim
     owner: root
     group: root

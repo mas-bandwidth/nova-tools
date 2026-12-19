@@ -132,20 +132,23 @@ func TestForgejoRunnerToolchains(t *testing.T) {
 // into the play's unit and removed; a unit change restarts the runner only when it runs no job.
 func TestForgejoRunnerJobMemory(t *testing.T) {
 	t.Parallel()
-	shim, err := os.ReadFile(forgejoRole + "/files/forgejo-job-shim.sh")
+	shim, err := os.ReadFile(forgejoRole + "/files/forgejo-job-shim.py")
 	require.NoError(t, err)
 	s := string(shim)
-	assert.True(t, strings.HasPrefix(s, "#!/bin/sh\n"), "an absolute interpreter: the shim never finds itself as sh")
-	loop := s[strings.Index(s, "while [ \"$n\" -lt 5 ]"):]
+	// never a shell: a shell drops the action inputs' hyphenated environment names (INPUT_JAVA-VERSION) when it execs
+	assert.True(t, strings.HasPrefix(s, "#!/usr/bin/python3 -IS\n"), "an absolute interpreter, isolated from the job's PYTHON* variables")
+	assert.Contains(t, s, "os.execv(real, [name] + sys.argv[1:])", "the environment passed as it came")
+	loop := s[strings.Index(s, "for _ in range(5):"):]
 	assert.Less(t, strings.Index(loop, "memory.max"), strings.Index(loop, "cgroup.procs"), "the limit before the move, in every try")
-	assert.Contains(t, s, `rmdir "$d"`)
-	assert.Contains(t, s, "*/runner) root=/sys/fs/cgroup${cg%/runner}")
-	for _, never := range []string{"rm -r", "kill -", "pkill", "killall", "memory.high"} {
+	assert.Contains(t, s, "os.rmdir(root")
+	assert.Contains(t, s, `if not cg.endswith("/runner"):`)
+	for _, never := range []string{"rmtree", "os.kill", "memory.high", "subprocess", "os.system", "shutil"} {
 		assert.NotContains(t, s, never)
 	}
 	jobs := forgejoRole + "/tasks/jobs.yml"
 	copied := roleTask(t, jobs, "The job shim")["ansible.builtin.copy"].(map[string]any)
 	assert.Equal(t, "/usr/local/lib/nova-forgejo-jobs/shim", copied["dest"])
+	assert.Equal(t, "forgejo-job-shim.py", copied["src"])
 	assert.Equal(t, "0755", copied["mode"])
 	assert.Equal(t, "root", copied["owner"])
 	link := roleTask(t, jobs, "A link to the shim")["ansible.builtin.file"].(map[string]any)
