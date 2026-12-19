@@ -330,6 +330,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `nexus-bwrap-apparmor` | an AppArmor profile for each runner's own nexus bubblewrap (`~ghrunner/.cache/nexus-ci/<runner>/sandbox-build/sandbox/bwrap/bwrap`), allowing user namespaces for that one path and nothing else, so the Claude driver's token wall runs on Ubuntu runners whose login has no sudo (runner group) | nothing; `-l` the machines |
 | `netwatch` | a Linux machine that loses its network or the tailnet recovers by itself, and a hung one resets (bench, runner and services groups) | nothing; `-l` the machines |
 | `join` | a new machine joins the fleet: its row, its login, the tailnet, the tools a seat needs, its seat | the machine as the argument; its row's fields; `NOVA_PG_DSN` and `NOVA_PG_PASSWORD` in the environment, and `NOVA_FLEET_AUTHKEY` (`up` mints it) or `TAILSCALE_AUTHKEY` for a machine not on the tailnet |
+| `crash-postgres` | the crash backend's own PostgreSQL on the machines `nova_crash_db_hosts` names (tailnet only, TLS 1.3, a role per binary, pgBackRest to an encrypted repository off the machine), and the nightly restore test on `nova_crash_restore_hosts` | `nova_crash_db_hosts`, `nova_crash_restore_hosts`, the repository (`nova_crash_backup_sftp_host`, `nova_crash_backup_sftp_user`, `nova_crash_backup_known_hosts`, `nova_crash_restore_sftp_user`); `nova_seal_*` to seal its secrets |
 | `postgres` | the PostgreSQL nova-config keeps the fleet in, on each machine of the services group | `nova_seal_*` to seal its password |
 | `prompt` | each login's shell prompt, the networknext relay prompt: `<machine> [<linux|mac|wsl2>]` in cyan, then the directory and `#`; a managed block in `~/.bashrc`, and `~/.zshrc` for a zsh login (all machines) | nothing |
 | `push-guard` | each seat login's git pre-push hook, so a push sending a commit an AI made under a guarded person's address is refused (`commit-guard`); the repository's own hooks still run (bench, runner and services groups, but `nova_push_guard_skip`) | `nova_push_guard_people`, `nova_push_guard_markers` (`-e @<vars file>`); `nova-fleet` with `commit-guard` on each machine (`install`) |
@@ -2785,6 +2786,52 @@ nova-secrets exec --only NOVA_PG_PASSWORD,NOVA_SPRINT_PG_PASSWORD -- nova-fleet 
 REACH from=control`; a run with a gap ends `PG FAIL` with what is wrong. **Rollback.** `systemctl disable --now
 nova-pg-dump.timer`; remove `conf.d/nova.conf`, restore `pg_hba.conf` and restart the cluster. The database, the
 roles and the dumps are left.
+
+## crash-postgres
+
+The production database of foundation's crash backend (foundation `docs/design/crash-storage.md`, sections 2.1 and
+7.1): a self-run PostgreSQL on a machine of its own, reached over the tailnet only, in the shape of `postgres`. It runs
+only on the machines it is given; with neither variable it matches no host.
+
+- **The database machines** (`-e nova_crash_db_hosts=<machines>`): `postgresql-<nova_crash_pg_version>` and pgBackRest
+  from `postgres`'s source rules. `conf.d/nova-crash.conf`: the machine's two tailnet addresses only, TLS 1.3 only
+  (`ssl_groups` puts the ML-KEM hybrid `X25519MLKEM768` first), a server certificate from the machine's own CA (ECDSA
+  P-384, both made on the machine, the certificate for its tailnet name and addresses, renewed 30 days before its end),
+  `wal_level = replica`, `archive_mode = on` with pgBackRest's `archive_command` and `archive_timeout = 60s`, memory
+  from the machine's RAM. `pg_hba.conf`: postgres over the socket by peer; every connection without TLS rejected;
+  `hostssl` from the tailnet's ranges per login role into the one database by `scram-sha-256`; everything else
+  rejected. The roles of `nova_crash_pg_roles`: `crash_owner` (owns the database, never logs in), `crash_migrate` and
+  `crash_maint` (its members), `crash_ingest`, `crash_web_read`, `crash_web_control`, `crash_export`; each login role's
+  password is made once on the machine and proven over TLS. `CONNECT` on the database is the login roles' only; the
+  grants on tables are the schema's numbered migration, never this play's. pgBackRest writes over SFTP to the
+  repository the variables name, encrypted (`aes-256-cbc`, the passphrase made once on the machine), the repository's
+  host keys given and checked strictly (never learnt); the stanza is made once, `pgbackrest check` proves the archive,
+  and `nova-crash-pg-backup.timer` takes a full backup nightly (14 kept, with the WAL to restore to any point in them),
+  stamping database `nova_canary` first. A repository login that does not take the machine's key yet stops the run by
+  name and prints the key to authorize.
+- **The restore-test machines** (`-e nova_crash_restore_hosts=<machines>`): the same major's server binaries (no
+  cluster made), pgBackRest, a login of its own (`crashrestore`: no shell, no password, no sudo), its key for the
+  repository's read-only login, and `nova-crash-restore-test.timer`: nightly, the latest full backup is restored into a
+  throwaway cluster on a unix socket in a fresh directory, recovery must end, the canary must be the backup's own stamp
+  and no older than 26 hours, every table of every database must read, `crashstore migrate --check` runs where
+  crashstore is installed, and the directory is removed. The outcome is `/var/lib/nova-crash-restore/status.json` and
+  `RESTORE-TEST OK|FAIL` in the journal; with `push.conf` and `push.header` beside it the result is pushed to Gatus as
+  `security-check` pushes its own. A run starts the test once.
+- **The proof** (control node): each login role connects to the machine's tailnet name with `sslmode=verify-full`
+  against the CA and gets TLS 1.3; `sslmode=disable` is refused by `pg_hba`; nothing answers on the public address.
+
+With `nova_seal_store`, `nova_seal_seat` and `nova_seal_key`, each login role's password (`CRASH_PG_<ROLE>_PASSWORD`),
+the CA certificate (`CRASH_PG_CA_CERT`) and the cipher's passphrase (`CRASH_PG_BACKUP_CIPHER_PASS`) are sealed into
+that seat; none is ever shown.
+
+```
+nova-fleet crash-postgres --check -- -e @<vars file> -e nova_crash_db_hosts=<db> -e nova_crash_restore_hosts=<host>
+nova-fleet crash-postgres -- -e @<vars file> -e nova_crash_db_hosts=<db> -e nova_crash_restore_hosts=<host> \
+  -e nova_seal_store=<store> -e nova_seal_seat=<seat> -e nova_seal_key=<key>
+```
+
+The tailnet policy gives the database machine `tag:crash-db` beside `tag:infra` and opens its port 5432 to the control
+node alone; the crash binaries' hosts get their own tag and grant when they are deployed.
 
 ## secrets-refresh
 

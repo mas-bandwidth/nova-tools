@@ -1,0 +1,26 @@
+# /etc/pgbackrest/pgbackrest.conf: managed by Ansible (fleet/crash-postgres.yml). A hand edit is overwritten.
+# The crash database's WAL and nightly full backups, over SFTP to a repository on another machine, encrypted
+# (aes-256-cbc; the passphrase is conf.d/nova-crash-cipher.conf, root:postgres 0640, never in this file).
+[global]
+repo1-type=sftp
+repo1-sftp-host={{ nova_crash_backup_sftp_host }}
+repo1-sftp-host-port={{ nova_crash_backup_sftp_port }}
+repo1-sftp-host-user={{ nova_crash_backup_sftp_user }}
+repo1-sftp-private-key-file={{ crash_backup_key }}
+repo1-sftp-public-key-file={{ crash_backup_key }}.pub
+repo1-sftp-host-key-check-type=strict
+repo1-sftp-known-host=/etc/pgbackrest/nova-crash-backup.known_hosts
+repo1-path={{ nova_crash_backup_repo_path }}
+repo1-cipher-type=aes-256-cbc
+repo1-retention-full-type=count
+repo1-retention-full={{ nova_crash_backup_retention_full }}
+compress-type=zst
+start-fast=y
+process-max=2
+log-level-console=info
+log-level-file=detail
+
+[{{ nova_crash_backup_stanza }}]
+pg1-path=/var/lib/postgresql/{{ nova_crash_pg_version }}/{{ nova_crash_pg_cluster }}
+pg1-port={{ nova_crash_pg_port }}
+pg1-socket-path=/var/run/postgresql

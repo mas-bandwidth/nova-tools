@@ -1,0 +1,46 @@
+---
+# nova_crash_pg_roles, checked before anything changes, and crash_roles, the list the play loops over. Every name is
+# pasted into SQL or a command line unquoted, so each is a plain identifier: role [a-z_][a-z0-9_]*, secret
+# [A-Z_][A-Z0-9_]*; member_of names a role of the list that never logs in; a role that logs in has a secret.
+- name: nova_crash_pg_roles is a list of entries
+  ansible.builtin.assert:
+    that:
+      - nova_crash_pg_roles is sequence and nova_crash_pg_roles is not string and nova_crash_pg_roles is not mapping
+      - nova_crash_pg_roles | length > 0
+      - nova_crash_pg_roles | reject('mapping') | list | length == 0
+    fail_msg: "CRASH-PG STOP nova_crash_pg_roles is a list of {role, member_of, login, secret}"
+    quiet: true
+
+- name: each entry is a role with plain names
+  ansible.builtin.assert:
+    that:
+      - item.role | default('') is string and item.role | default('') is match('^[a-z_][a-z0-9_]{0,62}$')
+      - item.member_of | default('') is string and item.member_of | default('') is match('^([a-z_][a-z0-9_]{0,62})?$')
+      - item.login | default(true) is boolean
+      - item.secret | default('') is string and item.secret | default('') is match('^([A-Z_][A-Z0-9_]*)?$')
+      - not (item.login | default(true)) or item.secret | default('') | length > 0
+    fail_msg: >-
+      CRASH-PG STOP nova_crash_pg_roles entry {{ idx + 1 }} ({{ item | to_json | truncate(200) }}): role [a-z_][a-z0-9_]*,
+      member_of a role of the list or "", login true or false, secret [A-Z_][A-Z0-9_]* (a role that logs in needs one)
+    quiet: true
+  loop: "{{ nova_crash_pg_roles }}"
+  loop_control: { index_var: idx, label: "{{ item.role | default('?') }}" }
+
+- name: the list the play loops over
+  ansible.builtin.set_fact:
+    crash_roles: >-
+      {%- set out = [] -%}
+      {%- for r in nova_crash_pg_roles -%}
+      {%- set _ = out.append({'name': r.role, 'member_of': r.member_of | default(''), 'login': r.login | default(true),
+            'secret': r.secret | default('')}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: no role or secret named twice; every member_of a role of the list that never logs in
+  ansible.builtin.assert:
+    that:
+      - crash_roles | map(attribute='name') | unique | length == crash_roles | length
+      - crash_roles | map(attribute='secret') | select | unique | length == crash_roles | map(attribute='secret') | select | length
+      - crash_roles | map(attribute='member_of') | select | reject('in', crash_roles | rejectattr('login') | map(attribute='name') | list) | list | length == 0
+    fail_msg: "CRASH-PG STOP nova_crash_pg_roles: a role or secret twice, or a member_of that is not a NOLOGIN role of the list"
+    quiet: true

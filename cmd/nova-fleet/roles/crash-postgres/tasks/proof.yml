@@ -1,0 +1,82 @@
+---
+# The proof from the control node (crash-postgres.yml, third play), for one database machine (crash_proof_host): each
+# login role connects over the tailnet to its tailnet name with sslmode=verify-full against the machine's CA, by its
+# password (read from the machine into this task's environment only, never shown) and gets TLS 1.3; a connection
+# without TLS is refused; nothing answers on the machine's public address.
+- name: the machine's name, its public address, the CA's file here
+  ansible.builtin.set_fact:
+    crash_p_dns: "{{ hostvars[crash_proof_host].ansible_host }}"
+    crash_p_public: "{{ hostvars[crash_proof_host].nova_public | default('') }}"
+    crash_p_ca: "{{ lookup('ansible.builtin.env', 'NOVA_FLEET_DIR') | default('/tmp', true) }}/crash-pg-ca-{{ crash_proof_host }}.crt"
+    crash_p_roles: "{{ hostvars[crash_proof_host].crash_roles | selectattr('login') | map(attribute='name') | list }}"
+
+- name: the CA certificate, read on the machine
+  ansible.builtin.slurp: { src: "{{ nova_crash_pg_dir }}/tls/ca.crt" }
+  delegate_to: "{{ crash_proof_host }}"
+  become: true
+  register: crash_p_ca_file
+
+- name: the CA certificate, here (public)
+  ansible.builtin.copy: { content: "{{ crash_p_ca_file.content | b64decode }}", dest: "{{ crash_p_ca }}", mode: "0644" }
+
+- name: the passwords, read on the machine (never shown)
+  ansible.builtin.slurp: { src: "{{ nova_crash_pg_dir }}/{{ item }}.pass" }
+  delegate_to: "{{ crash_proof_host }}"
+  become: true
+  loop: "{{ crash_p_roles }}"
+  register: crash_p_pass
+  no_log: true
+
+- name: each login role over the tailnet, sslmode=verify-full
+  ansible.builtin.command:
+    argv:
+      - "{{ nova_crash_control_psql | default('psql') }}"
+      - -X
+      - -w
+      - -qAt
+      - "host={{ crash_p_dns }} port={{ nova_crash_pg_port }} dbname={{ nova_crash_pg_db }} user={{ item.item }} sslmode=verify-full sslrootcert={{ crash_p_ca }} connect_timeout=10"
+      - -c
+      - "select current_user || '|' || s.ssl::char || '|' || s.version from pg_stat_ssl s where s.pid = pg_backend_pid()"
+  environment: { PGPASSWORD: "{{ item.content | b64decode | trim }}" }
+  loop: "{{ crash_p_pass.results }}"
+  loop_control: { label: "{{ item.item }}" }
+  register: crash_p_login
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: a connection without TLS (sslmode=disable) is refused
+  ansible.builtin.command:
+    argv: ["{{ nova_crash_control_psql | default('psql') }}", -X, -w, -qAt, "host={{ crash_p_dns }} port={{ nova_crash_pg_port }} dbname={{ nova_crash_pg_db }} user={{ crash_p_roles[0] }} sslmode=disable connect_timeout=10", -c, "select 1"]
+  environment: { PGPASSWORD: "{{ crash_p_pass.results[0].content | b64decode | trim }}" }
+  register: crash_p_plain
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: nothing answers on the public address
+  ansible.builtin.wait_for: { host: "{{ crash_p_public }}", port: "{{ nova_crash_pg_port }}", timeout: 5 }
+  register: crash_p_pub
+  failed_when: false
+  when: crash_p_public | length > 0
+
+- name: the proof's lines
+  ansible.builtin.set_fact:
+    crash_p_ok: "{{ crash_p_login.results | map(attribute='stdout') | list }}"
+    crash_p_gaps: >-
+      {{ (crash_p_login.results | rejectattr('stdout', 'match', '^[a-z_]+\\|t\\|TLSv1\\.3$') | map(attribute='item.item') | list | map('regex_replace', '^', 'no TLS 1.3 login: ') | list)
+       + ([] if crash_p_plain.rc != 0 and ('reject' in crash_p_plain.stderr or 'no pg_hba.conf entry' in crash_p_plain.stderr) else ['a plain connection was not refused by pg_hba: rc=' ~ crash_p_plain.rc ~ ' ' ~ (crash_p_plain.stderr | default('') | regex_replace('password[^ ]*', '') | truncate(200))])
+       + ([] if crash_p_pub is skipped or (crash_p_pub.failed | default(false)) or (crash_p_pub.msg | default('')) is search('Timeout|timed out') else ['the public address ' ~ crash_p_public ~ ' answers on ' ~ nova_crash_pg_port]) }}
+
+- name: the receipt
+  ansible.builtin.debug:
+    msg: >-
+      {% if crash_p_gaps | length == 0 %}CRASH-PG PROOF {{ crash_proof_host }} verify-full={{ crash_p_ok | join(',') }}
+      plain=refused public={{ 'closed' if crash_p_public else 'none' }}
+      {% else %}CRASH-PG PROOF FAIL {{ crash_proof_host }} {{ crash_p_gaps | join('; ') }}{% endif %}
+
+- name: a proof with a gap is red
+  ansible.builtin.assert:
+    that: crash_p_gaps | length == 0
+    fail_msg: "CRASH-PG PROOF FAIL {{ crash_proof_host }} {{ crash_p_gaps | join('; ') }}"
+    quiet: true

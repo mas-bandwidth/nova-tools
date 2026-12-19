@@ -1,0 +1,12 @@
+# /etc/systemd/system/nova-crash-pg-backup.timer: managed by Ansible (fleet/crash-postgres.yml).
+# {{ nova_crash_backup_on_calendar }}; Persistent catches up a run the machine slept through.
+[Unit]
+Description=nova-crash-pg-backup ({{ nova_crash_backup_on_calendar }})
+
+[Timer]
+OnCalendar={{ nova_crash_backup_on_calendar }}
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

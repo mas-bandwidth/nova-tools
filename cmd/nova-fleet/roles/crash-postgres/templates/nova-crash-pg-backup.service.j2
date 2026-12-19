@@ -1,0 +1,15 @@
+# /etc/systemd/system/nova-crash-pg-backup.service: managed by Ansible (fleet/crash-postgres.yml).
+# The nightly full backup of the crash database (pgBackRest, stanza {{ nova_crash_backup_stanza }}); WAL is archived
+# continuously by archive_command. As postgres; the outcome in the journal and {{ nova_crash_pg_dir }}/backup/status.
+[Unit]
+Description=nova-crash-pg-backup: full pgBackRest backup of {{ nova_crash_pg_db }} (stanza {{ nova_crash_backup_stanza }})
+After=postgresql@{{ nova_crash_pg_version }}-{{ nova_crash_pg_cluster }}.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=postgres
+Group=postgres
+UMask=0077
+Nice=10
+ExecStart=/usr/local/sbin/nova-crash-pg-backup

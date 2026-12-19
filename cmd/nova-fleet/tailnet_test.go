@@ -433,3 +433,44 @@ func TestUpTagRules(t *testing.T) {
 		t.Errorf("kept: code %d\n%s\n%s\n%v", code, out, errs, f.api.calls)
 	}
 }
+
+// The crash database (tag:crash-db, 2026-12-19): its PostgreSQL port is opened to the control node alone (the owners'
+// own devices reach every managed host whole); no other source gets 5432 or every port on it, and the policy's own
+// tests say so for every non-owner source.
+func TestCrashDbIsControlOnly(t *testing.T) {
+	p := fleetPolicy()
+	if canon(p["tagOwners"].(map[string]any)["tag:crash-db"]) != `["autogroup:admin"]` {
+		t.Error("tag:crash-db is owned by the admins only")
+	}
+	n := 0
+	for _, r := range p["grants"].([]any) {
+		g := r.(map[string]any)
+		dst, _ := g["dst"].([]any)
+		if !slices.Contains(dst, any("tag:crash-db")) {
+			continue
+		}
+		n++
+		if canon(g["src"]) != `["tag:control"]` || canon(g["ip"]) != `["tcp:5432"]` {
+			t.Errorf("grant %s: tag:crash-db is reached by the control node on tcp:5432 only", canon(g))
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d grants to tag:crash-db, want the control node's one", n)
+	}
+	denied := map[string]bool{}
+	for _, r := range p["tests"].([]any) {
+		tc := r.(map[string]any)
+		src, _ := tc["src"].(string)
+		if d, _ := tc["deny"].([]any); slices.Contains(d, any("tag:crash-db:5432")) {
+			denied[src] = true
+		}
+		if a, _ := tc["accept"].([]any); slices.Contains(a, any("tag:crash-db:5432")) && src != "tag:control" {
+			t.Errorf("policy test: %s accepts tag:crash-db:5432", src)
+		}
+	}
+	for _, src := range []string{"tag:runner", "tag:robot", "tag:git", "tag:infra", "tag:uptime", "tag:monitor", "tag:web-publish", "tag:virtualgo", "tag:ci-runner", "pdoane2@gmail.com"} {
+		if !denied[src] {
+			t.Errorf("the policy's tests do not deny %s tag:crash-db:5432", src)
+		}
+	}
+}
