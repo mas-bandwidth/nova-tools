@@ -206,6 +206,12 @@
   no_log: true
   when: not ansible_check_mode
 
+- name: the passphrase file was written (the cause redacted)
+  ansible.builtin.assert:
+    that: crash_cipher_conf is skipped or crash_cipher_conf.rc == 0
+    fail_msg: "CRASH-PG FAIL {{ inventory_hostname }}: /etc/pgbackrest/conf.d/nova-crash-cipher.conf could not be written (rc={{ crash_cipher_conf.rc | default('?') }})"
+    quiet: true
+
 - name: the repository's host keys (given, never learnt)
   ansible.builtin.copy:
     dest: /etc/pgbackrest/nova-crash-backup.known_hosts
@@ -335,7 +341,7 @@
 
 - name: every password was set (the cause redacted)
   ansible.builtin.assert:
-    that: crash_pw_set.results | map(attribute='rc', default=0) | select('ne', 0) | list | length == 0
+    that: crash_pw_test.results | length == crash_roles | selectattr("login") | list | length and crash_pw_set.results | map(attribute='rc', default=0) | select('ne', 0) | list | length == 0
     fail_msg: "CRASH-PG FAIL {{ inventory_hostname }}: ALTER ROLE failed for {{ crash_pw_set.results | rejectattr('rc', 'undefined') | rejectattr('rc', 'equalto', 0) | map(attribute='item.item.name') | join(',') }}"
     quiet: true
 

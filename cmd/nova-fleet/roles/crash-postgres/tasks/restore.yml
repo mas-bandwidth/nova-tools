@@ -94,11 +94,24 @@
   no_log: true
   check_mode: false
 
+- name: the passphrase was read (its length only)
+  ansible.builtin.assert:
+    that: (crash_restore_cipher_file.content | b64decode | trim | length) >= 32
+    fail_msg: "CRASH-RESTORE STOP {{ inventory_hostname }}: no cipher passphrase on {{ crash_db_source }} ({{ nova_crash_pg_dir }}/backup-cipher.pass): run the database play first"
+    quiet: true
+
 - name: the restore's pgbackrest.conf (root:{{ nova_crash_restore_user }} 0640; it holds the passphrase)
   ansible.builtin.template: { src: restore-pgbackrest.conf.j2, dest: "{{ nova_crash_restore_dir }}/pgbackrest.conf", owner: root, group: "{{ nova_crash_restore_user }}", mode: "0640" }
   vars: { crash_restore_cipher: "{{ crash_restore_cipher_file.content | b64decode | trim }}" }
   no_log: true
+  register: crash_r_conf
   when: not ansible_check_mode
+
+- name: the restore's pgbackrest.conf was written (the cause redacted)
+  ansible.builtin.assert:
+    that: crash_r_conf is skipped or not (crash_r_conf.failed | default(false))
+    fail_msg: "CRASH-RESTORE FAIL {{ inventory_hostname }}: {{ nova_crash_restore_dir }}/pgbackrest.conf could not be written"
+    quiet: true
 
 - name: the restore test
   ansible.builtin.template: { src: nova-crash-restore-test.j2, dest: /usr/local/sbin/nova-crash-restore-test, owner: root, group: root, mode: "0755" }

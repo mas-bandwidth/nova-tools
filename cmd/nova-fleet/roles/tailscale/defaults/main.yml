@@ -26,7 +26,7 @@ nova_tailscale_service_tags:
   amd-1: [tag:ci-runner]         # robothub CI runners: the only writers of the shared ccache on git-robot (2026-12-19)
   amd-2: [tag:ci-runner]
   amd-3: [tag:ci-runner]
-  crash-db: [tag:crash-db]       # the crash backend's PostgreSQL (crash-postgres.yml): reached on 5432 by the control node alone
+  crash: [tag:crash-db]          # the crash backend's PostgreSQL (crash-postgres.yml): reached on 5432 by the control node alone
 nova_tailscale_tags: >-
   {{ (['tag:git'] if inventory_hostname in nova_tailscale_git_hosts
       else (['tag:infra'] if inventory_hostname in (groups['managed'] | default([])) else ['tag:runner']))

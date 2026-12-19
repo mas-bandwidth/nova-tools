@@ -22,6 +22,8 @@
   gather_facts: true
   gather_subset: [min]
   pre_tasks:
+    - name: a service-only machine is refused before anything (roles/service-only)
+      ansible.builtin.include_role: { name: service-only }
     # the role installs on x86_64 Linux and Apple-silicon macOS and refuses anything else; a machine joining on another
     # platform (Windows, Linux arm64, an Intel Mac) is skipped by name instead, and the audit names what it lacks
     - name: a platform the SDK installs on

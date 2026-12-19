@@ -47,12 +47,12 @@ func TestPlaysTargetTheirGroups(t *testing.T) {
 		"recovery-sshd":        {"all:!windows"}, // the way in when nova-sshd is broken: every Linux machine, managed ones too
 		"prompt":               {"all:!windows"},
 		"push-guard":           {workers},
-		"trial-assets":         {"bench"},                 // the control node's fetch is delegated to localhost, once (-l would leave out a play of its own)
-		"trial-users":          {"bench"},                 // the benches, where trial walls run
-		"ai-users-macos":       {"all:!windows:!managed"}, // every Mac; a row not darwin ends before it connects
-		"windows-runners":      {workers + ":windows"},    // and plain Windows hosts, which are in group windows only
-		"mail-relay":           {"all:!windows"},          // only the machines nova_mail_relay names; every other ends at its first task
-		"security-check":       {"all:!windows"},          // read-only; a machine that is not Linux ends at its first task
+		"trial-assets":         {"bench"},                                                                                                        // the control node's fetch is delegated to localhost, once (-l would leave out a play of its own)
+		"trial-users":          {"bench"},                                                                                                        // the benches, where trial walls run
+		"ai-users-macos":       {"all:!windows:!managed"},                                                                                        // every Mac; a row not darwin ends before it connects
+		"windows-runners":      {workers + ":windows"},                                                                                           // and plain Windows hosts, which are in group windows only
+		"mail-relay":           {"all:!windows"},                                                                                                 // only the machines nova_mail_relay names; every other ends at its first task
+		"security-check":       {"all:!windows"},                                                                                                 // read-only; a machine that is not Linux ends at its first task
 		"crash-postgres":       {"{{ nova_crash_db_hosts | default('!all') }}", "{{ nova_crash_restore_hosts | default('!all') }}", "localhost"}, // only the machines named; none by default
 	}
 	for _, name := range plays(tree) {

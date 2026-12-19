@@ -27,6 +27,11 @@
   register: crash_p_pass
   no_log: true
 
+- name: every password was read (none shown)
+  ansible.builtin.assert:
+    that: crash_p_pass.results | length == crash_p_roles | length
+    quiet: true
+
 - name: each login role over the tailnet, sslmode=verify-full
   ansible.builtin.command:
     argv:
@@ -77,6 +82,6 @@
 
 - name: a proof with a gap is red
   ansible.builtin.assert:
-    that: crash_p_gaps | length == 0
+    that: crash_p_gaps | length == 0 and crash_p_login.results | length == crash_p_roles | length and crash_p_plain.rc != 0
     fail_msg: "CRASH-PG PROOF FAIL {{ crash_proof_host }} {{ crash_p_gaps | join('; ') }}"
     quiet: true

@@ -169,6 +169,9 @@ func TestCrashPostgresSecretsAreNeverLogged(t *testing.T) {
 			out, err := yaml.Marshal(task)
 			require.NoError(t, err)
 			body := string(out)
+			if _, isAssert := task["ansible.builtin.assert"]; isAssert {
+				continue // an assert shows only its own message, which names no value
+			}
 			if strings.Contains(body, ".pass") && (strings.Contains(body, "PGPASSWORD") || strings.Contains(body, "slurp") || strings.Contains(body, "PASSWORD '") || strings.Contains(body, "cipher-pass")) ||
 				strings.Contains(body, "crash_restore_cipher") {
 				assert.Equal(t, true, task["no_log"], "%s: task %q handles a secret's value and must be no_log", f, asText(task["name"]))

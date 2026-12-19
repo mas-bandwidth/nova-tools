@@ -5,6 +5,9 @@
 # provisions the enrolled configuration separately on the target (see README.md).
 - name: One Forgejo runner
   hosts: runner:!managed:!windows
+  pre_tasks:
+    - name: a service-only machine is refused before anything (roles/service-only)
+      ansible.builtin.include_role: { name: service-only }
   gather_facts: false
   roles:
     - forgejo-runner

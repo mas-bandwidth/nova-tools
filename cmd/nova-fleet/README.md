@@ -381,6 +381,16 @@ runner and never a sprint worker. The worker plays never reach it (they target `
 neither do `seat` and `secrets-refresh` (they target `all:!windows:!managed`), so it holds no seat and no copy of
 the secrets store. `tailscale`, `sshd`, `openssh`, `prompt` and `ssh-names` do reach it: that is what such a machine
 needs. `join` skips its seat, grant and store, and `up` refuses it.
+**Service-only machines.** A machine of `nova_service_only_hosts` (`group_vars/all.yml`: `virtualgo`, `uptime`, `crash`)
+serves one thing and is never a CI runner, a sprint worker, a bench, a seat or a home for AI logins. Its row has the
+role `infra` and no runners, so the inventory puts it in `infra` and `managed`, which no worker play targets; and
+every play that makes those things (`github-runners`, `forgejo-runners`, `runner-packages`, `sdk-toolchain`, `audit`,
+`ci-rules`, `nexus-bwrap-apparmor`, `install`, `services`, `trial-assets`, `trial-users`, `push-guard`, `seat`) runs
+`roles/service-only` as its first step, which fails such a machine by name (`SERVICE-ONLY REFUSED <machine>`) before
+anything is written there, whatever its row or a `-l` says. `ai-logins` lists the same machines in
+`nova_ai_logins_never`.
+
+
 `NOVA_FLEET_DIR` names the private directory the plays were extracted to, which nova-fleet removes on every exit (it
 passes an interrupt, SIGTERM or hangup on to ansible-playbook and removes it after); a play keeps the control node's
 scratch there (trial-assets).

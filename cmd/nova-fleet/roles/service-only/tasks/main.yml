@@ -1,0 +1,12 @@
+---
+# The service-only guard (cmd/nova-fleet/README.md, "Service-only machines"): a machine of nova_service_only_hosts
+# serves one thing and is never a CI runner, a sprint worker, a bench, a seat or a home for AI logins (the owner,
+# 2026-12-19: crash "is service-only, like the virtualgo box"). The plays that make those include this first, so a
+# record that ever puts such a machine in their groups, or a -l that names it, fails it by name before anything is
+# written there, instead of relying on the inventory alone.
+- name: a service-only machine is refused (nova_service_only_hosts)
+  ansible.builtin.fail:
+    msg: >-
+      SERVICE-ONLY REFUSED {{ inventory_hostname }}: play "{{ ansible_play_name }}" makes runners, workers, bench tools,
+      seats or logins, and {{ inventory_hostname }} is service-only (nova_service_only_hosts); nothing was changed there
+  when: inventory_hostname in (nova_service_only_hosts | default([]))
