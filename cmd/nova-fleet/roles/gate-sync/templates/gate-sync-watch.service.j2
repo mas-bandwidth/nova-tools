@@ -1,0 +1,31 @@
+# managed by nova-fleet (gate-sync.yml, roles/gate-sync): do pushes to the git gate still reach Forgejo? One line
+# (GATE-SYNC-WATCH green|red ...) in the journal, pushed to Gatus when /etc/gate-sync-watch/push.conf is there. Root,
+# for reading fjsync's 0700 state and the 2730 spool; it writes nothing. Exits 1 when red.
+[Unit]
+Description=gate-sync watch: pushes still reach Forgejo
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/gate-sync/gate-sync-watch
+TimeoutStartSec=50
+Nice=10
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallArchitectures=native

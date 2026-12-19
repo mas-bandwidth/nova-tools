@@ -1,0 +1,13 @@
+# gate-sync site file: managed by nova-fleet (gate-sync.yml, roles/gate-sync; the machine's nova_gate_sync entry).
+# Installed as /etc/gate-sync.conf, 0644; names only, no secret.
+ORG={{ gate_sync.org }}
+SRC_ROOT={{ gate_sync.src_root | default('/srv/git') }}
+DOMAIN={{ gate_sync.domain }}
+PORT={{ gate_sync.port | default(3443) }}
+BOT={{ gate_sync.bot | default('gate-sync') }}
+# public repos keep GitHub Actions: no Forgejo Actions for them (Stella/coordinator 2026-12-12)
+NO_ACTIONS="{{ gate_sync.no_actions | default([]) | join(' ') }}"
+# seconds before each retry of a repo that failed for a reason that may pass (Forgejo busy or restarting)
+RETRY_DELAYS={{ nova_gate_sync_retry_delays | join(' ') }}
+# gate-sync-watch: red when pushes have not reached Forgejo for this many minutes
+WATCH_LAG_MIN={{ nova_gate_sync_watch_lag_min }}

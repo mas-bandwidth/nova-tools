@@ -1,0 +1,188 @@
+# roles/gate-sync: the git gate's copy to Forgejo on a git host, its units, and the watch (gate-sync.yml says what
+# and why). Runs with become. The Forgejo side (the bot user, its team and its token in /var/lib/gate-sync/token) is
+# made once by the 2026-12-12 kit and never by this role: a machine without the token stops the run by name.
+
+- name: the machine's site (org and Forgejo domain) is whole
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - gate_sync.org is defined and gate_sync.org is match('^[A-Za-z0-9][A-Za-z0-9._-]*$')
+      - gate_sync.domain is defined and gate_sync.domain is match('^[a-z0-9.-]+$')
+    fail_msg: "GATE-SYNC STOP {{ inventory_hostname }}: nova_gate_sync.{{ inventory_hostname }} needs org and domain"
+
+- name: the gate's git login is here (the gate is the sovereign git play's)
+  ansible.builtin.getent: { database: group, key: git }
+
+- name: the sync's own system login, fjsync (no shell; reads /srv/git through group git)
+  ansible.builtin.user:
+    name: fjsync
+    system: true
+    shell: /usr/sbin/nologin
+    home: /var/lib/gate-sync
+    create_home: false
+    groups: [git]
+    append: true
+    comment: gate-sync
+
+- name: its state directories (fjsync 0700)
+  ansible.builtin.file: { path: "{{ item }}", state: directory, owner: fjsync, group: fjsync, mode: "0700" }
+  loop: [/var/lib/gate-sync, /var/lib/gate-sync/state]
+
+- name: the spool (git may add a file, never list; fjsync drains)
+  ansible.builtin.file: { path: /var/spool/gate-sync, state: directory, owner: fjsync, group: git, mode: "02730" }
+
+- name: the protect step's saves (root 0700)
+  ansible.builtin.file: { path: /var/lib/gate-sync-protect, state: directory, owner: root, group: root, mode: "0700" }
+
+- name: the Forgejo token the kit minted is there (never read or shown here)
+  ansible.builtin.stat: { path: /var/lib/gate-sync/token, get_checksum: false, get_mime: false }
+  register: gate_sync_token
+
+- name: a machine with no token stops here
+  ansible.builtin.assert:
+    quiet: true
+    that: gate_sync_token.stat.exists and gate_sync_token.stat.size > 0 and gate_sync_token.stat.pw_name == 'fjsync'
+    fail_msg: >-
+      GATE-SYNC STOP {{ inventory_hostname }}: /var/lib/gate-sync/token (fjsync 0400) is missing or not fjsync's: the
+      Forgejo bot and its token are made once by the 2026-12-12 kit (install-gate-sync.sh), never by this play
+
+- name: the programs' directory
+  ansible.builtin.file: { path: /usr/local/lib/gate-sync, state: directory, owner: root, group: root, mode: "0755" }
+
+- name: the sync, the hook, the credential helper and the watch (root 0755)
+  ansible.builtin.copy: { src: "{{ item }}", dest: "/usr/local/lib/gate-sync/{{ item }}", owner: root, group: root, mode: "0755" }
+  loop: [gate_sync.py, post-receive, cred, gate-sync-watch]
+
+- name: the root steps of the reconcile (root 0700)
+  ansible.builtin.copy: { src: "{{ item }}", dest: "/usr/local/lib/gate-sync/{{ item }}", owner: root, group: root, mode: "0700" }
+  loop: [heal, prep, protect]
+
+- name: the site file (/etc/gate-sync.conf, names only)
+  ansible.builtin.template: { src: gate-sync.conf.j2, dest: /etc/gate-sync.conf, owner: root, group: root, mode: "0644" }
+
+- name: the watch's push directory (root 0700)
+  ansible.builtin.file: { path: /etc/gate-sync-watch, state: directory, owner: root, group: root, mode: "0700" }
+
+- name: the push key is in the control node's environment (read, never shown)
+  ansible.builtin.set_fact:
+    gate_sync_key_state: "{{ 'missing' if lookup('env', nova_gate_sync_push_key_env) | length == 0 else 'ok' }}"
+  no_log: true
+  when: nova_gate_sync_push_url | length > 0
+
+- name: the push key was found
+  ansible.builtin.assert:
+    quiet: true
+    that: gate_sync_key_state == 'ok'
+    fail_msg: >-
+      GATE-SYNC STOP {{ inventory_hostname }}: {{ nova_gate_sync_push_key_env }} is missing from the environment;
+      run: nova-secrets exec --only {{ nova_gate_sync_push_key_env }} -- nova-fleet gate-sync -- -e nova_gate_sync_push_url=<Gatus URL> -l {{ inventory_hostname }}
+  when: nova_gate_sync_push_url | length > 0
+
+- name: where the watch pushes
+  ansible.builtin.copy:
+    dest: /etc/gate-sync-watch/push.conf
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      # managed by nova-fleet (gate-sync.yml)
+      url {{ nova_gate_sync_push_url }}
+      endpoint {{ nova_gate_sync_push_endpoint }}
+  when: nova_gate_sync_push_url | length > 0
+
+- name: the push token, this machine's own (root 0600; never in a diff or log)
+  ansible.builtin.copy:
+    dest: /etc/gate-sync-watch/push.header
+    owner: root
+    group: root
+    mode: "0600"
+    content: "Authorization: Bearer {{ (lookup('env', nova_gate_sync_push_key_env) ~ ':gate-sync:' ~ inventory_hostname) | hash('sha256') }}\n"
+  no_log: true
+  diff: false
+  register: gate_sync_header
+  failed_when: false
+  when: nova_gate_sync_push_url | length > 0
+
+- name: the push token was written (its error, never its content)
+  ansible.builtin.assert:
+    quiet: true
+    that: not (gate_sync_header.failed | default(false))
+    fail_msg: "GATE-SYNC STOP {{ inventory_hostname }}: /etc/gate-sync-watch/push.header not written: {{ gate_sync_header.msg | default('?') | regex_replace(':[^ ]*$', '') }}"
+  when: nova_gate_sync_push_url | length > 0
+
+# No push URL leaves the push files as they are: a run that cannot hand over the key (nexus_fleet, a run without
+# nova-secrets exec) must never cut a machine off from Gatus. Removal is the explicit opt-out alone.
+- name: push turned off on purpose (nova_gate_sync_push_remove)
+  ansible.builtin.file: { path: "{{ item }}", state: absent }
+  loop: [/etc/gate-sync-watch/push.conf, /etc/gate-sync-watch/push.header]
+  when: nova_gate_sync_push_url | length == 0 and nova_gate_sync_push_remove | bool
+
+- name: the units
+  ansible.builtin.template: { src: "{{ item }}.j2", dest: "/etc/systemd/system/{{ item }}", owner: root, group: root, mode: "0644" }
+  loop:
+    - gate-sync.path
+    - gate-sync.service
+    - gate-sync-reconcile.service
+    - gate-sync-reconcile.timer
+    - gate-sync-watch.service
+    - gate-sync-watch.timer
+  notify: gate-sync units reloaded
+
+- name: systemd reads them now
+  ansible.builtin.meta: flush_handlers
+
+# A failed path unit or service (the 2026-12-19 start-limit failure) stays failed until reset; the run clears it.
+- name: a failed state left from before is cleared
+  ansible.builtin.command: systemctl reset-failed gate-sync.path gate-sync.service gate-sync-reconcile.service gate-sync-watch.service
+  register: gate_sync_reset
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: the path unit and the timers enabled and running
+  ansible.builtin.systemd_service: { name: "{{ item }}", enabled: true, state: started }
+  loop: [gate-sync.path, gate-sync-reconcile.timer, gate-sync-watch.timer]
+  ignore_errors: "{{ ansible_check_mode }}"   # a check run before the watch's units exist cannot find them
+
+- name: one reconcile now, so the watch has this version's status to read
+  ansible.builtin.systemd_service: { name: gate-sync-reconcile.service, state: started }
+  register: gate_sync_reconcile_run
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: one watch now, as the timer runs it
+  ansible.builtin.systemd_service: { name: gate-sync-watch.service, state: started }
+  register: gate_sync_watch_run
+  failed_when: false
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: the units' limits, and the watch's line
+  ansible.builtin.shell: |
+    set -o pipefail
+    systemctl show gate-sync.service -p StartLimitIntervalUSec -p StartLimitBurst --value | paste -sd' '
+    systemctl is-active gate-sync.path gate-sync-reconcile.timer gate-sync-watch.timer | paste -sd' '
+    journalctl -u gate-sync-watch.service -n 20 -o cat --no-pager | grep '^GATE-SYNC-WATCH' | tail -1 || true
+  args: { executable: /bin/bash }
+  register: gate_sync_out
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: the receipt
+  ansible.builtin.debug:
+    msg: >-
+      {{ 'GATE-SYNC CHECK ' ~ inventory_hostname ~ ' (check: nothing changed)' if ansible_check_mode else
+         'GATE-SYNC ' ~ inventory_hostname ~ ' start-limit=' ~ (gate_sync_out.stdout_lines[0] | default('?') | replace(' ', '/'))
+         ~ ' active=' ~ (gate_sync_out.stdout_lines[1] | default('?') | replace(' ', ','))
+         ~ ' push=' ~ ('on' if nova_gate_sync_push_url | length > 0 else ('removed' if nova_gate_sync_push_remove | bool else 'unchanged'))
+         ~ ' ' ~ (gate_sync_out.stdout_lines[2] | default('no watch line yet')) }}
+
+- name: a reconcile or watch that ran red fails the run, after the receipt
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - gate_sync_reconcile_run is skipped or not (gate_sync_reconcile_run.failed | default(false))
+      - gate_sync_watch_run is skipped or (gate_sync_out.stdout_lines[2] | default('')) is match('^GATE-SYNC-WATCH green')
+    fail_msg: "GATE-SYNC FAIL {{ inventory_hostname }}: {{ gate_sync_reconcile_run.msg | default('') }} {{ gate_sync_out.stdout_lines[2] | default('no watch line') }}"
+  when: not ansible_check_mode

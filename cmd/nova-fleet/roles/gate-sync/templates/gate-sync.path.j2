@@ -1,0 +1,12 @@
+# managed by nova-fleet (gate-sync.yml, roles/gate-sync); first made by hand as fleet change 2026-12-12.
+# Start a drain whenever the post-receive hook spools a pushed repo. Its service has no start limit, so this unit
+# never fails with 'unit-start-limit-hit' (2026-12-19 19:12Z); gate-sync-reconcile's heal step restarts it if it ever stops.
+[Unit]
+Description=gate-sync: a git-gate push is waiting to reach Forgejo
+
+[Path]
+DirectoryNotEmpty=/var/spool/gate-sync
+Unit=gate-sync.service
+
+[Install]
+WantedBy=multi-user.target

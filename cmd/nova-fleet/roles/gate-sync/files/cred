@@ -1,0 +1,6 @@
+#!/bin/sh
+# gate-sync credential helper: git asks 'get' over loopback HTTPS; the token comes from fjsync's 0400 file, never argv.
+cat >/dev/null
+[ "$1" = get ] || exit 0
+. /etc/gate-sync.conf
+printf 'username=%s\npassword=%s\n' "$BOT" "$(cat /var/lib/gate-sync/token)"
