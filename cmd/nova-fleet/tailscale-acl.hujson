@@ -19,8 +19,9 @@
 	//                    sovereign alone, by git-gate). Its publish sshd (:2201) was retired 2026-12-17.
 	//   tag:cofounders   a host the cofounders' group reaches whole (hetzner1, hetzner2; git-robot by tag:git-robot)
 	//   tag:uptime   the uptime monitor: Gatus and ntfy; reaches only what it checks
-	//   tag:virtualgo  the Virtual Go game backend (virtualgo), which serves virtualgo.net itself; no grant names it as a
-	//                  destination (web's forwarder to its :40201 listener was retired 2026-12-17)
+	//   tag:virtualgo  the Virtual Go game backend (hetzner-1), which serves virtualgo.net itself; one grant names it as a
+	//                  destination: web's legacy relay tunnel to its sshd (2026-12-20; web's forwarder to its :40201
+	//                  listener was retired 2026-12-17)
 	//   tag:crash-db  the crash backend's PostgreSQL (crash-postgres.yml; foundation docs/design/crash-storage.md 2.1): its port
 	//                5432 is reached by the control node alone until the crash binaries' hosts get a tag of their own
 	// People are named once, in groups; no rule names a person.
@@ -87,6 +88,10 @@
 		// virtualgo fetches sovereign from git-mas for Stella's guarded site deploys (sovereign virtualgo/deploy-site.yml,
 		// the gate restored after the 2026-12-17 reinstall; its one key read-only on sovereign alone, from= its tailnet address).
 		{"src": ["tag:virtualgo"], "dst": ["tag:git-mas"], "ip": ["tcp:22"]},
+		// The web host's Virtual Go legacy relay (2026-12-20, the move of virtualgo.net's edge off hetzner-1): a systemd ssh
+		// tunnel to hetzner-1's sshd as vg-tunnel, whose one key is restrict,port-forwarding,permitopen="127.0.0.1:40300",
+		// command="/bin/false"; the same reach serves the one-off site copy. Retire with hetzner-1.
+		{"src": ["tag:web-publish"], "dst": ["tag:virtualgo"], "ip": ["tcp:22"]},
 		// The cofounders' devices reach git-robot, hetzner1 and hetzner2 on every port, and nothing else; nothing reaches theirs.
 		{"src": ["group:cofounders"], "dst": ["tag:git-robot", "tag:cofounders"], "ip": ["*"]},
 		// The uptime monitor's checks, and nothing else: git-gate's ssh banner and Forgejo's web on the git hosts;
@@ -159,8 +164,8 @@
 		},
 		{
 			"src": "tag:web-publish",
-			"accept": ["tag:git-mas:22"],
-			"deny": ["tag:crash-db:5432", "tag:virtualgo:22", "tag:virtualgo:40201", "tag:virtualgo:40200", "tag:virtualgo:40100", "tag:git-mas:443", "tag:git-mas:2222", "tag:git-robot:22", "tag:control:22", "tag:control:5432", "tag:control:6379", "tag:runner:22", "tag:infra:22", "tag:nova:22"],
+			"accept": ["tag:git-mas:22", "tag:virtualgo:22"],
+			"deny": ["tag:crash-db:5432", "tag:virtualgo:40201", "tag:virtualgo:40200", "tag:virtualgo:40100", "tag:git-mas:443", "tag:git-mas:2222", "tag:git-robot:22", "tag:control:22", "tag:control:5432", "tag:control:6379", "tag:runner:22", "tag:infra:22", "tag:nova:22"],
 		},
 		{
 			"src": "tag:git",

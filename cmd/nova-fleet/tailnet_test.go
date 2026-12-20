@@ -102,7 +102,11 @@ func TestFleetPolicyGuardsRootAndTheControlNode(t *testing.T) {
 		// The cofounders' group (Glenn, 2026-12-14) reaches git-robot, hetzner1 and hetzner2 whole, and nothing else whole.
 		cofounders := canon(src) == `["group:cofounders"]` &&
 			!slices.ContainsFunc(dst, func(d any) bool { return d != "tag:git-robot" && d != "tag:cofounders" })
-		if !admin && !control && !nova && !cofounders && (has(g["ip"], "*") || (has(g["ip"], "tcp:22") && !gitOnly)) {
+		// The one sshd exception (2026-12-20, Virtual Go's edge moving off hetzner-1): the web host reaches the game
+		// backend's sshd for its legacy relay tunnel, whose one key there is restrict,port-forwarding,
+		// permitopen="127.0.0.1:40300",command="/bin/false". Exactly this grant; it goes with hetzner-1.
+		vgRelay := canon(g) == `{"dst":["tag:virtualgo"],"ip":["tcp:22"],"src":["tag:web-publish"]}`
+		if !admin && !control && !nova && !cofounders && !vgRelay && (has(g["ip"], "*") || (has(g["ip"], "tcp:22") && !gitOnly)) {
 			t.Errorf("grant %s: a source other than the admins, the control node or Glenn's laptop gets every port, or sshd beyond the git hosts (git-gate)", canon(g))
 		}
 		if has(src, "tag:runner") && has(dst, "tag:runner") {
