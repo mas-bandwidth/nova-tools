@@ -2,7 +2,8 @@
 # The runner-packages role (cmd/nova-fleet/runner-packages.yml): nova_runner_packages[<os>] on the machine, packages only. Each
 # OS's file registers what is present (rp_present) and what is missing (rp_missing) first, and installs only
 # rp_missing; nothing is started, enabled or upgraded. On Debian/Ubuntu, debian-arch.yml enables the foreign
-# architectures that list may name packages of first, debian-bwrap.yml lets the login's bwrap make user namespaces after,
+# architectures that list may name packages of first, debian-arm64.yml proves an x86_64 machine builds and runs arm64
+# programs when arm64 is one of them, debian-bwrap.yml lets the login's bwrap make user namespaces after,
 # and debian-vm-kernel.yml keeps the VM tier's kernel image.
 - name: the platform and the packages it wants
   ansible.builtin.set_fact:
@@ -32,6 +33,10 @@
 - name: the packages (Debian, Ubuntu)
   ansible.builtin.include_tasks: debian.yml
   when: rp_os == 'debian' and rp_wanted | length > 0
+
+- name: Linux arm64 built and run (Debian, Ubuntu x86_64; arm64 a foreign architecture)
+  ansible.builtin.include_tasks: debian-arm64.yml
+  when: rp_os == 'debian' and ansible_facts['architecture'] == 'x86_64' and 'arm64' in nova_runner_foreign_architectures
 
 - name: the Why3 prover lists that named the removed distro z3 (Debian, Ubuntu)
   ansible.builtin.include_tasks: debian-why3.yml

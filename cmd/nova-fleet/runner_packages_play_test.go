@@ -99,7 +99,7 @@ func TestRunnerPackagesDefaults(t *testing.T) {
 	}
 	assert.Len(t, slices.Compact(slices.Sorted(slices.Values(debian))), len(debian), "a package is listed once")
 	require.NotNil(t, vars.Foreign, "nova_runner_foreign_architectures has a default")
-	assert.Equal(t, []string{"s390x"}, vars.Foreign, "s390x, for the big-endian build")
+	assert.Equal(t, []string{"s390x", "arm64"}, vars.Foreign, "s390x, for the big-endian build; arm64, for Linux arm64 builds run here")
 	for _, p := range debian {
 		if _, arch, ok := strings.Cut(p, ":"); ok {
 			assert.Contains(t, vars.Foreign, arch, "%s: a package of an architecture the defaults do not enable", p)
@@ -107,6 +107,9 @@ func TestRunnerPackagesDefaults(t *testing.T) {
 	}
 	for _, want := range []string{"libsodium-dev:s390x", "libbpf-dev:s390x", "libxdp-dev:s390x", "libstdc++6:s390x", "gcc-s390x-linux-gnu", "g++-s390x-linux-gnu", "qemu-user"} {
 		assert.Contains(t, debian, want, "the big-endian build's toolchain")
+	}
+	for _, want := range []string{"gcc-aarch64-linux-gnu", "g++-aarch64-linux-gnu", "qemu-user-binfmt", "libc6:arm64", "libstdc++6:arm64", "liburing-dev:arm64", "clang", "lld", "golang-go", "file"} {
+		assert.Contains(t, debian, want, "a Linux arm64 build and its run through binfmt (debian-arm64.yml)")
 	}
 	require.NotNil(t, vars.VMKernel, "nova_runner_vm_kernel has a default")
 	assert.True(t, *vars.VMKernel, "the VM tier is on for every bench and runner")
@@ -397,4 +400,68 @@ func TestRunnerPackagesBwrapProfile(t *testing.T) {
 	assert.Nil(t, proof["become"], "the proof runs as the login")
 	assert.Equal(t, []any{"/usr/bin/bwrap", "--unshare-net", "--ro-bind", "/", "/", "/bin/true"}, proof["ansible.builtin.command"].(map[string]any)["argv"])
 	assert.Contains(t, asText(proof["when"]), "rp_bwrap_restricted")
+}
+
+// TestRunnerPackagesArm64 pins the Linux arm64 step: only on an x86_64 Debian/Ubuntu machine with arm64 among the foreign
+// architectures, after the packages. A missing aarch64 binfmt handler is registered from its own file by
+// systemd-binfmt (never systemd-binfmt.service's restart or --unregister, which drop every handler, WSL's interop
+// among them), and not under --check. The check runs files/arm64-check.sh as the login, and a failed or incomplete
+// check fails the machine by name; the caller's build runs only when its archive is set, in a temporary directory
+// removed after, and must print the expected line.
+func TestRunnerPackagesArm64(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile(runnerPackagesRole + "/tasks/main.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(b), "include_tasks: debian-arm64.yml\n  when: rp_os == 'debian' and ansible_facts['architecture'] == 'x86_64' and 'arm64' in nova_runner_foreign_architectures")
+	assert.Less(t, strings.Index(string(b), "include_tasks: debian.yml"), strings.Index(string(b), "include_tasks: debian-arm64.yml"), "the cross compilers and the loader come from the debian list, installed first")
+
+	f, err := os.ReadFile(runnerPackagesRole + "/tasks/debian-arm64.yml")
+	require.NoError(t, err)
+	for _, bad := range []string{"--unregister", "systemctl", "service:", "> /proc", "status"} {
+		assert.NotContains(t, string(f), bad, "the handler is registered alone; every other handler stays")
+	}
+	reg := taskNamed(t, "debian-arm64.yml", "register the aarch64 binfmt handler from its file alone")
+	assert.Equal(t, []any{"/usr/lib/systemd/systemd-binfmt", "{{ nova_runner_arm64_binfmt }}"}, reg["ansible.builtin.command"].(map[string]any)["argv"])
+	assert.Equal(t, true, reg["become"])
+	assert.Contains(t, asText(reg["when"]), "not ansible_check_mode")
+	assert.Contains(t, asText(reg["when"]), "not rp_arm64_handler_ok")
+	state := taskNamed(t, "debian-arm64.yml", "the handler is registered and enabled")
+	assert.Contains(t, asText(state["ansible.builtin.set_fact"].(map[string]any)["rp_arm64_handler_ok"]), "== 'enabled'")
+
+	check := taskNamed(t, "debian-arm64.yml", "the arm64 build and run, as the login")
+	assert.Nil(t, check["become"], "the check builds and runs as the login")
+	assert.Equal(t, "arm64-check.sh", check["ansible.builtin.script"].(map[string]any)["cmd"])
+	assert.Contains(t, asText(check["when"]), "not ansible_check_mode")
+	_, err = os.Stat(runnerPackagesRole + "/files/arm64-check.sh")
+	require.NoError(t, err)
+	refuse := taskNamed(t, "debian-arm64.yml", "a machine whose arm64 check failed is refused, named")
+	assert.Contains(t, asText(refuse["when"]), "rp_arm64_check.rc != 0")
+	assert.Contains(t, asText(refuse["when"]), "startswith('ARM64-CHECK ok')", "a check that stopped before its last line is a failure")
+	assert.Contains(t, asText(refuse["ansible.builtin.fail"].(map[string]any)["msg"]), "run: nova-fleet runner-packages -- -l {{ inventory_hostname }}")
+
+	recipe := taskNamed(t, "debian-arm64.yml", "the caller's arm64 build")
+	assert.Contains(t, asText(recipe["when"]), "nova_runner_arm64_recipe.archive | default('') | length > 0")
+	assert.Contains(t, asText(recipe["when"]), "not ansible_check_mode")
+	build := taskNamed(t, "debian-arm64.yml", "the build, at low priority")
+	assert.Nil(t, build["become"], "the caller's build runs as the login")
+	assert.Contains(t, asText(build["failed_when"]), "rp_arm64_recipe.rc != 0")
+	assert.Contains(t, asText(build["failed_when"]), "select('search', rp_arm64_expect)")
+	always := mapsOf(t, recipe["always"])
+	require.Len(t, always, 1, "the build's directory is removed whether the build passed or not")
+	assert.Equal(t, "the build's directory removed", asText(always[0]["name"]))
+	assert.Equal(t, "absent", always[0]["ansible.builtin.file"].(map[string]any)["state"])
+
+	vars := readRunnerPackagesVarsMap(t, "group_vars/all.yml")
+	assert.Equal(t, "/usr/lib/binfmt.d/qemu-aarch64.conf", vars["nova_runner_arm64_binfmt"])
+	assert.Equal(t, map[string]any{}, vars["nova_runner_arm64_recipe"], "no build of the caller's by default")
+}
+
+// readRunnerPackagesVarsMap is a vars file as a map.
+func readRunnerPackagesVarsMap(t *testing.T, path string) map[string]any {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var vars map[string]any
+	require.NoError(t, yaml.Unmarshal(b, &vars), path)
+	return vars
 }
