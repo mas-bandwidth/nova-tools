@@ -414,7 +414,7 @@ nova_ai_git_domain: robotgamedevelopers.ai
 #   domains     the recipient domains the relay sends to; every other recipient is refused (error transport)
 #   alert_to    the load watch's recipients (roles/load-watch); none: no load watch
 nova_mail_relay:
-  virtualgo:
+  hetzner-1:   # was virtualgo (renamed 2026-12-20)
     sender: alerts@virtualgo.net
     secret: MOX_ALERTS_PASSWORD
     relay_host: mail.robotgamedevelopers.ai

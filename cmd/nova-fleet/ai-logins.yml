@@ -16,7 +16,7 @@
 # (root's too) against nova_authorized_keys: a key the record does not name, other than the control node's key in the
 # fleet login, the runner's loopback key and a forced-command line, fails the run by name (AI-LOGINS UNRECORDED), or with
 # -e nova_authorized_keys_exclusive=true is removed (unrecorded=<n> pruned=<logins>). On a machine of
-# nova_ai_logins_never (default [virtualgo, uptime]) no AI login may ever exist: nothing is made there, a login of the list, a
+# nova_ai_logins_never (default [hetzner-1, virtualgo, uptime]) no AI login may ever exist: nothing is made there, a login of the list, a
 # login with this play's comment or a 90-nova-ai-* drop-in fails the run by name (AI-LOGINS NEVER <machine>: present
 # ...; none is removed), and the keys are still held to the record: AI-LOGINS <machine> NEVER none present kept=<...>
 # removed=<...> unrecorded=<n>. A login named there by nova_ai_logins_never_kept (kept by hand) fails nothing and is

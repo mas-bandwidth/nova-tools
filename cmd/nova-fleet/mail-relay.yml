@@ -12,8 +12,8 @@
 # pressure, memory pressure or little memory left, swap in use, a full disk or a saturated network, mailed through
 # the relay at most once per condition per hour, and a recovery mail when it clears.
 #
-#   nova-secrets exec --only MOX_ALERTS_PASSWORD -- nova-fleet mail-relay --check --diff -- -l virtualgo
-#   nova-secrets exec --only MOX_ALERTS_PASSWORD -- nova-fleet mail-relay -- -l virtualgo
+#   nova-secrets exec --only MOX_ALERTS_PASSWORD -- nova-fleet mail-relay --check --diff -- -l hetzner-1
+#   nova-secrets exec --only MOX_ALERTS_PASSWORD -- nova-fleet mail-relay -- -l hetzner-1
 - name: a send-only mail relay and the load watch
   hosts: all:!windows
   gather_facts: false   # a machine nova_mail_relay does not name ends before anything reaches it
