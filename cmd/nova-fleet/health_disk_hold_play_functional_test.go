@@ -47,7 +47,7 @@ func runHoldPlay(t *testing.T, dir string, state string, scopes []map[string]any
 	require.NoError(t, os.WriteFile(inv, []byte("all:\n  hosts:\n    localhost:\n      ansible_connection: local\n      ansible_python_interpreter: \"{{ ansible_playbook_python }}\"\n"), 0o644))
 	vars, err := json.Marshal(map[string]any{
 		"nova_runner_scopes":              scopes,
-		"health_guard_state":              map[string]any{"stdout_lines": []string{state}},
+		"health_guard_state":              guardState(state),
 		"nova_health_disk_hold_become":    false,
 		"nova_health_disk_hold_state_dir": filepath.Join(dir, "disk-off"),
 	})
@@ -66,7 +66,8 @@ func runHoldPlay(t *testing.T, dir string, state string, scopes []map[string]any
 	return string(out), string(c)
 }
 
-// Over the hold line the labels the record gives are kept first, then taken off where GitHub has them; under --check
+// Over the hold line the labels the record gives are kept first, then taken off where GitHub has them, and the record
+// cut to those; a failed state read releases nothing; under --check
 // nothing is asked of GitHub unless nova_health_disk_hold_in_check; under the warn line what the record still gives goes
 // back and the records go, and a runner the record no longer has gets nothing back.
 func TestFunctionalHealthDiskHoldTakesOffKeepsAndPutsBack(t *testing.T) {
@@ -84,12 +85,17 @@ func TestFunctionalHealthDiskHoldTakesOffKeepsAndPutsBack(t *testing.T) {
 	for _, n := range []string{"localhost-1", "localhost-2"} {
 		b, err := os.ReadFile(filepath.Join(recs, n))
 		require.NoError(t, err, out)
-		assert.Equal(t, "repos/o/r/actions/runners nexus-pr,nexus-pr-large\n", string(b))
+		assert.Equal(t, "repos/o/r/actions/runners nexus-pr\n", string(b), "the record names what GitHub had, not what the record gives")
 		assert.Contains(t, out, "OFF "+n+" nexus-pr")
 	}
 	assert.Equal(t, 2, strings.Count(calls, "gh api -X DELETE repos/o/r/actions/runners/7/labels/nexus-pr\n"), calls)
 	assert.NotContains(t, calls, "labels/nexus-pr-large", "a label GitHub does not show was deleted")
 	assert.NotContains(t, calls, "labels/tlc", "a label not in the hold list was deleted")
+
+	// a state read that failed on a held machine is no release
+	_, calls = runHoldPlay(t, dir, "UNREAD", scopes)
+	assert.NotContains(t, calls, "-X POST", "a failed read released the hold")
+	assert.FileExists(t, filepath.Join(recs, "localhost-1"))
 
 	// released, with the record now giving one runner only
 	out, calls = runHoldPlay(t, dir, "FREE", []map[string]any{{"url": "https://github.com/o/r", "count": 1, "labels": []string{"nexus-pr"}}})
@@ -99,4 +105,12 @@ func TestFunctionalHealthDiskHoldTakesOffKeepsAndPutsBack(t *testing.T) {
 	for _, n := range []string{"localhost-1", "localhost-2"} {
 		assert.NoFileExists(t, filepath.Join(recs, n), out)
 	}
+}
+
+// guardState is what main.yml's state read registers: HOLD or FREE (rc 0), or UNREAD (the read failed: rc 1, no lines).
+func guardState(state string) map[string]any {
+	if state == "UNREAD" {
+		return map[string]any{"rc": 1, "stdout_lines": []string{}}
+	}
+	return map[string]any{"rc": 0, "stdout_lines": []string{state}}
 }

@@ -3,8 +3,9 @@
 # ci-hold file: / or /tmp at nova_health_disk_guard_hold_pct, until every mount is under nova_health_disk_guard_warn_pct
 # again), each of its GitHub runners whose record gives it one of nova_health_disk_hold_labels loses those labels on
 # GitHub, so no job naming one is dispatched there; a job running keeps running. The labels are first kept on the
-# machine, root's, in nova_health_disk_hold_state_dir/<runner> ("<api path> <labels>"), then taken off: a run that stops
-# in between (a full disk, a dropped connection) leaves a record, never a label off with none. The first run after the
+# machine, root's, in nova_health_disk_hold_state_dir/<runner> ("<api path> <labels>"), then taken off, then the record
+# is cut to what GitHub had: a run that stops in between (a full disk, a dropped connection) leaves a record, never a
+# label off with none. The first run after the
 # hold ends puts back what the record kept and the machine's record still gives (a label since taken out of the record,
 # by hand as intel-1's nexus-pr on 12-22, is not put back), and removes the record.
 # GitHub is asked from the control node with gh, as wait-idle.yml does, only with GH_TOKEN in its environment (never a
@@ -28,6 +29,10 @@
       {%- endfor -%}
       {{ out }}
     health_hold_on: "{{ nova_health_disk_guard | bool and 'HOLD' in health_guard_state.stdout_lines | default([]) }}"
+    # released only on a read that says FREE (a failed read of a held machine is not a release), or with the guard off
+    health_hold_free: >-
+      {{ not nova_health_disk_guard | bool or (health_guard_state.rc | default(1) == 0
+         and 'FREE' in health_guard_state.stdout_lines | default([])) }}
     health_hold_act: >-
       {{ lookup('env', 'GH_TOKEN') | length > 0
          and (not ansible_check_mode or nova_health_disk_hold_in_check | default(false) | bool) }}
@@ -55,7 +60,7 @@
     # released: each kept record, with what the record still gives that runner (maybe nothing)
     health_hold_back_rows: >-
       {%- set out = [] -%}
-      {%- if not health_hold_on | bool -%}
+      {%- if health_hold_free | bool -%}
       {%-   for r in kept -%}
       {%-     set w = health_hold_want | selectattr('name', 'equalto', r[0]) | list -%}
       {%-     set ls = (r[2].split(',') | intersect(w[0].labels) | sort) if w | length > 0 else [] -%}
@@ -120,6 +125,38 @@
   register: health_hold_off
   changed_when: health_hold_off.stdout_lines | select('match', '^OFF ') | list | length > 0
   when: health_hold_act | bool and health_hold_off_rows | length > 0
+
+# The record again, now naming only what GitHub had and this run took off (with what an earlier run kept): a label GitHub
+# did not show (taken off by hand while the record still gives it) is never put back by the release. A runner GitHub
+# could not be read for keeps the record as written above.
+- name: the hold records, as GitHub had them
+  vars:
+    was: "{{ (health_hold_kept_rows | selectattr(0, 'equalto', item.name) | map(attribute=2) | first | default('')).split(',') | select | list }}"
+    off_line: "{{ health_hold_off.stdout_lines | default([]) | select('match', '^OFF ' ~ (item.name | regex_escape) ~ ' ') | first | default('') }}"
+    took: "{{ (off_line.split(' ')[2] if off_line else '').split(',') | select | list }}"
+    unread: "{{ ('UNREAD ' ~ item.name) in health_hold_off.stdout_lines | default([]) }}"
+    kept_now: "{{ (was + took) | unique | sort }}"
+  ansible.builtin.copy:
+    dest: "{{ nova_health_disk_hold_state_dir }}/{{ item.name }}"
+    content: "{{ item.api }} {{ kept_now | join(',') }}\n"
+    mode: "0600"
+  loop: "{{ health_hold_off_rows }}"
+  loop_control: { label: "{{ item.name }}" }
+  become: "{{ nova_health_disk_hold_become | default(true) }}"
+  check_mode: false
+  when: health_hold_off is not skipped and not unread | bool and kept_now | length > 0
+
+- name: a hold record with nothing GitHub had, removed
+  vars:
+    was: "{{ (health_hold_kept_rows | selectattr(0, 'equalto', item.name) | map(attribute=2) | first | default('')).split(',') | select | list }}"
+    off_line: "{{ health_hold_off.stdout_lines | default([]) | select('match', '^OFF ' ~ (item.name | regex_escape) ~ ' ') | first | default('') }}"
+    unread: "{{ ('UNREAD ' ~ item.name) in health_hold_off.stdout_lines | default([]) }}"
+  ansible.builtin.file: { path: "{{ nova_health_disk_hold_state_dir }}/{{ item.name }}", state: absent }
+  loop: "{{ health_hold_off_rows }}"
+  loop_control: { label: "{{ item.name }}" }
+  become: "{{ nova_health_disk_hold_become | default(true) }}"
+  check_mode: false
+  when: health_hold_off is not skipped and not unread | bool and was | length == 0 and not off_line
 
 # Under the warn line again: each kept runner gets back what its record still gives, then its record goes.
 - name: the hold labels, back on GitHub

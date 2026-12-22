@@ -152,9 +152,10 @@ remove_old() {
       fi
       # renamed: a process that reached it since the look above now names the new path (its cwd or an open file; the
       # maps and binds were read a moment ago, and reading them again for each entry costs seconds)
-      if find "$PROC"/[0-9]*/cwd "$PROC"/[0-9]*/fd -maxdepth 1 -type l -printf '%l\n' 2>/dev/null |
+      [ "${#busy_dirs[@]}" -eq 0 ] || snapshot # a runner's tree: a whole new look, a job may have started (few entries)
+      if find "$PROC"/[0-9]*/cwd "$PROC"/[0-9]*/exe "$PROC"/[0-9]*/fd -maxdepth 1 -type l -printf '%l\n' 2>/dev/null |
         E=$gone awk '$0 == ENVIRON["E"] || index($0, ENVIRON["E"] "/") == 1 {f = 1; exit} END {exit !f}' ||
-        { fresh; any_busy; }; then
+        any_busy; then
         if as_owner "$uid" "$gid" mv -n -T -- "$gone" "$e" 2>/dev/null && [ ! -e "$gone" ]; then
           say "KEEP-HELD $e: a process reached it as it was renamed; put back"
         else
@@ -212,10 +213,10 @@ if [[ $DO == *" ccache "* ]]; then
       # runner_env: rocketnet-ccache is 25G for CI), which the cleanup keeps to; any other cap is the dir's ccache.conf
       cmax=$(for f in "$UNITS"/github-runner-*.service; do
           [ -f "$f" ] || continue
-          awk -v c="$c" '{sub(/^Environment="?/, ""); sub(/"$/, "")}
+          awk '{sub(/^Environment="?/, ""); sub(/"$/, "")}
             /^CCACHE_DIR=/ {d = substr($0, 12)} /^CCACHE_MAXSIZE=/ {m = substr($0, 16)}
-            END {if (d == c && m ~ /^[0-9.]+[kKMGT]?i?B?$/) print m}' "$f"
-        done | head -n 1)
+            END {if (d != "" && m ~ /^[0-9.]+[kKMGT]?i?B?$/) print d "\t" m}' "$f"
+        done | while IFS=$'\t' read -r d m; do [ "$(realpath -m "$d")" = "$c" ] && echo "$m"; done | sort -u | head -n 1)
       cenv=(PATH=/usr/local/bin:/usr/bin:/bin HOME="$h" CCACHE_DIR="$c")
       [ -z "$cmax" ] || cenv+=(CCACHE_MAXSIZE="$cmax")
       kb=$(as_owner "$uid" "$gid" env -i "${cenv[@]}" "$CCACHE" --print-stats 2>/dev/null | awk -F'\t' '$1 == "cache_size_kibibyte" {print $2}')
@@ -336,6 +337,7 @@ if [[ $DO == *" images "* ]]; then
   }
   IFS=: read -r -a ilogins <<< "${DISK_GUARD_IMAGE_LOGINS:-}"
   mapfile -t rus_all < <(runner_units | sort -u)
+  mapfile -t flogins < <(for f in "$UNITS"/forgejo-runner*.service; do [ -f "$f" ] && sed -n 's/^User=//p' "$f" | head -n 1; done | sort -u)
   mapfile -t rlogins < <(for f in "$UNITS"/github-runner-*.service "$UNITS"/forgejo-runner*.service; do
     [ -f "$f" ] && sed -n 's/^User=//p' "$f" | head -n 1; done | sort -u)
   for u in $(printf '%s\n' "${ilogins[@]}" "${rlogins[@]}" | awk 'NF' | sort -u); do
@@ -349,6 +351,11 @@ if [[ $DO == *" images "* ]]; then
     for ru in "${rus_all[@]}"; do [ "${ru%% *}" = "$u" ] && busy_dirs+=("$(realpath -m "${ru#* }")"); done
     fresh
     if any_busy; then say "KEEP-BUSY images of $u: a job runs"; busy_dirs=(); continue; fi
+    # a Forgejo runner login: busy while any process of it but the runner daemon itself runs (its jobs are its children)
+    if printf '%s\n' "${flogins[@]}" | grep -qxF -- "$u" &&
+      [ -n "$(ps -u "$uid" -o comm= 2>/dev/null | grep -vx 'forgejo-runner' | head -n 1)" ]; then
+      say "KEEP-BUSY images of $u: a job runs"; busy_dirs=(); continue
+    fi
     busy_dirs=()
     envs=("HOME=$h" "USER=$u" "LOGNAME=$u" "PATH=/usr/local/bin:/usr/bin:/bin")
     mapfile -t ue < <(unit_env "$u")
@@ -430,6 +437,8 @@ if [[ $DO == *" alert "* ]]; then
     elif [ "$over" = 0 ] && [ "$unknown" = 0 ] && [ -e "$STATE/ci-hold" ]; then
       rm -f "$STATE/ci-hold"
       say "DISK-HOLD-LIFTED $(hostname -s): every mount under ${WARN}%"
+    elif [ "$over" = 0 ] && [ -e "$STATE/ci-hold" ]; then
+      warn "DISK-HOLD-KEPT $(hostname -s): a mount could not be read (df), so the hold stays"
     fi
   fi
 fi
