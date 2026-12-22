@@ -9,12 +9,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// /etc/tmpfiles.d/tmp.conf replaces systemd's tmp.conf of that name: /tmp ages out at 2 days, /var/tmp at 14
-// (not by a directory's atime, which the hourly clean's walk refreshes), and these exactly, nothing more, are never
-// aged (a line added here is a path that never leaves a tmpfs /tmp).
+// /etc/tmpfiles.d/tmp.conf replaces systemd's tmp.conf of that name: /tmp and /var/tmp are made with their modes and aged
+// by nothing there (the disk guard ages them, whole entries, keeping a .keep and an open file), except /tmp on a machine
+// whose 2-day line is held, which keeps the stock 10 days; and these exactly, nothing more, are never aged (a line added
+// here is a path that never leaves a tmpfs /tmp).
 func TestHealthTmpAgeRuleIsExactlyTheseLines(t *testing.T) {
 	t.Parallel()
-	b, err := os.ReadFile("roles/health/files/tmp.conf")
+	b, err := os.ReadFile("roles/health/templates/tmp.conf.j2")
 	require.NoError(t, err)
 	var rules []string
 	for _, l := range strings.Split(string(b), "\n") {
@@ -23,8 +24,12 @@ func TestHealthTmpAgeRuleIsExactlyTheseLines(t *testing.T) {
 		}
 	}
 	assert.Equal(t, []string{
-		"q /tmp 1777 root root 2d",
-		"q /var/tmp 1777 root root abcmBM:14d",
+		"{% if inventory_hostname in nova_health_tmp_hold_hosts %}",
+		"q /tmp 1777 root root 10d",
+		"{% else %}",
+		"q /tmp 1777 root root -",
+		"{% endif %}",
+		"q /var/tmp 1777 root root -",
 		"x /tmp/systemd-private-*",
 		"x /tmp/snap-private-tmp",
 		"x /tmp/storage-run-*",
@@ -43,7 +48,8 @@ func TestHealthTmpAgeRuleIsExactlyTheseLines(t *testing.T) {
 	tasks, err := os.ReadFile("roles/health/tasks/main.yml")
 	require.NoError(t, err)
 	s := string(tasks)
-	for _, want := range []string{"src: tmp.conf", "dest: /etc/tmpfiles.d/tmp.conf", "tags: [tmp-age]"} {
+	for _, want := range []string{"src: tmp.conf.j2", "dest: /etc/tmpfiles.d/tmp.conf", "tags: [tmp-age]",
+		"when: nova_health_tmp_age | bool and nova_health_disk_guard | bool"} {
 		assert.Contains(t, s, want)
 	}
 	gate := strings.Index(s, "ansible.builtin.meta: end_host")
@@ -52,4 +58,51 @@ func TestHealthTmpAgeRuleIsExactlyTheseLines(t *testing.T) {
 	d, err := os.ReadFile("roles/health/defaults/main.yml")
 	require.NoError(t, err)
 	assert.Contains(t, string(d), "\nnova_health_tmp_age: true\n")
+}
+
+// The disk guard's wiring: the held machines never get the 2-day /tmp sweep (nor tmp.conf's 2-day line), /var/tmp ages
+// at 14 days everywhere, the guard and tmp.conf are applied together (both tmp-age), and the hold, the journal caps and the
+// managed play are where the defaults say.
+func TestHealthDiskGuardWiring(t *testing.T) {
+	t.Parallel()
+	d, err := os.ReadFile("roles/health/defaults/main.yml")
+	require.NoError(t, err)
+	ds := string(d)
+	for _, want := range []string{
+		"\nnova_health_disk_guard: true\n",
+		"\nnova_health_tmp_hold_hosts: [amd-1, amd-2, amd-3, intel]\n",
+		"\nnova_health_disk_guard_tmp_age_min: 2880 ",
+		"\nnova_health_disk_guard_var_tmp_age_min: 20160 ",
+		"\nnova_health_disk_guard_warn_pct: 85\n",
+		"\nnova_health_disk_guard_hold_pct: 90\n",
+		"\nnova_health_disk_hold_labels: [nexus-pr]\n",
+		"\nnova_health_journal_max_use_hosts: {hetzner-2: 2G, hetzner-3: 2G}\n",
+		"\nnova_health_managed_journal_max_use: 2G\n",
+		"+ nova_health_disk_clean_work_never }}",
+	} {
+		assert.Contains(t, ds, want)
+	}
+	m, err := os.ReadFile("roles/health/tasks/main.yml")
+	require.NoError(t, err)
+	ms := string(m)
+	assert.Contains(t, ms, `([] if inventory_hostname in nova_health_tmp_hold_hosts else ['/tmp=' ~ nova_health_disk_guard_tmp_age_min])`)
+	assert.Contains(t, ms, `['/var/tmp=' ~ nova_health_disk_guard_var_tmp_age_min]`)
+	block := ms[strings.Index(ms, "# ---- the disk guard:"):strings.Index(ms, "- name: the changes, applied now")]
+	assert.Equal(t, strings.Count(block, "\n- name: "), strings.Count(block, "tags: [tmp-age, disk-guard]"), "every guard task goes with tmp.conf (tmp-age)")
+	assert.Contains(t, ms, "nova_health_journal_max_use_hosts[inventory_hostname] | default(nova_health_journal_max_use)")
+	assert.Contains(t, ms, "include_tasks: { file: disk_hold.yml, apply: { tags: [disk-guard] } }")
+	h, err := os.ReadFile("roles/health/tasks/disk_hold.yml")
+	require.NoError(t, err)
+	hs := string(h)
+	assert.Contains(t, hs, "lookup('env', 'GH_TOKEN') | length > 0", "GitHub only with a token, never a keychain login")
+	assert.Equal(t, 2, strings.Count(hs, "when: not ansible_check_mode and health_hold_gh | bool"), "both GitHub writes skip --check")
+	p, err := os.ReadFile("health.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(p), "  hosts: managed\n")
+	assert.Contains(t, string(p), "tasks_from: managed\n")
+	s, err := os.ReadFile("roles/health/files/nova-sites-keep")
+	require.NoError(t, err)
+	for _, cmd := range []string{"rm ", "rmdir", "unlink", "-delete", "mv "} {
+		assert.NotContains(t, string(s), cmd, "nova-sites-keep removes nothing")
+	}
 }
