@@ -109,3 +109,28 @@ func TestHealthDiskGuardWiring(t *testing.T) {
 		assert.NotContains(t, string(s), cmd, "nova-sites-keep removes nothing")
 	}
 }
+
+// The /dev/null guard (tasks/devnull.yml) is on every Linux machine of the health play and of the managed group, and a
+// /dev/null that is not the null device fails the run by name.
+func TestHealthDevnullGuardWiring(t *testing.T) {
+	t.Parallel()
+	d, err := os.ReadFile("roles/health/defaults/main.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(d), "\nnova_health_devnull_guard: true\n")
+	m, err := os.ReadFile("roles/health/tasks/main.yml")
+	require.NoError(t, err)
+	ms := string(m)
+	gate := strings.Index(ms, "ansible.builtin.meta: end_host")
+	require.Positive(t, gate)
+	assert.Greater(t, strings.Index(ms, "include_tasks: { file: devnull.yml"), gate, "Linux only")
+	assert.Contains(t, ms, "'/dev/null is not the null device: '")
+	g, err := os.ReadFile("roles/health/tasks/managed.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(g), "include_tasks: devnull.yml")
+	assert.Contains(t, string(g), "HEALTH FAIL {{ inventory_hostname }}: /dev/null is not the null device")
+	u, err := os.ReadFile("roles/health/tasks/devnull.yml")
+	require.NoError(t, err)
+	for _, want := range []string{"OnUnitActiveSec=60s", "ExecStart=/usr/local/sbin/nova-devnull-guard /dev/null", "DEVNULL_DRY: \"1\"", "check_mode: false"} {
+		assert.Contains(t, string(u), want)
+	}
+}
