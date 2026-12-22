@@ -67,7 +67,7 @@
     daemon_reload: true
     state: started
   register: fj_mirror_sync
-  when: not ansible_check_mode
+  when: not ansible_check_mode and not forgejo_runner_hold
 
 - name: The timer
   become: true
@@ -75,7 +75,7 @@
     name: "{{ fj_unit }}-mirror.timer"
     enabled: true
     state: started
-  when: not ansible_check_mode
+  when: not ansible_check_mode and not forgejo_runner_hold
 
 - name: The mirrors that have synced
   become: true

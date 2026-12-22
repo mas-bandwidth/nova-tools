@@ -147,6 +147,15 @@
     quiet: true
   when: ansible_facts['system'] == 'Darwin'
 
+- name: Refuse a held runner and the shared ccache on a Mac (both are Linux only)
+  ansible.builtin.assert:
+    that:
+      - not forgejo_runner_hold
+      - not forgejo_runner_shared_ccache
+    fail_msg: forgejo_runner_hold and forgejo_runner_shared_ccache are Linux only; a Mac runner's LaunchDaemon is always loaded.
+    quiet: true
+  when: ansible_facts['system'] == 'Darwin'
+
 - name: Install and start one instance
   ansible.builtin.include_tasks: install.yml
   when: ansible_facts['system'] == 'Linux'

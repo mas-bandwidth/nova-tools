@@ -1,7 +1,7 @@
 # Written by nova-fleet forgejo-runners (roles/forgejo-runner, tasks/ccache-guard.yml). Edits are overwritten.
 # No runner unit requires this one, so restarting it touches no runner; it has no ExecStop: stopping it never opens the
 # store to every login. PartOf nftables.service: a restart of that one (whose /etc/nftables.conf flushes the ruleset)
-# loads the guard again.
+# loads the guard again, and a reload of it (ReloadPropagatedFrom) reloads the guard.
 [Unit]
 Description=Only the CI runner logins reach the shared ccache store (tcp/{{ forgejo_runner_ccache_store_port }})
 DefaultDependencies=no
@@ -9,6 +9,7 @@ Before=network-pre.target
 Wants=network-pre.target
 After=nftables.service
 PartOf=nftables.service
+ReloadPropagatedFrom=nftables.service
 
 [Service]
 Type=oneshot

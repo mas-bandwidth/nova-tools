@@ -810,7 +810,9 @@ a login no longer on the machine is left out. A runner with a dynamic user canno
 changes at each start). The refusal is ICMP admin-prohibited, so a refused connect fails at once (EHOSTUNREACH on IPv4,
 EACCES on IPv6). The jobs use the store only with `CCACHE_REMOTE_STORAGE` in their environment. The run reads the
 kernel's table back and prints `CCACHE-GUARD <machine> set|as declared ... through=<login>=<uid>,...`.
-
+Only a connection's opening is refused: a connection already open when a login leaves the list (or when the guard is
+first loaded) lasts until it closes. `systemctl stop nftables` (whose ExecStop flushes the ruleset) removes the guard
+until the next boot or run; a restart or reload of nftables.service loads it again.
 Undo on one machine: `systemctl disable nova-ccache-guard`, `nft delete table inet nova_ccache_guard`, remove
 `/etc/nova/ccache-guard.nft`, `/etc/nova/ccache-guard.d` and `/etc/systemd/system/nova-ccache-guard.service`. Every
 login there can then reach the store again, until the next forgejo-runners run on that machine puts the guard back.
