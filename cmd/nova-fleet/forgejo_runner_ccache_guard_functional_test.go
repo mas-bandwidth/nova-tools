@@ -55,7 +55,7 @@ func TestFunctionalForgejoRunnerCcacheGuard(t *testing.T) {
 	fence["when"] = "forgejo_runner_kit"
 	tasks := []map[string]any{roleTask(t, main, "A runner on the shared ccache store has a fixed login"), fence}
 	for _, name := range []string{"The guard's list of runner logins", "This runner's login on", "This runner's login off",
-		"The logins on the guard's list", "The logins the guard lets through", "The uids the guard", "Never root", "The guard's table"} {
+		"The logins on the guard's list", "The logins the guard lets through", "The uids the guard", "Never root", "The guard's directory", "The guard's table"} {
 		tasks = append(tasks, unbecome(roleTask(t, guard, name)))
 	}
 	vars := roleTask(t, main, "Install and start one instance")["vars"].(map[string]any)
@@ -68,10 +68,14 @@ func TestFunctionalForgejoRunnerCcacheGuard(t *testing.T) {
 	login := func(uid int) []string {
 		return []string{"x", fmt.Sprint(uid), fmt.Sprint(uid), "", "/home/x", "/bin/sh"}
 	}
-	vars["fj_guard_passwd"] = map[string]any{"ansible_facts": map[string]any{"getent_passwd": map[string]any{
-		"root": login(0), "fjrunner-rgd": login(4001), "fjrunner-rgd2": login(4002), "nova-forgejo-mashub": login(4003),
-		"nova-forgejo-team": login(4001),
-	}}}
+	passwd := func(extra map[string]any) map[string]any {
+		p := map[string]any{"root": login(0), "fjrunner-rgd": login(4001), "fjrunner-rgd2": login(4002), "nova-forgejo-mashub": login(4003)}
+		for k, v := range extra {
+			p[k] = v
+		}
+		return map[string]any{"ansible_facts": map[string]any{"getent_passwd": p}}
+	}
+	vars["fj_guard_passwd"] = passwd(nil)
 	b, err := yaml.Marshal([]map[string]any{{"hosts": "all", "connection": "local", "gather_facts": false, "vars": vars, "tasks": tasks}})
 	require.NoError(t, err)
 	play := filepath.Join(dir, "guard.yml")
@@ -117,19 +121,34 @@ func TestFunctionalForgejoRunnerCcacheGuard(t *testing.T) {
 		require.NoError(t, err)
 		return string(b)
 	}
-	skuids := regexp.MustCompile(`(?m)^    ip6? daddr \S+ tcp dport 8099(?: meta skuid != \{ ([0-9, ]+) \})? reject with icmpx admin-prohibited$`)
+	syn := `tcp flags & \(syn \| ack\) == syn `
+	accepts := regexp.MustCompile(`(?m)^    ip6? daddr \S+ tcp dport 8099 ` + syn + `meta skuid \{ ([0-9, ]+) \} accept$`)
+	rejects := regexp.MustCompile(`(?m)^    ip6? daddr \S+ tcp dport 8099 (` + syn + `)?reject with icmpx admin-prohibited$`)
 	through := func() []string {
 		t.Helper()
-		m := skuids.FindAllStringSubmatch(read(guardFile), -1)
-		require.Len(t, m, 4, "two output rules (v4, v6) and two forward rules:\n%s", read(guardFile))
-		require.Equal(t, m[0][1], m[1][1], "v4 and v6 let the same uids through")
-		require.Empty(t, m[2][1], "nothing forwarded reaches the store")
-		require.Empty(t, m[3][1])
-		if m[0][1] == "" {
+		text := read(guardFile)
+		r := rejects.FindAllStringSubmatch(text, -1)
+		require.Len(t, r, 4, "two SYN rejects (v4, v6) and two forward rejects:\n%s", text)
+		require.NotEmpty(t, r[0][1], "the output rejects match a connection's first packet")
+		require.NotEmpty(t, r[1][1])
+		require.Empty(t, r[2][1], "everything forwarded to the store is refused")
+		require.Empty(t, r[3][1])
+		a := accepts.FindAllStringSubmatch(text, -1)
+		require.Equal(t, 4+len(a), strings.Count(text, "dport 8099"), "no other rule names the store:\n%s", text)
+		if len(a) == 0 {
 			return nil
 		}
-		return strings.Split(m[0][1], ", ")
+		require.Len(t, a, 2, text)
+		require.Equal(t, a[0][1], a[1][1], "v4 and v6 let the same uids through")
+		return strings.Split(a[0][1], ", ")
 	}
+
+	// check mode on a machine with no guard yet: it says what it would do and writes nothing
+	run(true, true, kitRunner("rgd", true))
+	_, err = os.Stat(list)
+	require.ErrorIs(t, err, os.ErrNotExist, "check mode makes no list")
+	_, err = os.Stat(guardFile)
+	require.ErrorIs(t, err, os.ErrNotExist, "check mode writes no table")
 
 	// two kit runners on the store, one runner that is not: each run keeps the others' logins on the list
 	run(true, false, kitRunner("rgd", true))
@@ -163,13 +182,16 @@ func TestFunctionalForgejoRunnerCcacheGuard(t *testing.T) {
 	require.Equal(t, []string{"4001"}, through())
 	require.NoError(t, os.Remove(filepath.Join(list, "fjrunner-gone")))
 	require.NoError(t, os.WriteFile(filepath.Join(list, "root"), nil, 0o600))
-	require.Contains(t, run(false, false, kitRunner("rgd", true)), "names root or two")
+	require.Contains(t, run(false, false, kitRunner("rgd", true)), "names root, or a uid another login shares")
 	require.NoError(t, os.Remove(filepath.Join(list, "root")))
-	require.NoError(t, os.WriteFile(filepath.Join(list, "nova-forgejo-team"), nil, 0o600))
-	require.Contains(t, run(false, false, kitRunner("rgd", true)), "names root or two")
-	require.NoError(t, os.Remove(filepath.Join(list, "nova-forgejo-team")))
+	alias := kitRunner("rgd", true)
+	alias["fj_guard_passwd"] = passwd(map[string]any{"fjrunner-alias": login(4001)}) // not listed, but sharing a listed uid
+	require.Contains(t, run(false, false, alias), "names root, or a uid another login shares")
 	require.Contains(t, run(false, false, map[string]any{"forgejo_runner_instance": "dyn", "forgejo_runner_shared_ccache": true}),
 		"forgejo_runner_shared_ccache needs a fixed login")
+	mismatch := kitRunner("rgd", false)
+	mismatch["forgejo_runner_kit_env"] = map[string]any{"CCACHE_REMOTE_STORAGE": "http://store:8099/ccache"}
+	require.Contains(t, run(false, false, mismatch), "needs forgejo_runner_shared_ccache: true")
 	require.Equal(t, []string{"fjrunner-rgd"}, listed())
 	require.Equal(t, []string{"4001"}, through())
 
@@ -183,6 +205,8 @@ func TestFunctionalForgejoRunnerCcacheGuard(t *testing.T) {
 		{0, "100.116.154.100", 8099}, {0, "fd7a:115c:a1e0::b93b:9a65", 8099},
 		{4003, "100.116.154.100", 8098}, {4003, "100.116.154.101", 8099}, {0, "100.116.154.101", 8099},
 		{4001, "100.116.154.101", 8099},
+		{4003, "mptcp/100.116.154.100", 8099}, {0, "mptcp/fd7a:115c:a1e0::b93b:9a65", 8099}, {4003, "::ffff:100.116.154.100", 8099},
+		{4001, "::ffff:100.116.154.100", 8099},
 	})
 	want := map[string]string{
 		"4001 100.116.154.100 8099": "OK", "4001 fd7a:115c:a1e0::b93b:9a65 8099": "OK", "4001 100.116.154.100 443": "OK",
@@ -190,7 +214,9 @@ func TestFunctionalForgejoRunnerCcacheGuard(t *testing.T) {
 		"4003 100.116.154.100 8099": "REFUSED", "4003 fd7a:115c:a1e0::b93b:9a65 8099": "REFUSED",
 		"0 100.116.154.100 8099": "REFUSED", "0 fd7a:115c:a1e0::b93b:9a65 8099": "REFUSED",
 		"4003 100.116.154.100 8098": "OK", "4003 100.116.154.101 8099": "OK", "0 100.116.154.101 8099": "OK",
-		"4001 100.116.154.101 8099": "FENCED",
+		"4001 100.116.154.101 8099":       "FENCED",
+		"4003 mptcp/100.116.154.100 8099": "REFUSED", "0 mptcp/fd7a:115c:a1e0::b93b:9a65 8099": "REFUSED",
+		"4003 ::ffff:100.116.154.100 8099": "REFUSED", "4001 ::ffff:100.116.154.100 8099": "OK",
 	}
 	require.Equal(t, want, got)
 
@@ -236,7 +262,10 @@ import time; time.sleep(120)
 `
 	const dial = `import errno, socket, sys
 host, port = sys.argv[1], int(sys.argv[2])
-s = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET); s.settimeout(5)
+proto = 0
+if host.startswith("mptcp/"):  # MPTCP (IPPROTO_MPTCP 262): its subflows are kernel sockets with no owner
+    host, proto = host[len("mptcp/"):], 262
+s = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_STREAM, proto); s.settimeout(5)
 try:
     s.connect((host, port)); print("OK")
 except socket.timeout:

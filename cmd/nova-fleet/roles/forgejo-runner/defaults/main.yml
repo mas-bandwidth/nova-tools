@@ -121,7 +121,11 @@ forgejo_runner_ccache_store_port: 8099
 # holding the runner unit's name.
 forgejo_runner_ccache_guard_file: /etc/nova/ccache-guard.nft
 forgejo_runner_ccache_guard_dir: /etc/nova/ccache-guard.d
-# Linux, a kit runner: robothub's tailnet addresses, the only tailnet service (tcp/443) its fence lets the login reach
-# besides MagicDNS and, with forgejo_runner_shared_ccache, the store.
+# Linux, a kit runner: the tailnet addresses of the forge it is registered with (robothub, the only one a kit runner
+# serves today), the only tailnet service (tcp/443) its fence lets the login reach besides MagicDNS and, with
+# forgejo_runner_shared_ccache, the store. A kit runner of another forge sets its own.
 forgejo_runner_kit_robothub_ipv4: 100.116.154.100
 forgejo_runner_kit_robothub_ipv6: "fd7a:115c:a1e0::b93b:9a65"
+# Linux: true writes everything (unit, configuration, fence, guard) but never enables, starts or restarts the runner: a
+# kit installed and not yet started stays so (an owed restart stays owed). false (the default) enables and starts it.
+forgejo_runner_hold: false

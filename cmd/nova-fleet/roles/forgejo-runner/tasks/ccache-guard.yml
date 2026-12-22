@@ -1,11 +1,13 @@
 ---
 # The machine's guard on the fleet's shared ccache store (defaults/main.yml, forgejo_runner_shared_ccache). The store
 # admits any address of a tag:ci-runner machine, so the guard is the machine's: one table, inet nova_ccache_guard, that
-# refuses tcp to the store's addresses and port for every socket but the listed runner logins', root's included, and
-# everything forwarded. The list is a directory with a file a login: this run puts its own runner's login on it or takes
-# it off, and the table is written from the whole list, so each runner's run keeps the others' logins. A login no longer
-# on the machine is left out. The table is loaded with nft -f (one transaction: the old table goes and the new one comes
-# at once) and at boot by nova-ccache-guard.service, which no runner unit requires: nothing here restarts a runner.
+# lets a connection to the store's addresses and port open only from a socket a listed runner login owns, refuses every
+# other one (root's, and a kernel socket's with no owner), and refuses everything forwarded. The list is a directory
+# with a file a login: this run puts its own runner's login on it or takes it off, and the table is written from the
+# whole list, so each runner's run keeps the others' logins (runs on one machine are serial: two at once may each miss
+# the other's login until the next run). A login no longer on the machine is left out. The table is loaded with nft -f
+# (one transaction: the old table goes and the new one comes at once) and at boot by nova-ccache-guard.service, which
+# no runner unit requires: nothing here restarts a runner.
 - name: The guard's list of runner logins, root's
   become: true
   ansible.builtin.file:
@@ -14,7 +16,9 @@
     owner: root
     group: root
     mode: "0755"
+  register: fj_guard_dir_made
 
+# Check mode makes no directory, so on a machine with no guard yet there is nowhere to write: the run says what it would
 - name: This runner's login on the guard's list
   become: true
   ansible.builtin.copy:
@@ -23,7 +27,7 @@
     owner: root
     group: root
     mode: "0644"
-  when: forgejo_runner_shared_ccache
+  when: forgejo_runner_shared_ccache and not (ansible_check_mode and fj_guard_dir_made is changed)
 
 - name: This runner's login off the guard's list
   become: true
@@ -46,10 +50,10 @@
   register: fj_guard_passwd
 
 # Check mode lists the directory as it was: this runner's own login is added or removed here as the run would
-- name: The logins the guard lets through, each a login of this machine, and their uids
+- name: The logins the guard lets through, each a login of this machine
   ansible.builtin.set_fact:
     fj_guard_logins: >-
-      {{ (fj_guard_found.files | map(attribute='path') | map('basename') | list
+      {{ ((fj_guard_found.files | default([])) | map(attribute='path') | map('basename') | list
       | difference([fj_guard_login]) + ([fj_guard_login] if forgejo_runner_shared_ccache else []))
       | select('match', '^[a-z_][a-z0-9_-]{0,31}$')
       | select('in', fj_guard_passwd.ansible_facts.getent_passwd) | unique | sort }}
@@ -57,14 +61,17 @@
   ansible.builtin.set_fact:
     fj_guard_uids: "{{ fj_guard_logins | map('extract', fj_guard_passwd.ansible_facts.getent_passwd, 1) | map('int') | list }}"
 
-- name: Never root, never a shared uid
+# skuid is a number: a second login with a listed uid (an alias) would get through as well
+- name: Never root, never a uid another login shares
   ansible.builtin.assert:
     that:
       - fj_guard_uids | select('le', 0) | list | length == 0
-      - fj_guard_uids | unique | length == fj_guard_uids | length
+      - >-
+        fj_guard_passwd.ansible_facts.getent_passwd | dict2items
+        | selectattr('value.1', 'in', fj_guard_uids | map('string') | list) | list | length == fj_guard_uids | length
     fail_msg: >-
-      {{ inventory_hostname }}: the shared ccache guard's list ({{ forgejo_runner_ccache_guard_dir }}) names root or two
-      logins with one uid: {{ fj_guard_logins | zip(fj_guard_uids) | map('join', '=') | join(', ') }}
+      {{ inventory_hostname }}: the shared ccache guard's list ({{ forgejo_runner_ccache_guard_dir }}) names root, or a uid
+      another login shares: {{ fj_guard_logins | zip(fj_guard_uids) | map('join', '=') | join(', ') }}
     quiet: true
 
 - name: The guard's directory
@@ -75,6 +82,7 @@
     owner: root
     group: root
     mode: "0755"
+  register: fj_guard_file_dir
 
 - name: The guard's table
   become: true
@@ -86,6 +94,7 @@
     mode: "0644"
     validate: /usr/sbin/nft -c -f %s
   register: fj_guard_file
+  when: not (ansible_check_mode and fj_guard_file_dir is changed)
 
 - name: The unit that loads the guard at boot, before the network
   become: true
@@ -97,11 +106,13 @@
     mode: "0644"
   register: fj_guard_unit
 
-- name: The guard's unit, enabled for the next boot
+# Started too: PartOf=nftables.service re-runs only an active unit when nftables.service restarts and flushes the ruleset
+- name: The guard's unit, enabled and started
   become: true
   ansible.builtin.systemd_service:
     name: nova-ccache-guard.service
     enabled: true
+    state: started
     daemon_reload: "{{ fj_guard_unit is changed }}"
   when: not (ansible_check_mode and fj_guard_unit is changed)
 
@@ -126,12 +137,20 @@
   changed_when: false
   when: not ansible_check_mode
 
+# Every rule on the store's port is one of the table's own: two SYN rejects and two forward rejects, and, with a list,
+# two SYN accepts for exactly the listed uids; both of the store's addresses are covered
 - name: The kernel refuses the store to all but the listed logins (read back)
+  vars:
+    fj_guard_port_lines: "{{ fj_guard_back.stdout_lines | select('search', 'dport ' ~ forgejo_runner_ccache_store_port ~ ' ') | list }}"
   ansible.builtin.assert:
     that:
       - "'hook output' in fj_guard_back.stdout and 'hook forward' in fj_guard_back.stdout"
-      - fj_guard_back.stdout_lines | select('search', 'dport ' ~ forgejo_runner_ccache_store_port ~ ' ') | select('search', ' reject') | list | length == 4
-      - (fj_guard_back.stdout | regex_findall('skuid != ([{}0-9, ]+)') | join(' ') | regex_findall('[0-9]+') | map('int') | unique | sort) == (fj_guard_uids | sort)
+      - fj_guard_port_lines | select('search', ' reject') | list | length == 4
+      - fj_guard_port_lines | select('search', ' accept') | list | length == (2 if fj_guard_uids else 0)
+      - fj_guard_port_lines | reject('search', ' reject') | reject('search', 'skuid .* accept') | list | length == 0
+      - fj_guard_port_lines | select('search', 'daddr ' ~ forgejo_runner_ccache_store_ipv4 ~ ' ') | list | length == (3 if fj_guard_uids else 2)
+      - fj_guard_port_lines | select('search', 'daddr ' ~ forgejo_runner_ccache_store_ipv6 ~ ' ') | list | length == (3 if fj_guard_uids else 2)
+      - (fj_guard_back.stdout | regex_findall('skuid ([{}0-9, ]+) accept') | join(' ') | regex_findall('[0-9]+') | map('int') | unique | sort) == (fj_guard_uids | sort)
     fail_msg: >-
       CCACHE-GUARD FAIL {{ inventory_hostname }}: the kernel's inet nova_ccache_guard is not {{ forgejo_runner_ccache_guard_file }}
       (uids {{ fj_guard_uids | join(',') or 'none' }}); run: sudo nft -f {{ forgejo_runner_ccache_guard_file }}
@@ -142,6 +161,6 @@
   ansible.builtin.debug:
     msg: >-
       CCACHE-GUARD {{ inventory_hostname }}
-      {{ ('WOULD-SET' if ansible_check_mode else 'set') if (fj_guard_file is changed or fj_guard_unit is changed or fj_guard_live.rc != 0) else 'as declared' }}
+      {{ ('WOULD-SET' if ansible_check_mode else 'set') if (fj_guard_file is changed or fj_guard_file is skipped or fj_guard_unit is changed or fj_guard_live.rc != 0) else 'as declared' }}
       store={{ forgejo_runner_ccache_store_ipv4 }},[{{ forgejo_runner_ccache_store_ipv6 }}]:{{ forgejo_runner_ccache_store_port }}
       through={{ fj_guard_logins | zip(fj_guard_uids) | map('join', '=') | join(',') or 'none' }}{{ ' (check: nothing changed)' if ansible_check_mode else '' }}

@@ -29,7 +29,7 @@ func TestForgejoRunnerInstall(t *testing.T) {
 	service := unit["ansible.builtin.systemd_service"].(map[string]any)
 	assert.Equal(t, "started", service["state"], "reapplying must not restart an active job")
 	assert.Equal(t, true, service["enabled"])
-	assert.Equal(t, "not ansible_check_mode or not fj_service.changed", unit["when"])
+	assert.Equal(t, "not forgejo_runner_hold and (not ansible_check_mode or not fj_service.changed)", unit["when"], "a held runner is never enabled or started")
 	// the enrolled configuration holds the registration's token: read and written, never logged
 	for _, name := range []string{"Read the enrolled", "The cache settings", "The cache section wanted", "Set the cache server"} {
 		assert.Equal(t, true, roleTask(t, config, name)["no_log"], name)
@@ -43,7 +43,7 @@ func TestForgejoRunnerInstall(t *testing.T) {
 	assert.NotContains(t, wanted["fj_cache_want"], "default({}, true)")
 	assert.Contains(t, wanted["fj_runner_want"], "product([':host'])", "every label runs on the host executor")
 	restart := roleTask(t, tasks, "Restart the runner")
-	assert.Equal(t, "not ansible_check_mode and (fj_pending.stat.exists or (fj_started is not changed and (fj_config_file is changed or fj_service is changed or fj_dropin | default({}) is changed)))", restart["when"])
+	assert.Equal(t, "not forgejo_runner_hold and not ansible_check_mode and (fj_pending.stat.exists or (fj_started is not changed and (fj_config_file is changed or fj_service is changed or fj_dropin | default({}) is changed)))", restart["when"])
 	// a restart lost to a busy runner or to the run's end stays owed: recorded before any later step can fail, and
 	// cleared only by a restart done (or a start this run made); TestFunctionalForgejoRunnerRestartOwed runs it
 	assert.Equal(t, "not ansible_check_mode and fj_config_file is changed", roleTask(t, tasks, "Record the restart a changed configuration owes")["when"])
@@ -244,18 +244,19 @@ func TestForgejoRunnerFenceAndGuardLoadWithoutARestart(t *testing.T) {
 			text := string(b)
 			assert.NotContains(t, text, "systemctl", "%s: %s", file, task["name"])
 			assert.NotContains(t, text, "restarted", "%s: %s", file, task["name"])
-			assert.NotContains(t, text, "stopped", "%s: %s", file, task["name"])
-		}
-		for _, name := range []string{"The kit login's network fence", "The guard's table"} {
-			if i := taskIndex(roleFileTasks(t, file), name); i >= 0 {
-				tpl := roleFileTasks(t, file)[i]["ansible.builtin.template"].(map[string]any)
-				assert.Equal(t, "/usr/sbin/nft -c -f %s", tpl["validate"], "a file nft cannot load is never written")
+			for _, never := range []string{"stopped", "reloaded", "notify", "flush"} {
+				assert.NotContains(t, text, never, "%s: %s", file, task["name"])
 			}
 		}
+	}
+	for file, name := range map[string]string{"kit.yml": "The kit login's network fence", "ccache-guard.yml": "The guard's table"} {
+		tpl := roleTask(t, forgejoRole+"/tasks/"+file, name)["ansible.builtin.template"].(map[string]any)
+		assert.Equal(t, "/usr/sbin/nft -c -f %s", tpl["validate"], "a file nft cannot load is never written")
 	}
 	unit, err := os.ReadFile(forgejoRole + "/templates/ccache-guard.service.j2")
 	require.NoError(t, err)
 	assert.NotContains(t, string(unit), "\nExecStop=")
+	assert.Contains(t, string(unit), "\nPartOf=nftables.service\n", "a restart of nftables.service, which flushes the ruleset, loads it again")
 	include := roleTask(t, forgejoRole+"/tasks/install.yml", "The machine's guard on the shared ccache store")
 	assert.Equal(t, "ccache-guard.yml", include["ansible.builtin.include_tasks"])
 	assert.Nil(t, include["when"], "every Linux run keeps the guard")

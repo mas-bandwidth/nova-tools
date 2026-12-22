@@ -1,20 +1,25 @@
 # {{ forgejo_runner_ccache_guard_file }}: written by nova-fleet forgejo-runners (roles/forgejo-runner, tasks/ccache-guard.yml);
 # change the runners' records (forgejo_runner_shared_ccache) and run the play, never this file. Only these runner logins
-# reach the fleet's shared ccache store ({{ forgejo_runner_ccache_store_ipv4 }}, {{ forgejo_runner_ccache_store_ipv6 }}, tcp/{{ forgejo_runner_ccache_store_port }}):
+# open connections to the fleet's shared ccache store ({{ forgejo_runner_ccache_store_ipv4 }}, {{ forgejo_runner_ccache_store_ipv6 }}, tcp/{{ forgejo_runner_ccache_store_port }}):
 {% for name, uid in fj_guard_logins | zip(fj_guard_uids) %}
 #   {{ name }} (uid {{ uid }})
 {% else %}
 #   none
 {% endfor %}
-# every other socket on this machine, root's too, and anything forwarded through it (a container's) is refused.
+# A connection's first packet (SYN without ACK) is let through only from a socket one of them owns; every other SYN is
+# refused, root's too, and so is one from a kernel socket with no owner (an MPTCP subflow, SMC's TCP fallback), which
+# a "skuid != {...} reject" rule would let through. Anything forwarded to the store (a container's) is refused whole.
 table inet nova_ccache_guard
 delete table inet nova_ccache_guard
 table inet nova_ccache_guard {
   chain output {
     type filter hook output priority 0; policy accept;
-{% set but = (' meta skuid != { ' ~ (fj_guard_uids | join(', ')) ~ ' }') if fj_guard_uids else '' %}
-    ip daddr {{ forgejo_runner_ccache_store_ipv4 }} tcp dport {{ forgejo_runner_ccache_store_port }}{{ but }} reject with icmpx admin-prohibited
-    ip6 daddr {{ forgejo_runner_ccache_store_ipv6 }} tcp dport {{ forgejo_runner_ccache_store_port }}{{ but }} reject with icmpx admin-prohibited
+{% if fj_guard_uids %}
+    ip daddr {{ forgejo_runner_ccache_store_ipv4 }} tcp dport {{ forgejo_runner_ccache_store_port }} tcp flags & (syn | ack) == syn meta skuid { {{ fj_guard_uids | join(', ') }} } accept
+    ip6 daddr {{ forgejo_runner_ccache_store_ipv6 }} tcp dport {{ forgejo_runner_ccache_store_port }} tcp flags & (syn | ack) == syn meta skuid { {{ fj_guard_uids | join(', ') }} } accept
+{% endif %}
+    ip daddr {{ forgejo_runner_ccache_store_ipv4 }} tcp dport {{ forgejo_runner_ccache_store_port }} tcp flags & (syn | ack) == syn reject with icmpx admin-prohibited
+    ip6 daddr {{ forgejo_runner_ccache_store_ipv6 }} tcp dport {{ forgejo_runner_ccache_store_port }} tcp flags & (syn | ack) == syn reject with icmpx admin-prohibited
   }
   chain forward {
     type filter hook forward priority 0; policy accept;

@@ -74,7 +74,10 @@
   failed_when: false
   check_mode: false
 
-- name: Load the fence (a changed file, or a table the kernel lacks) without touching the runner
+# Also when the kernel's table disagrees with the record on the store (a hand edit, or a table the kit loaded)
+- name: Load the fence (a changed file, a table the kernel lacks or one that disagrees on the store) without touching the runner
   become: true
   ansible.builtin.command: /usr/sbin/nft -f {{ fj_fence | quote }}
-  when: not ansible_check_mode and (fj_fence_file is changed or fj_fence_live.rc != 0)
+  when: >-
+    not ansible_check_mode and (fj_fence_file is changed or fj_fence_live.rc != 0
+    or (('dport ' ~ forgejo_runner_ccache_store_port ~ ' accept') in fj_fence_live.stdout) != forgejo_runner_shared_ccache)

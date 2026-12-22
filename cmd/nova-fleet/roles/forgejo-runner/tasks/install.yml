@@ -99,7 +99,13 @@
     enabled: true
     state: started
   register: fj_started
-  when: not ansible_check_mode or not fj_service.changed
+  when: not forgejo_runner_hold and (not ansible_check_mode or not fj_service.changed)
+
+- name: A held runner's changed unit, read by systemd (never enabled or started)
+  become: true
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: forgejo_runner_hold and not ansible_check_mode and fj_service is changed
 
 # Owed by this run or by an earlier one that never got to restart (the runner was busy throughout, or the run ended)
 - name: Is a restart owed
@@ -149,7 +155,7 @@
   changed_when: fj_restart.stdout == 'RESTARTED'
   failed_when: fj_restart.rc != 0 or fj_restart.stdout != 'RESTARTED'
   when: >-
-    not ansible_check_mode and (fj_pending.stat.exists
+    not forgejo_runner_hold and not ansible_check_mode and (fj_pending.stat.exists
     or (fj_started is not changed and (fj_config_file is changed or fj_service is changed or fj_dropin | default({}) is changed)))
 
 - name: Report the instance and the next verification

@@ -54,6 +54,7 @@
       - forgejo_runner_kit_env | dict2items | map(attribute='value') | map('string') | select('match', '^[^\\n"\\\\%$]*\\Z') | list | length == forgejo_runner_kit_env | length
       - forgejo_runner_kit_env | dict2items | selectattr('key', 'in', ['PATH', 'FORGEJO_RUNNER_PER_COMMIT_LIMIT', 'NOVA_FORGEJO_JOB_MEMORY_MAX']) | list | length == 0
       - forgejo_runner_shared_ccache is boolean
+      - forgejo_runner_hold is boolean
       - forgejo_runner_ccache_store_ipv4 is string and forgejo_runner_ccache_store_ipv4 is match('^[0-9]{1,3}([.][0-9]{1,3}){3}\\Z')
       - forgejo_runner_ccache_store_ipv6 is string and forgejo_runner_ccache_store_ipv6 is match('^[0-9a-f:]{2,39}\\Z')
       - forgejo_runner_kit_robothub_ipv4 is string and forgejo_runner_kit_robothub_ipv4 is match('^[0-9]{1,3}([.][0-9]{1,3}){3}\\Z')
@@ -71,9 +72,11 @@
   ansible.builtin.assert:
     that:
       - not forgejo_runner_shared_ccache or forgejo_runner_kit or forgejo_runner_static_user
+      - forgejo_runner_shared_ccache or 'CCACHE_REMOTE_STORAGE' not in forgejo_runner_kit_env
     fail_msg: >-
       forgejo_runner_shared_ccache needs a fixed login: forgejo_runner_kit or forgejo_runner_static_user (a dynamic
-      user's uid changes at each start, so the guard could not let it through).
+      user's uid changes at each start, so the guard could not let it through); and CCACHE_REMOTE_STORAGE in
+      forgejo_runner_kit_env needs forgejo_runner_shared_ccache: true (the guard and the fence would refuse the store).
       run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
     quiet: true
 
