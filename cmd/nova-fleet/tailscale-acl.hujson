@@ -15,9 +15,10 @@
 	//   tag:ci-runner  a robothub CI runner (spot-ci-*, amd-1/2/3, hetzner-1, vision, intel), beside its tag:runner:
 	//                  the only writers of the shared ccache (2026-12-19). Never on a spot bench or a host with a root
 	//                  sprint worker: those run code other AIs wrote, as root, and a cache writer can poison objects
-	//                  that CI links in. Set by the minted key or the API only. The tag is the machine's: on
-	//                  amd-1/2/3, hetzner-1, vision and intel every login reaches the store, not only the runner's
-	//                  (a per-login fence on :8099 there is owed, 2026-12-22).
+	//                  that CI links in. Set by the minted key or the API only. The tag is the machine's, so
+	//                  the forgejo-runners play's guard (inet nova_ccache_guard, 2026-12-22) lets
+	//                  only the runner logins open :8099 (other logins and root are refused) on the play's machines;
+	//                  spot-ci-* (install-runner-spot.sh) and the arm64 Lima guests have no guard yet.
 	//   tag:web-publish  the web host: its deploy fetch from git-mas (sovereign web/deploy.yml: one read-only key,
 	//                    sovereign alone, by git-gate). Its publish sshd (:2201) was retired 2026-12-17.
 	//   tag:cofounders   a host the cofounders' group reaches whole (hetzner1, hetzner2; git-robot by tag:git-robot)

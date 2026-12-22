@@ -1,6 +1,7 @@
 ---
-# The layer-2b kit's runner (forgejo_runner_kit): the play writes its unit, but its login, home, registration token and
-# network fence are the kit's. Each is checked here, before anything is written: a machine that lacks one is refused.
+# The layer-2b kit's runner (forgejo_runner_kit): the play writes its unit and its fence's file, but its login, home,
+# registration token and fence unit are the kit's. Each is checked here, before anything is written: a machine that lacks
+# one is refused.
 - name: Look up the kit's runner login
   ansible.builtin.getent:
     database: passwd
@@ -49,3 +50,34 @@
       /etc/forgejo-runner-{{ forgejo_runner_instance }}/token (root, 0600) and {{ fj_unit }}-net.service must exist first.
       run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
     quiet: true
+
+# The fence's file is the play's from here on (the kit wrote it; it was edited by hand for the shared ccache on
+# 2026-12-19 and 2026-12-22): what the login reaches is the record's. The -net unit still loads it at boot. A changed
+# file is loaded with nft -f, which deletes and adds the one table in a transaction; never by restarting the -net unit,
+# which restarts the runner (Requires=) and ends its jobs.
+- name: The kit login's network fence
+  become: true
+  ansible.builtin.template:
+    src: runner-fence.nft.j2
+    dest: "{{ fj_fence }}"
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/sbin/nft -c -f %s
+  register: fj_fence_file
+
+- name: The fence the kernel has
+  become: true
+  ansible.builtin.command: /usr/sbin/nft list table inet {{ fj_fence_table }}
+  register: fj_fence_live
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# Also when the kernel's table disagrees with the record on the store (a hand edit, or a table the kit loaded)
+- name: Load the fence (a changed file, a table the kernel lacks or one that disagrees on the store) without touching the runner
+  become: true
+  ansible.builtin.command: /usr/sbin/nft -f {{ fj_fence | quote }}
+  when: >-
+    not ansible_check_mode and (fj_fence_file is changed or fj_fence_live.rc != 0
+    or (('dport ' ~ forgejo_runner_ccache_store_port ~ ' accept') in fj_fence_live.stdout) != forgejo_runner_shared_ccache)

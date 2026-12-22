@@ -409,7 +409,7 @@ esac
 	play := []map[string]any{{
 		"hosts": "all", "connection": "local", "gather_facts": false,
 		"vars": map[string]any{"fj_unit": "forgejo-runner-rgd", "forgejo_runner_restart_dir": filepath.Dir(pending),
-			"forgejo_runner_idle_retries": 1, "fj_service": map[string]any{"changed": false}},
+			"forgejo_runner_idle_retries": 1, "fj_service": map[string]any{"changed": false}, "forgejo_runner_hold": false},
 		"tasks": []map[string]any{
 			{"name": owes["name"], "when": owes["when"], "block": record},
 			unbecome(roleTask(t, install, "Is a restart owed")),
