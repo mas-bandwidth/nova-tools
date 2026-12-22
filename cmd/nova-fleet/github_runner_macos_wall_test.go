@@ -145,13 +145,18 @@ func TestMacRunnerLoginWall(t *testing.T) {
 	assert.Equal(t, "macos-runner-wall-probe.py {{ github_runner_user | quote }} /var/run/nova-runner-login.ports", asText(ps["cmd"]))
 	assert.Equal(t, "/usr/bin/python3", asText(ps["executable"]))
 	py := readRoleFile(t, "files/macos-runner-wall-probe.py")
+	assert.NotContains(t, py, `"/usr/bin/python3"`, "never the stub as the login")
 	for _, want := range []string{
-		`as_login = [] if "--as-self" in sys.argv[3:] else ["/usr/bin/sudo", "-n", "-u", login]`,
-		`subprocess.run(as_login + [PY, "-I", "-c", OWN, SEND]`,
+		`as_login = ["/usr/bin/sudo", "-n", "-u", login]`,
+		`subprocess.run(as_login + [py, "-I", "-c", OWN, SEND]`,
+		// the login runs the interpreter root resolved, never Apple's stub, whose xcrun cache is the login's own
+		`r = subprocess.run(["/usr/bin/xcrun", "-f", "python3"]`,
+		`if st.st_uid != 0 or st.st_mode & 0o002 or (st.st_mode & 0o020 and st.st_gid not in (0, 80)):`,
+		`[sys.executable, "-I", "-c", send, str(int(fam)), host, str(p)]`,
 		`for fam, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):`,
 		`range(40100, 40200)`,
 		`return "REACHES" if ok(as_login + nc) else "WALLED"`,
-		`ok(as_login + [PY] + args)`,
+		`ok(as_login + [py] + args)`,
 		`bound(socket.AF_INET, socket.SOCK_STREAM, "127.0.0.1", [0])`,
 		`print("RACE %s tcp 127.0.0.1:%d"`,
 		`forget(seen, p, before)`,

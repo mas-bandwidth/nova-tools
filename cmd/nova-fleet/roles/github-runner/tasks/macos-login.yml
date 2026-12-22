@@ -370,6 +370,8 @@
   become: true
   register: github_runner_guard_script
 
+# usbmuxd's socket is watched too: launchd makes it again at 0666 when its job is loaded again (a MobileDevice package
+# installed), and the guard closes it then rather than at its next interval.
 - name: launchd runs the guard at boot and at each start of tailscaled
   ansible.builtin.copy:
     dest: /Library/LaunchDaemons/com.nova.runner-login-guard.plist
@@ -389,6 +391,7 @@
         <key>WatchPaths</key>
         <array>
           <string>{{ github_runner_macos_tailscaled_socket }}</string>
+          <string>/var/run/usbmuxd</string>
         </array>
         <key>RunAtLoad</key>
         <true/>

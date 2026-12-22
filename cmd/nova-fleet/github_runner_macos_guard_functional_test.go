@@ -352,8 +352,11 @@ func TestFunctionalMacWallProbeLogic(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "5432\n", string(b), "the guard's list of ports is as it was")
 
-	out, _ = exec.Command("/usr/bin/python3", "-I", probe, "no-such-login-nova", seen).CombinedOutput()
-	assert.NotContains(t, string(out), "OWN-REACHES", "sudo refused: no control, so the run fails whatever the probes read")
+	// a login sudo refuses, without sudo (never run here): no control, so the run fails whatever the probes read
+	out, err = exec.Command("/usr/bin/python3", "-I", probe, "nobody", seen, "--as-refused").CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	assert.NotContains(t, string(out), "OWN-REACHES", "%s", out)
+	assert.Contains(t, string(out), "PROBE-WALLED tcp 127.0.0.1:", "the probes read walled: only the control tells")
 }
 
 // The reader's tag approach to the ephemeral-range window, parsed by pfctl -n only (never loaded): the login's

@@ -15,8 +15,15 @@ again when it was not there before).
       root listens at a port of the ephemeral range after the guard ran (another login's server starting between two
       runs): whether the login reaches it before the guard's next run. Measured, not judged.
 
+The login's side runs python3 by the absolute path root resolves once (xcrun -f python3, as root, then the real file),
+never /usr/bin/python3: that is Apple's stub, which hands off to xcrun, whose cache (xcrun_db) is in the calling
+login's own temp folder, where a job could make "python3" its own program and print a fake OWN-REACHES. The path is
+taken only when the file and each directory above it are root's and writable by no one else but wheel or admin (else
+UNRESOLVED, and no probe runs).
+
 --as-self runs the login's side as the caller, with no sudo (a test of the probe's own logic on a machine without the
-wall: every probe then reaches).
+wall: every probe then reaches); --as-refused runs it as a sudo that refuses would (/usr/bin/false), with no sudo at
+all, never run on a machine where sudo is not to be used.
 """
 import os
 import socket
@@ -25,7 +32,6 @@ import sys
 
 DEVNULL = subprocess.DEVNULL
 FAMILIES = ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1"))
-PY = "/usr/bin/python3"
 NC = "/usr/bin/nc"
 # one datagram to <family> <host> <port>, sent by whoever runs it
 SEND = ("import socket, sys; s = socket.socket(int(sys.argv[1]), socket.SOCK_DGRAM); "
@@ -46,7 +52,7 @@ for fam, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
     s.bind((host, 0))
     s.settimeout(2)
     p = s.getsockname()[1]
-    subprocess.run(["/usr/bin/python3", "-I", "-c", send, str(int(fam)), host, str(p)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run([sys.executable, "-I", "-c", send, str(int(fam)), host, str(p)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         s.recv(64)
         got = True
@@ -55,6 +61,24 @@ for fam, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
     print("%s udp %s:%d" % ("OWN-REACHES" if got else "OWN-REFUSED", host, p))
     s.close()
 """
+
+
+def interpreter():
+    """python3's real file, resolved by root through xcrun, when it and every directory above it are root's alone."""
+    r = subprocess.run(["/usr/bin/xcrun", "-f", "python3"], stdout=subprocess.PIPE, stderr=DEVNULL, cwd="/", text=True)
+    path = os.path.realpath(r.stdout.strip()) if r.returncode == 0 else ""
+    if not os.path.isabs(path) or not os.path.isfile(path):
+        return None
+    d = path
+    while True:
+        st = os.stat(d)
+        # root's, written by no one else: a group may write only where it is wheel or admin, as /Applications is
+        # (root:admin 0775), whose members can be root anyway and of which the runner login is never one
+        if st.st_uid != 0 or st.st_mode & 0o002 or (st.st_mode & 0o020 and st.st_gid not in (0, 80)):
+            return None
+        if d == "/":
+            return path
+        d = os.path.dirname(d)
 
 
 def ok(argv):
@@ -87,12 +111,12 @@ def tcp(as_login, host, p):
     return "REACHES" if ok(as_login + nc) else "WALLED"
 
 
-def udp(as_login, s, fam, host, p):
+def udp(as_login, py, s, fam, host, p):
     args = ["-I", "-c", SEND, str(int(fam)), host, str(p)]
-    ok([PY] + args)
+    ok([py] + args)
     if not got(s):
         return "UNTESTED"
-    ok(as_login + [PY] + args)
+    ok(as_login + [py] + args)
     return "REACHES" if got(s) else "WALLED"
 
 
@@ -118,10 +142,18 @@ def forget(path, port, before):
 
 def main():
     login, seen = sys.argv[1], sys.argv[2]
-    as_login = [] if "--as-self" in sys.argv[3:] else ["/usr/bin/sudo", "-n", "-u", login]
+    as_login = ["/usr/bin/sudo", "-n", "-u", login]
+    if "--as-self" in sys.argv[3:]:
+        as_login = []
+    elif "--as-refused" in sys.argv[3:]:
+        as_login = ["/usr/bin/false"]
+    py = interpreter()
+    if py is None:
+        print("UNRESOLVED python3 (xcrun -f python3 named no file of root's alone)")
+        return
     before = seen_ports(seen)
     sys.stdout.flush()
-    subprocess.run(as_login + [PY, "-I", "-c", OWN, SEND], stderr=subprocess.STDOUT, cwd="/")
+    subprocess.run(as_login + [py, "-I", "-c", OWN, SEND], stderr=subprocess.STDOUT, cwd="/")
 
     for fam, host in FAMILIES:
         s, p = bound(fam, socket.SOCK_STREAM, host, range(40100, 40200))
@@ -137,7 +169,7 @@ def main():
             print("PROBE-UNTESTED udp %s (no free port)" % host)
             continue
         s.settimeout(2)
-        print("PROBE-%s udp %s:%d" % (udp(as_login, s, fam, host, p), host, p))
+        print("PROBE-%s udp %s:%d" % (udp(as_login, py, s, fam, host, p), host, p))
         s.close()
 
     # port 0 at 127.0.0.1: the kernel picks a free port of the ephemeral range, as another login's server would

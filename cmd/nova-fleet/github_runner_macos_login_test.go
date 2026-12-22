@@ -196,7 +196,7 @@ func TestMacRunnerLoginReachesNoTailnetSSH(t *testing.T) {
 	}
 	daemon := asText(runnerTask(t, tasks, "launchd runs the guard at boot and at each start of tailscaled")["ansible.builtin.copy"].(map[string]any)["content"])
 	assert.Contains(t, daemon, "<key>StartInterval</key>\n  <integer>{{ github_runner_macos_guard_interval }}</integer>", "pf turned off by hand is put right")
-	assert.Contains(t, daemon, "<key>WatchPaths</key>\n  <array>\n    <string>{{ github_runner_macos_tailscaled_socket }}</string>")
+	assert.Contains(t, daemon, "<key>WatchPaths</key>\n  <array>\n    <string>{{ github_runner_macos_tailscaled_socket }}</string>\n    <string>/var/run/usbmuxd</string>\n  </array>", "usbmuxd's socket made again at 0666 is closed at once")
 	assert.Contains(t, daemon, "<key>RunAtLoad</key>")
 	assert.Less(t, taskIndex(tasks, "pf evaluates the anchor"), taskIndex(tasks, "the guard is loaded and has run"))
 	assert.Equal(t, "admin", runnerDefaults(t)["github_runner_macos_tailscaled_group"], "the fleet login, an admin, keeps its CLI")
