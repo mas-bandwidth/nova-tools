@@ -400,6 +400,47 @@ github_runner_macos_listen_ok: ["root launchd 22"]
 # machine (but those in github_runner_macos_listen_ok), and the run proves each refusal as that login. A host_vars list,
 # each entry "<login> <command> <port>" as above, judged by hand (who listens, and that it is walled).
 github_runner_macos_listen_walled: []
+# The ports of this machine the runner login may open (TCP and UDP, on 127.0.0.1, ::1 and the machine's own IPv4
+# addresses); the guard refuses it every other one, whoever listens there, so a listener that starts between two runs of
+# the guard is refused at once. Each port another login listens on is refused first, in these ranges too.
+# The ephemeral range (macOS's net.inet.ip.portrange.first:last, 49152:65535): where a job's own test servers land when
+# they bind port 0 (the run proves it, OWN-REACHES), with lldb's debugserver and the build tools' own daemons.
+github_runner_macos_own_ports: "49152:65535"
+# TCP ports below it a job needs: 22, sshd (launchd's socket, root's; listen_ok), which asks every client for a key and
+# takes the runner login only with root's loopback key ("ssh localhost": nexus's link tests). DNS needs no port here:
+# macOS resolves through mDNSResponder's unix socket, and a resolver /etc/resolv.conf names on loopback has its own pass.
+github_runner_macos_self_tcp_ok: [22]
+# Unix sockets the runner login may connect to (pf filters IP and walls none), each "<owner>:<exact path>" of macOS's own,
+# made by a launchd job of the sealed system volume (or /Library/Apple's) at the mode it names, and judged harmless;
+# named in each run's receipt (RUNNER-LOGIN-UNIX-SOCKETS), never taken as walled. Any other one it may connect to fails
+# the run (UNIXSOCK) until it is closed. Read from /System/Library/LaunchDaemons on macOS 27.3 (26C60), 2026-12-22.
+github_runner_macos_unix_ok:
+  # mDNSResponder (com.apple.mDNSResponder, 0666): every process's name lookup (getaddrinfo) goes through it
+  - "root:/private/var/run/mDNSResponder"
+  # logd's syslog intake (com.apple.logd, 0666): a process writes its log lines; nothing is read back from it
+  - "root:/private/var/run/syslog"
+  # the System keychain check (com.apple.systemkeychain, 0666, /usr/sbin/systemkeychain -d): a connection asks
+  # whether the System keychain is in order; it hands the caller no key
+  - "root:/private/var/run/systemkeychaincheck.socket"
+  # rpcbind (com.apple.rpcbind, 0777): the RPC port map, which lists the RPC services registered; rpcbind keeps the
+  # uid of whoever sets an entry and lets no other uid but root's unset it
+  - "root:/private/var/run/portmap.socket"
+  # cupsd (org.cups.cupsd, 0777): printing; a job can list printers and queue a print job, and administration asks
+  # for an admin login, which the runner login is not. A deputy, named in the receipt: a subscription with the rss
+  # notifier makes cupsd PUT to any host and port as its own user (_lp), past the login's pf rules; a Mac that does not
+  # print turns it off (github_runner_macos_cupsd_off)
+  - "root:/private/var/run/cupsd"
+  # diagnosticd's simulator socket (com.apple.diagnosticd, 0777): a simulator's log stream, which a simulator job reads
+  - "root:/private/var/run/.sim_diagnosticd_socket"
+# usbmuxd (/var/run/usbmuxd, Apple's USB device mux, root:daemon 0666 as macOS makes it) answers ReadPairRecord to any
+# client that can connect (that is how Xcode, not root, gets the host's key for a device), so with a pair record a
+# client talks to any paired iPhone or iPad through root's usbmuxd, which pf never sees. Closed by the guard (root's and
+# github_runner_macos_tailscaled_group's, 0660, as tailscaled's socket) unless true here: only in host_vars, for a Mac
+# whose runners use devices, and then the run fails while /var/db/lockdown holds a pair record (RUNNER-LOGIN-PAIRED).
+github_runner_macos_usbmuxd_open: false
+# cupsd turned off (disabled, kept off at boot, and booted out) on a runner Mac that does not print: its rss notifier
+# PUTs to any host and port for any client of its socket. false by default: cupsd is left as macOS has it.
+github_runner_macos_cupsd_off: false
 # Resolvers the runner login may ask (port 53, TCP and UDP) though they are on the tailnet or the LAN: Tailscale's
 # MagicDNS; the guard adds each nameserver /etc/resolv.conf names at the time.
 github_runner_macos_dns: [100.100.100.100, "fd7a:115c:a1e0::53"]
@@ -468,6 +509,14 @@ github_runner_macos_writable_ok:
   - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.parsec.sba/shared_locks"
   - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.MobileAsset.UAF.Shortcuts.Generator"
   - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.MobileAsset.UAF.Shortcuts.Generator/shared_locks"
+  # the same lock points, for the asset types macOS 27.3-27.4 added since (the Studio, 26C60, 2026-12-22, root:wheel 0777;
+  # the MacBook's run, 27.4, flagged two of them): each made by MobileAsset itself as it first reads that asset
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.MobileAsset.UAF.FM.CodeLM"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.MobileAsset.UAF.FM.CodeLM/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.MobileAsset.UAF.Photos.MagicCleanup"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.MobileAsset.UAF.Photos.MagicCleanup/shared_locks"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.MobileAsset.UAF.Vision.ADT"
+  - "root:/System/Library/AssetsV2/locks/com.apple.UnifiedAssetFramework/com.apple.siri.uaf.platform"
   # MobileAsset's download staging (root:wheel 0777, not sticky, stock): Apple's own downloads (12G of a macOS update on mini-m5, 2026-12-12); a job could delete or rename one (it is fetched again; macOS checks an update's signature), never forge it
   - "root:/System/Library/AssetsV2/downloadDir"
   # the system volume's template of the data volume: on / (mounted sealed, read-only, mini-m5 2026-12-12), so writable by mode and by no process
