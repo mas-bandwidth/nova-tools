@@ -763,3 +763,55 @@ func TestCIRulesStartedRefusalKillsScopedRunnerWorker(t *testing.T) {
 		assert.NoFileExists(t, filepath.Join(dir, "state", "sampler.pid"), "%s: non-runner dir must not spawn a sampler", sh.name)
 	}
 }
+
+// A refusal is said where it can be read after the kill that takes the step's log: the ::error:: line on stdout, one
+// line in state/refused.log naming the run, the job and why, and the exit unchanged (12-18..12-22: main's nexus nightly
+// was refused every night with nothing on GitHub to say why). A failing chained hook is announced and recorded too.
+func TestCIRulesRefusalIsRecorded(t *testing.T) {
+	for _, sh := range ciShells(t) {
+		if sh.ext != ".sh" {
+			continue
+		}
+		dir := ciCopy(t, "")
+		ids := []string{"GITHUB_REPOSITORY=o/r", "GITHUB_RUN_ID=42", "GITHUB_RUN_ATTEMPT=1", "GITHUB_JOB=build", "NOVA_CI_CHAIN_JOB_STARTED="}
+		code, out := ciRun(t, sh, dir, "", append([]string{"GITHUB_EVENT_NAME=push", "GITHUB_REF=refs/heads/card/x"}, ids...), "started")
+		assert.Equal(t, 1, code, "%s: %s", sh.name, out)
+		assert.Contains(t, out, "::error::CI rule: push CI runs only on")
+		b, err := os.ReadFile(filepath.Join(dir, "state", "refused.log"))
+		require.NoError(t, err, "%s: a refusal writes state/refused.log", sh.name)
+		assert.Regexp(t, `^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ refused repo=o/r run=42/1 job=build event=push ref=refs/heads/card/x workflow=\?: push CI runs only on `, string(b))
+
+		hook := filepath.Join(t.TempDir(), "fail.sh")
+		require.NoError(t, os.WriteFile(hook, []byte("exit 7\n"), 0o755))
+		env := append([]string{"GITHUB_EVENT_NAME=schedule", "GITHUB_REF=refs/heads/main"}, ids...)
+		code, out = ciRun(t, sh, dir, "", append(env, "NOVA_CI_CHAIN_JOB_STARTED="+hook), "started")
+		assert.Equal(t, 7, code, "%s: %s", sh.name, out)
+		assert.Contains(t, out, "::error::CI rule: the chained job-started hook "+hook+" exited 7")
+		b, err = os.ReadFile(filepath.Join(dir, "state", "refused.log"))
+		require.NoError(t, err)
+		lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+		require.Len(t, lines, 2, "%s: one line per refusal, appended", sh.name)
+		assert.Contains(t, lines[1], "event=schedule ref=refs/heads/main workflow=?: the chained job-started hook "+hook+" exited 7")
+	}
+}
+
+// NOVA_CI_REFUSE_PAUSE holds the kill so the runner can send the ::error:: annotation first; the worker still ends.
+func TestCIRulesRefusalPausesBeforeTheKill(t *testing.T) {
+	for _, sh := range ciShells(t) {
+		if sh.ext != ".sh" {
+			continue
+		}
+		dir := ciCopy(t, "")
+		w := exec.Command("sleep", "60")
+		require.NoError(t, w.Start())
+		t.Cleanup(func() { _ = w.Process.Kill(); _ = w.Wait() })
+		start := time.Now()
+		code, out := ciRun(t, sh, dir, "", []string{
+			"GITHUB_EVENT_NAME=push", "GITHUB_REF=refs/heads/card/x", "NOVA_CI_CHAIN_JOB_STARTED=",
+			"NOVA_CI_WORKER_PID=" + strconv.Itoa(w.Process.Pid), "NOVA_CI_REFUSE_PAUSE=1",
+		}, "started")
+		assert.Equal(t, 1, code, "%s: %s", sh.name, out)
+		assert.GreaterOrEqual(t, time.Since(start), time.Second, "%s: the kill waits NOVA_CI_REFUSE_PAUSE", sh.name)
+		assert.Error(t, w.Wait(), "%s: the refusal still ends Runner.Worker", sh.name)
+	}
+}

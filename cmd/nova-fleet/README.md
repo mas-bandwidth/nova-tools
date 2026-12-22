@@ -1770,6 +1770,16 @@ another night. Waiting for a build slot never extends the deadline. The watchdog
 07:00, so the spring transition allows five hours and the autumn transition seven, starting with the first
 01:00. The completed hook checks the deadline even if the job ended between watchdog checks.
 
+**A refusal is recorded** (`.sh` hooks: Linux and macOS). A refused job (any rule above, or a chained job-started
+hook that fails) ends its `Runner.Worker` with `kill -9`, so its `always()` steps cannot run, and that kill also takes the
+"Set up runner" step's log: GitHub shows the step with no log and no annotation. So the refusal is said where it
+can still be read: the hook prints its `::error::CI rule: ...` line, then waits `NOVA_CI_REFUSE_PAUSE` seconds
+(default 3 in a runner) so the runner can post that annotation before the kill. It also appends one line to
+`<runner>/.nova-ci-rules/state/refused.log` and to the system log (`logger -t nova-ci-rules`: the journal on Linux, the
+unified log on macOS): `<UTC time> refused repo= run=<id>/<attempt> job= event= ref= workflow=: <why>`. The refusal
+itself, its exit code and the kill are unchanged. On 12-18..12-22 main's nexus nightly was refused every night (its
+GitHub `schedule` arrived at 15:00-19:00Z, outside the window) with nothing on GitHub to say why.
+
 **Measured, never enforced** (`.sh` hooks: Linux and macOS). At its end every job prints, into its own log and onto
 the host's `~/.local/state/nova/ci-jobs.log`:
 - On Linux, `MEMORY-PEAK host= runner= repo= workflow= job= run= secs= peak_mib= anon_mib=`: the largest memory.current
