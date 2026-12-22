@@ -1,0 +1,24 @@
+# {{ forgejo_runner_ccache_guard_file }}: written by nova-fleet forgejo-runners (roles/forgejo-runner, tasks/ccache-guard.yml);
+# change the runners' records (forgejo_runner_shared_ccache) and run the play, never this file. Only these runner logins
+# reach the fleet's shared ccache store ({{ forgejo_runner_ccache_store_ipv4 }}, {{ forgejo_runner_ccache_store_ipv6 }}, tcp/{{ forgejo_runner_ccache_store_port }}):
+{% for name, uid in fj_guard_logins | zip(fj_guard_uids) %}
+#   {{ name }} (uid {{ uid }})
+{% else %}
+#   none
+{% endfor %}
+# every other socket on this machine, root's too, and anything forwarded through it (a container's) is refused.
+table inet nova_ccache_guard
+delete table inet nova_ccache_guard
+table inet nova_ccache_guard {
+  chain output {
+    type filter hook output priority 0; policy accept;
+{% set but = (' meta skuid != { ' ~ (fj_guard_uids | join(', ')) ~ ' }') if fj_guard_uids else '' %}
+    ip daddr {{ forgejo_runner_ccache_store_ipv4 }} tcp dport {{ forgejo_runner_ccache_store_port }}{{ but }} reject with icmpx admin-prohibited
+    ip6 daddr {{ forgejo_runner_ccache_store_ipv6 }} tcp dport {{ forgejo_runner_ccache_store_port }}{{ but }} reject with icmpx admin-prohibited
+  }
+  chain forward {
+    type filter hook forward priority 0; policy accept;
+    ip daddr {{ forgejo_runner_ccache_store_ipv4 }} tcp dport {{ forgejo_runner_ccache_store_port }} reject with icmpx admin-prohibited
+    ip6 daddr {{ forgejo_runner_ccache_store_ipv6 }} tcp dport {{ forgejo_runner_ccache_store_port }} reject with icmpx admin-prohibited
+  }
+}

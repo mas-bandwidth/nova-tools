@@ -53,8 +53,27 @@
       - forgejo_runner_kit_env | dict2items | rejectattr('key', 'match', '^[A-Z][A-Z0-9_]{0,63}\\Z') | list | length == 0
       - forgejo_runner_kit_env | dict2items | map(attribute='value') | map('string') | select('match', '^[^\\n"\\\\%$]*\\Z') | list | length == forgejo_runner_kit_env | length
       - forgejo_runner_kit_env | dict2items | selectattr('key', 'in', ['PATH', 'FORGEJO_RUNNER_PER_COMMIT_LIMIT', 'NOVA_FORGEJO_JOB_MEMORY_MAX']) | list | length == 0
+      - forgejo_runner_shared_ccache is boolean
+      - forgejo_runner_ccache_store_ipv4 is string and forgejo_runner_ccache_store_ipv4 is match('^[0-9]{1,3}([.][0-9]{1,3}){3}\\Z')
+      - forgejo_runner_ccache_store_ipv6 is string and forgejo_runner_ccache_store_ipv6 is match('^[0-9a-f:]{2,39}\\Z')
+      - forgejo_runner_kit_robothub_ipv4 is string and forgejo_runner_kit_robothub_ipv4 is match('^[0-9]{1,3}([.][0-9]{1,3}){3}\\Z')
+      - forgejo_runner_kit_robothub_ipv6 is string and forgejo_runner_kit_robothub_ipv6 is match('^[0-9a-f:]{2,39}\\Z')
+      - forgejo_runner_ccache_store_port is integer and forgejo_runner_ccache_store_port > 0 and forgejo_runner_ccache_store_port < 65536
+      - forgejo_runner_ccache_guard_file is string and forgejo_runner_ccache_guard_file is match('^/[A-Za-z0-9/._+-]+[.]nft\\Z') and '/../' not in forgejo_runner_ccache_guard_file
+      - forgejo_runner_ccache_guard_dir is string and forgejo_runner_ccache_guard_dir is match('^/[A-Za-z0-9/._+-]+\\Z') and '/../' not in (forgejo_runner_ccache_guard_dir ~ '/')
     fail_msg: >-
       Select one Linux or macOS runner with an instance alias, release version and SHA-256.
+      run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
+    quiet: true
+
+# The guard lets a login through by its uid: a dynamic user (no static user, no kit) has a new one at each start
+- name: A runner on the shared ccache store has a fixed login
+  ansible.builtin.assert:
+    that:
+      - not forgejo_runner_shared_ccache or forgejo_runner_kit or forgejo_runner_static_user
+    fail_msg: >-
+      forgejo_runner_shared_ccache needs a fixed login: forgejo_runner_kit or forgejo_runner_static_user (a dynamic
+      user's uid changes at each start, so the guard could not let it through).
       run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
     quiet: true
 
@@ -137,6 +156,9 @@
       {{ forgejo_runner_kit_executable if forgejo_runner_kit
       else ('/usr/local/bin/nova-forgejo-' ~ forgejo_runner_instance) }}
     fj_login: "fjrunner-{{ forgejo_runner_instance }}"
+    fj_fence: "/etc/forgejo-runner-{{ forgejo_runner_instance }}.nft"
+    fj_fence_table: "fjrunner_{{ forgejo_runner_instance | replace('-', '_') }}"
+    fj_guard_login: "{{ ('fjrunner-' ~ forgejo_runner_instance) if forgejo_runner_kit else fj_unit }}"
     fj_os: linux
     fj_arch: "{{ {'x86_64':'amd64', 'aarch64':'arm64'}[ansible_facts['architecture']] }}"
 

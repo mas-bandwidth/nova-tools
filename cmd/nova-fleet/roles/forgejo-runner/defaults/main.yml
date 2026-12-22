@@ -75,8 +75,10 @@ forgejo_runner_job_shims: [bash, sh, node, python3, python]
 # fjrunner-<instance> in its home /home/fjrunner-<instance>, reading /etc/forgejo-runner-<instance>/config.yml itself
 # with the registration's token beside it as a credential, behind the network fence unit forgejo-runner-<instance>-net).
 # The play writes that whole unit (the kit's drop-in 50-l3.conf is folded in and removed), checks its executable by
-# SHA-256 and owns its labels, capacity and memory as for its own runners. The login, its home, the configuration, the
-# token and the fence stay the kit's: the play refuses a machine that lacks one.
+# SHA-256 and owns its labels, capacity and memory as for its own runners, and the fence's file
+# /etc/forgejo-runner-<instance>.nft (templates/runner-fence.nft.j2, loaded by nft -f, never by restarting the -net unit).
+# The login, its home, the configuration, the token and the -net unit stay the kit's: the play refuses a machine that
+# lacks one.
 forgejo_runner_kit: false
 # The kit's executable, an absolute path (the play's own runner is /usr/local/bin/nova-forgejo-<instance>).
 forgejo_runner_kit_executable: ""
@@ -101,3 +103,25 @@ forgejo_runner_io_weight: 0
 # workspace locally must not be one (git drops alternates for local transport: basement, 2026-12-18).
 forgejo_runner_mirrors: []
 forgejo_runner_mirror_url: ""
+# Linux: the fleet's shared ccache store (fleet-changes/2026-12-19-shared-ccache.md): nginx's WebDAV on git-robot's
+# tailnet addresses, tcp/8099, which takes a PUT from any address of a machine tagged tag:ci-runner. The tag is the
+# machine's, so every login on such a machine (an AI's, a GitHub job's, a person's) could write objects that CI links
+# in. Every Linux run keeps the machine's guard (tasks/ccache-guard.yml): one nftables table, inet nova_ccache_guard,
+# that refuses tcp to the store for every socket on the machine, root's included, and anything forwarded (a container's),
+# but those of the runner logins listed in forgejo_runner_ccache_guard_dir. Each runner's own run puts its login on that
+# list (true) or takes it off (false); a kit runner's fence (forgejo_runner_kit) accepts the store too when true. The
+# runner's jobs reach the store only with CCACHE_REMOTE_STORAGE in their environment (forgejo_runner_kit_env, or the
+# enrolled configuration's runner.envs). A runner with a dynamic user (no static user, no kit) cannot have it: its uid
+# changes at each start.
+forgejo_runner_shared_ccache: false
+forgejo_runner_ccache_store_ipv4: 100.116.154.100
+forgejo_runner_ccache_store_ipv6: "fd7a:115c:a1e0::b93b:9a65"
+forgejo_runner_ccache_store_port: 8099
+# The guard's table (loaded at boot by nova-ccache-guard.service) and its list: a file a login, named for the login,
+# holding the runner unit's name.
+forgejo_runner_ccache_guard_file: /etc/nova/ccache-guard.nft
+forgejo_runner_ccache_guard_dir: /etc/nova/ccache-guard.d
+# Linux, a kit runner: robothub's tailnet addresses, the only tailnet service (tcp/443) its fence lets the login reach
+# besides MagicDNS and, with forgejo_runner_shared_ccache, the store.
+forgejo_runner_kit_robothub_ipv4: 100.116.154.100
+forgejo_runner_kit_robothub_ipv6: "fd7a:115c:a1e0::b93b:9a65"

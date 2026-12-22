@@ -54,6 +54,11 @@
     quiet: true
   when: forgejo_runner_static_user and not (ansible_check_mode and fj_made is changed)
 
+# Every Linux run, whatever this runner's forgejo_runner_shared_ccache: the guard is the machine's, and a runner that
+# never used the store still keeps every other login off it
+- name: The machine's guard on the shared ccache store (only the listed runner logins reach it)
+  ansible.builtin.include_tasks: ccache-guard.yml
+
 - name: The runner's executable
   ansible.builtin.include_tasks: binary.yml
 

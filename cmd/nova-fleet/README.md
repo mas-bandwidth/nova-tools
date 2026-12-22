@@ -767,8 +767,14 @@ other settings are variables:
 * `forgejo_runner_kit_io_weight`
 * `forgejo_runner_kit_env`
 
-The login, home, token and fence stay the kit's. The play refuses a machine that lacks one, or whose home is not the
-login's.
+The play also writes the fence's file, `/etc/forgejo-runner-<alias>.nft` (`templates/runner-fence.nft.j2`): the login
+reaches robothub (tcp/443), MagicDNS and, with `forgejo_runner_shared_ccache`, the shared ccache store, and no other
+tailnet address, private range or cloud metadata. Every accept comes before every reject, since the tailnet's IPv6
+addresses are inside fc00::/7. A changed file is loaded with `nft -f`, which swaps the one table in a transaction; the
+play never restarts the `-net` unit, because the runner `Requires=` it and would restart too, ending its jobs.
+
+The login, home, token and `-net` unit stay the kit's. The play refuses a machine that lacks one, or whose home is not
+the login's.
 
 ```yaml
 forgejo_runner_instance: rgd
@@ -783,8 +789,27 @@ forgejo_runner_kit_allowed_cpus: 4-7,12-15
 forgejo_runner_kit_cpu_weight: 10000
 forgejo_runner_kit_io_weight: 1000
 forgejo_runner_kit_env: {CCACHE_DIR: /home/fjrunner-rgd/.cache/framework-ccache, CCACHE_MAXSIZE: 20G}
+forgejo_runner_shared_ccache: true
 forgejo_runner_labels: [self-hosted, Linux, X64, fleet, tlc, emsdk, framac]
 ```
+
+### The shared ccache store's guard
+
+The fleet's shared ccache store (nginx's WebDAV on git-robot, tcp/8099) takes writes from any address of a machine
+tagged `tag:ci-runner`. The tag is the machine's, so without a guard every login there (an AI's, `ghrunner`'s GitHub
+jobs, a person's) could write objects that CI links in. Every Linux run of this play keeps the machine's guard
+(`tasks/ccache-guard.yml`): the nftables table `inet nova_ccache_guard` in `/etc/nova/ccache-guard.nft`, loaded at boot
+by `nova-ccache-guard.service` (no ExecStop; no runner requires it). It refuses tcp to the store's addresses and port
+for every socket on the machine, root's included, and for anything forwarded (a container's), except the uids of the
+runner logins listed in `/etc/nova/ccache-guard.d` (a file per login). A runner's own run puts its login on the list
+with `forgejo_runner_shared_ccache: true` and takes it off with false (the default), so each run keeps the other
+runners' logins; a login no longer on the machine is left out. A runner with a dynamic user cannot be listed (its uid
+changes at each start). The refusal is ICMP admin-prohibited, so a refused connect fails at once (EHOSTUNREACH on IPv4,
+EACCES on IPv6). The jobs use the store only with `CCACHE_REMOTE_STORAGE` in their environment. The run reads the
+kernel's table back and prints `CCACHE-GUARD <machine> set|as declared ... through=<login>=<uid>,...`.
+
+Undo on one machine: `systemctl disable nova-ccache-guard`, `nft delete table inet nova_ccache_guard`, remove
+`/etc/nova/ccache-guard.nft` and `/etc/nova/ccache-guard.d`. Every login there can then reach the store again.
 
 ### On a Mac
 
@@ -2065,7 +2090,7 @@ one. On a Mac machine, open the Tailscale app once at its console and approve it
    it), and the legacy `tag:nova` (the owner's laptop alone, kept as it is: `nova_tailscale_keep`). A device may add
    service tags that name what it serves (`tag:git-robot`, `tag:git-mas`, `tag:monitor`, `tag:inky`,
    `tag:web-publish`, `tag:cofounders`, `tag:uptime`, `tag:ci-runner`: `nova_tailscale_service_tags`), so the policy
-   holds no addresses. `tag:ci-runner` marks the robothub CI runners (amd-1/2/3, hetzner-1, vision and intel here, machine-wide: every login on them reaches it; the spot runners get it from their
+   holds no addresses. `tag:ci-runner` marks the robothub CI runners (amd-1/2/3, hetzner-1, vision and intel here, machine-wide, so on each of them the forgejo-runners play's guard (`inet nova_ccache_guard`, "The shared ccache store's guard") lets only the runner logins reach the store; the spot runners get it from their
    minted key), the only machines that reach the shared compiler cache on git-robot, and the only writers nginx lets
    PUT there; a bench or sprint worker never carries it. A person
    other than the owner is named once, in `groups` (`group:cofounders`: Patrick, who reaches git-robot, hetzner1 and
