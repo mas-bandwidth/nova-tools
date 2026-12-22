@@ -1063,8 +1063,13 @@ connect to (`access(2)` as the login, on the data volume, the scratch places and
 (`UNIXSOCK <owner> <path>`): pf filters IP and walls no unix socket, so each must be closed by its mode or its
 directory's, or its program stopped (Homebrew's postgres, `/tmp/.s.PGSQL.5432` at 0777 with `trust`, let every login
 on the MacBook in as a superuser, 2026-12-22). macOS's own sockets every process uses (`mDNSResponder`, `syslog`,
-`cupsd`, `usbmuxd` and the others in `github_runner_macos_unix_ok`, each `<owner>:<path>`, judged one by one) are named
-in the run's receipt (`RUNNER-LOGIN-UNIX-SOCKETS`) instead. Any finding fails the run naming it
+`cupsd` and the others in `github_runner_macos_unix_ok`, each `<owner>:<path>`, judged one by one) are named in the
+run's receipt (`RUNNER-LOGIN-UNIX-SOCKETS`) instead; cupsd there as a deputy (its rss notifier PUTs to any host and port
+as its own user, past the login's pf rules), which `github_runner_macos_cupsd_off: true` turns off on a Mac that does
+not print (`RUNNER-LOGIN-CUPSD`). usbmuxd answers `ReadPairRecord` to any client, so with a pair record a job would
+reach any paired iPhone or iPad past pf: the guard makes its socket root's and `admin`'s, 0660, as tailscaled's, unless
+a host of device runners sets `github_runner_macos_usbmuxd_open: true`, and then the run fails while
+`/var/db/lockdown` holds a pair record (`RUNNER-LOGIN-PAIRED`). Any finding fails the run naming it
 (`RUNNER-LOGIN-REACHES`), as does a scan that did not finish (`RUNNER-LOGIN-SCAN`). The guard's pf rules refuse the
 login every TCP and UDP port of the machine (`127.0.0.0/8`, `::1` and its IPv4 addresses, a table the guard writes at
 each run, `<nova_runner_self>`; never `(self)`, which macOS's pf fills from no interface, so a rule naming it matched
@@ -1073,9 +1078,14 @@ lands) and sshd's 22 (`github_runner_macos_self_tcp_ok`, "ssh localhost"), and e
 in those too but `github_runner_macos_listen_ok`'s; the rules are loaded as written (`pfctl -o none`), and when they do
 not load the guard loads the play's file with loopback closed and fails. The run then proves the wall as the login
 (`RUNNER-LOGIN-WALL`): pf enabled, the anchor in the main rules and its loopback refusal loaded (else `PF-...`, a
-failure); root listens on `127.0.0.1` and `::1`, TCP and UDP, below the ephemeral range, and the login must not reach
-any of the four (`PROBE-WALLED`); each listener of another login is tried by root and by the login (`WALLED`, never
-`LOGIN-REACHES`); and the login's own loopback server takes its connection (`OWN-REACHES`). On a Mac whose runners carry the
+failure); each listener of another login is tried by root and by the login (`WALLED`, never `LOGIN-REACHES`); and
+`macos-runner-wall-probe.py` (as root, the login's side with `sudo -u`) has the login's own listeners on `127.0.0.1`
+and `::1`, TCP and UDP, take its own connections (`OWN-REACHES`, the control: a login sudo, nc or python3 fails for
+never passes as walled), root listen at the same four below the ephemeral range, which the login must not reach
+(`PROBE-WALLED`), and root listen once in the ephemeral range after the guard ran (`RACE OPEN|WALLED`, a measure, in
+the receipt `RUNNER-LOGIN-RACE`): a port another login opens there is open to the login until the guard's next run, up
+to `github_runner_macos_guard_interval` (60) seconds, and a connection made in that window outlives the reload, as
+`pfctl -f` flushes no state. On a Mac whose runners carry the
 `simulator` label (`github_runner_macos_simulator_label`), `macos-simulator-probe.sh` runs as the login from a
 system-domain launchd job, as its runners run: in a device set of its own it makes an iPhone device on the newest iOS
 runtime, boots it, runs a process in it, shuts it down and deletes it (`RUNNER-LOGIN-SIMULATOR <machine> <login>:

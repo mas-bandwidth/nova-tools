@@ -250,6 +250,17 @@
       if [ -S "$s" ] && [ ! -L "$s" ] && [ "$(stat -f '%Su:%Sg %Lp' "$s")" != "root:$g 660" ]; then
         chown "root:$g" "$s" && chmod 0660 "$s"
       fi
+      # usbmuxd answers ReadPairRecord to any client that can connect, and with a pair record a client talks to the
+      # paired iPhone or iPad through root's usbmuxd, which pf never sees: closed as tailscaled's socket is (root's and
+      # $g's, 0660) unless this Mac's runners use devices (github_runner_macos_usbmuxd_open), then as macOS makes it
+      x=/var/run/usbmuxd
+      ux={{ 'open' if github_runner_macos_usbmuxd_open | bool else 'closed' }}
+      if [ -S "$x" ] && [ ! -L "$x" ]; then
+        case $ux in
+          closed) [ "$(stat -f '%Su:%Sg %Lp' "$x")" = "root:$g 660" ] || { chown "root:$g" "$x" && chmod 0660 "$x"; } ;;
+          open) [ "$(stat -f '%Su:%Sg %Lp' "$x")" = "root:daemon 666" ] || { chown root:daemon "$x" && chmod 0666 "$x"; } ;;
+        esac
+      fi
       /sbin/pfctl -s info 2>/dev/null | grep -q '^Status: Enabled' || /sbin/pfctl -E
       # The rules loaded: each nameserver /etc/resolv.conf names now (a pass), the play's rules, then a block of every port
       # another login listens on (TCP) or has bound unconnected (UDP), at every address of this machine, but those proven
@@ -399,6 +410,7 @@
     echo "LOOPBACK $(/sbin/pfctl -a {{ github_runner_macos_pf_anchor | quote }} -s rules 2>/dev/null | grep -c -E 'to (<nova_runner_self>|127\.0\.0\.0/8) user ')"
     s={{ github_runner_macos_tailscaled_socket | quote }}
     [ -S "$s" ] && echo "SOCKET $(stat -f '%Su:%Sg %Lp' "$s")"
+    [ -S /var/run/usbmuxd ] && echo "USBMUXD $(stat -f '%Su:%Sg %Lp' /var/run/usbmuxd)"
     launchctl print system/com.nova.runner-login-guard >/dev/null 2>&1 && echo GUARD-LOADED
     exit 0
   args: { executable: /bin/sh }
@@ -445,7 +457,32 @@
     or github_runner_guard_daemon is changed or 'GUARD-LOADED' not in github_runner_guard_now.stdout_lines
     or 'STATUS Enabled' not in github_runner_guard_now.stdout_lines or 'RULES 2' not in github_runner_guard_now.stdout_lines
     or github_runner_guard_now.stdout_lines | select('match', '^LOOPBACK ([2-9]|[1-9][0-9]+)$') | list | length == 0
+    or (github_runner_guard_now.stdout_lines | select('match', '^USBMUXD ') | reject('equalto', 'USBMUXD ' ~ ('root:daemon 666' if github_runner_macos_usbmuxd_open | bool else 'root:' ~ github_runner_macos_tailscaled_group ~ ' 660')) | list | length > 0)
     or (github_runner_guard_now.stdout_lines | select('match', '^SOCKET ') | reject('equalto', 'SOCKET root:' ~ github_runner_macos_tailscaled_group ~ ' 660') | list | length > 0))
+
+# cupsd off on a runner Mac that does not print (github_runner_macos_cupsd_off): its rss notifier PUTs to any host and
+# port for any client of its socket, as its own user, past the runner login's pf rules. Disabled (kept off at boot)
+# and booted out; where System Integrity Protection refuses the bootout, it stays loaded until the next boot (said).
+- name: cupsd is off (a runner Mac that does not print)
+  ansible.builtin.shell: |
+    set -u
+    l=system/org.cups.cupsd
+    launchctl print-disabled system 2>/dev/null | grep -Eq '"org\.cups\.cupsd" => (disabled|true)' || {
+      launchctl disable "$l" && echo DISABLED; }
+    if launchctl print "$l" >/dev/null 2>&1; then
+      if launchctl bootout "$l" 2>/dev/null; then echo BOOTED-OUT; else echo "STILL-LOADED until the next boot"; fi
+    fi
+    exit 0
+  args: { executable: /bin/sh }
+  become: true
+  register: github_runner_cupsd_off
+  changed_when: github_runner_cupsd_off.stdout_lines | select('match', '^(DISABLED|BOOTED-OUT)') | list | length > 0
+  when: github_runner_macos_cupsd_off | bool and not ansible_check_mode
+
+- name: cupsd's state (a receipt)
+  ansible.builtin.debug:
+    msg: "RUNNER-LOGIN-CUPSD {{ inventory_hostname }}: off; {{ github_runner_cupsd_off.stdout_lines | join('; ') or 'already off' }}"
+  when: github_runner_cupsd_off.stdout_lines is defined
 
 # sudo's own answer for the login, read as root in the C locale: any rule that names it (a group, a drop-in, ALL) fails
 # the run.
@@ -485,7 +522,7 @@
     PROOF_VOLUMES_OPEN: "{{ github_runner_macos_volumes_open | join('\n') }}"
     PROOF_LISTEN_OK: "{{ (github_runner_macos_listen_ok + github_runner_macos_listen_walled) | join('\n') }}"
     PROOF_WRITABLE_OK: "{{ (github_runner_macos_writable_ok + github_runner_macos_own_analytics) | join('\n') }}"
-    PROOF_UNIX_OK: "{{ github_runner_macos_unix_ok | join('\n') }}"
+    PROOF_UNIX_OK: "{{ (github_runner_macos_unix_ok + (['root:/private/var/run/usbmuxd'] if github_runner_macos_usbmuxd_open | bool else [])) | join('\n') }}"
   become: true
   register: github_runner_macos_proof
   vars:
@@ -510,7 +547,40 @@
       RUNNER-LOGIN-UNIX-SOCKETS {{ inventory_hostname }} {{ github_runner_user }}:
       {{ github_runner_macos_proof.stdout_lines | map('trim') | select('match', '^UNIXSOCK-STOCK ') | map('regex_replace', '^UNIXSOCK-STOCK ', '') | join('; ') or 'none' }}
       (macOS's own, judged in github_runner_macos_unix_ok; pf filters IP and walls no unix socket)
+      {{ 'cupsd is a deputy: through /private/var/run/cupsd a job can subscribe with the rss notifier, which PUTs to any
+      host and port as the user cupsd runs as (_lp), past the pf rules of the runner login, which match its own sockets; set
+      github_runner_macos_cupsd_off: true on a Mac that does not print' if (github_runner_macos_proof.stdout_lines
+      | select('search', ' /private/var/run/cupsd$') | list | length > 0) else '' }}
+      {{ 'usbmuxd is open to the runner login (github_runner_macos_usbmuxd_open): it reaches every device a pair record
+      on this Mac is for' if github_runner_macos_usbmuxd_open | bool else '' }}
   when: github_runner_macos_proof.stdout_lines is defined
+
+# A Mac whose usbmuxd is open to the runner login (device runners): any pair record in /var/db/lockdown is a device the
+# login can reach through root's usbmuxd (it answers ReadPairRecord to any client), so the run fails while one is there.
+- name: the pair records on a Mac whose usbmuxd is open to the runner login (a read)
+  ansible.builtin.shell: |
+    for f in /var/db/lockdown/*.plist; do
+      [ -e "$f" ] || continue
+      case ${f##*/} in SystemConfiguration.plist) continue ;; esac
+      echo "PAIRED $f"
+    done
+    exit 0
+  args: { executable: /bin/sh }
+  become: true
+  register: github_runner_macos_paired
+  changed_when: false
+  check_mode: false
+  when: github_runner_macos_usbmuxd_open | bool
+
+- name: no device is paired with a Mac whose usbmuxd is open to the runner login
+  ansible.builtin.assert:
+    quiet: true
+    that: github_runner_macos_paired.stdout_lines | select('match', '^PAIRED ') | list | length == 0
+    fail_msg: >-
+      RUNNER-LOGIN-PAIRED {{ inventory_hostname }}: {{ github_runner_macos_paired.stdout_lines | join('; ') }}; usbmuxd
+      hands a pair record to any client, so the runner login would reach that device; unpair it (Finder, or remove the
+      record) or set github_runner_macos_usbmuxd_open: false in host_vars/{{ inventory_hostname }}.yml
+  when: github_runner_macos_paired.stdout_lines is defined
 
 - name: anything of another login's it reaches, or anything outside its home it may write, fails the run
   ansible.builtin.fail:
@@ -561,15 +631,11 @@
 
 # The wall, proven as the runner login, with the guard run first (its rules as of now). It fails closed: pf disabled,
 # the main rules without the anchor, or the anchor without its loopback refusal is named (PF-...) and fails the run,
-# whatever the tries below find. Then root (another login) listens on 127.0.0.1 and ::1, TCP and UDP, at a port below
-# the ephemeral range that nothing else holds, after the guard read the listeners: root reaches each and the login
-# must not (PROBE-WALLED; the guard's refusal of every port not the login's own, not its per-port list). Then each TCP
-# port another login listens on (a wildcard tried on 127.0.0.1 and ::1, the rest at their own address), but those
-# proven to authenticate (github_runner_macos_listen_ok), is tried by root and then by the login: one root reaches and
-# the login does not is WALLED; one root cannot reach either is UNTESTED (no control); one the login reaches fails the
-# run. A loopback server the login owns must take its own connection (OWN-REACHES), so the wall neither passes on
-# nothing tested nor breaks a job's own test servers. Read under --check too, once the login exists (then without
-# running the guard, and only a run fails on it).
+# whatever the tries find. Each TCP port another login listens on (a wildcard tried on 127.0.0.1 and ::1, the rest at
+# their own address), but those proven to authenticate (github_runner_macos_listen_ok), is tried by root and then by the
+# login: one root reaches and the login does not is WALLED; one root cannot reach either is UNTESTED (no control); one
+# the login reaches fails the run. Read under --check too, once the login exists (then without running the guard, and
+# only a run fails on it).
 - name: the runner login reaches no other login's listener (as that login)
   ansible.builtin.shell: |
     set -u
@@ -579,56 +645,6 @@
     /sbin/pfctl -s info 2>/dev/null | grep -q '^Status: Enabled' || echo PF-DISABLED
     /sbin/pfctl -s rules 2>/dev/null | grep -q '^anchor "com.apple/\*"' || echo PF-NO-MAIN-ANCHOR
     [ "$(/sbin/pfctl -a {{ github_runner_macos_pf_anchor | quote }} -s rules 2>/dev/null | grep -c -E 'to (<nova_runner_self>|127\.0\.0\.0/8) user ')" -ge 2 ] || echo PF-NO-LOOPBACK-WALL
-    # root listens, the login tries: TCP with nc, UDP with a datagram root must not receive
-    /usr/bin/python3 -I -c '
-    import socket, subprocess, sys
-    u = sys.argv[1]
-    send = "import socket, sys; s = socket.socket(int(sys.argv[1]), socket.SOCK_DGRAM); s.sendto(bytes(4), (sys.argv[2], int(sys.argv[3])))"
-    def ok(argv):
-        return subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-    def bound(fam, kind, host):
-        for p in range(40100, 40200):
-            s = socket.socket(fam, kind)
-            try:
-                s.bind((host, p))
-                return s, p
-            except OSError:
-                s.close()
-        return None, 0
-    def got(s):
-        try:
-            s.recv(64)
-            return True
-        except OSError:
-            return False
-    for fam, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
-        s, p = bound(fam, socket.SOCK_STREAM, host)
-        if s is None:
-            print("PROBE-UNTESTED tcp " + host + " (no free port)")
-        else:
-            s.listen(8)
-            nc = ["/usr/bin/nc", "-z", "-G", "2", host, str(p)]
-            if not ok(nc):
-                print("PROBE-UNTESTED tcp %s:%d (root did not reach it)" % (host, p))
-            elif ok(["/usr/bin/sudo", "-n", "-u", u] + nc):
-                print("PROBE-REACHES tcp %s:%d" % (host, p))
-            else:
-                print("PROBE-WALLED tcp %s:%d" % (host, p))
-            s.close()
-        s, p = bound(fam, socket.SOCK_DGRAM, host)
-        if s is None:
-            print("PROBE-UNTESTED udp " + host + " (no free port)")
-            continue
-        s.settimeout(2)
-        args = ["-I", "-c", send, str(int(fam)), host, str(p)]
-        ok(["/usr/bin/python3"] + args)
-        if not got(s):
-            print("PROBE-UNTESTED udp %s:%d (root did not reach it)" % (host, p))
-        else:
-            ok(["/usr/bin/sudo", "-n", "-u", u, "/usr/bin/python3"] + args)
-            print(("PROBE-REACHES udp %s:%d" if got(s) else "PROBE-WALLED udp %s:%d") % (host, p))
-        s.close()
-    ' "$u" 2>&1
     /usr/sbin/lsof +c 0 -nP -iTCP -sTCP:LISTEN -F Lcn 2>/dev/null | awk '
       /^p/ { c = "-"; l = "-"; next }
       /^c/ { c = substr($0, 2); gsub(/[ \t]/, "_", c); if (c == "") c = "-"; next }
@@ -651,12 +667,6 @@
         if sudo -n -u "$u" /usr/bin/nc -z -G 2 "$h" "$p" >/dev/null 2>&1; then echo "LOGIN-REACHES $l $c $h:$p"; else echo "WALLED $l $c $h:$p"; fi
       done
     done
-    # a loopback server the login owns takes its connection (python3 binds a free port, nc connects as the login)
-    sudo -n -u "$u" /usr/bin/python3 -I -c '
-    import socket, subprocess
-    s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(1)
-    r = subprocess.run(["/usr/bin/nc", "-z", "-G", "2", "127.0.0.1", str(s.getsockname()[1])])
-    print("OWN-REACHES" if r.returncode == 0 else "OWN-REFUSED")' 2>&1
     exit 0
   args: { executable: /bin/sh, chdir: / }
   become: true
@@ -665,24 +675,54 @@
   check_mode: false
   when: not (ansible_check_mode and 'ABSENT' in github_runner_existing.stdout)
 
+# Loopback tried with controls (files/macos-runner-wall-probe.py, as root, the login's side with sudo -n -u): the
+# login's own listeners on 127.0.0.1 and ::1, TCP and UDP, take its own connections (OWN-REACHES: sudo, nc and python3
+# work for it, and its own servers' ports pass), so a probe it could not even try never passes as walled; root listens
+# at the same four below the ephemeral range and the login must reach none (PROBE-WALLED); and a listener root starts in
+# the ephemeral range after the guard ran is tried once (RACE), a measure of the window between two runs of the guard.
+- name: the runner login reaches no loopback port but its own, with controls (as that login)
+  ansible.builtin.script:
+    cmd: macos-runner-wall-probe.py {{ github_runner_user | quote }} /var/run/nova-runner-login.ports
+    executable: /usr/bin/python3
+    chdir: /
+  become: true
+  register: github_runner_macos_probe
+  changed_when: false
+  check_mode: false
+  when: not (ansible_check_mode and 'ABSENT' in github_runner_existing.stdout)
+
+- name: the window between two runs of the guard (a receipt)
+  ansible.builtin.debug:
+    msg: >-
+      RUNNER-LOGIN-RACE {{ inventory_hostname }} {{ github_runner_user }}:
+      {{ github_runner_macos_probe.stdout_lines | map('trim') | select('match', '^RACE ') | join('; ') or 'not measured' }}.
+      A port another login starts listening on in the ephemeral range ({{ github_runner_macos_own_ports }}) is open to the
+      runner login until the guard next runs, up to {{ github_runner_macos_guard_interval }} s later (RACE OPEN is that
+      window, measured); below that range it is refused at once. A connection the login opens in that window outlives the
+      next reload: pfctl -f flushes no state, and pf passes the connection on its state until it closes.
+  when: github_runner_macos_probe.stdout_lines is defined
+
 - name: the runner login reaches no other login's listener
   ansible.builtin.assert:
     quiet: true
     that:
-      - github_runner_macos_walled.stdout_lines | select('match', '^PF-') | list | length == 0
-      - "'GUARD-FAILED' not in github_runner_macos_walled.stdout_lines"
-      - github_runner_macos_walled.stdout_lines | select('match', '^PROBE-WALLED (tcp|udp) (127\\.0\\.0\\.1|::1):') | list | length == 4
-      - github_runner_macos_walled.stdout_lines | select('match', '^PROBE-(REACHES|UNTESTED) ') | list | length == 0
-      - "'OWN-REACHES' in github_runner_macos_walled.stdout_lines"
-      - github_runner_macos_walled.stdout_lines | select('match', '^LOGIN-REACHES ') | list | length == 0
+      - github_runner_macos_wall_lines | select('match', '^PF-') | list | length == 0
+      - "'GUARD-FAILED' not in github_runner_macos_wall_lines"
+      - github_runner_macos_wall_lines | select('match', '^OWN-REACHES (tcp|udp) (127\\.0\\.0\\.1|::1):') | list | length == 4
+      - github_runner_macos_wall_lines | select('match', '^PROBE-WALLED (tcp|udp) (127\\.0\\.0\\.1|::1):') | list | length == 4
+      - github_runner_macos_wall_lines | select('match', '^(PROBE-(REACHES|UNTESTED)|OWN-REFUSED) ') | list | length == 0
+      - github_runner_macos_wall_lines | select('match', '^LOGIN-REACHES ') | list | length == 0
     fail_msg: >-
-      RUNNER-LOGIN-WALL {{ inventory_hostname }}: {{ github_runner_macos_walled.stdout_lines | reject('match', '^(PROBE-)?WALLED ') | join('; ') or 'nothing listed' }}
-      (want: pf enabled with the anchor and its loopback refusal loaded (no PF- line), the guard run cleanly, PROBE-WALLED
-      for TCP and UDP on 127.0.0.1 and ::1 (root reaches its own listener, the login does not), OWN-REACHES for the
-      login's own loopback server, and no LOGIN-REACHES; the guard refuses the login every port of this machine but its
-      own servers' (github_runner_macos_own_ports) and github_runner_macos_self_tcp_ok, and every port another login
-      listens on but github_runner_macos_listen_ok's); run: sudo pfctl -s info; sudo pfctl -a {{ github_runner_macos_pf_anchor }} -s rules;
+      RUNNER-LOGIN-WALL {{ inventory_hostname }}: {{ github_runner_macos_wall_lines | reject('match', '^((PROBE-)?WALLED|OWN-REACHES|RACE) ') | join('; ') or 'nothing listed' }}
+      (want: pf enabled with the anchor and its loopback refusal loaded (no PF- line), the guard run cleanly, OWN-REACHES
+      for TCP and UDP on 127.0.0.1 and ::1 (the login's own listener takes its own connection: the control), PROBE-WALLED
+      for the same four (root reaches its own listener, the login does not), and no LOGIN-REACHES; the guard refuses the
+      login every port of this machine but its own servers' (github_runner_macos_own_ports) and
+      github_runner_macos_self_tcp_ok, and every port another login listens on but github_runner_macos_listen_ok's);
+      run: sudo pfctl -s info; sudo pfctl -a {{ github_runner_macos_pf_anchor }} -s rules;
       sudo /bin/sh {{ nova_shared_dir }}/libexec/nova-runner-login-guard.sh
+  vars:
+    github_runner_macos_wall_lines: "{{ (github_runner_macos_walled.stdout_lines | default([]) + github_runner_macos_probe.stdout_lines | default([])) | map('trim') | list }}"
   when: github_runner_macos_walled.stdout_lines is defined and not ansible_check_mode
 
 # A Mac whose runners carry the simulator label: a simulator device made, booted, run in and deleted as the runner

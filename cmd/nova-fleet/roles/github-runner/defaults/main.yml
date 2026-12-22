@@ -425,15 +425,22 @@ github_runner_macos_unix_ok:
   # rpcbind (com.apple.rpcbind, 0777): the RPC port map, which lists the RPC services registered; rpcbind keeps the
   # uid of whoever sets an entry and lets no other uid but root's unset it
   - "root:/private/var/run/portmap.socket"
-  # cupsd (org.cups.cupsd, 0777): printing; a job can list printers and queue a print job, and
-  # administration asks for an admin login, which the runner login is not
+  # cupsd (org.cups.cupsd, 0777): printing; a job can list printers and queue a print job, and administration asks
+  # for an admin login, which the runner login is not. A deputy, named in the receipt: a subscription with the rss
+  # notifier makes cupsd PUT to any host and port as its own user (_lp), past the login's pf rules; a Mac that does not
+  # print turns it off (github_runner_macos_cupsd_off)
   - "root:/private/var/run/cupsd"
   # diagnosticd's simulator socket (com.apple.diagnosticd, 0777): a simulator's log stream, which a simulator job reads
   - "root:/private/var/run/.sim_diagnosticd_socket"
-  # usbmuxd (/Library/Apple/System/Library/LaunchDaemons/com.apple.usbmuxd.plist, 0777): Apple's USB device mux, which
-  # Xcode's tools ask for devices; a device's services take only a host paired with it (the pairing records are root's,
-  # /var/db/lockdown)
-  - "root:/private/var/run/usbmuxd"
+# usbmuxd (/var/run/usbmuxd, Apple's USB device mux, root:daemon 0666 as macOS makes it) answers ReadPairRecord to any
+# client that can connect (that is how Xcode, not root, gets the host's key for a device), so with a pair record a
+# client talks to any paired iPhone or iPad through root's usbmuxd, which pf never sees. Closed by the guard (root's and
+# github_runner_macos_tailscaled_group's, 0660, as tailscaled's socket) unless true here: only in host_vars, for a Mac
+# whose runners use devices, and then the run fails while /var/db/lockdown holds a pair record (RUNNER-LOGIN-PAIRED).
+github_runner_macos_usbmuxd_open: false
+# cupsd turned off (disabled, kept off at boot, and booted out) on a runner Mac that does not print: its rss notifier
+# PUTs to any host and port for any client of its socket. false by default: cupsd is left as macOS has it.
+github_runner_macos_cupsd_off: false
 # Resolvers the runner login may ask (port 53, TCP and UDP) though they are on the tailnet or the LAN: Tailscale's
 # MagicDNS; the guard adds each nameserver /etc/resolv.conf names at the time.
 github_runner_macos_dns: [100.100.100.100, "fd7a:115c:a1e0::53"]

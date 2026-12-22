@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -102,15 +103,16 @@ func TestFunctionalMacGuardIsValidSh(t *testing.T) {
 	t.Parallel()
 	guard := asText(runnerTask(t, roleTaskFile(t, "macos-login.yml"), "the guard, root's")["ansible.builtin.copy"].(map[string]any)["content"])
 	for k, v := range map[string]string{
-		"{{ github_runner_macos_tailscaled_socket | quote }}":       "/var/run/tailscaled.socket",
-		"{{ github_runner_macos_tailscaled_group | quote }}":        "admin",
-		"{{ github_runner_macos_tailscaled_group }}":                "admin",
-		"{{ github_runner_macos_pf_anchor | quote }}":               "com.apple/900.nova-runner-login",
-		"{{ github_runner_user | quote }}":                          "ghrunner",
-		"{{ github_runner_macos_listen_ok | join('\\n') | quote }}": "'root launchd 22'",
-		"{{ github_runner_macos_guard_interval }}":                  "60",
-		"{{ github_runner_macos_own_ports | quote }}":               "49152:65535",
-		"{{ github_runner_macos_self_tcp_ok | join(' ') | quote }}": "22",
+		"{{ github_runner_macos_tailscaled_socket | quote }}":                   "/var/run/tailscaled.socket",
+		"{{ github_runner_macos_tailscaled_group | quote }}":                    "admin",
+		"{{ github_runner_macos_tailscaled_group }}":                            "admin",
+		"{{ github_runner_macos_pf_anchor | quote }}":                           "com.apple/900.nova-runner-login",
+		"{{ github_runner_user | quote }}":                                      "ghrunner",
+		"{{ github_runner_macos_listen_ok | join('\\n') | quote }}":             "'root launchd 22'",
+		"{{ github_runner_macos_guard_interval }}":                              "60",
+		"{{ github_runner_macos_own_ports | quote }}":                           "49152:65535",
+		"{{ github_runner_macos_self_tcp_ok | join(' ') | quote }}":             "22",
+		"{{ 'open' if github_runner_macos_usbmuxd_open | bool else 'closed' }}": "closed",
 	} {
 		guard = strings.ReplaceAll(guard, k, v)
 	}
@@ -315,4 +317,68 @@ func TestFunctionalMacProofUnixSocketFilterIsExact(t *testing.T) {
 	}
 	sort.Strings(want)
 	assert.Equal(t, want, got, "each socket once (the scratch places and the data volume name it the same), stock only while the owner it was judged with owns it, never a file")
+}
+
+// The wall probe's own logic, on a machine with no wall and as the caller (--as-self): the controls take their own
+// connections and every probe reaches, so a Mac without the wall fails the run; and the race listener is measured.
+// A login sudo refuses prints no control at all, so its probes, which then read as walled, cannot pass the run.
+func TestFunctionalMacWallProbeLogic(t *testing.T) {
+	t.Parallel()
+	if _, err := os.Stat("/usr/bin/nc"); err != nil || runtime.GOOS != "darwin" {
+		t.Skip("the probe runs macOS's nc and python3")
+	}
+	seen := filepath.Join(t.TempDir(), "seen")
+	require.NoError(t, os.WriteFile(seen, []byte("5432\n"), 0o644))
+	probe := "roles/github-runner/files/macos-runner-wall-probe.py"
+	out, err := exec.Command("/usr/bin/python3", "-I", probe, "nobody", seen, "--as-self").CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	count := func(re string) int {
+		n := 0
+		for _, l := range lines {
+			if regexp.MustCompile(re).MatchString(l) {
+				n++
+			}
+		}
+		return n
+	}
+	if count(`^PROBE-UNTESTED `) > 0 {
+		t.Skipf("this machine walls its own login below the ephemeral range (a runner login of its own): %s", out)
+	}
+	assert.Equal(t, 4, count(`^OWN-REACHES (tcp|udp) (127\.0\.0\.1|::1):[0-9]+$`), "%s", out)
+	assert.Equal(t, 4, count(`^PROBE-REACHES (tcp|udp) (127\.0\.0\.1|::1):401[0-9][0-9]$`), "no wall: each of root's four reached (the run fails)\n%s", out)
+	assert.Equal(t, 1, count(`^RACE OPEN tcp 127\.0\.0\.1:(49[0-9]{3}|5[0-9]{4}|6[0-5][0-9]{3})$`), "the race listener is in the ephemeral range\n%s", out)
+	b, err := os.ReadFile(seen)
+	require.NoError(t, err)
+	assert.Equal(t, "5432\n", string(b), "the guard's list of ports is as it was")
+
+	out, _ = exec.Command("/usr/bin/python3", "-I", probe, "no-such-login-nova", seen).CombinedOutput()
+	assert.NotContains(t, string(out), "OWN-REACHES", "sudo refused: no control, so the run fails whatever the probes read")
+}
+
+// The reader's tag approach to the ephemeral-range window, parsed by pfctl -n only (never loaded): the login's
+// outbound packets to the machine are tagged, and on lo0 an inbound one so tagged is refused at a listener not the
+// login's. Unproven until a live Mac run: that the tag survives the loopback from out to in on macOS, and that the
+// inbound lookup names the listener's owner.
+func TestFunctionalMacTagApproachParses(t *testing.T) {
+	t.Parallel()
+	if _, err := os.Stat("/sbin/pfctl"); err != nil {
+		t.Skip("no pfctl here (not a Mac)")
+	}
+	me, err := exec.Command("id", "-u").Output()
+	require.NoError(t, err)
+	uid := strings.TrimSpace(string(me))
+	rules := "table <nova_runner_self> const { 127.0.0.0/8 ::1 }\n" +
+		"pass out quick proto { tcp, udp } from any to <nova_runner_self> port 49152:65535 user " + uid + " tag NOVA_RUNNER keep state\n" +
+		"block return in quick on lo0 proto { tcp, udp } from any to <nova_runner_self> port 49152:65535 tagged NOVA_RUNNER user != " + uid + "\n"
+	cmd := exec.Command("/sbin/pfctl", "-o", "none", "-a", "com.apple/900.nova-runner-login", "-nvf", "-")
+	cmd.Stdin = strings.NewReader(rules)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	for _, want := range []string{
+		"pass out quick proto tcp from any to <nova_runner_self> port 49152:65535 user = " + uid + " flags S/SA keep state tag NOVA_RUNNER",
+		"block return in quick on lo0 proto tcp from any to <nova_runner_self> port 49152:65535 user != " + uid + " tagged NOVA_RUNNER",
+	} {
+		assert.Contains(t, string(out), want)
+	}
 }

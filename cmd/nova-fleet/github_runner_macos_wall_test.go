@@ -108,16 +108,10 @@ func TestMacRunnerLoginWall(t *testing.T) {
 		`case $h in '*' | 0.0.0.0 | '[::]') hs='127.0.0.1 ::1' ;;`,
 		`if ! /usr/bin/nc -z -G 2 "$h" "$p" >/dev/null 2>&1; then echo "UNTESTED $l $c $h:$p"; continue; fi`,
 		`if sudo -n -u "$u" /usr/bin/nc -z -G 2 "$h" "$p" >/dev/null 2>&1; then echo "LOGIN-REACHES $l $c $h:$p"; else echo "WALLED $l $c $h:$p"; fi`,
-		`print("OWN-REACHES" if r.returncode == 0 else "OWN-REFUSED")`,
 		// fails closed: pf off, no anchor in the main rules, or no loopback refusal in it
 		`/sbin/pfctl -s info 2>/dev/null | grep -q '^Status: Enabled' || echo PF-DISABLED`,
 		`grep -q '^anchor "com.apple/\*"' || echo PF-NO-MAIN-ANCHOR`,
 		`|| echo PF-NO-LOOPBACK-WALL`,
-		// loopback tried with a control: root listens on 127.0.0.1 and ::1, TCP and UDP, below the ephemeral range
-		`for fam, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):`,
-		`for p in range(40100, 40200):`,
-		`elif ok(["/usr/bin/sudo", "-n", "-u", u] + nc):`,
-		`ok(["/usr/bin/sudo", "-n", "-u", u, "/usr/bin/python3"] + args)`,
 		// R4: the guard runs first (not under --check), so the rules tried are the rules as of now
 		`{{ '' if ansible_check_mode else '/bin/sh ' ~ ((nova_shared_dir ~ '/libexec/nova-runner-login-guard.sh') | quote) ~ ' || echo GUARD-FAILED' }}`,
 	} {
@@ -131,13 +125,43 @@ func TestMacRunnerLoginWall(t *testing.T) {
 	must := strings.Join(thats, "\n")
 	for _, want := range []string{
 		"select('match', '^PF-') | list | length == 0",
+		`select('match', '^OWN-REACHES (tcp|udp) (127\\.0\\.0\\.1|::1):') | list | length == 4`,
 		`select('match', '^PROBE-WALLED (tcp|udp) (127\\.0\\.0\\.1|::1):') | list | length == 4`,
-		"select('match', '^PROBE-(REACHES|UNTESTED) ') | list | length == 0",
-		"'OWN-REACHES' in", "'GUARD-FAILED' not in", "'^LOGIN-REACHES ') | list | length == 0",
+		"select('match', '^(PROBE-(REACHES|UNTESTED)|OWN-REFUSED) ') | list | length == 0",
+		"'GUARD-FAILED' not in", "'^LOGIN-REACHES ') | list | length == 0",
 	} {
-		assert.Contains(t, must, want, "not vacuous: pf on with the anchor, loopback refused over TCP and UDP on both families with root's control, the login's own server, the guard run, and no reach")
+		assert.Contains(t, must, want, "not vacuous: pf on with the anchor, the login's own listener taking its own connection on each of the four (the control), root's four refused to it, the guard run, and no reach")
 	}
-	assert.Less(t, strings.Index(ws, "echo PF-DISABLED"), strings.Index(ws, "PROBE-WALLED"), "pf read after the guard ran, before the tries")
+	lines := asText(runnerTask(t, tasks, "the runner login reaches no other login's listener")["vars"].(map[string]any)["github_runner_macos_wall_lines"])
+	assert.Contains(t, lines, "github_runner_macos_walled.stdout_lines | default([]) + github_runner_macos_probe.stdout_lines | default([])", "the listeners' tries and the probe's, judged together")
+	assert.Less(t, strings.Index(ws, "' || echo GUARD-FAILED'"), strings.Index(ws, "echo PF-DISABLED"), "pf read after the guard ran")
+	assert.Less(t, taskIndex(tasks, "the runner login reaches no other login's listener (as that login)"), taskIndex(tasks, "the runner login reaches no loopback port but its own, with controls (as that login)"), "the probe after the guard ran")
+
+	// the probe: root's four below the ephemeral range, the login's own four as the control, and the race measured
+	probe := runnerTask(t, tasks, "the runner login reaches no loopback port but its own, with controls (as that login)")
+	assert.Equal(t, false, probe["check_mode"])
+	assert.Equal(t, true, probe["become"])
+	ps := probe["ansible.builtin.script"].(map[string]any)
+	assert.Equal(t, "macos-runner-wall-probe.py {{ github_runner_user | quote }} /var/run/nova-runner-login.ports", asText(ps["cmd"]))
+	assert.Equal(t, "/usr/bin/python3", asText(ps["executable"]))
+	py := readRoleFile(t, "files/macos-runner-wall-probe.py")
+	for _, want := range []string{
+		`as_login = [] if "--as-self" in sys.argv[3:] else ["/usr/bin/sudo", "-n", "-u", login]`,
+		`subprocess.run(as_login + [PY, "-I", "-c", OWN, SEND]`,
+		`for fam, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):`,
+		`range(40100, 40200)`,
+		`return "REACHES" if ok(as_login + nc) else "WALLED"`,
+		`ok(as_login + [PY] + args)`,
+		`bound(socket.AF_INET, socket.SOCK_STREAM, "127.0.0.1", [0])`,
+		`print("RACE %s tcp 127.0.0.1:%d"`,
+		`forget(seen, p, before)`,
+	} {
+		assert.Contains(t, py, want)
+	}
+	race := asText(runnerTask(t, tasks, "the window between two runs of the guard (a receipt)")["ansible.builtin.debug"].(map[string]any)["msg"])
+	for _, want := range []string{"RUNNER-LOGIN-RACE", "up to {{ github_runner_macos_guard_interval }} s later", "outlives the", "pfctl -f flushes no state"} {
+		assert.Contains(t, race, want, "the receipt says the window plainly")
+	}
 	assert.Less(t, taskIndex(tasks, "the guard is loaded and has run"), taskIndex(tasks, "the runner login reaches no other login's listener (as that login)"), "after the guard has loaded the rules")
 }
 
@@ -199,6 +223,8 @@ func TestMacRunnerLoginLoopbackPortsAndUnixSockets(t *testing.T) {
 	d := runnerDefaults(t)
 	assert.Equal(t, "49152:65535", d["github_runner_macos_own_ports"], "macOS's ephemeral range, net.inet.ip.portrange.first:last")
 	assert.Equal(t, []any{22}, d["github_runner_macos_self_tcp_ok"], "sshd alone: ssh localhost")
+	assert.Equal(t, false, d["github_runner_macos_usbmuxd_open"], "usbmuxd hands any client a pair record: open only per host, for device runners")
+	assert.Equal(t, false, d["github_runner_macos_cupsd_off"], "cupsd left as macOS has it unless a host turns it off")
 	ok, isList := d["github_runner_macos_unix_ok"].([]any)
 	require.True(t, isList)
 	require.NotEmpty(t, ok)
@@ -209,7 +235,7 @@ func TestMacRunnerLoginLoopbackPortsAndUnixSockets(t *testing.T) {
 		assert.Equal(t, "root", owner, "%q: a socket of macOS's own daemons", asText(v))
 		assert.True(t, strings.HasPrefix(p, "/private/var/run/"), "%q: launchd's sockets of the system's own daemons", p)
 		assert.False(t, strings.ContainsAny(p, "*?["), "%q: exact, no glob", p)
-		for _, never := range []string{"PGSQL", "redis", "tailscaled", "docker", "ovpn"} {
+		for _, never := range []string{"PGSQL", "redis", "tailscaled", "docker", "ovpn", "usbmuxd"} {
 			assert.NotContains(t, p, never, "%q: another program's socket is closed, never named", p)
 		}
 		assert.False(t, seen[p], "%q: named once", p)
@@ -217,9 +243,26 @@ func TestMacRunnerLoginLoopbackPortsAndUnixSockets(t *testing.T) {
 	}
 	tasks := roleTaskFile(t, "macos-login.yml")
 	env := runnerTask(t, tasks, "what the runner login can read and write, as that login")["environment"].(map[string]any)
-	assert.Equal(t, "{{ github_runner_macos_unix_ok | join('\n') }}", asText(env["PROOF_UNIX_OK"]))
+	assert.Equal(t, "{{ (github_runner_macos_unix_ok + (['root:/private/var/run/usbmuxd'] if github_runner_macos_usbmuxd_open | bool else [])) | join('\n') }}", asText(env["PROOF_UNIX_OK"]))
 	receipt := asText(runnerTask(t, tasks, "the stock unix sockets the runner login may connect to (a receipt)")["ansible.builtin.debug"].(map[string]any)["msg"])
 	assert.Contains(t, receipt, "RUNNER-LOGIN-UNIX-SOCKETS")
+	assert.Contains(t, receipt, "cupsd is a deputy", "the rss notifier PUTs anywhere as cupsd's user")
+	assert.Contains(t, receipt, "github_runner_macos_cupsd_off: true")
+
+	// usbmuxd closed by the guard unless the host opens it; opened, a pair record on the Mac fails the run
+	guard := asText(runnerTask(t, tasks, "the guard, root's")["ansible.builtin.copy"].(map[string]any)["content"])
+	assert.Contains(t, guard, `closed) [ "$(stat -f '%Su:%Sg %Lp' "$x")" = "root:$g 660" ] || { chown "root:$g" "$x" && chmod 0660 "$x"; } ;;`)
+	assert.Contains(t, guard, "ux={{ 'open' if github_runner_macos_usbmuxd_open | bool else 'closed' }}\nif [ -S \"$x\" ] && [ ! -L \"$x\" ]; then\n  case $ux in")
+	assert.Contains(t, asText(runnerTask(t, tasks, "the guard is loaded and has run")["when"]), "'^USBMUXD '", "a usbmuxd socket not as the guard keeps it runs the guard")
+	paired := runnerTask(t, tasks, "the pair records on a Mac whose usbmuxd is open to the runner login (a read)")
+	assert.Equal(t, "github_runner_macos_usbmuxd_open | bool", asText(paired["when"]))
+	assert.Contains(t, asText(paired["ansible.builtin.shell"]), `for f in /var/db/lockdown/*.plist; do`)
+	assert.Contains(t, asText(runnerTask(t, tasks, "no device is paired with a Mac whose usbmuxd is open to the runner login")["ansible.builtin.assert"].(map[string]any)["fail_msg"]), "RUNNER-LOGIN-PAIRED")
+	cups := runnerTask(t, tasks, "cupsd is off (a runner Mac that does not print)")
+	assert.Contains(t, asText(cups["when"]), "github_runner_macos_cupsd_off | bool")
+	assert.Contains(t, asText(cups["ansible.builtin.shell"]), `launchctl disable "$l"`)
+	assert.Contains(t, asText(cups["ansible.builtin.shell"]), `launchctl bootout "$l"`)
+	assert.Less(t, taskIndex(tasks, "cupsd is off (a runner Mac that does not print)"), taskIndex(tasks, "what the runner login can read and write, as that login"))
 	assert.Less(t, taskIndex(tasks, "the stock unix sockets the runner login may connect to (a receipt)"), taskIndex(tasks, "anything of another login's it reaches, or anything outside its home it may write, fails the run"))
 	shape := runnerTask(t, tasks, "the login's own ports on this machine are of the play's shape")
 	assert.Contains(t, asText(shape["ansible.builtin.assert"].(map[string]any)["fail_msg"]), "RUNNER-LOGIN-PORTS")
