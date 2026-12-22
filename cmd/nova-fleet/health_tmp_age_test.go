@@ -9,8 +9,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// /etc/tmpfiles.d/tmp.conf replaces systemd's tmp.conf of that name: /tmp ages out at 2 days, /var/tmp keeps the stock
-// 30, and these exactly, nothing more, are never aged (a line added here is a path that never leaves a tmpfs /tmp).
+// /etc/tmpfiles.d/tmp.conf replaces systemd's tmp.conf of that name: /tmp ages out at 2 days, /var/tmp at 14
+// (not by a directory's atime, which the hourly clean's walk refreshes), and these exactly, nothing more, are never
+// aged (a line added here is a path that never leaves a tmpfs /tmp).
 func TestHealthTmpAgeRuleIsExactlyTheseLines(t *testing.T) {
 	t.Parallel()
 	b, err := os.ReadFile("roles/health/files/tmp.conf")
@@ -23,7 +24,7 @@ func TestHealthTmpAgeRuleIsExactlyTheseLines(t *testing.T) {
 	}
 	assert.Equal(t, []string{
 		"q /tmp 1777 root root 2d",
-		"q /var/tmp 1777 root root 30d",
+		"q /var/tmp 1777 root root abcmBM:14d",
 		"x /tmp/systemd-private-*",
 		"x /tmp/snap-private-tmp",
 		"x /tmp/storage-run-*",
@@ -36,6 +37,7 @@ func TestHealthTmpAgeRuleIsExactlyTheseLines(t *testing.T) {
 		"x /tmp/*.lck",
 		"x /tmp/stella-runtime.*",
 		"x /tmp/*-runtime.*",
+		"x /var/tmp/nova-reserve",
 	}, rules)
 
 	tasks, err := os.ReadFile("roles/health/tasks/main.yml")
