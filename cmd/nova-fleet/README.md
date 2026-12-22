@@ -689,7 +689,11 @@ line `FORGEJO-CACHE <machine> <unit> was ... now ...` shows the host and enabled
 only. A changed setting restarts a running runner once its unit runs no job
 (no process in its cgroup but the runner, three times 5 s apart, polled every
 30 s `forgejo_runner_idle_retries` times; still busy fails the run and leaves
-it running). Undo: remove the `cache` section and restart the drained runner.
+it running). On Linux the restart stays owed until it is done: the play records
+it in `forgejo_runner_restart_dir` (`/var/lib/nova-forgejo-runner/<unit>.restart-pending`,
+root's) as soon as a change lands and clears it only after the restart, so the
+next run restarts a runner that a busy spell or a timeout left on its old
+settings, though it finds every file already as wanted. Undo: remove the `cache` section and restart the drained runner.
 
 The job labels and capacity can be the play's too. `forgejo_runner_labels` (a list of names) is written as
 `runner.labels`, each `<name>:host` (the host executor; a name carrying its own executor is refused), and
@@ -2061,7 +2065,7 @@ one. On a Mac machine, open the Tailscale app once at its console and approve it
    it), and the legacy `tag:nova` (the owner's laptop alone, kept as it is: `nova_tailscale_keep`). A device may add
    service tags that name what it serves (`tag:git-robot`, `tag:git-mas`, `tag:monitor`, `tag:inky`,
    `tag:web-publish`, `tag:cofounders`, `tag:uptime`, `tag:ci-runner`: `nova_tailscale_service_tags`), so the policy
-   holds no addresses. `tag:ci-runner` marks the robothub CI runners (amd-1/2/3 here; the spot runners get it from their
+   holds no addresses. `tag:ci-runner` marks the robothub CI runners (amd-1/2/3, hetzner-1, vision and intel here; the spot runners get it from their
    minted key), the only machines that reach the shared compiler cache on git-robot, and the only writers nginx lets
    PUT there; a bench or sprint worker never carries it. A person
    other than the owner is named once, in `groups` (`group:cofounders`: Patrick, who reaches git-robot, hetzner1 and

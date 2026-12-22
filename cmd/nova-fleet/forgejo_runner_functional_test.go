@@ -360,3 +360,121 @@ func TestFunctionalForgejoRunnerLabels(t *testing.T) {
 		"capacity 0 keeps the written capacity")
 	require.Equal(t, 1, doc()["runner"].(map[string]any)["capacity"])
 }
+
+// A restart the play owes survives the run that could not do it (2026-12-22: five vision and intel runners stayed busy
+// through every retry, and the next run found their files as wanted and never restarted them). The real install.yml
+// tasks, run by ansible-playbook against a stub systemctl and a fake cgroup: a changed configuration on a busy runner
+// fails and leaves the restart owed; a run with nothing changed tries it again and, once the runner is idle, restarts
+// it and clears it; a run with nothing owed restarts nothing; a runner this run started owes nothing.
+func TestFunctionalForgejoRunnerRestartOwed(t *testing.T) {
+	t.Parallel()
+	if st, err := os.Stat("/sys/fs/cgroup"); err != nil || !st.IsDir() {
+		t.Skip("the restart step reads the unit's cgroup under /sys/fs/cgroup: Linux only")
+	}
+	const install = forgejoRole + "/tasks/install.yml"
+	dir := t.TempDir()
+	stub, bin := filepath.Join(dir, "stub"), filepath.Join(dir, "bin")
+	for _, d := range []string{stub, bin, filepath.Join(dir, "cg")} {
+		require.NoError(t, os.MkdirAll(d, 0o700))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "systemctl"), []byte(`#!/bin/sh
+case "$*" in
+"show -p MainPID --value forgejo-runner-rgd.service") echo 4242;;
+"show -p ControlGroup --value forgejo-runner-rgd.service") echo "/../../..`+dir+`/cg";;
+"restart forgejo-runner-rgd.service") echo restarted >> "`+stub+`/restarts";;
+*) echo "stub systemctl: $*" >&2; exit 1;;
+esac
+`), 0o700))
+	procs := filepath.Join(dir, "cg", "cgroup.procs")
+	pending := filepath.Join(dir, "pending", "forgejo-runner-rgd.restart-pending")
+	unbecome := func(task map[string]any) map[string]any {
+		delete(task, "become")
+		for _, module := range []string{"ansible.builtin.file", "ansible.builtin.copy"} {
+			if a, ok := task[module].(map[string]any); ok {
+				delete(a, "owner")
+				delete(a, "group")
+			}
+		}
+		return task
+	}
+	var record []map[string]any
+	for _, task := range roleFileTasks(t, forgejoRole+"/tasks/restart-pending.yml") {
+		record = append(record, unbecome(task))
+	}
+	owes := roleTask(t, install, "Record the restart a changed configuration owes")
+	restart := unbecome(roleTask(t, install, "Restart the runner"))
+	restart["delay"] = 0
+	play := []map[string]any{{
+		"hosts": "all", "connection": "local", "gather_facts": false,
+		"vars": map[string]any{"fj_unit": "forgejo-runner-rgd", "forgejo_runner_restart_dir": filepath.Dir(pending),
+			"forgejo_runner_idle_retries": 1, "fj_service": map[string]any{"changed": false}},
+		"tasks": []map[string]any{
+			{"name": owes["name"], "when": owes["when"], "block": record},
+			unbecome(roleTask(t, install, "Clear the owed restart")),
+			unbecome(roleTask(t, install, "Is a restart owed")),
+			restart,
+		},
+	}}
+	b, err := yaml.Marshal(play)
+	require.NoError(t, err)
+	file := filepath.Join(dir, "restart.yml")
+	require.NoError(t, os.WriteFile(file, b, 0o600))
+	run := func(changed, started, busy, ok bool) string {
+		t.Helper()
+		p := "4242\n"
+		if busy {
+			p += "4343\n"
+		}
+		require.NoError(t, os.WriteFile(procs, []byte(p), 0o600))
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		ev := map[string]any{"fj_config_file": map[string]any{"changed": changed}, "fj_started": map[string]any{"changed": started}}
+		e, err := yaml.Marshal(ev)
+		require.NoError(t, err)
+		cmd := exec.CommandContext(ctx, "ansible-playbook", "-i", "one,", "-e", string(e), file)
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "HOME="+dir,
+			"ANSIBLE_LOCAL_TEMP="+filepath.Join(dir, "tmp"), "ANSIBLE_NOCOLOR=1")
+		out, err := cmd.CombinedOutput()
+		if ok {
+			require.NoError(t, err, string(out))
+		} else {
+			require.Error(t, err, string(out))
+		}
+		return string(out)
+	}
+	restarts := func() int {
+		b, err := os.ReadFile(filepath.Join(stub, "restarts"))
+		if os.IsNotExist(err) {
+			return 0
+		}
+		require.NoError(t, err)
+		return strings.Count(string(b), "restarted\n")
+	}
+	owed := func() bool {
+		_, err := os.Stat(pending)
+		if os.IsNotExist(err) {
+			return false
+		}
+		require.NoError(t, err)
+		return true
+	}
+	// a changed configuration on a runner busy through every retry: the run fails, the restart is owed
+	require.Contains(t, run(true, false, true, false), "BUSY")
+	require.True(t, owed(), "a restart lost to a busy runner is recorded")
+	require.Equal(t, 0, restarts(), "a busy runner is never restarted")
+	// the next run changes nothing, and still tries: busy again, still owed
+	require.Contains(t, run(false, false, true, false), "BUSY")
+	require.True(t, owed())
+	require.Equal(t, 0, restarts())
+	// nothing changed, the runner idle: restarted once, nothing owed
+	run(false, false, false, true)
+	require.False(t, owed(), "a restart done clears it")
+	require.Equal(t, 1, restarts())
+	// nothing changed, nothing owed: no restart
+	run(false, false, false, true)
+	require.Equal(t, 1, restarts(), "nothing owed restarts nothing")
+	// a changed configuration on a runner this run started: it read everything at its start, nothing owed or restarted
+	run(true, true, false, true)
+	require.False(t, owed(), "a start this run made clears it")
+	require.Equal(t, 1, restarts())
+}

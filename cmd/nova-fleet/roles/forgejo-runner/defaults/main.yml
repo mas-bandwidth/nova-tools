@@ -19,6 +19,10 @@ forgejo_runner_cache_host: 127.0.0.1
 forgejo_runner_cache_enabled: true
 # A configuration change restarts a running runner once no job runs in its unit: polled every 30 s this many times.
 forgejo_runner_idle_retries: 360
+# Linux: where a restart this play owes is recorded (<unit>.restart-pending, root's). It is written as soon as a change
+# lands and removed only when the runner has restarted, so a restart lost to a busy runner (the retries ran out) or to
+# the run's end (a timeout, a failure) is done by the next run, which finds every file already as wanted.
+forgejo_runner_restart_dir: /var/lib/nova-forgejo-runner
 # The job labels the play declares, written as runner.labels in the enrolled configuration, each <name>:host (the host
 # executor). Empty leaves the enrolled labels as they are. A change restarts the runner once it runs no job, as the
 # cache setting does; the runner declares its labels to the instance at start.

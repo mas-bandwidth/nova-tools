@@ -42,7 +42,13 @@ func TestForgejoRunnerInstall(t *testing.T) {
 	assert.NotContains(t, wanted["fj_cache_want"], "default({}, true)")
 	assert.Contains(t, wanted["fj_runner_want"], "product([':host'])", "every label runs on the host executor")
 	restart := roleTask(t, tasks, "Restart the runner")
-	assert.Equal(t, "not ansible_check_mode and fj_started is not changed and (fj_config_file is changed or fj_service is changed or fj_dropin | default({}) is changed)", restart["when"])
+	assert.Equal(t, "not ansible_check_mode and fj_started is not changed and (fj_pending.stat.exists or fj_config_file is changed or fj_service is changed or fj_dropin | default({}) is changed)", restart["when"])
+	// a restart lost to a busy runner or to the run's end stays owed: recorded before any later step can fail, and
+	// cleared only by a restart done (or a start this run made); TestFunctionalForgejoRunnerRestartOwed runs it
+	assert.Equal(t, "not ansible_check_mode and fj_config_file is changed", roleTask(t, tasks, "Record the restart a changed configuration owes")["when"])
+	assert.Equal(t, "not ansible_check_mode and (fj_service is changed or fj_dropin | default({}) is changed)", roleTask(t, tasks, "Record the restart a changed unit owes")["when"])
+	assert.Equal(t, "not ansible_check_mode and fj_started is changed", roleTask(t, tasks, "Clear the owed restart")["when"])
+	assert.Contains(t, restart["ansible.builtin.shell"], "systemctl restart \"$unit\"\nrm -f \"$FJ_PENDING\"\n", "cleared only after the restart")
 	assert.Contains(t, restart["ansible.builtin.shell"], "cgroup.procs", "a runner running a job is never restarted")
 	// a local build from the control node is checked by digest before the copy, and again on the machine after it
 	src := roleTask(t, binaryTasks, "Check the control node")
