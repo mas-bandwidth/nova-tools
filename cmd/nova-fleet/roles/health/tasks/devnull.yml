@@ -1,0 +1,62 @@
+---
+# /dev/null is the character device 1,3, root:root 0666 (files/nova-devnull-guard): checked and put back every minute by
+# nova-devnull-guard.timer, as root, on every Linux machine of the fleet (main.yml; the managed group through
+# managed.yml). git-robot, 2026-12-22 17:09:07Z: a root `cp -p <file> /dev/null` gave it the file's forgejo:forgejo
+# 0644 and every git-over-ssh failed until it was put back by hand. The run reads it as well (the play's own copy,
+# DEVNULL_DRY=1, under --check too): anything but `DEVNULL ok` is a reason the machine is not healthy.
+- name: the /dev/null guard script
+  ansible.builtin.copy: { src: nova-devnull-guard, dest: /usr/local/sbin/nova-devnull-guard, mode: "0755", owner: root, group: root }
+  become: true
+  when: nova_health_devnull_guard | bool
+
+- name: the /dev/null guard's unit and timer (every minute)
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/nova-devnull-guard.{{ item.ext }}"
+    mode: "0644"
+    content: "{{ item.content }}"
+  loop:
+    - ext: service
+      content: |
+        # managed by Ansible (fleet/health.yml, roles/health/tasks/devnull.yml)
+        [Unit]
+        Description=/dev/null is the character device 1,3, root:root 0666 (put back when it is not)
+        [Service]
+        Type=oneshot
+        ExecStart=/usr/local/sbin/nova-devnull-guard /dev/null
+    - ext: timer
+      content: |
+        # managed by Ansible (fleet/health.yml, roles/health/tasks/devnull.yml)
+        [Unit]
+        Description=the /dev/null guard (every minute)
+        [Timer]
+        OnBootSec=30s
+        OnUnitActiveSec=60s
+        AccuracySec=5s
+        [Install]
+        WantedBy=timers.target
+  loop_control: { label: "nova-devnull-guard.{{ item.ext }}" }
+  become: true
+  register: health_devnull_units
+  when: nova_health_devnull_guard | bool
+
+- name: the system manager reads them
+  ansible.builtin.systemd_service: { daemon_reload: true }
+  become: true
+  when: nova_health_devnull_guard | bool and health_devnull_units is changed and not ansible_check_mode
+
+- name: the /dev/null guard's timer, enabled and started
+  ansible.builtin.systemd_service: { name: nova-devnull-guard.timer, enabled: true, state: started }
+  become: true
+  when: nova_health_devnull_guard | bool and not (ansible_check_mode and health_devnull_units is changed)
+
+- name: what /dev/null is now (the play's own copy, changing nothing)
+  ansible.builtin.script:
+    cmd: nova-devnull-guard /dev/null
+    executable: /bin/bash
+  environment: { DEVNULL_DRY: "1", DISK_NO_LOG: "1" }
+  register: health_devnull
+  become: true
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  when: nova_health_devnull_guard | bool

@@ -1,6 +1,7 @@
 ---
 # health.yml's second play, the managed group (web, git-mas, crash, mail, models, uptime: service boxes this role does not
-# tune, D13): the journal's cap only, and on a box with Virtual Go's site builds, a proposal of which could go.
+# tune, D13): the journal's cap, the /dev/null guard (devnull.yml), and on a box with Virtual Go's site builds, a proposal
+# of which could go.
 - name: Linux only
   ansible.builtin.meta: end_host
   when: ansible_facts['system'] != 'Linux'
@@ -10,6 +11,15 @@
   vars:
     health_journal_max_use: "{{ nova_health_managed_journal_max_use }}"
   when: nova_health_journal | bool
+
+- name: /dev/null is the null device, root:root 0666 (devnull.yml)
+  ansible.builtin.include_tasks: devnull.yml
+
+- name: /dev/null is the null device
+  ansible.builtin.assert:
+    that: (health_devnull.stdout | default('DEVNULL ok') | trim) is match('^DEVNULL ok')
+    fail_msg: "HEALTH FAIL {{ inventory_hostname }}: /dev/null is not the null device: {{ health_devnull.stdout | default('') | trim }} (nova-devnull-guard puts it back within a minute)"
+    quiet: true
 
 # files/nova-sites-keep: the builds a symlink in nova_health_sites_links points at and the nova_health_sites_keep_newest
 # newest others are kept; each other one is a WOULD line. A proposal: the script removes nothing (the deploy owns them).

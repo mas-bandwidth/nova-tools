@@ -1,0 +1,38 @@
+#!/bin/bash
+# nova-devnull-guard [path]: /dev/null is the character device 1,3, owned by root:root, mode 0666 (fleet/health.yml, every
+# minute as root). Anything else breaks every program that writes to it: on git-robot, 2026-12-22 17:09:07Z, a root
+# `cp -p /srv/forgejo/data/forgejo.db /dev/null` gave it forgejo:forgejo 0644 (cp -p copies the source's owner and mode
+# onto the destination), and every git-over-ssh failed until it was put back by hand.
+# A device of the right kind with the wrong owner or mode is chowned and chmodded back; anything else at the path (a
+# regular file a redirect made after an rm, another device) is replaced by a fresh node (mknod beside it, then a rename
+# over it, so the path is never missing). One line: DEVNULL ok, or DEVNULL-HEALED / DEVNULL-FAIL (priority warning, in
+# the journal unless DISK_NO_LOG) naming what it was. DEVNULL_DRY=1 changes nothing and says WOULD-HEAL. DEVNULL_STAT,
+# DEVNULL_FIX and DEVNULL_MKNOD stand in for stat, chown/chmod and mknod in tests.
+set -u
+P=${1:-/dev/null}
+STAT=${DEVNULL_STAT:-stat}
+MKNOD=${DEVNULL_MKNOD:-mknod}
+say() {
+  [ -n "${DISK_NO_LOG:-}" ] || logger -t nova-devnull-guard -p "user.$2" -- "$1"
+  echo "$1"
+}
+# what is there: <type> <major,minor> <owner>:<group> <mode>, where %t,%T are hex
+was=$("$STAT" -c '%F %t,%T %U:%G %a' -- "$P" 2>/dev/null) || was="missing"
+[ "$was" = "character special file 1,3 root:root 666" ] && { echo "DEVNULL ok $P"; exit 0; }
+if [ -n "${DEVNULL_DRY:-}" ]; then say "WOULD-HEAL $P was: $was" warning; exit 0; fi
+case "$was" in
+  "character special file 1,3 "*)
+    if ${DEVNULL_FIX:-chown} root:root -- "$P" && ${DEVNULL_FIX:-chmod} 0666 -- "$P"; then
+      say "DEVNULL-HEALED $P owner and mode put back (was: $was)" warning
+    else
+      say "DEVNULL-FAIL $P could not be put back (was: $was)" err; exit 1
+    fi ;;
+  *)
+    new="$(dirname "$P")/.nova-devnull.$$"
+    if "$MKNOD" -m 0666 "$new" c 1 3 && ${DEVNULL_FIX:-chown} root:root -- "$new" && mv -f -- "$new" "$P"; then
+      say "DEVNULL-HEALED $P a new device node 1,3 root:root 0666 in place (was: $was)" warning
+    else
+      rm -f -- "$new"
+      say "DEVNULL-FAIL $P could not be replaced (was: $was)" err; exit 1
+    fi ;;
+esac

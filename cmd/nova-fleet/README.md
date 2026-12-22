@@ -3208,8 +3208,14 @@ cache trim and the reserve capacity below.
     (podman keeps no last-use time). An AI's own store is not touched.
   - `-e nova_health_disk_guard_dry=true` runs the play's own copy with `DISK_GUARD_DRY=1` (under `--check` too) and prints
     every `WOULD` line; nothing is removed.
-- The managed group (health.yml's second play, `roles/health/tasks/managed.yml`) gets the journal cap only
-  (`nova_health_managed_journal_max_use`, 2G) and, where `/var/www/virtualgo-sites` is, `nova-sites-keep`'s proposal: the
+- `nova-devnull-guard` every minute from `nova-devnull-guard.timer`, as root, on every Linux machine (the managed group too):
+  /dev/null must be the character device 1,3, root:root 0666. A wrong owner or mode is put back; anything else at the path
+  is replaced by a new node renamed over it. Each repair is a `DEVNULL-HEALED` line at priority warning
+  (`journalctl -t nova-devnull-guard`), and a run that finds it wrong fails by name. git-robot, 2026-12-22 17:09Z: a root
+  `cp -p <forgejo.db> /dev/null` gave it forgejo:forgejo 0644, and every git-over-ssh failed until it was put back by hand.
+  `nova_health_devnull_guard` (`true`) turns it off.
+- The managed group (health.yml's second play, `roles/health/tasks/managed.yml`) gets the journal cap
+  (`nova_health_managed_journal_max_use`, 2G), the /dev/null guard and, where `/var/www/virtualgo-sites` is, `nova-sites-keep`'s proposal: the
   builds a symlink in `/var/www` points at (the live site, the alias rollback target) and the two newest others are kept,
   every other is a `WOULD` line. Nothing is removed there.
 
