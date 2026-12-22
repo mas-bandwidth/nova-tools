@@ -83,6 +83,11 @@ func TestFunctionalDiskGuardScratchAgesEveryEntryButTheKept(t *testing.T) {
 
 	out := runGuard(t, append(env, ahead(-24*time.Hour))...)
 	assert.NotContains(t, out, "CLEAN /", "a tree changed within the age went")
+	me, err := user.Current()
+	require.NoError(t, err)
+	out = runGuard(t, append(env, ahead(72*time.Hour), "DISK_GUARD_NEVER_OWNERS=nobody-else:"+me.Username)...)
+	assert.NotContains(t, out, "CLEAN /", "an entry of a fenced owner (the person's own login) went")
+	assert.True(t, exists(filepath.Join(d, "stale")))
 	out = runGuard(t, append(env, ahead(72*time.Hour), "DISK_GUARD_DRY=1")...)
 	for _, e := range []string{"stale", "stale-file.bundle"} {
 		assert.Contains(t, out, "WOULD "+filepath.Join(d, e)+" ")
@@ -158,6 +163,13 @@ func TestFunctionalDiskGuardCcacheCleansEachCacheToItsOwnMax(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(home, ".cache/nexus-ci/ccache/f"), 0o755))
 	put(t, filepath.Join(home, ".cache/pip/x"), "")
 	put(t, filepath.Join(home, ".cache/notccache/0/stats"), "") // no f/: not a ccache
+	// ccache 4's own buckets: <cache>/0/0/stats beside <cache>/0/f, inside a cache, are part of it (hetzner-2, 2026-12-22: each
+	// bucket was taken for a cache of its own)
+	for _, b := range []string{".cache/rocketnet-ccache/0", ".cache/rocketnet-ccache/5", ".cache/nexus-ci/ccache/0"} {
+		put(t, filepath.Join(home, b, "0/stats"), "")
+		require.NoError(t, os.MkdirAll(filepath.Join(home, b, "f"), 0o755))
+	}
+	put(t, filepath.Join(home, ".cache/ccache-x/ccache.conf"), "") // a sibling that sorts between a cache and its buckets
 	// a runner unit naming rocketnet-ccache as its CCACHE_DIR gives its own cap
 	units := t.TempDir()
 	put(t, filepath.Join(units, "github-runner-x-1.service"), "[Service]\nUser=ghrunner\nEnvironment=CCACHE_DIR="+
@@ -181,6 +193,11 @@ func TestFunctionalDiskGuardCcacheCleansEachCacheToItsOwnMax(t *testing.T) {
 	}
 	assert.NotContains(t, string(b), ".cache/pip")
 	assert.NotContains(t, string(b), ".cache/notccache")
+	for _, b2 := range []string{"rocketnet-ccache/0", "rocketnet-ccache/5", "nexus-ci/ccache/0"} {
+		assert.NotContains(t, string(b), b2+" ", "a bucket was cleaned as a cache of its own")
+		assert.NotContains(t, out, b2+" ")
+	}
+	assert.Contains(t, out, "CLEAN ccache -c "+filepath.Join(home, ".cache/ccache-x")+" ")
 	assert.NotContains(t, string(b), "CCACHE_MAXSIZE=50G")
 }
 

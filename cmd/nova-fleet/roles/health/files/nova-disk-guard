@@ -96,6 +96,9 @@ changed() { # $1 changed (ctime) after the epoch second $2, or holds a socket or
 }
 # shellcheck disable=SC2053 # a glob, on purpose
 matches() { local n=$1 p; shift; for p in "$@"; do [ -n "$p" ] && [[ $n == $p ]] && return 0; done; return 1; }
+# a login whose files no guard touches (DISK_GUARD_NEVER_OWNERS, colon-separated: the person's own login, glenn)
+IFS=: read -r -a never_owners <<< "${DISK_GUARD_NEVER_OWNERS:-}"
+never_owner() { [ -n "$1" ] && matches "$1" "${never_owners[@]}"; }
 refused() { # never /, a top-level directory but /tmp, /opt/nova (nova-sshd runs from there) or a system directory
   local r
   r=$(realpath -m "$1" 2>/dev/null) || r=$1
@@ -128,6 +131,7 @@ remove_old() {
   local e=$1 cut=$2 rule=$3 kb uid gid parent gone
   [ -L "$e" ] && return 0
   [ -e "$e" ] || return 0
+  never_owner "$(stat -c %U -- "$e" 2>/dev/null)" && return 0
   mountpoint -q "$e" 2>/dev/null && return 0
   { [ -e "$e/.keep" ] || [ -L "$e/.keep" ]; } && return 0
   changed "$e" "$cut" && return 0
@@ -209,6 +213,7 @@ if [[ $DO == *" ccache "* ]]; then
       [ -n "$c" ] && [ -d "$c" ] && [ ! -L "$c" ] || continue
       uid=$(stat -c %u "$c") && gid=$(stat -c %g "$c") || continue
       [ "$uid" != 0 ] || continue # root's cache in a login's home: a path that login could swap, never run on as root
+      never_owner "$(stat -c %U -- "$c" 2>/dev/null)" && continue
       # a runner's own cap: a GitHub runner unit that names this dir as CCACHE_DIR gives its CCACHE_MAXSIZE (the record's
       # runner_env: rocketnet-ccache is 25G for CI), which the cleanup keeps to; any other cap is the dir's ccache.conf
       cmax=$(for f in "$UNITS"/github-runner-*.service; do
@@ -237,7 +242,7 @@ if [[ $DO == *" ccache "* ]]; then
       [ -d "$h/.cache" ] && find "$h/.cache" -xdev -mindepth 2 -maxdepth 4 -type f \( -name ccache.conf -o -path '*/0/stats' \) 2>/dev/null |
         while IFS= read -r p; do
           if [ "${p%/ccache.conf}" != "$p" ]; then echo "${p%/ccache.conf}"; elif [ -d "${p%/0/stats}/f" ]; then echo "${p%/0/stats}"; fi
-        done; } | sort -u)
+        done; } | LC_ALL=C sort -u | awk '{for (i = 1; i <= n; i++) if (index($0, k[i] "/") == 1) next; k[++n] = $0; print}')  # a cache's own buckets (0/, 0/0/stats) are part of it, never caches of their own
   done
 fi
 

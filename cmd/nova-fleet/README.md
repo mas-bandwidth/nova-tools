@@ -3179,7 +3179,8 @@ cache trim and the reserve capacity below.
   - Scratch: a top-level entry of `/tmp` (2 days) or `/var/tmp` (14 days), whoever owns it, goes whole once nothing under it
     changed (ctime). Kept: a `.keep` file at its top, a socket or FIFO under it, a mount, a symlink, any process working
     in it, running from it, mapping it or holding a file of it open, and a name in `nova_health_disk_guard_never` (`tmp.conf`'s
-    `x` names, podman's run dirs and the work clean's fences, `emma-*`, `stella-*`, ...). This is the only age rule there:
+    `x` names, podman's run dirs and the work clean's fences, `emma-*`, `stella-*`, ...). Nothing owned by a login in
+    `nova_health_disk_guard_never_owners` (`glenn`, the person's own) is removed or cleaned by any section. This is the only age rule there:
     `tmp.conf` leaves both unaged, since systemd-tmpfiles ages file by file into live trees. On a machine in
     `nova_health_tmp_hold_hosts` the 2-day `/tmp` line is held: `tmp.conf` keeps the stock 10-day `/tmp` line and the guard
     leaves `/tmp` alone (the per-login clean above runs there as before: its own entries, never a git repository);
@@ -3208,8 +3209,17 @@ cache trim and the reserve capacity below.
     (podman keeps no last-use time). An AI's own store is not touched.
   - `-e nova_health_disk_guard_dry=true` runs the play's own copy with `DISK_GUARD_DRY=1` (under `--check` too) and prints
     every `WOULD` line; nothing is removed.
-- The managed group (health.yml's second play, `roles/health/tasks/managed.yml`) gets the journal cap only
-  (`nova_health_managed_journal_max_use`, 2G) and, where `/var/www/virtualgo-sites` is, `nova-sites-keep`'s proposal: the
+- `nova-devnull-guard` every minute from `nova-devnull-guard.timer`, as root, on every Linux machine (the managed group too):
+  /dev/null must be the character device 1,3, root:root 0666. A wrong owner or mode is put back; anything else at the path
+  (missing, or a regular file) is replaced by a new node renamed over it; a directory or link is a `DEVNULL-FAIL` left for a
+  person. It reads numbers (mode bits, device, uid:gid), never stat's words, and only says so in a user namespace. Each repair
+  is a `DEVNULL-HEALED` line at priority warning (`journalctl -t nova-devnull-guard`), kept in
+  `/var/lib/nova-devnull-guard/last-heal`: a run that finds /dev/null wrong, or a heal within
+  `nova_health_devnull_window_min` (120), fails by name, so health-watch reports it. git-robot, 2026-12-22 17:09Z: a root
+  `cp -p <forgejo.db> /dev/null` gave it forgejo:forgejo 0644, and every git-over-ssh failed until it was put back by hand.
+  `nova_health_devnull_guard` (`true`) turns it off.
+- The managed group (health.yml's second play, `roles/health/tasks/managed.yml`) gets the journal cap
+  (`nova_health_managed_journal_max_use`, 2G), the /dev/null guard and, where `/var/www/virtualgo-sites` is, `nova-sites-keep`'s proposal: the
   builds a symlink in `/var/www` points at (the live site, the alias rollback target) and the two newest others are kept,
   every other is a `WOULD` line. Nothing is removed there.
 
@@ -3313,6 +3323,7 @@ tail /Library/Logs/nova-files-watch.log            # a Mac: who held the files
 | `nova_health_disk_guard_tmp_age_min`, `nova_health_disk_guard_var_tmp_age_min` | `2880`, `20160` | minutes: every login's `/tmp` and `/var/tmp` entries |
 | `nova_health_tmp_hold_hosts` | `[amd-1, amd-2, amd-3, intel]` | machines whose 2-day `/tmp` line is held: the stock 10-day tmpfiles line there, no guard sweep of `/tmp` |
 | `nova_health_disk_guard_never` | `tmp.conf`'s `x` names, podman's run dirs, `nova_health_disk_clean_work_never` | top-level names in `/tmp` and `/var/tmp` never aged |
+| `nova_health_disk_guard_never_owners` | `[glenn]` | logins whose files the guard never removes or cleans (hulk's and vision's September buildah and nwd* dirs are his) |
 | `nova_health_disk_guard_ccache`, `nova_health_disk_guard_runners` | `true`, `true` | the ccache and runner sections |
 | `nova_health_disk_guard_work_age_min`, `_build_age_min`, `_cache_age_min`, `_diag_age_min`, `_build_dirs` | `2880`, `10080`, `20160`, `10080`, `[v1-build, v2-build, fleet-build]` | an idle runner's workspaces, build trees, tool and login caches, logs |
 | `nova_health_disk_guard_warn_pct`, `nova_health_disk_guard_hold_pct`, `nova_health_disk_guard_top`, `nova_health_disk_guard_mounts` | `85`, `90`, `5`, `[/, /tmp]` | `DISK-TOP` and the CI hold |

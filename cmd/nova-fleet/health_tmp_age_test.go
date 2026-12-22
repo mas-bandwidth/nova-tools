@@ -77,6 +77,7 @@ func TestHealthDiskGuardWiring(t *testing.T) {
 		"\nnova_health_disk_guard_hold_pct: 90\n",
 		"\nnova_health_disk_hold_labels: [nexus-pr, nexus-pr-large]\n",
 		"\nnova_health_disk_hold_in_check: false\n",
+		"\nnova_health_disk_guard_never_owners: [glenn]\n",
 		"\nnova_health_journal_max_use_hosts: {hetzner-2: 2G, hetzner-3: 2G}\n",
 		"\nnova_health_managed_journal_max_use: 2G\n",
 		"+ nova_health_disk_clean_work_never }}",
@@ -107,5 +108,31 @@ func TestHealthDiskGuardWiring(t *testing.T) {
 	require.NoError(t, err)
 	for _, cmd := range []string{"rm ", "rmdir", "unlink", "-delete", "mv "} {
 		assert.NotContains(t, string(s), cmd, "nova-sites-keep removes nothing")
+	}
+}
+
+// The /dev/null guard (tasks/devnull.yml) is on every Linux machine of the health play and of the managed group, and a
+// /dev/null that is not the null device fails the run by name.
+func TestHealthDevnullGuardWiring(t *testing.T) {
+	t.Parallel()
+	d, err := os.ReadFile("roles/health/defaults/main.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(d), "\nnova_health_devnull_guard: true\n")
+	m, err := os.ReadFile("roles/health/tasks/main.yml")
+	require.NoError(t, err)
+	ms := string(m)
+	gate := strings.Index(ms, "ansible.builtin.meta: end_host")
+	require.Positive(t, gate)
+	assert.Greater(t, strings.Index(ms, "include_tasks: { file: devnull.yml"), gate, "Linux only")
+	assert.Contains(t, ms, "+ (health_devnull_wrong | default([]))\n")
+	g, err := os.ReadFile("roles/health/tasks/managed.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(g), "include_tasks: devnull.yml")
+	assert.Contains(t, string(g), "fail_msg: \"HEALTH FAIL {{ inventory_hostname }}: {{ health_devnull_wrong | join('; ') }}\"")
+	u, err := os.ReadFile("roles/health/tasks/devnull.yml")
+	require.NoError(t, err)
+	for _, want := range []string{"OnUnitActiveSec=60s", "ExecStart=/usr/local/sbin/nova-devnull-guard /dev/null", "DEVNULL_DRY: \"1\"",
+		"StandardInput=data", "LogLevelMax=notice", "'/dev/null is not the null device: '", "'/dev/null was put back: '", "-mmin -{{ nova_health_devnull_window_min | int }}"} {
+		assert.Contains(t, string(u), want)
 	}
 }

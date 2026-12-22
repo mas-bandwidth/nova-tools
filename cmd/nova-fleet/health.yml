@@ -102,10 +102,11 @@
         tasks_from: bus_page
       tags: [housekeeping, bus]
 
-# The managed group (roles -, no runners: the service boxes) gets none of the guards above (D13), only the journal's cap
+# The managed group (roles -, no runners: the service boxes) gets none of the guards above (D13), only the journal's cap, the
+# /dev/null guard (put back every minute, a heal is a HEALTH FAIL)
 # (nova_health_managed_journal_max_use; 2026-12-22: none was set on any of them) and, where Virtual Go's site builds are
 # kept, the list of builds that could go (a proposal: nothing is removed). roles/health/tasks/managed.yml.
-- name: the managed machines' journal cap, and the site builds' proposal
+- name: the managed machines' journal cap, /dev/null guard, and the site builds' proposal
   hosts: managed
   gather_facts: true
   gather_subset: [min]
