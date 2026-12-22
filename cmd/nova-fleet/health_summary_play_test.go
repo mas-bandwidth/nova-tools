@@ -20,7 +20,10 @@ func TestHealthPlayEndsWithTheSummaryForTheDash(t *testing.T) {
 		PostTasks []map[string]any `yaml:"post_tasks"`
 	}
 	require.NoError(t, yaml.Unmarshal(b, &plays))
-	require.Len(t, plays, 1)
+	// the second play is the managed group's journal cap and site builds proposal (roles/health/tasks/managed.yml), with no
+	// post_tasks: the first play's bus page still ends the workers' run
+	require.Len(t, plays, 2)
+	assert.Empty(t, plays[1].PostTasks)
 	post := plays[0].PostTasks
 	require.NotEmpty(t, post)
 	require.GreaterOrEqual(t, len(post), 3)

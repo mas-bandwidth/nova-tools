@@ -1,0 +1,35 @@
+---
+# health.yml's second play, the managed group (web, git-mas, crash, mail, models, uptime: service boxes this role does not
+# tune, D13): the journal's cap only, and on a box with Virtual Go's site builds, a proposal of which could go.
+- name: Linux only
+  ansible.builtin.meta: end_host
+  when: ansible_facts['system'] != 'Linux'
+
+- name: the journal, on disk and capped (journal.yml)
+  ansible.builtin.include_tasks: journal.yml
+  vars:
+    health_journal_max_use: "{{ nova_health_managed_journal_max_use }}"
+  when: nova_health_journal | bool
+
+# files/nova-sites-keep: the builds a symlink in nova_health_sites_links points at and the nova_health_sites_keep_newest
+# newest others are kept; each other one is a WOULD line. A proposal: the script removes nothing (the deploy owns them).
+- name: is there a site builds directory
+  ansible.builtin.stat: { path: "{{ nova_health_sites_dir }}" }
+  register: health_sites_dir
+
+- name: the site builds that could go (a proposal; nothing is removed)
+  ansible.builtin.script:
+    cmd: >-
+      nova-sites-keep {{ nova_health_sites_dir | quote }} {{ nova_health_sites_links | quote }}
+      {{ nova_health_sites_keep_newest | int }}
+    executable: /bin/bash
+  register: health_sites
+  become: true
+  changed_when: false
+  check_mode: false
+  when: health_sites_dir.stat.isdir | default(false)
+
+- name: the site builds' proposal
+  ansible.builtin.debug:
+    msg: "{{ health_sites.stdout_lines }}"
+  when: health_sites is not skipped

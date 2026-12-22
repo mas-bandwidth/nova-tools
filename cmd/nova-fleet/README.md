@@ -3171,12 +3171,55 @@ cache trim and the reserve capacity below.
   holds the Go build cache to `nova_health_disk_clean_gocache_max_gb` (20), oldest files first, the age stepping down from
   a day to `nova_health_disk_clean_pressed_min` and never below it: Go refreshes an entry it uses only past an hour, so a younger
   file may belong to a running build. A cache still over the cap there stays and says `CLEAN-OVER-CAP` at priority warning. A Go build cache anywhere under `nova_health_disk_clean_cache_roots` (`/var/tmp`, the home; found by Go's `trim.txt` and README, whatever the folder is called) loses its files unchanged for the same age. `DISK-WARN` is at 85% used (under 15% free).
+- `nova-disk-guard` every hour from `nova-disk-guard.timer`, as root, over every login (the clean above takes only its
+  own login's; 2026-12-22: AI logins' `/tmp` never aged, a 61G tmpfs on vision at 96%). Each section says one line per act
+  (`CLEAN`, `WOULD`, `KEEP-HELD`, `KEEP-BUSY`, `CLEAN-FAIL`) and a `GUARD-DONE` line, in the journal (`-t nova-disk-guard`).
+  A removal is done as the entry's owner (`setpriv`, no groups), never as root for another's tree: the entry is renamed
+  beside itself, looked at again (a process in it now: put back, `KEEP-HELD`), then removed.
+  - Scratch: a top-level entry of `/tmp` (2 days) or `/var/tmp` (14 days), whoever owns it, goes whole once nothing under it
+    changed (ctime). Kept: a `.keep` file at its top, a socket or FIFO under it, a mount, a symlink, any process working
+    in it, running from it, mapping it or holding a file of it open, and a name in `nova_health_disk_guard_never` (`tmp.conf`'s
+    `x` names, podman's run dirs and the work clean's fences, `emma-*`, `stella-*`, ...). This is the only age rule there:
+    `tmp.conf` leaves both unaged, since systemd-tmpfiles ages file by file into live trees. On a machine in
+    `nova_health_tmp_hold_hosts` the 2-day `/tmp` line is held: `tmp.conf` keeps the stock 10-day `/tmp` line and the guard
+    leaves `/tmp` alone (the per-login clean above runs there as before: its own entries, never a git repository);
+    `/var/tmp` is the guard's everywhere.
+  - ccache: every cache in a home (`~/.ccache`, or one holding `ccache.conf` or `0/stats` under `~/.cache`) gets `ccache -c`
+    as its owner with no `CCACHE_*` of anyone else's, so its own `max_size` holds (a job's larger `CCACHE_MAXSIZE` took one
+    to 17G of 5G).
+  - Runners: each GitHub runner of the machine with no job (no `Runner.Worker` of its `bin/`, nothing in its `_work`): each
+    thing in a workspace `_work/<repo>/` but its build trees unchanged 2 days, each child of `_work/<repo>/{v1,v2,fleet}-build`
+    unchanged 7 days, each of
+    `_work/_tool/*` and `_work/_actions/*` unchanged 14 days, a `_diag` file unchanged 7 days; a runner login of its own
+    (not the fleet login), while none of its runners has a job, its `~/.cache/*` and the `~/.rust-homes/*` of runners no
+    longer on the machine, unchanged 14 days. Forgejo runners are not judged.
+  - Alert: `/` or `/tmp` at `nova_health_disk_guard_warn_pct` (85) used: a `DISK-TOP` line at priority warning naming the
+    five largest directories (to depth 3 under `/`, 1 under any other mount) and their owners, in the journal, and in the
+    health run's output as `DISK-WARN-TOP`, which health-watch puts on the bus with its other `DISK-WARN` lines. The owning
+    AI is not messaged: a machine holds no bus login. At
+    `nova_health_disk_guard_hold_pct` (90) it holds the machine out of new CI work until every mount is under 85% again: the
+    health run takes `nova_health_disk_hold_labels` (`nexus-pr`, `nexus-pr-large`) off each of its GitHub runners whose
+    record gives one (`gh` on the control node, only with `GH_TOKEN` in its environment, and under `--check` only with
+    `-e nova_health_disk_hold_in_check=true`; else `WOULD-HOLD-LABELS`), keeping them first in
+    `/var/lib/nova-fleet/runner/disk-off/<runner>`, and puts back the first run after what the record still gives.
+  - Weekly, `nova-disk-guard-images.timer`: `podman image prune -a --filter until=168h` as `nova` and as each runner login
+    with a store (its runner unit's `XDG_RUNTIME_DIR`; a runner login only while none of its runners has a job), docker's
+    too where its daemon answers: images made over 7 days ago that no container, running or stopped, uses at that moment
+    (podman keeps no last-use time). An AI's own store is not touched.
+  - `-e nova_health_disk_guard_dry=true` runs the play's own copy with `DISK_GUARD_DRY=1` (under `--check` too) and prints
+    every `WOULD` line; nothing is removed.
+- The managed group (health.yml's second play, `roles/health/tasks/managed.yml`) gets the journal cap only
+  (`nova_health_managed_journal_max_use`, 2G) and, where `/var/www/virtualgo-sites` is, `nova-sites-keep`'s proposal: the
+  builds a symlink in `/var/www` points at (the live site, the alias rollback target) and the two newest others are kept,
+  every other is a `WOULD` line. Nothing is removed there.
 
 ```
 nova-fleet health --check --diff
 nova-fleet health
 journalctl -t nova-disk-report --since -1d        # the disk lines
 journalctl -t nova-disk-clean --since -1d         # what the clean removed
+journalctl -t nova-disk-guard --since -1d         # what the guard removed, DISK-TOP, DISK-HOLD
+nova-fleet health --check -- -e nova_health_disk_guard_dry=true   # every WOULD line now
 cat ~/Library/Logs/nova-go-cache-clean.log         # a Mac: what the trim removed
 ```
 
@@ -3265,7 +3308,18 @@ tail /Library/Logs/nova-files-watch.log            # a Mac: who held the files
 | `nova_health_disk_report`, `nova_health_disk_warn_pct`, `nova_health_disk_on_calendar` | `true`, `80`, every 6 hours | |
 | `nova_health_disk_clean`, `nova_health_disk_clean_dirs`, `nova_health_disk_clean_caches` | `true`, `/tmp`, `~/.cache/go-build` | |
 | `nova_health_disk_clean_age_min`, `nova_health_disk_clean_pressed_min`, `nova_health_disk_clean_on_calendar` | `2880`, `360`, hourly | minutes |
-| `nova_health_tmp_age` | `true` | `/etc/tmpfiles.d/tmp.conf` (`roles/health/files/tmp.conf`) over systemd's own: `/tmp` ages out at 2 days and `/var/tmp` at 14 (by every timestamp but a directory's atime, which the clean's hourly walk of `/var/tmp` refreshes; `/var/tmp/nova-reserve` never ages), everyone's entries, by `systemd-tmpfiles-clean.timer`; the `x` lines never age. An entry is skipped only while a process holds a BSD `flock` on it, never for being open; `--tags tmp-age` applies it alone; `false` removes it |
+| `nova_health_tmp_age` | `true` | `/etc/tmpfiles.d/tmp.conf` (`roles/health/templates/tmp.conf.j2`) over systemd's own, with the disk guard only: `/tmp` and `/var/tmp` made with their modes and aged by nothing there (the guard ages them); on a machine in `nova_health_tmp_hold_hosts`, `/tmp` keeps the stock 10 days. The `x` lines never age. `--tags tmp-age` applies it and the guard alone; `false` (or the guard off) removes it and the stock rule applies |
+| `nova_health_disk_guard`, `nova_health_disk_guard_on_calendar` | `true`, hourly | the disk guard; `false` turns it off and puts the stock tmpfiles rule back |
+| `nova_health_disk_guard_tmp_age_min`, `nova_health_disk_guard_var_tmp_age_min` | `2880`, `20160` | minutes: every login's `/tmp` and `/var/tmp` entries |
+| `nova_health_tmp_hold_hosts` | `[amd-1, amd-2, amd-3, intel]` | machines whose 2-day `/tmp` line is held: the stock 10-day tmpfiles line there, no guard sweep of `/tmp` |
+| `nova_health_disk_guard_never` | `tmp.conf`'s `x` names, podman's run dirs, `nova_health_disk_clean_work_never` | top-level names in `/tmp` and `/var/tmp` never aged |
+| `nova_health_disk_guard_ccache`, `nova_health_disk_guard_runners` | `true`, `true` | the ccache and runner sections |
+| `nova_health_disk_guard_work_age_min`, `_build_age_min`, `_cache_age_min`, `_diag_age_min`, `_build_dirs` | `2880`, `10080`, `20160`, `10080`, `[v1-build, v2-build, fleet-build]` | an idle runner's workspaces, build trees, tool and login caches, logs |
+| `nova_health_disk_guard_warn_pct`, `nova_health_disk_guard_hold_pct`, `nova_health_disk_guard_top`, `nova_health_disk_guard_mounts` | `85`, `90`, `5`, `[/, /tmp]` | `DISK-TOP` and the CI hold |
+| `nova_health_disk_hold_labels`, `nova_health_disk_hold_state_dir`, `nova_health_disk_hold_in_check` | `[nexus-pr, nexus-pr-large]`, `/var/lib/nova-fleet/runner/disk-off`, `false` | labels taken off a held machine's runners, where they are kept, and whether a `--check` run (health-watch) may act with `GH_TOKEN` |
+| `nova_health_disk_guard_images`, `_images_on_calendar`, `_image_age_h`, `_image_logins` | `true`, weekly, `168`, `[nova]` | the weekly image prune, per runner login and these |
+| `nova_health_journal_max_use_hosts`, `nova_health_managed_journal_max_use` | `{hetzner-2: 2G, hetzner-3: 2G}`, `2G` | the journal cap per machine over `nova_health_journal_max_use`, and on the managed group |
+| `nova_health_sites_dir`, `nova_health_sites_links`, `nova_health_sites_keep_newest` | `/var/www/virtualgo-sites`, `/var/www`, `2` | the site builds' proposal on a managed box |
 | `nova_health_files_watch`, `nova_health_files_watch_interval`, `nova_health_files_watch_max`, `nova_health_files_watch_top` | `true`, `10`, `50000`, `10` | a Mac; seconds, open files, processes |
 | `nova_health_housekeeping_status` | `~/.nexus/server/housekeeping.status` | the HOUSEKEEPING line's file; empty: not read |
 | `nova_health_summary_host`, `nova_health_summary_path` | empty, empty | where a whole run writes its per-machine summary for `nova-config dash --health`; either empty: none is written |

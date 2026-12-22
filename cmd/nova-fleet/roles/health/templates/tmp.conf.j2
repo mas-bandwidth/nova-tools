@@ -1,0 +1,26 @@
+# managed by nova-fleet (health.yml, roles/health/templates/tmp.conf.j2): replaces systemd's /usr/lib/tmpfiles.d/tmp.conf.
+# /tmp and /var/tmp are made with their modes and aged by nothing here: the hourly disk guard (nova-disk-guard, as root)
+# ages every login's top-level entries there, whole or not at all, and keeps one with a .keep, an open file, a socket or
+# a fenced name. systemd-tmpfiles ages file by file: it cut into live trees (the .git objects of repos kept on purpose,
+# 2026-12-21), and it never looks at open files or a .keep. On a machine in nova_health_tmp_hold_hosts the stock /tmp
+# line stays (10 days, file by file) and the guard leaves /tmp alone until the hold is lifted there.
+# x: the path and everything under it is never aged (here, and by the guard's fences).
+{% if inventory_hostname in nova_health_tmp_hold_hosts %}
+q /tmp 1777 root root 10d
+{% else %}
+q /tmp 1777 root root -
+{% endif %}
+q /var/tmp 1777 root root -
+x /tmp/systemd-private-*
+x /tmp/snap-private-tmp
+x /tmp/storage-run-*
+x /tmp/tmux-*
+x /tmp/.X11-unix
+x /tmp/.ICE-unix
+x /tmp/.XIM-unix
+x /tmp/.font-unix
+x /tmp/*.lock
+x /tmp/*.lck
+x /tmp/stella-runtime.*
+x /tmp/*-runtime.*
+x /var/tmp/nova-reserve

@@ -1,0 +1,37 @@
+#!/bin/bash
+# nova-sites-keep [sites] [links] [newest]: a proposal, never a removal (health.yml's managed play). Each deploy of the
+# Virtual Go site adds a build directory under sites (/var/www/virtualgo-sites, about 240M each) and nothing removes one.
+# Kept: every build a symlink directly in links (/var/www) points at (the live site, virtualgo.net, and the alias
+# rollback target, virtualgo-v20; a link into a build's subdirectory pins that build), and the newest others by mtime
+# (newest, 2; the deploy writes each build once, so its mtime is its deploy time). Every other build is named on a WOULD
+# line with its size, then one SITES line. This script has no removal in it: the deploy owns its builds.
+set -u
+SITES=${1:-/var/www/virtualgo-sites}
+LINKS=${2:-/var/www}
+NEWEST=${3:-2}
+[ -d "$SITES" ] || { echo "SITES none: $SITES is not a directory"; exit 0; }
+sites=$(realpath -e "$SITES") || exit 1
+declare -A pinned=()
+while IFS= read -r -d '' l; do
+  t=$(realpath -e "$l" 2>/dev/null) || continue
+  case "$t/" in "$sites"/*/*) ;; *) continue ;; esac
+  t="$sites/$(echo "${t#"$sites"/}" | cut -d/ -f1)" # a link into a build's subdirectory pins that build
+  pinned[$t]="${pinned[$t]:+${pinned[$t]},}$(basename "$l")"
+done < <(find "$LINKS" -mindepth 1 -maxdepth 1 -type l -print0 2>/dev/null)
+n=0 kept=0 would=0 kb_would=0 others=0
+while IFS=$'\t' read -r _ p; do
+  n=$((n + 1))
+  if [ -n "${pinned[$p]:-}" ]; then
+    echo "SITES-KEEP $p (linked: ${pinned[$p]})"
+    kept=$((kept + 1))
+  elif [ "$others" -lt "$NEWEST" ]; then
+    others=$((others + 1))
+    echo "SITES-KEEP $p (newest $others of $NEWEST)"
+    kept=$((kept + 1))
+  else
+    kb=$(du -sxk "$p" 2>/dev/null | cut -f1)
+    echo "WOULD $p ${kb:-0}KiB"
+    would=$((would + 1)) kb_would=$((kb_would + ${kb:-0}))
+  fi
+done < <(find "$sites" -mindepth 1 -maxdepth 1 -type d ! -type l -printf '%T@\t%p\n' 2>/dev/null | sort -rn)
+echo "SITES $(hostname -s) $sites: builds=$n keep=$kept would=$would ${kb_would}KiB (a proposal: nothing removed)"
