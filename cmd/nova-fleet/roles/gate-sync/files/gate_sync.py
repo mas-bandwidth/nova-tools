@@ -18,7 +18,7 @@
 #
 # Managed by nova-fleet (gate-sync.yml, roles/gate-sync) since 2026-12-19. A repo that fails for a reason that may pass
 # (Forgejo busy or restarting: ls-remote or push exits non-zero, an LFS call fails) is tried again after each of
-# RETRY_DELAYS seconds (the site file; default 5 30) in the same run, before the run counts it as not synced. A ref
+# RETRY_DELAYS seconds (the site file; default 5,30) in the same run, before the run counts it as not synced. A ref
 # Forgejo refused ('!', branch protection) is not retried: that is the reconcile's 'protect lift'. Each drain and
 # reconcile writes STATUS_DIR/status-<cmd>.json (when it ran, which repos it left unsynced), which gate-sync-watch
 # reads to say, through Gatus, whether pushes still reach Forgejo.
@@ -116,8 +116,9 @@ def unsynced_heads(gate, forge_after):
 
 
 def retry_delays(conf):
-    """The site file's RETRY_DELAYS ('5 30': seconds before each retry of a repo that failed for a reason that may
-    pass) -> a tuple of non-negative ints, at most 5 of them, each at most 600; missing or malformed -> the default."""
+    """The site file's RETRY_DELAYS ('5,30', one shell word: seconds before each retry of a repo that failed for a
+    reason that may pass) -> a tuple of non-negative ints, at most 5 of them, each at most 600; missing or malformed
+    -> the default."""
     raw = conf.get("RETRY_DELAYS")
     if raw is None:
         return DEFAULT_RETRY_DELAYS

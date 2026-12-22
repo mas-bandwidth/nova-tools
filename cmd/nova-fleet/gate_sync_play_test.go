@@ -107,3 +107,26 @@ func TestGateSyncWatchUnitIsReadOnly(t *testing.T) {
 	}
 	assert.NotContains(t, svc, "ReadWritePaths")
 }
+
+// TestGateSyncConfIsShellWords: prep and protect source /etc/gate-sync.conf in bash (set -e), so each assignment's
+// value is one shell word or quoted. 2026-12-19 20:24Z the play wrote "RETRY_DELAYS=5 30": bash ran "30" as a command
+// (exit 127) and every reconcile failed on git-mas and git-robot until 12-22.
+func TestGateSyncConfIsShellWords(t *testing.T) {
+	t.Parallel()
+	expr := regexp.MustCompile(`\{\{[^}]*\}\}`)
+	assign := regexp.MustCompile(`^[A-Z_][A-Z0-9_]*=`)
+	for _, l := range strings.Split(gateSyncFile(t, "templates/gate-sync.conf.j2"), "\n") {
+		if strings.HasPrefix(l, "#") || strings.TrimSpace(l) == "" {
+			continue
+		}
+		require.Regexp(t, assign, l, "only assignments in the site file")
+		v := l[strings.Index(l, "=")+1:]
+		if strings.HasPrefix(v, `"`) && strings.HasSuffix(v, `"`) {
+			continue
+		}
+		for _, e := range expr.FindAllString(v, -1) {
+			assert.NotRegexp(t, `join\(\s*['"][^'"]*\s[^'"]*['"]\s*\)`, e, "%q: a join with whitespace, unquoted", l)
+		}
+		assert.NotRegexp(t, `\s`, expr.ReplaceAllString(v, "X"), "%q: whitespace in an unquoted value", l)
+	}
+}
