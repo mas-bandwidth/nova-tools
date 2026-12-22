@@ -136,6 +136,7 @@ class Retries(unittest.TestCase):
         self.assertEqual(gs.retry_delays({}), (5, 30))
         self.assertEqual(gs.retry_delays({"RETRY_DELAYS": "2 10 60"}), (2, 10, 60))
         self.assertEqual(gs.retry_delays({"RETRY_DELAYS": "5,30"}), (5, 30), "the template's form: one shell word")
+        self.assertEqual(gs.retry_delays({"RETRY_DELAYS": "2,10,60"}), (2, 10, 60), "commas, not the default")
         self.assertEqual(gs.retry_delays({"RETRY_DELAYS": ""}), ())
         for bad in ("x", "-1", "601", "1 2 3 4 5 6"):
             self.assertEqual(gs.retry_delays({"RETRY_DELAYS": bad}), (5, 30), bad)
