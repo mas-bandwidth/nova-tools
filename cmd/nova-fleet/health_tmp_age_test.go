@@ -123,14 +123,15 @@ func TestHealthDevnullGuardWiring(t *testing.T) {
 	gate := strings.Index(ms, "ansible.builtin.meta: end_host")
 	require.Positive(t, gate)
 	assert.Greater(t, strings.Index(ms, "include_tasks: { file: devnull.yml"), gate, "Linux only")
-	assert.Contains(t, ms, "'/dev/null is not the null device: '")
+	assert.Contains(t, ms, "+ (health_devnull_wrong | default([]))\n")
 	g, err := os.ReadFile("roles/health/tasks/managed.yml")
 	require.NoError(t, err)
 	assert.Contains(t, string(g), "include_tasks: devnull.yml")
-	assert.Contains(t, string(g), "HEALTH FAIL {{ inventory_hostname }}: /dev/null is not the null device")
+	assert.Contains(t, string(g), "fail_msg: \"HEALTH FAIL {{ inventory_hostname }}: {{ health_devnull_wrong | join('; ') }}\"")
 	u, err := os.ReadFile("roles/health/tasks/devnull.yml")
 	require.NoError(t, err)
-	for _, want := range []string{"OnUnitActiveSec=60s", "ExecStart=/usr/local/sbin/nova-devnull-guard /dev/null", "DEVNULL_DRY: \"1\"", "check_mode: false"} {
+	for _, want := range []string{"OnUnitActiveSec=60s", "ExecStart=/usr/local/sbin/nova-devnull-guard /dev/null", "DEVNULL_DRY: \"1\"",
+		"StandardInput=data", "LogLevelMax=notice", "'/dev/null is not the null device: '", "'/dev/null was put back: '", "-mmin -{{ nova_health_devnull_window_min | int }}"} {
 		assert.Contains(t, string(u), want)
 	}
 }

@@ -15,12 +15,6 @@
 - name: /dev/null is the null device, root:root 0666 (devnull.yml)
   ansible.builtin.include_tasks: devnull.yml
 
-- name: /dev/null is the null device
-  ansible.builtin.assert:
-    that: (health_devnull.stdout | default('DEVNULL ok') | trim) is match('^DEVNULL ok')
-    fail_msg: "HEALTH FAIL {{ inventory_hostname }}: /dev/null is not the null device: {{ health_devnull.stdout | default('') | trim }} (nova-devnull-guard puts it back within a minute)"
-    quiet: true
-
 # files/nova-sites-keep: the builds a symlink in nova_health_sites_links points at and the nova_health_sites_keep_newest
 # newest others are kept; each other one is a WOULD line. A proposal: the script removes nothing (the deploy owns them).
 - name: is there a site builds directory
@@ -43,3 +37,9 @@
   ansible.builtin.debug:
     msg: "{{ health_sites.stdout_lines }}"
   when: health_sites is not skipped
+
+- name: /dev/null is the null device, and was not put back lately (devnull.yml)
+  ansible.builtin.assert:
+    that: health_devnull_wrong | default([]) | length == 0
+    fail_msg: "HEALTH FAIL {{ inventory_hostname }}: {{ health_devnull_wrong | join('; ') }}"
+    quiet: true

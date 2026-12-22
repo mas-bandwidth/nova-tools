@@ -3210,8 +3210,11 @@ cache trim and the reserve capacity below.
     every `WOULD` line; nothing is removed.
 - `nova-devnull-guard` every minute from `nova-devnull-guard.timer`, as root, on every Linux machine (the managed group too):
   /dev/null must be the character device 1,3, root:root 0666. A wrong owner or mode is put back; anything else at the path
-  is replaced by a new node renamed over it. Each repair is a `DEVNULL-HEALED` line at priority warning
-  (`journalctl -t nova-devnull-guard`), and a run that finds it wrong fails by name. git-robot, 2026-12-22 17:09Z: a root
+  (missing, or a regular file) is replaced by a new node renamed over it; a directory or link is a `DEVNULL-FAIL` left for a
+  person. It reads numbers (mode bits, device, uid:gid), never stat's words, and only says so in a user namespace. Each repair
+  is a `DEVNULL-HEALED` line at priority warning (`journalctl -t nova-devnull-guard`), kept in
+  `/var/lib/nova-devnull-guard/last-heal`: a run that finds /dev/null wrong, or a heal within
+  `nova_health_devnull_window_min` (120), fails by name, so health-watch reports it. git-robot, 2026-12-22 17:09Z: a root
   `cp -p <forgejo.db> /dev/null` gave it forgejo:forgejo 0644, and every git-over-ssh failed until it was put back by hand.
   `nova_health_devnull_guard` (`true`) turns it off.
 - The managed group (health.yml's second play, `roles/health/tasks/managed.yml`) gets the journal cap

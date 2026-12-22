@@ -921,9 +921,8 @@
           + (['kernel.panic is not ' ~ nova_health_panic_reboot] if ((nova_health_panic_reboot | int) > 0 and ('panic=' ~ nova_health_panic_reboot ~ ' ') not in hs) else [])
           + (['ssh sessions not killable (OOMScoreAdjust is not 0)'] if (nova_health_ssh_killable | bool and health_ssh_unit.rc | default(1) == 0 and 'ssh_oom=0 ' not in hs) else [])
           + (['the user slice has no MemoryMax'] if ((nova_health_user_memory_max_pct | int) > 0 and 'slice_max=infinity' in hs) else [])))
-       + (health_sshd.stdout_lines | default([]))
-       + ([] if (health_devnull.stdout | default('DEVNULL ok') | trim) is match('^DEVNULL ok')
-          else ['/dev/null is not the null device: ' ~ (health_devnull.stdout | default('') | trim) ~ ' (nova-devnull-guard puts it back within a minute)']) }}
+       + (health_devnull_wrong | default([]))
+       + (health_sshd.stdout_lines | default([])) }}
 
 - name: the machine is healthy
   ansible.builtin.assert:

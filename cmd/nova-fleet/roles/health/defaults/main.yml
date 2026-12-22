@@ -113,6 +113,7 @@ nova_health_disk_hold_state_dir: /var/lib/nova-fleet/runner/disk-off
 # /dev/null checked and put back every minute (files/nova-devnull-guard, tasks/devnull.yml) on every Linux machine, the
 # managed group too; anything but the null device, root:root 0666, fails the run by name. false: not installed or read.
 nova_health_devnull_guard: true
+nova_health_devnull_window_min: 120   # a heal this recent fails the run (health-watch runs hourly)
 
 # The journal's cap on the machines named here, over nova_health_journal_max_use (2026-12-22: hetzner-2 and -3 had none),
 # and on the managed group (health.yml's second play: journal and the site builds' proposal only).
