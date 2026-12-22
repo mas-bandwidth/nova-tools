@@ -9,6 +9,11 @@
 - name: The enrolled configuration, its cache server, labels and capacity
   ansible.builtin.include_tasks: config.yml
 
+# A changed configuration owes a restart from here on, whatever ends this run: recorded before any other step can fail
+- name: Record the restart a changed configuration owes
+  ansible.builtin.include_tasks: restart-pending.yml
+  when: not ansible_check_mode and fj_config_file is changed
+
 - name: Make the dedicated service account when it is absent
   become: true
   ansible.builtin.user:
@@ -62,6 +67,10 @@
     mode: "0644"
   register: fj_service
 
+- name: Record the restart a changed unit owes
+  ansible.builtin.include_tasks: restart-pending.yml
+  when: not ansible_check_mode and fj_service is changed
+
 # The kit's layer-3 drop-in set the executable and the per-commit limit; the unit above holds both now
 - name: Remove the kit's drop-in, folded into the unit
   become: true
@@ -70,6 +79,10 @@
     state: absent
   register: fj_dropin
   when: forgejo_runner_kit
+
+- name: Record the restart a removed drop-in owes
+  ansible.builtin.include_tasks: restart-pending.yml
+  when: not ansible_check_mode and fj_dropin | default({}) is changed
 
 # Check mode does not create the unit. Asking systemd to enable it would
 # fail on a new host. A normal run never interrupts an existing job.
@@ -83,13 +96,26 @@
   register: fj_started
   when: not ansible_check_mode or not fj_service.changed
 
+# Owed by this run or by an earlier one that never got to restart (the runner was busy throughout, or the run ended)
+- name: Is a restart owed
+  become: true
+  ansible.builtin.stat:
+    path: "{{ forgejo_runner_restart_dir }}/{{ fj_unit }}.restart-pending"
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: fj_pending
+
 # A running runner reads its configuration only at start (LoadCredential), so a changed configuration (cache, labels,
 # capacity) or unit (its delegation and PATH take effect only at start; daemon-reload above has already put its memory
 # limits on the running unit) restarts it, and only when its unit runs no job: no process in its cgroup or any cgroup
 # under it (each job's) but the runner itself (a host-executor job's steps are its children), seen three times 5 s
 # apart. The runner then stops taking tasks at SIGTERM
-# and gives a job that started in between shutdown_timeout to end. Still busy after the retries: the run fails and the
-# runner is left running.
+# and gives a job that started in between shutdown_timeout to end. Still busy after the retries: the run fails, the
+# runner is left running, and the restart stays owed (restart-pending.yml): the next run tries again. Only a restart
+# that systemctl reports done clears it. An owed restart is done even when this run started the unit (a start that may
+# only have enabled a running runner): an extra restart of an idle runner costs seconds, a lost one leaves it on old
+# settings.
 - name: Restart the runner for its new configuration once it runs no job
   become: true
   ansible.builtin.shell: |
@@ -106,8 +132,11 @@
       [ "$i" = 3 ] || sleep 5
     done
     systemctl restart "$unit"
+    rm -f "$FJ_PENDING"
     echo RESTARTED
   args: { executable: /bin/sh }
+  environment:
+    FJ_PENDING: "{{ forgejo_runner_restart_dir }}/{{ fj_unit }}.restart-pending"
   register: fj_restart
   until: fj_restart.stdout == 'RESTARTED'
   retries: "{{ forgejo_runner_idle_retries }}"
@@ -115,8 +144,8 @@
   changed_when: fj_restart.stdout == 'RESTARTED'
   failed_when: fj_restart.rc != 0 or fj_restart.stdout != 'RESTARTED'
   when: >-
-    not ansible_check_mode and fj_started is not changed
-    and (fj_config_file is changed or fj_service is changed or fj_dropin | default({}) is changed)
+    not ansible_check_mode and (fj_pending.stat.exists
+    or (fj_started is not changed and (fj_config_file is changed or fj_service is changed or fj_dropin | default({}) is changed)))
 
 - name: Report the instance and the next verification
   ansible.builtin.debug:

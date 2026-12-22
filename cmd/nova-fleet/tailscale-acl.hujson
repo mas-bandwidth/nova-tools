@@ -12,9 +12,12 @@
 	//   tag:git-robot, tag:git-mas  which git host (per-org caches and forges)
 	//   tag:monitor  the monitoring host: Prometheus, Loki, the sprint dashboard
 	//   tag:inky     a runner that serves inky to the sprint workers
-	//   tag:ci-runner  a robothub CI runner (spot-ci-*, amd-1/2/3), beside its tag:runner: the only writers of the
-	//                  shared ccache (2026-12-19). Never on a bench or sprint worker: those run code other AIs wrote,
-	//                  and a cache writer can poison objects that CI links in. Set by the minted key or the API only.
+	//   tag:ci-runner  a robothub CI runner (spot-ci-*, amd-1/2/3, hetzner-1, vision, intel), beside its tag:runner:
+	//                  the only writers of the shared ccache (2026-12-19). Never on a spot bench or a host with a root
+	//                  sprint worker: those run code other AIs wrote, as root, and a cache writer can poison objects
+	//                  that CI links in. Set by the minted key or the API only. The tag is the machine's: on
+	//                  amd-1/2/3, hetzner-1, vision and intel every login reaches the store, not only the runner's
+	//                  (a per-login fence on :8099 there is owed, 2026-12-22).
 	//   tag:web-publish  the web host: its deploy fetch from git-mas (sovereign web/deploy.yml: one read-only key,
 	//                    sovereign alone, by git-gate). Its publish sshd (:2201) was retired 2026-12-17.
 	//   tag:cofounders   a host the cofounders' group reaches whole (hetzner1, hetzner2; git-robot by tag:git-robot)
