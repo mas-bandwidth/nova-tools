@@ -1774,9 +1774,11 @@ another night. Waiting for a build slot never extends the deadline. The watchdog
 hook that fails) ends its `Runner.Worker` with `kill -9`, so its `always()` steps cannot run, and that kill also takes the
 "Set up runner" step's log: GitHub shows the step with no log and no annotation. So the refusal is said where it
 can still be read: the hook prints its `::error::CI rule: ...` line, then waits `NOVA_CI_REFUSE_PAUSE` seconds
-(default 3 in a runner) so the runner can post that annotation before the kill. It also appends one line to
-`<runner>/.nova-ci-rules/state/refused.log` and to the system log (`logger -t nova-ci-rules`: the journal on Linux, the
-unified log on macOS): `<UTC time> refused repo= run=<id>/<attempt> job= event= ref= workflow=: <why>`. The refusal
+(default 3 in a runner, 30 at most; the runner's service sets it, a job cannot) so the runner can post that annotation
+before the kill. A signal that ends the hook during the pause kills the worker first. It also appends one line,
+printable characters only (any other byte a `?`), to `<runner>/.nova-ci-rules/state/refused.log` (its last 1000 lines
+kept) and to the system log (`logger -t nova-ci-rules`: the journal on Linux, the unified log on macOS):
+`<UTC time> refused repo= run=<id>/<attempt> job= event= ref= workflow=: <why>`. The refusal
 itself, its exit code and the kill are unchanged. On 12-18..12-22 main's nexus nightly was refused every night (its
 GitHub `schedule` arrived at 15:00-19:00Z, outside the window) with nothing on GitHub to say why.
 

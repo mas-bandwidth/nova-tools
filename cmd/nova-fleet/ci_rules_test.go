@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -813,5 +814,63 @@ func TestCIRulesRefusalPausesBeforeTheKill(t *testing.T) {
 		assert.Equal(t, 1, code, "%s: %s", sh.name, out)
 		assert.GreaterOrEqual(t, time.Since(start), time.Second, "%s: the kill waits NOVA_CI_REFUSE_PAUSE", sh.name)
 		assert.Error(t, w.Wait(), "%s: the refusal still ends Runner.Worker", sh.name)
+	}
+}
+
+// The refusal line is one line of printable text whatever the job's names carry (a workflow ref with a newline or an
+// escape), so a job cannot forge a second line in state/refused.log or the system log.
+func TestCIRulesRefusalLineIsSanitised(t *testing.T) {
+	for _, sh := range ciShells(t) {
+		if sh.ext != ".sh" {
+			continue
+		}
+		dir := ciCopy(t, "")
+		code, out := ciRun(t, sh, dir, "", []string{
+			"GITHUB_EVENT_NAME=push", "GITHUB_REF=refs/heads/card/x", "NOVA_CI_CHAIN_JOB_STARTED=",
+			"GITHUB_WORKFLOW_REF=o/r/.github/workflows/a.yml\n2026-01-01T00:00:00Z refused forged\x1b[31m@refs/heads/main",
+		}, "started")
+		assert.Equal(t, 1, code, "%s: %s", sh.name, out)
+		b, err := os.ReadFile(filepath.Join(dir, "state", "refused.log"))
+		require.NoError(t, err)
+		lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+		require.Len(t, lines, 1, "%s: one refusal is one line: %q", sh.name, b)
+		assert.Contains(t, lines[0], "workflow=o/r/.github/workflows/a.yml?2026-01-01T00:00:00Z refused forged?[31m@refs/heads/main: push CI runs only on")
+	}
+}
+
+// A signal that ends the hook during the pause still kills Runner.Worker first (else the refused job's always() steps
+// would run), and is taken at once rather than after the pause.
+func TestCIRulesRefusalSignalDuringThePauseKillsTheWorker(t *testing.T) {
+	for _, sh := range ciShells(t) {
+		if sh.ext != ".sh" {
+			continue
+		}
+		dir := ciCopy(t, "")
+		w := exec.Command("sleep", "60")
+		require.NoError(t, w.Start())
+		t.Cleanup(func() { _ = w.Process.Kill(); _ = w.Wait() })
+		argv := sh.argv(filepath.Join(dir, "nova-ci-rules"+sh.ext), "started")
+		hook := exec.Command(argv[0], argv[1:]...)
+		hook.Env = append(os.Environ(), "GITHUB_WORKSPACE=", "GITHUB_EVENT_PATH=", "GITHUB_WORKFLOW_REF=",
+			"GITHUB_EVENT_NAME=push", "GITHUB_REF=refs/heads/card/x", "NOVA_CI_CHAIN_JOB_STARTED=",
+			"NOVA_CI_WORKER_PID="+strconv.Itoa(w.Process.Pid), "NOVA_CI_REFUSE_PAUSE=20")
+		require.NoError(t, hook.Start())
+		// the pause has begun once the refusal is recorded
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			if _, err := os.Stat(filepath.Join(dir, "state", "refused.log")); err == nil {
+				break
+			}
+			require.True(t, time.Now().Before(deadline), "%s: no refusal recorded", sh.name)
+			time.Sleep(50 * time.Millisecond)
+		}
+		time.Sleep(300 * time.Millisecond)
+		start := time.Now()
+		require.NoError(t, hook.Process.Signal(syscall.SIGTERM))
+		err := hook.Wait()
+		assert.Less(t, time.Since(start), 5*time.Second, "%s: the signal is taken at once, not after the pause", sh.name)
+		var ee *exec.ExitError
+		require.ErrorAs(t, err, &ee, "%s: the hook exits non-zero", sh.name)
+		assert.Error(t, w.Wait(), "%s: Runner.Worker is killed even when the hook is signalled during the pause", sh.name)
 	}
 }
