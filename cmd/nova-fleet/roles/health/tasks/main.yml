@@ -503,13 +503,13 @@
     group: root
   become: true
   when: nova_health_tmp_age | bool and nova_health_disk_guard | bool
-  tags: [tmp-age]
+  tags: [tmp-age, disk-guard]
 
 - name: the stock /tmp age rule again (nova_health_tmp_age or nova_health_disk_guard false)
   ansible.builtin.file: { path: /etc/tmpfiles.d/tmp.conf, state: absent }
   become: true
   when: not (nova_health_tmp_age | bool and nova_health_disk_guard | bool)
-  tags: [tmp-age]
+  tags: [tmp-age, disk-guard]
 
 # ---- the disk guard: every login's scratch, ccache caps, idle runners' trees, who fills a disk, images ----
 # files/nova-disk-guard as root, hourly (scratch ccache runners alert) and weekly (images); the defaults say what each
@@ -635,6 +635,12 @@
   loop: [nova-disk-guard.timer, nova-disk-guard-images.timer]
   become: true
   failed_when: false
+  when: not (nova_health_disk_guard | bool)
+  tags: [tmp-age, disk-guard]
+
+- name: the guard's state, gone with it (a CI hold left would never lift; the labels go back below)
+  ansible.builtin.file: { path: /var/lib/nova-disk-guard, state: absent }
+  become: true
   when: not (nova_health_disk_guard | bool)
   tags: [tmp-age, disk-guard]
 
@@ -834,7 +840,8 @@
 # Who fills a disk (the disk guard's DISK-TOP lines, written hourly at nova_health_disk_guard_warn_pct of / or /tmp, root's)
 # and whether it holds the machine out of new CI work (ci-hold, at nova_health_disk_guard_hold_pct until under the warn
 # line). The owning AI is not messaged from here: a machine holds no bus login, and the control node's bus read cannot
-# send as anyone, so the names are in the journal (nova-disk-guard, priority warning) and in this run's output.
+# send as anyone. The names are in the journal (nova-disk-guard, priority warning) and in this run's output as
+# DISK-WARN-TOP and DISK-WARN-HOLD lines, which the hourly health-watch puts on the bus with its other DISK-WARN lines.
 - name: the disk guard's state (who fills a disk, the CI hold)
   ansible.builtin.shell: |
     s=/var/lib/nova-disk-guard
@@ -850,15 +857,15 @@
 
 - name: who fills the disk
   ansible.builtin.debug:
-    msg: "{{ health_guard_state.stdout_lines | select('match', '^TOP ') | map('regex_replace', '^TOP ', '') | list
-      + (['DISK-HOLD ' ~ inventory_hostname ~ ': out of new CI work (labels ' ~ nova_health_disk_hold_labels | join(',') ~ ')']
+    msg: "{{ health_guard_state.stdout_lines | select('match', '^TOP ') | map('regex_replace', '^TOP ', '') | map('regex_replace', '^DISK-TOP ', 'DISK-WARN-TOP ') | list
+      + (['DISK-WARN-HOLD ' ~ inventory_hostname ~ ': out of new CI work (labels ' ~ nova_health_disk_hold_labels | join(',') ~ ')']
          if 'HOLD' in health_guard_state.stdout_lines | default([]) else []) }}"
   when: nova_health_disk_guard | bool and health_guard_state.stdout_lines | default([]) | select('match', '^(TOP |HOLD$)') | list | length > 0
   tags: [disk-guard]
 
 - name: the CI hold, on GitHub (disk_hold.yml)
   ansible.builtin.include_tasks: { file: disk_hold.yml, apply: { tags: [disk-guard] } }
-  when: nova_health_disk_guard | bool and nova_health_disk_hold_labels | length > 0
+  when: nova_health_disk_hold_labels | length > 0   # also with the guard off: labels it took go back
   tags: [disk-guard]
 
 # An Intel 700-series NIC (X710, XL710, XXV710, X722) runs the in-tree i40e: AF_XDP zero copy is the mode, and Intel's

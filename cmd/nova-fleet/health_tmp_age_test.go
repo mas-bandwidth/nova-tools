@@ -48,7 +48,7 @@ func TestHealthTmpAgeRuleIsExactlyTheseLines(t *testing.T) {
 	tasks, err := os.ReadFile("roles/health/tasks/main.yml")
 	require.NoError(t, err)
 	s := string(tasks)
-	for _, want := range []string{"src: tmp.conf.j2", "dest: /etc/tmpfiles.d/tmp.conf", "tags: [tmp-age]",
+	for _, want := range []string{"src: tmp.conf.j2", "dest: /etc/tmpfiles.d/tmp.conf", "tags: [tmp-age, disk-guard]",
 		"when: nova_health_tmp_age | bool and nova_health_disk_guard | bool"} {
 		assert.Contains(t, s, want)
 	}
@@ -75,7 +75,8 @@ func TestHealthDiskGuardWiring(t *testing.T) {
 		"\nnova_health_disk_guard_var_tmp_age_min: 20160 ",
 		"\nnova_health_disk_guard_warn_pct: 85\n",
 		"\nnova_health_disk_guard_hold_pct: 90\n",
-		"\nnova_health_disk_hold_labels: [nexus-pr]\n",
+		"\nnova_health_disk_hold_labels: [nexus-pr, nexus-pr-large]\n",
+		"\nnova_health_disk_hold_in_check: false\n",
 		"\nnova_health_journal_max_use_hosts: {hetzner-2: 2G, hetzner-3: 2G}\n",
 		"\nnova_health_managed_journal_max_use: 2G\n",
 		"+ nova_health_disk_clean_work_never }}",
@@ -95,7 +96,9 @@ func TestHealthDiskGuardWiring(t *testing.T) {
 	require.NoError(t, err)
 	hs := string(h)
 	assert.Contains(t, hs, "lookup('env', 'GH_TOKEN') | length > 0", "GitHub only with a token, never a keychain login")
-	assert.Equal(t, 2, strings.Count(hs, "when: not ansible_check_mode and health_hold_gh | bool"), "both GitHub writes skip --check")
+	assert.Contains(t, hs, "and (not ansible_check_mode or nova_health_disk_hold_in_check | default(false) | bool)", "--check acts only when asked")
+	assert.Equal(t, 3, strings.Count(hs, "  when: health_hold_act | bool and health_hold_"), "the record dir and both GitHub writes need the token and the check rule")
+	assert.Less(t, strings.Index(hs, "kept on the machine first"), strings.Index(hs, "the hold labels, off on GitHub"), "the record before the labels go")
 	p, err := os.ReadFile("health.yml")
 	require.NoError(t, err)
 	assert.Contains(t, string(p), "  hosts: managed\n")

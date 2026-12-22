@@ -2,7 +2,8 @@
 # nova-sites-keep [sites] [links] [newest]: a proposal, never a removal (health.yml's managed play). Each deploy of the
 # Virtual Go site adds a build directory under sites (/var/www/virtualgo-sites, about 240M each) and nothing removes one.
 # Kept: every build a symlink directly in links (/var/www) points at (the live site, virtualgo.net, and the alias
-# rollback target, virtualgo-v20), and the newest others by mtime (newest, 2). Every other build is named on a WOULD
+# rollback target, virtualgo-v20; a link into a build's subdirectory pins that build), and the newest others by mtime
+# (newest, 2; the deploy writes each build once, so its mtime is its deploy time). Every other build is named on a WOULD
 # line with its size, then one SITES line. This script has no removal in it: the deploy owns its builds.
 set -u
 SITES=${1:-/var/www/virtualgo-sites}
@@ -13,7 +14,8 @@ sites=$(realpath -e "$SITES") || exit 1
 declare -A pinned=()
 while IFS= read -r -d '' l; do
   t=$(realpath -e "$l" 2>/dev/null) || continue
-  [ "$(dirname "$t")" = "$sites" ] || continue
+  case "$t/" in "$sites"/*/*) ;; *) continue ;; esac
+  t="$sites/$(echo "${t#"$sites"/}" | cut -d/ -f1)" # a link into a build's subdirectory pins that build
   pinned[$t]="${pinned[$t]:+${pinned[$t]},}$(basename "$l")"
 done < <(find "$LINKS" -mindepth 1 -maxdepth 1 -type l -print0 2>/dev/null)
 n=0 kept=0 would=0 kb_would=0 others=0

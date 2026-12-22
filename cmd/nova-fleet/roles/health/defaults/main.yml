@@ -67,8 +67,8 @@ nova_health_tmp_age: true
 #   - every login's /tmp and /var/tmp: a top-level entry unchanged (ctime, the whole tree) for the age goes whole, unless
 #     it holds a .keep at its top, a socket or FIFO, or a process works in it, runs from it, maps it or holds a file of it
 #     open, or its name is a fence (nova_health_disk_guard_never). The 2-day /tmp line is held on the machines named in
-#     nova_health_tmp_hold_hosts: their /tmp ages at nova_health_tmp_hold_age_min (the stock 10 days) until the hold is
-#     lifted there (2026-12-21: amd-3's /tmp/stella-top.*, intel's tmp.* waiting on their owner).
+#     nova_health_tmp_hold_hosts: tmp.conf keeps the stock 10-day /tmp line there (file by file) and the guard leaves
+#     their /tmp alone until the hold is lifted there (2026-12-21: amd-3's /tmp/stella-top.*, intel's tmp.* waiting on their owner).
 #   - each ccache in a home cleaned to its own max_size, as its owner (`ccache -c`, nothing of the caller's CCACHE_*).
 #   - each GitHub runner with no job: finished workspaces, nexus's build trees, tool caches, old logs; a runner login's
 #     own .cache and stale rust homes (README, "health").
@@ -82,11 +82,10 @@ nova_health_disk_guard_on_calendar: hourly
 nova_health_disk_guard_tmp_age_min: 2880        # /tmp: 2 days
 nova_health_disk_guard_var_tmp_age_min: 20160   # /var/tmp: 14 days (nova-tools #6811)
 nova_health_tmp_hold_hosts: [amd-1, amd-2, amd-3, intel]
-nova_health_tmp_hold_age_min: 14400             # the stock 10 days, file by file before; whole entries now
 # never aged by name, at the top of /tmp or /var/tmp: what tmp.conf's x lines name, and the work clean's fences
 nova_health_disk_guard_never: >-
   {{ ['systemd-private-*', 'snap-private-tmp', 'storage-run-*', 'podman-run-*', 'containers-user-*', 'tmux-*', 'ssh-*',
-      '.X11-unix', '.ICE-unix', '.XIM-unix', '.font-unix', '*.lock', '*.lck', '*-runtime.*', 'nova-reserve']
+      '.X11-unix', '.ICE-unix', '.XIM-unix', '.font-unix', 'lost+found', '*.lock', '*.lck', '*-runtime.*', 'nova-reserve']
      + nova_health_disk_clean_work_never }}
 nova_health_disk_guard_ccache: true
 nova_health_disk_guard_runners: true
@@ -106,7 +105,9 @@ nova_health_disk_guard_image_logins: [nova]
 # the labels a machine's GitHub runners lose while its disk is over the hold line (custom labels its record's
 # runner_scopes give it); kept in github_runner_state_dir's disk-off/<runner> on the machine and put back under the warn
 # line. Without GH_TOKEN in the control node's environment the run says what it would do and changes nothing on GitHub.
-nova_health_disk_hold_labels: [nexus-pr]
+nova_health_disk_hold_labels: [nexus-pr, nexus-pr-large]
+# The hourly health-watch runs --check: true lets such a run (with GH_TOKEN) hold and release the labels.
+nova_health_disk_hold_in_check: false
 nova_health_disk_hold_state_dir: /var/lib/nova-fleet/runner/disk-off
 
 # The journal's cap on the machines named here, over nova_health_journal_max_use (2026-12-22: hetzner-2 and -3 had none),

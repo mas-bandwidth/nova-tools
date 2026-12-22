@@ -62,17 +62,34 @@ pw_of() { # the passwd database, or DISK_GUARD_PASSWD (a file of its shape, for 
   else getent passwd ${1:+"$1"}; fi
 }
 held=$(mktemp) || exit 1
+binds=$(mktemp) || exit 1
 args=$(mktemp) || exit 1
-trap 'rm -f "$held" "$args"' EXIT
+trap 'rm -f "$held" "$binds" "$args"' EXIT
 snap_at=-100
-snapshot() { # what every process works in, runs from, is rooted in, maps and holds open; and every argument it was given
+# What every process works in, runs from, is rooted in, maps and holds open, and every argument it was given. A process
+# in another mount namespace (a container, a unit with PrivateTmp or BindPaths) names its paths as it sees them, so
+# each bind mount it has whose source is not where it is mounted is listed by that source on the host: the host mount
+# point of the same device plus the mount's root (a container's -v /tmp/data:/data holds /tmp/data). A runner's own binds
+# (its _work/_tmp as /tmp) are such sources, so they hold an entry but never make a runner busy (linked only).
+snapshot() {
   snap_at=$SECONDS
   { find "$PROC"/[0-9]*/cwd "$PROC"/[0-9]*/exe "$PROC"/[0-9]*/root "$PROC"/[0-9]*/fd -maxdepth 1 -type l -printf '%l\n'
     cat "$PROC"/[0-9]*/maps | awk '$6 ~ /^\// {print substr($0, index($0, $6))}'; } 2>/dev/null > "$held"
+  { own=$(readlink "$PROC/self/ns/mnt" 2>/dev/null)
+    seen=" $own "
+    for ns in "$PROC"/[0-9]*/ns/mnt; do
+      n=$(readlink "$ns" 2>/dev/null) || continue
+      [[ $seen == *" $n "* ]] && continue
+      seen="$seen$n "
+      awk 'FNR == NR {if ($4 == "/" && !($3 in mp)) mp[$3] = $5; next}
+        $4 != "/" && ($3 in mp) {p = mp[$3] $4; sub("^//", "/", p); if (p != $5) print p}' "$PROC/self/mountinfo" "${ns%/ns/mnt}/mountinfo"
+    done; } 2>/dev/null > "$binds"
   cat "$PROC"/[0-9]*/cmdline 2>/dev/null | tr '\0' '\n' > "$args"
 }
 fresh() { [ $((SECONDS - snap_at)) -lt 5 ] || snapshot; } # reading every process costs seconds on a busy host
-is_held() { E=$1 awk '$0 == ENVIRON["E"] || index($0, ENVIRON["E"] "/") == 1 {f = 1; exit} END {exit !f}' "$held"; }
+# $1, or something under it, is named by a process (linked) or is the source of a bind mount a namespace has (is_held)
+linked() { E=$1 awk '$0 == ENVIRON["E"] || index($0, ENVIRON["E"] "/") == 1 {f = 1; exit} END {exit !f}' "$held"; }
+is_held() { E=$1 awk '$0 == ENVIRON["E"] || index($0, ENVIRON["E"] "/") == 1 {f = 1; exit} END {exit !f}' "$held" "$binds"; }
 changed() { # $1 changed (ctime) after the epoch second $2, or holds a socket or FIFO: ctime, because tar, cp -a and
   # rsync -a set an old mtime on what they write now, and nothing sets a ctime back
   [ -n "$(find "$1" -xdev \( -newerct "@$2" -o -type s -o -type p \) -print -quit 2>/dev/null)" ]
@@ -95,11 +112,13 @@ as_owner() { # $1 uid, $2 gid, then the command: run as that owner (root only sw
   else return 126; fi
 }
 busy_dirs=() # runner dirs whose job, starting now, stops a removal
-busy() { # $1 a runner dir: a Runner.Worker of its bin/ runs, or a process works in or holds a file of its _work
-  local w="$1/bin/Runner.Worker"
+busy() { # $1 a runner dir (real path): a Runner.Worker of its bin/ runs, or a process works in or holds a file of its _work
+  local w
+  w=$(realpath -m "$1/bin/Runner.Worker") # /proc names real paths: a bin that is a link is followed
   grep -qxF -- "$w" "$args" && return 0
+  grep -qxF -- "$1/bin/Runner.Worker" "$args" && return 0
   grep -qxF -- "$w" "$held" && return 0
-  is_held "$1/_work"
+  linked "$1/_work"
 }
 any_busy() { local d; for d in "${busy_dirs[@]}"; do busy "$d" && return 0; done; return 1; }
 freed=0
@@ -110,7 +129,7 @@ remove_old() {
   [ -L "$e" ] && return 0
   [ -e "$e" ] || return 0
   mountpoint -q "$e" 2>/dev/null && return 0
-  [ -e "$e/.keep" ] && return 0
+  { [ -e "$e/.keep" ] || [ -L "$e/.keep" ]; } && return 0
   changed "$e" "$cut" && return 0
   is_held "$e" && return 0
   kb=$(du -sxk "$e" 2>/dev/null | cut -f1)
@@ -123,17 +142,28 @@ remove_old() {
   fi
   uid=$(stat -c %u "$e") && gid=$(stat -c %g "$e") || return 0
   parent=$(dirname "$e")
-  gone="$parent/.nova-disk-guard-gone.$$.$(basename "$e")"
-  if ! as_owner "$uid" "$gid" mv -T -- "$e" "$gone" 2>/dev/null; then
-    say "CLEAN-FAIL $e: its owner (uid $uid) cannot rename it; kept"
-    return 0
-  fi
-  snapshot # renamed: a process inside it now names the new path
-  if is_held "$gone" || any_busy; then
-    as_owner "$uid" "$gid" mv -T -- "$gone" "$e" 2>/dev/null || say "CLEAN-FAIL $e: held after the rename and not put back; it is at $gone"
-    say "KEEP-HELD $e: a process reached it as it was renamed; put back"
-    return 0
-  fi
+  case "$(basename "$e")" in
+    .nova-disk-guard-gone.*) gone=$e ;; # what an earlier run renamed and could not remove: not renamed again
+    *)
+      gone="$parent/.nova-disk-guard-gone.$$.$(basename "$e")"
+      if ! as_owner "$uid" "$gid" mv -T -- "$e" "$gone" 2>/dev/null; then
+        say "CLEAN-FAIL $e: its owner (uid $uid) cannot rename it; kept"
+        return 0
+      fi
+      # renamed: a process that reached it since the look above now names the new path (its cwd or an open file; the
+      # maps and binds were read a moment ago, and reading them again for each entry costs seconds)
+      if find "$PROC"/[0-9]*/cwd "$PROC"/[0-9]*/fd -maxdepth 1 -type l -printf '%l\n' 2>/dev/null |
+        E=$gone awk '$0 == ENVIRON["E"] || index($0, ENVIRON["E"] "/") == 1 {f = 1; exit} END {exit !f}' ||
+        { fresh; any_busy; }; then
+        if as_owner "$uid" "$gid" mv -n -T -- "$gone" "$e" 2>/dev/null && [ ! -e "$gone" ]; then
+          say "KEEP-HELD $e: a process reached it as it was renamed; put back"
+        else
+          say "CLEAN-FAIL $e: held after the rename and not put back (something took its name); it is at $gone"
+        fi
+        return 0
+      fi
+      ;;
+  esac
   as_owner "$uid" "$gid" chmod -R u+w -- "$gone" 2>/dev/null # a Go module cache is read-only
   if ! as_owner "$uid" "$gid" rm -rf --one-file-system -- "$gone" 2>/dev/null; then
     say "CLEAN-FAIL $e: rm -rf as its owner left part of it at $gone ($(find "$gone" -xdev ! -uid "$uid" 2>/dev/null | wc -l) entries not its owner's)"
@@ -155,6 +185,8 @@ if [[ $DO == *" scratch "* ]]; then
     case "$age" in '' | *[!0-9]*) say "GUARD-REFUSED scratch $spec: the age is not whole minutes"; continue ;; esac
     refused "$d" && { say "GUARD-REFUSED scratch $d: a system directory"; continue; }
     [ -d "$d" ] && [ ! -L "$d" ] || continue
+    d=$(realpath -e "$d") || continue # /proc names real paths
+    refused "$d" && continue
     cut=$(cut_of "$age")
     while IFS= read -r -d '' e; do
       n=$(basename "$e")
@@ -171,27 +203,40 @@ if [[ $DO == *" ccache "* ]]; then
   for h in "${homes[@]}"; do
     [ -n "$h" ] && [ -d "$h" ] && [ ! -L "$h" ] || continue
     refused "$h" && continue
+    h=$(realpath -e "$h") || continue
     while IFS= read -r c; do
-      [ -n "$c" ] && [ ! -L "$c" ] || continue
+      [ -n "$c" ] && [ -d "$c" ] && [ ! -L "$c" ] || continue
       uid=$(stat -c %u "$c") && gid=$(stat -c %g "$c") || continue
-      kb=$(as_owner "$uid" "$gid" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$h" CCACHE_DIR="$c" "$CCACHE" --print-stats 2>/dev/null |
-        awk -F'\t' '$1 == "cache_size_kibibyte" {print $2}')
-      max=$(as_owner "$uid" "$gid" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$h" CCACHE_DIR="$c" "$CCACHE" -k max_size 2>/dev/null)
+      [ "$uid" != 0 ] || continue # root's cache in a login's home: a path that login could swap, never run on as root
+      # a runner's own cap: a GitHub runner unit that names this dir as CCACHE_DIR gives its CCACHE_MAXSIZE (the record's
+      # runner_env: rocketnet-ccache is 25G for CI), which the cleanup keeps to; any other cap is the dir's ccache.conf
+      cmax=$(for f in "$UNITS"/github-runner-*.service; do
+          [ -f "$f" ] || continue
+          awk -v c="$c" '{sub(/^Environment="?/, ""); sub(/"$/, "")}
+            /^CCACHE_DIR=/ {d = substr($0, 12)} /^CCACHE_MAXSIZE=/ {m = substr($0, 16)}
+            END {if (d == c && m ~ /^[0-9.]+[kKMGT]?i?B?$/) print m}' "$f"
+        done | head -n 1)
+      cenv=(PATH=/usr/local/bin:/usr/bin:/bin HOME="$h" CCACHE_DIR="$c")
+      [ -z "$cmax" ] || cenv+=(CCACHE_MAXSIZE="$cmax")
+      kb=$(as_owner "$uid" "$gid" env -i "${cenv[@]}" "$CCACHE" --print-stats 2>/dev/null | awk -F'\t' '$1 == "cache_size_kibibyte" {print $2}')
+      max=$(as_owner "$uid" "$gid" env -i "${cenv[@]}" "$CCACHE" -k max_size 2>/dev/null)
       if [ "$verb" = WOULD ]; then
-        say "WOULD ccache -c $c owner=$(stat -c %U "$c") size=${kb:-?}KiB max_size=${max:-?}"
+        say "WOULD ccache -c $c owner=$(stat -c %U "$c") size=${kb:-?}KiB max_size=${max:-?}${cmax:+ (CCACHE_MAXSIZE of its runner)}"
         continue
       fi
-      if ! as_owner "$uid" "$gid" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$h" CCACHE_DIR="$c" "$CCACHE" -c >/dev/null 2>&1; then
+      if ! as_owner "$uid" "$gid" env -i "${cenv[@]}" "$CCACHE" -c >/dev/null 2>&1; then
         say "CLEAN-FAIL ccache -c $c as uid $uid"
         continue
       fi
-      after=$(as_owner "$uid" "$gid" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$h" CCACHE_DIR="$c" "$CCACHE" --print-stats 2>/dev/null |
-        awk -F'\t' '$1 == "cache_size_kibibyte" {print $2}')
+      after=$(as_owner "$uid" "$gid" env -i "${cenv[@]}" "$CCACHE" --print-stats 2>/dev/null | awk -F'\t' '$1 == "cache_size_kibibyte" {print $2}')
       [ -n "$kb" ] && [ -n "$after" ] && [ "$after" -lt "$kb" ] && freed=$((freed + kb - after))
-      say "CLEAN ccache -c $c ${kb:-?}KiB -> ${after:-?}KiB max_size=${max:-?}"
+      say "CLEAN ccache -c $c ${kb:-?}KiB -> ${after:-?}KiB max_size=${max:-?}${cmax:+ (CCACHE_MAXSIZE of its runner)}"
     done < <({ [ -d "$h/.ccache" ] && echo "$h/.ccache"
+      # a ccache dir: its ccache.conf, or the 0/stats of its sixteen hashed subdirs (0 to f)
       [ -d "$h/.cache" ] && find "$h/.cache" -xdev -mindepth 2 -maxdepth 4 -type f \( -name ccache.conf -o -path '*/0/stats' \) 2>/dev/null |
-        sed -e 's#/ccache\.conf$##' -e 's#/0/stats$##'; } | sort -u)
+        while IFS= read -r p; do
+          if [ "${p%/ccache.conf}" != "$p" ]; then echo "${p%/ccache.conf}"; elif [ -d "${p%/0/stats}/f" ]; then echo "${p%/0/stats}"; fi
+        done; } | sort -u)
   done
 fi
 
@@ -218,14 +263,17 @@ if [[ $DO == *" runners "* ]]; then
   for ru in "${rus[@]}"; do
     u=${ru%% *} r=${ru#* }
     [ -d "$r" ] && [ ! -L "$r" ] || continue
+    r=$(realpath -e "$r") || continue # /proc names real paths
     refused "$r" && continue
     [ "$(stat -c %u "$r" 2>/dev/null)" = "$(pw_of "$u" | cut -d: -f3)" ] || { say "GUARD-REFUSED runner $r: not owned by its User= $u"; continue; }
     busy_dirs=("$r")
+    fresh
     if busy "$r"; then say "KEEP-BUSY $r: a job runs"; continue; fi
+    # a finished job's workspace: each thing in _work/<repo> but its build trees, which go by their own age below
     while IFS= read -r -d '' e; do
-      case "$(basename "$e")" in _*) continue ;; esac
+      matches "$(basename "$e")" "${builds[@]}" && continue
       remove_old "$e" "$wcut" "runner workspace unchanged ${DISK_GUARD_WORK_AGE_MIN:-2880}m"
-    done < <(find "$r/_work" -xdev -mindepth 1 -maxdepth 1 -type d -print0 2>/dev/null)
+    done < <(find "$r/_work" -xdev -mindepth 2 -maxdepth 2 -path "$r/_work/[!_]*/*" -print0 2>/dev/null)
     for b in "${builds[@]}"; do
       [ -n "$b" ] || continue
       while IFS= read -r -d '' e; do
@@ -253,10 +301,16 @@ if [[ $DO == *" runners "* ]]; then
     [ "$u" != "${DISK_GUARD_FLEET_LOGIN:-}" ] || continue
     h=$(pw_of "$u" | cut -d: -f6)
     [ -n "$h" ] && [ -d "$h" ] && [ ! -L "$h" ] || continue
+    h=$(realpath -e "$h") || continue
     refused "$h" && continue
     busy_dirs=()
     live=()
-    for ru in "${rus[@]}"; do [ "${ru%% *}" = "$u" ] && busy_dirs+=("${ru#* }") && live+=("$(basename "${ru#* }")"); done
+    for ru in "${rus[@]}"; do
+      [ "${ru%% *}" = "$u" ] || continue
+      busy_dirs+=("$(realpath -m "${ru#* }")")
+      live+=("$(basename "${ru#* }")")
+    done
+    fresh
     if any_busy; then say "KEEP-BUSY $h: a job of $u runs"; continue; fi
     while IFS= read -r -d '' e; do
       remove_old "$e" "$ccut" "login cache unchanged ${DISK_GUARD_CACHE_AGE_MIN:-20160}m"
@@ -281,6 +335,7 @@ if [[ $DO == *" images "* ]]; then
     done
   }
   IFS=: read -r -a ilogins <<< "${DISK_GUARD_IMAGE_LOGINS:-}"
+  mapfile -t rus_all < <(runner_units | sort -u)
   mapfile -t rlogins < <(for f in "$UNITS"/github-runner-*.service "$UNITS"/forgejo-runner*.service; do
     [ -f "$f" ] && sed -n 's/^User=//p' "$f" | head -n 1; done | sort -u)
   for u in $(printf '%s\n' "${ilogins[@]}" "${rlogins[@]}" | awk 'NF' | sort -u); do
@@ -288,6 +343,13 @@ if [[ $DO == *" images "* ]]; then
     uid=$(echo "$pw" | cut -d: -f3) gid=$(echo "$pw" | cut -d: -f4) h=$(echo "$pw" | cut -d: -f6)
     [ "$uid" != 0 ] || continue
     [ -d "$h/.local/share/containers/storage" ] || continue
+    # a runner login's images are pruned only while none of its GitHub runners runs a job (a job may have pulled one it
+    # is about to run)
+    busy_dirs=()
+    for ru in "${rus_all[@]}"; do [ "${ru%% *}" = "$u" ] && busy_dirs+=("$(realpath -m "${ru#* }")"); done
+    fresh
+    if any_busy; then say "KEEP-BUSY images of $u: a job runs"; busy_dirs=(); continue; fi
+    busy_dirs=()
     envs=("HOME=$h" "USER=$u" "LOGNAME=$u" "PATH=/usr/local/bin:/usr/bin:/bin")
     mapfile -t ue < <(unit_env "$u")
     if [ "${#ue[@]}" -gt 0 ]; then envs+=("${ue[@]}")
@@ -322,10 +384,11 @@ if [[ $DO == *" alert "* ]]; then
   HOLD=${DISK_GUARD_HOLD_PCT:-90}
   given() { # $1 a path DISK_GUARD_USED_PCT (<path>=<pct>, colon-separated; for tests) names: its percent, taken as a mount
     local p
-    for p in ${DISK_GUARD_USED_PCT//:/ }; do [ "${p%=*}" = "$1" ] && { echo "${p##*=}"; return 0; }; done
+    local IFS=:
+    for p in ${DISK_GUARD_USED_PCT:-}; do [ "${p%=*}" = "$1" ] && { echo "${p##*=}"; return 0; }; done
     return 1
   }
-  lines=() over=0 hold=0 seen=" "
+  lines=() over=0 hold=0 unknown=0 seen=" "
   IFS=: read -r -a mounts <<< "${DISK_GUARD_MOUNTS:-/:/tmp}"
   for m in "${mounts[@]}"; do
     [ -d "$m" ] || continue
@@ -334,7 +397,7 @@ if [[ $DO == *" alert "* ]]; then
       pct="" mp=""
       read -r pct mp < <(df -P "$m" 2>/dev/null | awk 'NR == 2 {sub("%", "", $5); print $5, $6}')
     fi
-    [ -n "$mp" ] && [ -n "$pct" ] || continue
+    if [ -z "$mp" ] || [ -z "$pct" ]; then unknown=1; continue; fi # unread: never taken as under the line
     [[ $seen == *" $mp "* ]] && continue # /tmp on the root filesystem is / again
     seen="$seen$mp "
     [ "$pct" -ge "$WARN" ] || continue
@@ -364,7 +427,7 @@ if [[ $DO == *" alert "* ]]; then
     if [ "$hold" = 1 ]; then
       [ -e "$STATE/ci-hold" ] || warn "DISK-HOLD $(hostname -s): over ${HOLD}%, out of new CI work until under ${WARN}%"
       printf '%s\n' "${lines[@]}" > "$STATE/ci-hold.new" && mv -f "$STATE/ci-hold.new" "$STATE/ci-hold"
-    elif [ "$over" = 0 ] && [ -e "$STATE/ci-hold" ]; then
+    elif [ "$over" = 0 ] && [ "$unknown" = 0 ] && [ -e "$STATE/ci-hold" ]; then
       rm -f "$STATE/ci-hold"
       say "DISK-HOLD-LIFTED $(hostname -s): every mount under ${WARN}%"
     fi

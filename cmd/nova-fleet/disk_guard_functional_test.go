@@ -101,6 +101,30 @@ func TestFunctionalDiskGuardScratchAgesEveryEntryButTheKept(t *testing.T) {
 	assert.Empty(t, left, "a renamed entry was left behind")
 }
 
+// A process in another mount namespace (a container with -v <scratch>/data:/data) names /data, not the host path: the
+// bind's source on the host holds the entry. /proc is a stand-in here (DISK_GUARD_PROC): this process's namespace and
+// one other, on one device.
+func TestFunctionalDiskGuardScratchKeepsAContainersBindSource(t *testing.T) {
+	t.Parallel()
+	guardLinux(t)
+	d, proc := t.TempDir(), t.TempDir()
+	put(t, filepath.Join(d, "data/x"), "x")
+	put(t, filepath.Join(d, "other/x"), "x")
+	put(t, filepath.Join(d, "selfbind/x"), "x")
+	put(t, filepath.Join(proc, "self/mountinfo"), "21 1 8:1 / / rw - ext4 /dev/sda1 rw\n")
+	put(t, filepath.Join(proc, "4242/mountinfo"), "30 29 8:1 / / rw - ext4 /dev/sda1 rw\n"+
+		"31 30 8:1 "+filepath.Join(d, "data")+" /data rw - ext4 /dev/sda1 rw\n"+
+		"32 30 8:1 "+filepath.Join(d, "selfbind")+" "+filepath.Join(d, "selfbind")+" rw - ext4 /dev/sda1 rw\n")
+	require.NoError(t, os.MkdirAll(filepath.Join(proc, "self/ns"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(proc, "4242/ns"), 0o755))
+	require.NoError(t, os.Symlink("mnt:[4026531841]", filepath.Join(proc, "self/ns/mnt")))
+	require.NoError(t, os.Symlink("mnt:[4026533000]", filepath.Join(proc, "4242/ns/mnt")))
+	out := runGuard(t, "DISK_GUARD_DO=scratch", "DISK_GUARD_SCRATCH="+d+"=2880", "DISK_GUARD_PROC="+proc, ahead(72*time.Hour))
+	assert.True(t, exists(filepath.Join(d, "data")), "a container's bind source went: %s", out)
+	assert.False(t, exists(filepath.Join(d, "other")), out)
+	assert.False(t, exists(filepath.Join(d, "selfbind")), "a bind onto itself names nothing a process link would not: %s", out)
+}
+
 // A root that is / or a system directory is refused whole.
 func TestFunctionalDiskGuardScratchRefusesSystemDirs(t *testing.T) {
 	t.Parallel()
@@ -122,7 +146,8 @@ func fakeBin(t *testing.T, dir, name, calls, body string, vars ...string) string
 	return p
 }
 
-// ccache: every cache in a home is cleaned to its own max_size, with no CCACHE_* from the caller; a dry run only says it.
+// ccache: every cache in a home is cleaned to its own max_size, or to the CCACHE_MAXSIZE of the runner whose CCACHE_DIR it
+// is, with no CCACHE_* from the caller; a dry run only says it.
 func TestFunctionalDiskGuardCcacheCleansEachCacheToItsOwnMax(t *testing.T) {
 	t.Parallel()
 	guardLinux(t)
@@ -130,10 +155,16 @@ func TestFunctionalDiskGuardCcacheCleansEachCacheToItsOwnMax(t *testing.T) {
 	calls := filepath.Join(bin, "calls")
 	put(t, filepath.Join(home, ".cache/rocketnet-ccache/ccache.conf"), "max_size = 5G\n")
 	put(t, filepath.Join(home, ".cache/nexus-ci/ccache/0/stats"), "")
+	require.NoError(t, os.MkdirAll(filepath.Join(home, ".cache/nexus-ci/ccache/f"), 0o755))
 	put(t, filepath.Join(home, ".cache/pip/x"), "")
+	put(t, filepath.Join(home, ".cache/notccache/0/stats"), "") // no f/: not a ccache
+	// a runner unit naming rocketnet-ccache as its CCACHE_DIR gives its own cap
+	units := t.TempDir()
+	put(t, filepath.Join(units, "github-runner-x-1.service"), "[Service]\nUser=ghrunner\nEnvironment=CCACHE_DIR="+
+		filepath.Join(home, ".cache/rocketnet-ccache")+"\nEnvironment=CCACHE_MAXSIZE=25G\n")
 	cc := fakeBin(t, bin, "ccache", calls, `case "$1" in --print-stats) printf 'cache_size_kibibyte\t100\n' ;; -k) echo 5.0 GB ;; esac`,
 		"CCACHE_DIR", "CCACHE_MAXSIZE")
-	env := []string{"DISK_GUARD_DO=ccache", "DISK_GUARD_HOMES=" + home, "DISK_GUARD_CCACHE=" + cc, "CCACHE_MAXSIZE=50G"}
+	env := []string{"DISK_GUARD_DO=ccache", "DISK_GUARD_HOMES=" + home, "DISK_GUARD_CCACHE=" + cc, "CCACHE_MAXSIZE=50G", "DISK_GUARD_UNITS=" + units}
 
 	out := runGuard(t, append(env, "DISK_GUARD_DRY=1")...)
 	assert.Contains(t, out, "WOULD ccache -c "+filepath.Join(home, ".cache/rocketnet-ccache")+" ")
@@ -144,11 +175,12 @@ func TestFunctionalDiskGuardCcacheCleansEachCacheToItsOwnMax(t *testing.T) {
 	out = runGuard(t, env...)
 	b, err := os.ReadFile(calls)
 	require.NoError(t, err)
-	for _, c := range []string{".cache/rocketnet-ccache", ".cache/nexus-ci/ccache"} {
-		assert.Contains(t, string(b), "ccache -c CCACHE_DIR="+filepath.Join(home, c)+" CCACHE_MAXSIZE=\n", out)
+	for c, max := range map[string]string{".cache/rocketnet-ccache": "25G", ".cache/nexus-ci/ccache": ""} {
+		assert.Contains(t, string(b), "ccache -c CCACHE_DIR="+filepath.Join(home, c)+" CCACHE_MAXSIZE="+max+"\n", out)
 		assert.Contains(t, out, "CLEAN ccache -c "+filepath.Join(home, c)+" ")
 	}
 	assert.NotContains(t, string(b), ".cache/pip")
+	assert.NotContains(t, string(b), ".cache/notccache")
 	assert.NotContains(t, string(b), "CCACHE_MAXSIZE=50G")
 }
 
@@ -206,40 +238,66 @@ func TestFunctionalDiskGuardRunnersLeaveABusyRunner(t *testing.T) {
 	}
 }
 
-// An idle runner: each tree goes at its own age, a dry run first says WOULD.
+// An idle runner: each tree goes at its own age (a workspace's build trees by theirs, not the workspace's), a dry run says WOULD.
 func TestFunctionalDiskGuardRunnersAgeAnIdleRunnersTrees(t *testing.T) {
 	t.Parallel()
 	guardLinux(t)
 	r := newRunnerRig(t)
-	keepWork := "DISK_GUARD_WORK_AGE_MIN=" + strconv.Itoa(60*24*60) // workspaces held at 60 days for the first runs
 
-	out := runGuard(t, r.env(keepWork, ahead(8*24*time.Hour), "DISK_GUARD_DRY=1")...)
+	// 3 days: a finished workspace's checkouts go (2d); its build trees (7d), tool caches (14d) and logs (7d) stay
+	out := runGuard(t, r.env(ahead(3*24*time.Hour))...)
+	for _, p := range []string{"_work/oldrepo/oldrepo", "_work/nexus/nexus"} {
+		assert.False(t, exists(filepath.Join(r.dir, p)), "%s kept: %s", p, out)
+	}
+	for _, p := range []string{"_work/nexus/v1-build/pr-1", "_work/nexus/v2-build/pr-2", "_work/_tool/go", "_work/_temp/x",
+		"_diag/Runner_20261201.log", "bin/x"} {
+		assert.True(t, exists(filepath.Join(r.dir, p)), "%s removed at 3 days: %s", p, out)
+	}
+
+	out = runGuard(t, r.env(ahead(8*24*time.Hour), "DISK_GUARD_DRY=1")...)
 	assert.Contains(t, out, "WOULD "+filepath.Join(r.dir, "_work/nexus/v1-build/pr-1")+" ")
 	assert.Contains(t, out, "WOULD "+r.dir+"/_diag 1 files ")
 	assert.True(t, exists(filepath.Join(r.dir, "_work/nexus/v1-build/pr-1")), "the dry run removed a build tree")
 
-	// 8 days: build trees (7d) and logs (7d) go; tool caches (14d) and workspaces stay
-	out = runGuard(t, r.env(keepWork, ahead(8*24*time.Hour))...)
+	// 8 days: build trees (7d) and logs (7d) go; tool caches (14d) stay
+	out = runGuard(t, r.env(ahead(8*24*time.Hour))...)
 	for _, p := range []string{"_work/nexus/v1-build/pr-1", "_work/nexus/v2-build/pr-2", "_diag/Runner_20261201.log"} {
 		assert.False(t, exists(filepath.Join(r.dir, p)), "%s kept: %s", p, out)
 	}
-	for _, p := range []string{"_work/nexus/nexus", "_work/nexus/v1-build", "_work/_tool/go", "_work/_temp/x", "_work/oldrepo"} {
+	for _, p := range []string{"_work/nexus/v1-build", "_work/_tool/go", "_work/_temp/x"} {
 		assert.True(t, exists(filepath.Join(r.dir, p)), "%s removed: %s", p, out)
 	}
 	assert.True(t, exists(filepath.Join(r.home, ".cache/vg-android")), out)
 
 	// 15 days: tool caches, the login's caches and a gone runner's rust home go; a live runner's rust home stays
-	out = runGuard(t, r.env(keepWork, ahead(15*24*time.Hour))...)
+	out = runGuard(t, r.env(ahead(15*24*time.Hour))...)
 	assert.False(t, exists(filepath.Join(r.dir, "_work/_tool/go")), out)
 	assert.False(t, exists(filepath.Join(r.home, ".cache/vg-android")), out)
 	assert.False(t, exists(filepath.Join(r.home, ".rust-homes/gone-runner-3")), out)
 	assert.True(t, exists(filepath.Join(r.home, ".rust-homes/robotgamedevelopers-nexus-1")), out)
 	assert.True(t, exists(filepath.Join(r.dir, "_work/_temp/x")), "a _-named work dir went")
-
-	// workspaces at their default age (2 days)
-	out = runGuard(t, r.env(ahead(3*24*time.Hour))...)
-	assert.False(t, exists(filepath.Join(r.dir, "_work/oldrepo")), out)
 	assert.True(t, exists(filepath.Join(r.dir, "bin/x")), "the runner itself was touched")
+}
+
+// A runner's sandbox binds its own _work/_tmp as /tmp (runner.service.j2): that bind source is held, but it never makes
+// the runner busy, or no runner would ever be judged idle. /proc is a stand-in (DISK_GUARD_PROC) with the runner's
+// namespace and nothing else.
+func TestFunctionalDiskGuardRunnersSandboxBindIsNotAJob(t *testing.T) {
+	t.Parallel()
+	guardLinux(t)
+	r := newRunnerRig(t)
+	put(t, filepath.Join(r.dir, "_work/_tmp/x"), "x")
+	proc := t.TempDir()
+	put(t, filepath.Join(proc, "self/mountinfo"), "21 1 8:1 / / rw - ext4 /dev/sda1 rw\n")
+	put(t, filepath.Join(proc, "4242/mountinfo"), "30 29 8:1 / / rw - ext4 /dev/sda1 rw\n"+
+		"31 30 8:1 "+filepath.Join(r.dir, "_work/_tmp")+" /tmp rw - ext4 /dev/sda1 rw\n")
+	require.NoError(t, os.MkdirAll(filepath.Join(proc, "self/ns"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(proc, "4242/ns"), 0o755))
+	require.NoError(t, os.Symlink("mnt:[4026531841]", filepath.Join(proc, "self/ns/mnt")))
+	require.NoError(t, os.Symlink("mnt:[4026533000]", filepath.Join(proc, "4242/ns/mnt")))
+	out := runGuard(t, r.env(ahead(3*24*time.Hour), "DISK_GUARD_PROC="+proc)...)
+	assert.NotContains(t, out, "KEEP-BUSY")
+	assert.False(t, exists(filepath.Join(r.dir, "_work/oldrepo/oldrepo")), out)
 }
 
 // The fleet login's own home caches are never aged by the runner guard (an AI's work lives under it).
@@ -347,7 +405,9 @@ func TestFunctionalSitesKeepOnlyProposes(t *testing.T) {
 		require.NoError(t, os.Chtimes(p, at, at))
 	}
 	require.NoError(t, os.Symlink(filepath.Join(sites, "b5-live"), filepath.Join(www, "virtualgo.net")))
-	require.NoError(t, os.Symlink(filepath.Join(sites, "b0-v20"), filepath.Join(www, "virtualgo-v20")))
+	require.NoError(t, os.MkdirAll(filepath.Join(sites, "b0-v20", "public"), 0o755))
+	require.NoError(t, os.Chtimes(filepath.Join(sites, "b0-v20"), base, base))
+	require.NoError(t, os.Symlink(filepath.Join(sites, "b0-v20", "public"), filepath.Join(www, "virtualgo-v20"))) // a link into a build pins it
 	out, err := exec.Command("bash", "roles/health/files/nova-sites-keep", sites, www).CombinedOutput()
 	require.NoError(t, err, string(out))
 	s := string(out)
