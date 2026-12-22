@@ -57,7 +57,7 @@ nova_health_disk_clean_test_age_min: 20
 nova_health_disk_clean_on_calendar: hourly
 
 # /tmp's age rule (files/tmp.conf, installed as /etc/tmpfiles.d/tmp.conf over systemd's own of that name): /tmp at 2 days
-# (stock 10), /var/tmp at the stock 30, and what must never age named with x lines. It ages everyone's entries as root,
+# (stock 10), /var/tmp at 14 days (stock 30) by all but a directory's atime, and what must never age named with x lines. It ages everyone's entries as root,
 # daily (systemd-tmpfiles-clean.timer), where the hourly clean above takes only each login's own (2026-12-18: amd-3 at
 # 89%, intel at 78%, mostly other logins' week-old trees). false: the file is removed and the stock rule applies again.
 nova_health_tmp_age: true
