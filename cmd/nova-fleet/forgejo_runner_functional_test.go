@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -365,7 +366,8 @@ func TestFunctionalForgejoRunnerLabels(t *testing.T) {
 // through every retry, and the next run found their files as wanted and never restarted them). The real install.yml
 // tasks, run by ansible-playbook against a stub systemctl and a fake cgroup: a changed configuration on a busy runner
 // fails and leaves the restart owed; a run with nothing changed tries it again and, once the runner is idle, restarts
-// it and clears it; a run with nothing owed restarts nothing; a runner this run started owes nothing.
+// it and clears it; a run with nothing owed restarts nothing; an owed restart is done even when this run started the
+// unit (that may only have enabled a running runner).
 func TestFunctionalForgejoRunnerRestartOwed(t *testing.T) {
 	t.Parallel()
 	if st, err := os.Stat("/sys/fs/cgroup"); err != nil || !st.IsDir() {
@@ -386,7 +388,7 @@ case "$*" in
 esac
 `), 0o700))
 	procs := filepath.Join(dir, "cg", "cgroup.procs")
-	pending := filepath.Join(dir, "pending", "forgejo-runner-rgd.restart-pending")
+	pending := filepath.Join(dir, "nova-forgejo-runner", "forgejo-runner-rgd.restart-pending")
 	unbecome := func(task map[string]any) map[string]any {
 		delete(task, "become")
 		for _, module := range []string{"ansible.builtin.file", "ansible.builtin.copy"} {
@@ -410,7 +412,6 @@ esac
 			"forgejo_runner_idle_retries": 1, "fj_service": map[string]any{"changed": false}},
 		"tasks": []map[string]any{
 			{"name": owes["name"], "when": owes["when"], "block": record},
-			unbecome(roleTask(t, install, "Clear the owed restart")),
 			unbecome(roleTask(t, install, "Is a restart owed")),
 			restart,
 		},
@@ -429,7 +430,7 @@ esac
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		ev := map[string]any{"fj_config_file": map[string]any{"changed": changed}, "fj_started": map[string]any{"changed": started}}
-		e, err := yaml.Marshal(ev)
+		e, err := json.Marshal(ev) // ansible reads -e as YAML/JSON only when it starts with { or [
 		require.NoError(t, err)
 		cmd := exec.CommandContext(ctx, "ansible-playbook", "-i", "one,", "-e", string(e), file)
 		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "HOME="+dir,
@@ -473,8 +474,11 @@ esac
 	// nothing changed, nothing owed: no restart
 	run(false, false, false, true)
 	require.Equal(t, 1, restarts(), "nothing owed restarts nothing")
-	// a changed configuration on a runner this run started: it read everything at its start, nothing owed or restarted
+	// a changed configuration on a runner this run started: owed, so restarted once it is idle, and cleared
 	run(true, true, false, true)
-	require.False(t, owed(), "a start this run made clears it")
-	require.Equal(t, 1, restarts())
+	require.False(t, owed())
+	require.Equal(t, 2, restarts(), "an owed restart is done though this run started the unit")
+	// this run started it and nothing is owed: no restart
+	run(false, true, false, true)
+	require.Equal(t, 2, restarts())
 }

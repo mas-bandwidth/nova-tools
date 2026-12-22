@@ -29,8 +29,6 @@ nova_tailscale_service_tags:
   hetzner-1: [tag:ci-runner]     # ex-virtualgo, a CI runner like amd-1/2/3 since 2026-12-20
   vision: [tag:ci-runner]        # robothub runners vision-rgd..rgd4 (2026-12-22); no root AI worker, AI logins have no sudo
   intel: [tag:ci-runner]         # robothub runner intel-rgd (2026-12-22); same trust class as amd-1/2/3
-  macbook-arm64: [tag:ci-runner] # Lima guests running the robothub ARM64 runners (2026-12-20-arm64-ci)
-  mini-m5-arm64: [tag:ci-runner]
   crash: [tag:crash-db]          # the crash backend's PostgreSQL (crash-postgres.yml): reached on 5432 by the control node alone
 nova_tailscale_tags: >-
   {{ (['tag:git'] if inventory_hostname in nova_tailscale_git_hosts

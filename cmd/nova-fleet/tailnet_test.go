@@ -415,7 +415,7 @@ func TestUpTagRules(t *testing.T) {
 	if got := workerTags(r, "amd-1"); !slices.Equal(got, []string{"tag:ci-runner", "tag:runner"}) {
 		t.Errorf("amd-1 = %v", got)
 	}
-	for _, h := range []string{"amd-2", "amd-3", "hetzner-1", "vision", "intel", "macbook-arm64", "mini-m5-arm64"} {
+	for _, h := range []string{"amd-2", "amd-3", "hetzner-1", "vision", "intel"} {
 		if got := workerTags(r, h); !slices.Equal(got, []string{"tag:ci-runner", "tag:runner"}) {
 			t.Errorf("%s = %v, want the robothub CI runner's tags", h, got)
 		}

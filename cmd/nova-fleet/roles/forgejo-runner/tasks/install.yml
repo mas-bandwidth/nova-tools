@@ -67,6 +67,10 @@
     mode: "0644"
   register: fj_service
 
+- name: Record the restart a changed unit owes
+  ansible.builtin.include_tasks: restart-pending.yml
+  when: not ansible_check_mode and fj_service is changed
+
 # The kit's layer-3 drop-in set the executable and the per-commit limit; the unit above holds both now
 - name: Remove the kit's drop-in, folded into the unit
   become: true
@@ -76,9 +80,9 @@
   register: fj_dropin
   when: forgejo_runner_kit
 
-- name: Record the restart a changed unit owes
+- name: Record the restart a removed drop-in owes
   ansible.builtin.include_tasks: restart-pending.yml
-  when: not ansible_check_mode and (fj_service is changed or fj_dropin | default({}) is changed)
+  when: not ansible_check_mode and fj_dropin | default({}) is changed
 
 # Check mode does not create the unit. Asking systemd to enable it would
 # fail on a new host. A normal run never interrupts an existing job.
@@ -91,14 +95,6 @@
     state: started
   register: fj_started
   when: not ansible_check_mode or not fj_service.changed
-
-# A runner this run started (it was stopped) read everything at its start: nothing is owed
-- name: Clear the owed restart of a runner this run started
-  become: true
-  ansible.builtin.file:
-    path: "{{ forgejo_runner_restart_dir }}/{{ fj_unit }}.restart-pending"
-    state: absent
-  when: not ansible_check_mode and fj_started is changed
 
 # Owed by this run or by an earlier one that never got to restart (the runner was busy throughout, or the run ended)
 - name: Is a restart owed
@@ -117,7 +113,9 @@
 # apart. The runner then stops taking tasks at SIGTERM
 # and gives a job that started in between shutdown_timeout to end. Still busy after the retries: the run fails, the
 # runner is left running, and the restart stays owed (restart-pending.yml): the next run tries again. Only a restart
-# that systemctl reports done clears it.
+# that systemctl reports done clears it. An owed restart is done even when this run started the unit (a start that may
+# only have enabled a running runner): an extra restart of an idle runner costs seconds, a lost one leaves it on old
+# settings.
 - name: Restart the runner for its new configuration once it runs no job
   become: true
   ansible.builtin.shell: |
@@ -146,8 +144,8 @@
   changed_when: fj_restart.stdout == 'RESTARTED'
   failed_when: fj_restart.rc != 0 or fj_restart.stdout != 'RESTARTED'
   when: >-
-    not ansible_check_mode and fj_started is not changed
-    and (fj_pending.stat.exists or fj_config_file is changed or fj_service is changed or fj_dropin | default({}) is changed)
+    not ansible_check_mode and (fj_pending.stat.exists
+    or (fj_started is not changed and (fj_config_file is changed or fj_service is changed or fj_dropin | default({}) is changed)))
 
 - name: Report the instance and the next verification
   ansible.builtin.debug:

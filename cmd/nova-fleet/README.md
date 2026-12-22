@@ -2065,7 +2065,7 @@ one. On a Mac machine, open the Tailscale app once at its console and approve it
    it), and the legacy `tag:nova` (the owner's laptop alone, kept as it is: `nova_tailscale_keep`). A device may add
    service tags that name what it serves (`tag:git-robot`, `tag:git-mas`, `tag:monitor`, `tag:inky`,
    `tag:web-publish`, `tag:cofounders`, `tag:uptime`, `tag:ci-runner`: `nova_tailscale_service_tags`), so the policy
-   holds no addresses. `tag:ci-runner` marks the robothub CI runners (amd-1/2/3, hetzner-1, vision and intel here; the spot runners get it from their
+   holds no addresses. `tag:ci-runner` marks the robothub CI runners (amd-1/2/3, hetzner-1, vision and intel here, machine-wide: every login on them reaches it; the spot runners get it from their
    minted key), the only machines that reach the shared compiler cache on git-robot, and the only writers nginx lets
    PUT there; a bench or sprint worker never carries it. A person
    other than the owner is named once, in `groups` (`group:cofounders`: Patrick, who reaches git-robot, hetzner1 and
