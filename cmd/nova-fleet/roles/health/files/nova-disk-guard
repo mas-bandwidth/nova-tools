@@ -237,7 +237,7 @@ if [[ $DO == *" ccache "* ]]; then
       [ -d "$h/.cache" ] && find "$h/.cache" -xdev -mindepth 2 -maxdepth 4 -type f \( -name ccache.conf -o -path '*/0/stats' \) 2>/dev/null |
         while IFS= read -r p; do
           if [ "${p%/ccache.conf}" != "$p" ]; then echo "${p%/ccache.conf}"; elif [ -d "${p%/0/stats}/f" ]; then echo "${p%/0/stats}"; fi
-        done; } | sort -u)
+        done; } | LC_ALL=C sort -u | awk '{for (i = 1; i <= n; i++) if (index($0, k[i] "/") == 1) next; k[++n] = $0; print}')  # a cache's own buckets (0/, 0/0/stats) are part of it, never caches of their own
   done
 fi
 
