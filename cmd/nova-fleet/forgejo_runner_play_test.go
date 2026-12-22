@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 const forgejoRole = "roles/forgejo-runner"
@@ -224,4 +225,43 @@ func TestForgejoRunnerMirrors(t *testing.T) {
 		assert.Contains(t, string(unit), want+"\n")
 	}
 	assert.Equal(t, "forgejo_runner_mirrors | length > 0", roleTask(t, forgejoRole+"/tasks/install.yml", "Local git mirrors")["when"])
+}
+
+// TestForgejoRunnerFenceAndGuardLoadWithoutARestart: a kit runner's fence and the machine's shared ccache guard are
+// loaded with nft -f, which swaps one table in a transaction. Restarting the kit's -net unit restarts the runner
+// (Requires=) and ends its jobs, so neither task file restarts or stops a unit; the guard's unit has no ExecStop (a stop
+// would open the store to every login) and is included on every Linux run, whatever the runner's own setting.
+// TestFunctionalForgejoRunnerCcacheGuard runs the files in a kernel.
+func TestForgejoRunnerFenceAndGuardLoadWithoutARestart(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, "/usr/sbin/nft -f {{ fj_fence | quote }}", roleTask(t, forgejoRole+"/tasks/kit.yml", "Load the fence")["ansible.builtin.command"])
+	assert.Equal(t, "/usr/sbin/nft -f {{ forgejo_runner_ccache_guard_file | quote }}",
+		roleTask(t, forgejoRole+"/tasks/ccache-guard.yml", "Load the guard")["ansible.builtin.command"])
+	for _, file := range []string{forgejoRole + "/tasks/kit.yml", forgejoRole + "/tasks/ccache-guard.yml"} {
+		for _, task := range roleFileTasks(t, file) {
+			b, err := yaml.Marshal(task)
+			require.NoError(t, err)
+			text := string(b)
+			assert.NotContains(t, text, "systemctl", "%s: %s", file, task["name"])
+			assert.NotContains(t, text, "restarted", "%s: %s", file, task["name"])
+			assert.NotContains(t, text, "stopped", "%s: %s", file, task["name"])
+		}
+		for _, name := range []string{"The kit login's network fence", "The guard's table"} {
+			if i := taskIndex(roleFileTasks(t, file), name); i >= 0 {
+				tpl := roleFileTasks(t, file)[i]["ansible.builtin.template"].(map[string]any)
+				assert.Equal(t, "/usr/sbin/nft -c -f %s", tpl["validate"], "a file nft cannot load is never written")
+			}
+		}
+	}
+	unit, err := os.ReadFile(forgejoRole + "/templates/ccache-guard.service.j2")
+	require.NoError(t, err)
+	assert.NotContains(t, string(unit), "\nExecStop=")
+	include := roleTask(t, forgejoRole+"/tasks/install.yml", "The machine's guard on the shared ccache store")
+	assert.Equal(t, "ccache-guard.yml", include["ansible.builtin.include_tasks"])
+	assert.Nil(t, include["when"], "every Linux run keeps the guard")
+	// every accept before the first reject: the tailnet's IPv6 addresses are inside fc00::/7
+	fence, err := os.ReadFile(forgejoRole + "/templates/runner-fence.nft.j2")
+	require.NoError(t, err)
+	lastAccept, firstReject := strings.LastIndex(string(fence), " accept\n"), strings.Index(string(fence), " reject\n")
+	assert.Less(t, lastAccept, firstReject)
 }
