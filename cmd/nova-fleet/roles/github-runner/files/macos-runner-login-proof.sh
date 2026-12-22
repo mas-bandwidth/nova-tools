@@ -9,6 +9,8 @@
 #                       left out only while that owner owns the path
 #   PROOF_LISTEN_OK     newline-separated "<login> <command> <port>" listeners proven authenticated, each field a glob
 #                       (a space in a command name is written _)
+#   PROOF_UNIX_OK       newline-separated <owner>:<exact path> unix sockets of macOS's own the runner login may connect
+#                       to, each judged harmless; named UNIXSOCK-STOCK (a receipt), not a finding, while that owner owns it
 # One line per finding:
 #   OPEN <path>       the runner login can read or enter it: the fleet login's home, its ~/.ssh, ~/.config,
 #                     ~/.config/nova-secrets (seat keys) and ~/.nexus, every other home under /Users (the AIs'), each
@@ -24,6 +26,11 @@
 #   LISTEN <login> <command> <address>  a TCP socket listening on this machine, of another login, not in
 #                     PROOF_LISTEN_OK: the runner login can connect to it (on loopback, a wildcard or any address of
 #                     this machine), so it must be proven to authenticate its clients, or closed
+#   UNIXSOCK <owner> <path>  a unix socket of another login's that the runner login may connect to (access(2) as the
+#                     login, on every path it can walk: the data volume, the scratch places and each writable volume),
+#                     not in PROOF_UNIX_OK. pf filters IP alone and walls no unix socket: it must be closed by its mode
+#                     or its directory's, or its program stopped
+#   UNIXSOCK-STOCK <owner> <path>  the same, of macOS's own and named in PROOF_UNIX_OK: a receipt, not a finding
 # then SCAN-DONE once each find ran to its end (1 is find's code for the directories it may not read).
 set -eu
 user=$1 home=$2 login=$3 scratch=$4
@@ -101,15 +108,24 @@ trap 'rm -f "$found"' EXIT
 r=0
 printf '%s\n' "$roots" | while IFS= read -r root; do
   rr=0
+  # a unix socket of another login's it may connect to is SOCK; anything else it owns or may write is printed as it is
   # shellcheck disable=SC2086
-  as /usr/bin/timeout 1800 find "$root" -xdev \( $prune \) -prune -o ! -type l ! -type s \
+  as /usr/bin/timeout 1800 find "$root" -xdev \( $prune \) -prune -o \
+    \( -type s ! -user "$user" -exec test -w {} \; -exec printf 'SOCK %s\n' {} + \) -o ! -type l ! -type s \
     \( -user "$user" -o -group "$(id -g "$user")" -o -perm -0002 ${grp:+-o \( -perm -0020 \( $grp \) \)} \
        -o \( -acl -exec test -w {} \; \) \) -print 2>/dev/null || rr=$?
   echo "RC $rr"
 done >"$found"
+# the scratch places are left out of what it may write (every login may), not out of the sockets it may connect to
+for sp in $scratch; do
+  [ -d "$data$sp" ] || continue
+  rr=0
+  as /usr/bin/timeout 600 find "$data$sp" -xdev -type s ! -user "$user" -exec test -w {} \; -exec printf 'SOCK %s\n' {} + 2>/dev/null || rr=$?
+  echo "RC $rr"
+done >>"$found"
 # BEGIN writable_ok: a path named in PROOF_WRITABLE_OK (exact, no glob: github_runner_macos_writable_ok, each judged
 # stock and harmless) is left out; every other one is named (github_runner_macos_guard_functional_test.go runs this)
-grep -v '^RC ' "$found" | sed -e "s|^$data/|/|" | while IFS= read -r p; do
+grep -v -e '^RC ' -e '^SOCK ' "$found" | sed -e "s|^$data/|/|" | while IFS= read -r p; do
   # an entry is <owner>:<path>: the path left out only while the owner it was judged with owns it (a job that replaced
   # a file in a 0777 directory owns the new one, so it is named)
   o=$(ls -ld "$p" 2>/dev/null | awk '{ print $3 }')
@@ -117,6 +133,14 @@ grep -v '^RC ' "$found" | sed -e "s|^$data/|/|" | while IFS= read -r p; do
   printf 'WRITABLE %s\n' "$p"
 done
 # END writable_ok
+# BEGIN unix_ok: each socket it may connect to, as UNIXSOCK, or UNIXSOCK-STOCK while named in PROOF_UNIX_OK with the
+# owner it was judged with (github_runner_macos_guard_functional_test.go runs this)
+sed -n 's/^SOCK //p' "$found" | sed -e "s|^$data/|/|" | sort -u | while IFS= read -r p; do
+  o=$(ls -ld "$p" 2>/dev/null | awk '{ print $3 }')
+  case "$nl${PROOF_UNIX_OK:-}$nl" in *"$nl$o:$p$nl"*) printf 'UNIXSOCK-STOCK %s %s\n' "$o" "$p"; continue ;; esac
+  printf 'UNIXSOCK %s %s\n' "${o:--}" "$p"
+done
+# END unix_ok
 for c in $(sed -n 's/^RC //p' "$found"); do [ "$c" -le 1 ] || r=$c; done
 
 # On a volume the runner login may read: no file it can read is named as a key, a token or a credential.

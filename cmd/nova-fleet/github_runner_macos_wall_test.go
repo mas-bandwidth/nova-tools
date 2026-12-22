@@ -11,9 +11,12 @@ import (
 
 // github_runner_macos_wall_test.go: the runner login's pf anchor lets it ask its resolvers and reach nothing on the
 // LAN, link-local, the tailnet or IPv6 but its own loopback; the guard blocks it from every port another login listens
-// on (TCP) or has bound (UDP), at every address of the machine ((self)), but those proven to authenticate, and fails
-// closed; the run proves the wall as the login with controls; and the stock macOS places every login may write are named
-// one by one for the proof (mini-m5, 2026-12-12). The guard's port pipeline and the proof's filter run on fixtures in
+// on (TCP) or has bound (UDP), at every address of the machine (a table it writes, <nova_runner_self>: macOS's pf fills
+// (self) from no interface, so a rule naming it matched nothing, the MacBook, 2026-12-22), lets it open its own servers'
+// ports there and refuses every other, but those proven to authenticate, and fails closed; the run proves the wall as
+// the login with controls, on loopback, and fails when pf is off or the anchor is not loaded; and the stock macOS places
+// every login may write, and the stock unix sockets it may connect to, are named one by one for the proof. The guard's
+// port pipeline, its rules (parsed by pfctl -n on a Mac) and the proof's filters run on fixtures in
 // github_runner_macos_guard_functional_test.go.
 
 func TestMacRunnerLoginWall(t *testing.T) {
@@ -41,30 +44,62 @@ func TestMacRunnerLoginWall(t *testing.T) {
 		`udp=$(/usr/sbin/lsof +c 0 -nP -iUDP -F Lcn 2>/dev/null) || udp=''`,
 		`[ "$l" = "$u" ] && continue`,
 		`awk '$1 == "nameserver" { print $2 }' /etc/resolv.conf`,
-		`all) echo "block return out quick proto { tcp, udp } from any to (self) user $u" ;;`,
-		`*) echo "block return out quick proto { tcp, udp } from any to (self) $block user $u" ;;`,
+		// the machine's addresses: a table of the guard's, loopback whole, never (self)
+		`echo "table <nova_runner_self> const { 127.0.0.0/8 ::1 $addrs}"`,
+		`addrs=$(/sbin/ifconfig -a 2>/dev/null | self_addrs) || addrs=''`,
+		`all) echo "block return out quick proto { tcp, udp } from any to <nova_runner_self> user $u" ;;`,
+		`*) echo "block return out quick proto { tcp, udp } from any to <nova_runner_self> $block user $u" ;;`,
+		// then the login's own ports pass, and every other port of the machine is refused
+		`[ -z "$selfok" ] || echo "pass out quick proto tcp from any to <nova_runner_self> port { $selfok } user $u keep state"`,
+		`echo "pass out quick proto { tcp, udp } from any to <nova_runner_self> port $own user $u keep state"`,
+		`echo "block return out quick proto { tcp, udp } from any to <nova_runner_self> user $u"`,
+		"own={{ github_runner_macos_own_ports | quote }}",
+		"selfok={{ github_runner_macos_self_tcp_ok | join(' ') | quote }}",
 		"block=all",
 		`grep -c -E 'to (100\.64\.0\.0/10|fd7a:115c:a1e0::/48) port (= )?(22|ssh)( |$)'`,
+		`grep -c -E 'to (<nova_runner_self>|127\.0\.0\.0/8) user ')" -lt 2 ]`,
 		`if ! cmp -s "$gen.new" "$gen" ||`,
-		// R1: never an empty anchor, and a failure that is seen
-		"/sbin/pfctl -a \"$a\" -f /etc/pf.anchors/nova-runner-login\n",
+		// R1: never an empty anchor and never an open loopback, and a failure that is seen
+		`{ cat "$static"; echo "block return out quick proto { tcp, udp } from any to { 127.0.0.0/8, ::1 } user $u"; } | /sbin/pfctl -o none -a "$a" -f -` + "\n",
 		"exit 1",
 		// R2: a port another login listened on since boot is closed to the clients of the login's socket that takes it
 		"seen=/var/run/nova-runner-login.ports",
-		`[ -z "$squat" ] || echo "block return in quick proto tcp from any to (self) port { $squat} user $u"`,
+		`[ -z "$squat" ] || echo "block return in quick proto tcp from any to <nova_runner_self> port { $squat} user $u"`,
 		// an empty command name keeps its field
 		`if (c == "") c = "-"`,
 	} {
 		assert.Contains(t, guard, want)
 	}
-	assert.NotContains(t, guard, " to self ", "(self): the machine's addresses as they are at each packet, not at load")
-	assert.Less(t, strings.Index(guard, "/etc/resolv.conf"), strings.Index(guard, "cat /etc/pf.anchors/nova-runner-login"), "the resolvers' pass before the play's blocks")
+	assert.NotContains(t, guard, " to self ", "the machine's addresses as the guard reads them at each run, not pfctl's at load")
+	assert.NotContains(t, guard, "to (self)", "macOS's pf fills (self) from no interface: a rule naming it matches nothing")
+	b, e := strings.Index(guard, "# BEGIN guard_rules"), strings.Index(guard, "# END guard_rules")
+	require.True(t, b >= 0 && e > b, "the guard's rules are one piece")
+	gr := guard[b:e]
+	order := []string{
+		"table <nova_runner_self>",
+		"for r in $resolvers; do",
+		`cat "$static"`,
+		`from any to <nova_runner_self> $block user $u`,
+		`port { $selfok } user $u keep state`,
+		`port $own user $u keep state`,
+		`echo "block return out quick proto { tcp, udp } from any to <nova_runner_self> user $u"`,
+	}
+	for i := 1; i < len(order); i++ {
+		// the last is the refusal of every port, which the lsof-failed case also writes before any pass
+		at := strings.Index
+		if i == len(order)-1 {
+			at = strings.LastIndex
+		}
+		assert.Less(t, strings.Index(gr, order[i-1]), at(gr, order[i]), "%s before %s (quick: the first match wins)", order[i-1], order[i])
+	}
 	for _, task := range []string{"pf and the socket, as they are now (a read)", "the guard is loaded and has run"} {
 		sh := asText(runnerTask(t, tasks, task)["ansible.builtin.shell"])
 		assert.Contains(t, sh, `grep -c -E 'to (100\.64\.0\.0/10|fd7a:115c:a1e0::/48) port (= )?(22|ssh)( |$)'`, "%s: the two tailnet ssh rules, port 22 exactly", task)
+		assert.Contains(t, sh, `grep -c -E 'to (<nova_runner_self>|127\.0\.0\.0/8) user ')`, "%s: the loopback refusal is loaded", task)
 	}
-	fallback := strings.Index(guard, "/sbin/pfctl -a \"$a\" -f /etc/pf.anchors/nova-runner-login\n")
-	assert.Less(t, strings.Index(guard, `if /sbin/pfctl -a "$a" -f "$gen.new"; then`), fallback, "the play's rules alone only when the generated ones fail")
+	assert.Contains(t, asText(runnerTask(t, tasks, "the guard is loaded and has run")["when"]), "'^LOOPBACK ([2-9]|[1-9][0-9]+)$'", "an anchor without its loopback refusal runs the guard")
+	fallback := strings.Index(guard, `| /sbin/pfctl -o none -a "$a" -f -`+"\n")
+	assert.Less(t, strings.Index(guard, `if /sbin/pfctl -o none -a "$a" -f "$gen.new"; then`), fallback, "the play's rules and a closed loopback only when the generated ones fail")
 	assert.Less(t, fallback, strings.LastIndex(guard, "exit 1"))
 
 	walled := runnerTask(t, tasks, "the runner login reaches no other login's listener (as that login)")
@@ -74,6 +109,15 @@ func TestMacRunnerLoginWall(t *testing.T) {
 		`if ! /usr/bin/nc -z -G 2 "$h" "$p" >/dev/null 2>&1; then echo "UNTESTED $l $c $h:$p"; continue; fi`,
 		`if sudo -n -u "$u" /usr/bin/nc -z -G 2 "$h" "$p" >/dev/null 2>&1; then echo "LOGIN-REACHES $l $c $h:$p"; else echo "WALLED $l $c $h:$p"; fi`,
 		`print("OWN-REACHES" if r.returncode == 0 else "OWN-REFUSED")`,
+		// fails closed: pf off, no anchor in the main rules, or no loopback refusal in it
+		`/sbin/pfctl -s info 2>/dev/null | grep -q '^Status: Enabled' || echo PF-DISABLED`,
+		`grep -q '^anchor "com.apple/\*"' || echo PF-NO-MAIN-ANCHOR`,
+		`|| echo PF-NO-LOOPBACK-WALL`,
+		// loopback tried with a control: root listens on 127.0.0.1 and ::1, TCP and UDP, below the ephemeral range
+		`for fam, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):`,
+		`for p in range(40100, 40200):`,
+		`elif ok(["/usr/bin/sudo", "-n", "-u", u] + nc):`,
+		`ok(["/usr/bin/sudo", "-n", "-u", u, "/usr/bin/python3"] + args)`,
 		// R4: the guard runs first (not under --check), so the rules tried are the rules as of now
 		`{{ '' if ansible_check_mode else '/bin/sh ' ~ ((nova_shared_dir ~ '/libexec/nova-runner-login-guard.sh') | quote) ~ ' || echo GUARD-FAILED' }}`,
 	} {
@@ -85,9 +129,15 @@ func TestMacRunnerLoginWall(t *testing.T) {
 		thats = append(thats, asText(v))
 	}
 	must := strings.Join(thats, "\n")
-	for _, want := range []string{`'^WALLED \\S+ \\S+ (127\\.0\\.0\\.1|::1):'`, "'OWN-REACHES' in", "'GUARD-FAILED' not in", "'^LOGIN-REACHES ') | list | length == 0"} {
-		assert.Contains(t, must, want, "not vacuous: a loopback listener root reaches and the login does not, the login's own server, the guard run, and no reach")
+	for _, want := range []string{
+		"select('match', '^PF-') | list | length == 0",
+		`select('match', '^PROBE-WALLED (tcp|udp) (127\\.0\\.0\\.1|::1):') | list | length == 4`,
+		"select('match', '^PROBE-(REACHES|UNTESTED) ') | list | length == 0",
+		"'OWN-REACHES' in", "'GUARD-FAILED' not in", "'^LOGIN-REACHES ') | list | length == 0",
+	} {
+		assert.Contains(t, must, want, "not vacuous: pf on with the anchor, loopback refused over TCP and UDP on both families with root's control, the login's own server, the guard run, and no reach")
 	}
+	assert.Less(t, strings.Index(ws, "echo PF-DISABLED"), strings.Index(ws, "PROBE-WALLED"), "pf read after the guard ran, before the tries")
 	assert.Less(t, taskIndex(tasks, "the guard is loaded and has run"), taskIndex(tasks, "the runner login reaches no other login's listener (as that login)"), "after the guard has loaded the rules")
 }
 
@@ -138,5 +188,40 @@ func TestMacRunnerLoginKeyProxyIsNeverExempt(t *testing.T) {
 	}
 	guard := asText(runnerTask(t, roleTaskFile(t, "macos-login.yml"), "the guard, root's")["ansible.builtin.copy"].(map[string]any)["content"])
 	assert.Contains(t, guard, `[ "$l" = "$u" ] && continue`, "only the runner login's own listeners are left open")
-	assert.Contains(t, guard, "from any to (self) $block user $u", "every other listener's port is blocked at every address, loopback included")
+	assert.Contains(t, guard, "from any to <nova_runner_self> $block user $u", "every other listener's port is blocked at every address, loopback included")
+}
+
+// The ports of the machine the login may open: its own servers' (the ephemeral range) and sshd's 22 ("ssh localhost"),
+// nothing else; and the unix sockets it may connect to are macOS's own, each named with its owner, never another
+// login's (pf walls no unix socket: Homebrew's postgres in /tmp was open to every login on the MacBook, 2026-12-22).
+func TestMacRunnerLoginLoopbackPortsAndUnixSockets(t *testing.T) {
+	t.Parallel()
+	d := runnerDefaults(t)
+	assert.Equal(t, "49152:65535", d["github_runner_macos_own_ports"], "macOS's ephemeral range, net.inet.ip.portrange.first:last")
+	assert.Equal(t, []any{22}, d["github_runner_macos_self_tcp_ok"], "sshd alone: ssh localhost")
+	ok, isList := d["github_runner_macos_unix_ok"].([]any)
+	require.True(t, isList)
+	require.NotEmpty(t, ok)
+	seen := map[string]bool{}
+	for _, v := range ok {
+		owner, p, cut := strings.Cut(asText(v), ":")
+		require.True(t, cut, "%q: <owner>:<path>", asText(v))
+		assert.Equal(t, "root", owner, "%q: a socket of macOS's own daemons", asText(v))
+		assert.True(t, strings.HasPrefix(p, "/private/var/run/"), "%q: launchd's sockets of the system's own daemons", p)
+		assert.False(t, strings.ContainsAny(p, "*?["), "%q: exact, no glob", p)
+		for _, never := range []string{"PGSQL", "redis", "tailscaled", "docker", "ovpn"} {
+			assert.NotContains(t, p, never, "%q: another program's socket is closed, never named", p)
+		}
+		assert.False(t, seen[p], "%q: named once", p)
+		seen[p] = true
+	}
+	tasks := roleTaskFile(t, "macos-login.yml")
+	env := runnerTask(t, tasks, "what the runner login can read and write, as that login")["environment"].(map[string]any)
+	assert.Equal(t, "{{ github_runner_macos_unix_ok | join('\n') }}", asText(env["PROOF_UNIX_OK"]))
+	receipt := asText(runnerTask(t, tasks, "the stock unix sockets the runner login may connect to (a receipt)")["ansible.builtin.debug"].(map[string]any)["msg"])
+	assert.Contains(t, receipt, "RUNNER-LOGIN-UNIX-SOCKETS")
+	assert.Less(t, taskIndex(tasks, "the stock unix sockets the runner login may connect to (a receipt)"), taskIndex(tasks, "anything of another login's it reaches, or anything outside its home it may write, fails the run"))
+	shape := runnerTask(t, tasks, "the login's own ports on this machine are of the play's shape")
+	assert.Contains(t, asText(shape["ansible.builtin.assert"].(map[string]any)["fail_msg"]), "RUNNER-LOGIN-PORTS")
+	assert.Less(t, taskIndex(tasks, "the login's own ports on this machine are of the play's shape"), taskIndex(tasks, "the guard, root's"))
 }

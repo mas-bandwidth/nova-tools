@@ -187,8 +187,10 @@ func TestMacRunnerLoginReachesNoTailnetSSH(t *testing.T) {
 		`if [ -S "$s" ] && [ ! -L "$s" ] && [ "$(stat -f '%Su:%Sg %Lp' "$s")" != "root:$g 660" ]; then`,
 		`chown "root:$g" "$s" && chmod 0660 "$s"`,
 		`/sbin/pfctl -s info 2>/dev/null | grep -q '^Status: Enabled' || /sbin/pfctl -E`,
-		`if /sbin/pfctl -a "$a" -f "$gen.new"; then`,
-		`cat /etc/pf.anchors/nova-runner-login`,
+		// loaded as written: the optimizer would drop the tailnet ssh rules the play counts (subsets of the blocked ranges)
+		`if /sbin/pfctl -o none -a "$a" -f "$gen.new"; then`,
+		`static=/etc/pf.anchors/nova-runner-login`,
+		`cat "$static"`,
 	} {
 		assert.Contains(t, gs, want)
 	}
@@ -237,6 +239,10 @@ func TestMacRunnerLoginReadsNothingOfTheFleetLogins(t *testing.T) {
 		// every TCP listener of another login, but those proven to authenticate
 		`lsof +c 0 -nP -iTCP -sTCP:LISTEN -F cLn`,
 		`[ -n "$ok" ] || echo "LISTEN $l $c $a"`,
+		// every unix socket of another login's it may connect to, as the login, the scratch places included: pf walls none
+		`\( -type s ! -user "$user" -exec test -w {} \; -exec printf 'SOCK %s\n' {} + \) -o ! -type l ! -type s`,
+		`as /usr/bin/timeout 600 find "$data$sp" -xdev -type s ! -user "$user" -exec test -w {} \; -exec printf 'SOCK %s\n' {} +`,
+		`printf 'UNIXSOCK %s %s\n' "${o:--}" "$p"`,
 	} {
 		assert.Contains(t, sh, want)
 	}
@@ -249,7 +255,7 @@ func TestMacRunnerLoginReadsNothingOfTheFleetLogins(t *testing.T) {
 	assert.Contains(t, asText(proof["ansible.builtin.script"].(map[string]any)["cmd"]), "macos-runner-login-proof.sh ")
 	reach := runnerTask(t, tasks, "anything of another login's it reaches, or anything outside its home it may write, fails the run")
 	assert.Contains(t, asText(reach["ansible.builtin.fail"].(map[string]any)["msg"]), "RUNNER-LOGIN-REACHES")
-	assert.Contains(t, asText(reach["vars"].(map[string]any)["github_runner_macos_found"]), "'^(OPEN|SECRET|NOOWNERS|HOMEMODE|WRITABLE|LISTEN) '")
+	assert.Contains(t, asText(reach["vars"].(map[string]any)["github_runner_macos_found"]), "'^(OPEN|SECRET|NOOWNERS|HOMEMODE|WRITABLE|LISTEN|UNIXSOCK) '")
 	env := proof["environment"].(map[string]any)
 	assert.Contains(t, asText(env["PROOF_LISTEN_OK"]), "github_runner_macos_listen_ok")
 	assert.Contains(t, asText(env["PROOF_VOLUMES_OPEN"]), "github_runner_macos_volumes_open")

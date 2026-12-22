@@ -186,13 +186,31 @@
 # root's and the admin group's (the fleet login keeps its CLI). One LaunchDaemon, the guard, does both at boot and at
 # each start of tailscaled (it watches the socket's path): pf enabled with a reference of its own (pfctl -E) and the
 # rules loaded, the socket closed. One daemon, so the console sees one new background item.
+# The only ports of this machine the login may open: its own servers' (the ephemeral range) and those named, each a
+# plain number, so nothing but a port reaches the guard's rules.
+- name: the login's own ports on this machine are of the play's shape
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - github_runner_macos_own_ports is match('^[0-9]{4,5}:[0-9]{4,5}$')
+      - (github_runner_macos_own_ports.split(':') | first | int) >= 32768
+      - (github_runner_macos_own_ports.split(':') | first | int) <= (github_runner_macos_own_ports.split(':') | last | int)
+      - (github_runner_macos_own_ports.split(':') | last | int) <= 65535
+      - github_runner_macos_self_tcp_ok | map('string') | reject('match', '^[1-9][0-9]{0,4}$') | list | length == 0
+      - github_runner_macos_self_tcp_ok | map('int') | select('gt', 65535) | list | length == 0
+    fail_msg: >-
+      RUNNER-LOGIN-PORTS {{ inventory_hostname }}: github_runner_macos_own_ports={{ github_runner_macos_own_ports }}
+      github_runner_macos_self_tcp_ok={{ github_runner_macos_self_tcp_ok }} (want <first>:<last> within 32768..65535, the
+      ephemeral range, and a list of port numbers)
+
 - name: the packet filter's rules for the runner login
   ansible.builtin.copy:
     dest: /etc/pf.anchors/nova-runner-login
     content: |
       # managed by Ansible (fleet/github-runners.yml): what a CI job's login may not reach. The guard
       # ({{ nova_shared_dir }}/libexec/nova-runner-login-guard.sh) loads these with its own lines around them: a pass for
-      # each resolver first, and after them a block of every port another login listens on at any address of this machine.
+      # each resolver first, and after them a block of every port another login listens on at any address of this machine
+      # (loopback included), a pass for the login's own servers' ports there, and a refusal of every other port there.
       # Its resolvers (DNS), on the tailnet or the LAN
       {% for r in github_runner_macos_dns %}
       pass out quick {{ 'inet6' if ':' in r else 'inet' }} proto { tcp, udp } from any to {{ r }} port 53 user {{ github_runner_user }} keep state
@@ -234,17 +252,25 @@
       fi
       /sbin/pfctl -s info 2>/dev/null | grep -q '^Status: Enabled' || /sbin/pfctl -E
       # The rules loaded: each nameserver /etc/resolv.conf names now (a pass), the play's rules, then a block of every port
-      # another login listens on (TCP) or has bound unconnected (UDP), at every address of this machine ((self), loopback
-      # included), but those proven to authenticate (github_runner_macos_listen_ok). Loaded again when they change: a
-      # listener that starts between two runs ({{ github_runner_macos_guard_interval }}s) is reachable until the next.
-      # When lsof fails or lists nothing, every port of this machine is blocked to the login instead (closed, not open).
+      # another login listens on (TCP) or has bound unconnected (UDP), at every address of this machine, but those proven
+      # to authenticate (github_runner_macos_listen_ok); then, at those addresses, the login's own servers' ports (the
+      # ephemeral range, github_runner_macos_own_ports) and the ports named in github_runner_macos_self_tcp_ok pass, and
+      # every other port is refused. So a listener that starts between two runs ({{ github_runner_macos_guard_interval }}s)
+      # is refused at once below the ephemeral range, and in it from the next run. When lsof fails or lists nothing, every
+      # port of this machine is blocked to the login instead (closed, not open).
+      # The machine's addresses are a table the guard writes (<nova_runner_self>: 127.0.0.0/8, ::1 and each IPv4 address
+      # ifconfig lists), never (self): macOS's pf fills (self) from no interface (xnu pf_if.c, pfi_table_update adds the
+      # addresses of pfik_ifp alone, which the "self" kif has none of), so a rule naming (self) matches nothing at all.
       # A TCP port another login has listened on since boot (kept in $seen; /var/run is emptied at boot) is also closed
       # to the clients of a socket of the login's that takes it (pf matches an inbound packet to its listener's owner):
       # the login cannot pose as another login's server while that server is down.
       u={{ github_runner_user | quote }}
       gen=/var/run/nova-runner-login.pf
       seen=/var/run/nova-runner-login.ports
+      static=/etc/pf.anchors/nova-runner-login
       ok={{ github_runner_macos_listen_ok | join('\n') | quote }}
+      own={{ github_runner_macos_own_ports | quote }}
+      selfok={{ github_runner_macos_self_tcp_ok | join(' ') | quote }}
       # BEGIN guard_ports: the ports of other logins' sockets, but listen_ok's, from lsof -F Lcn on stdin (a TCP listener,
       # or a UDP socket bound and not connected); github_runner_macos_guard_functional_test.go runs it on fixtures
       guard_ports() {
@@ -268,6 +294,33 @@
           done | sort -nu | tr '\n' ' '
       }
       # END guard_ports
+      # BEGIN self_addrs: this machine's IPv4 addresses but loopback (which the table names whole), from ifconfig -a on
+      # stdin; its IPv6 is refused to the login but ::1 by the play's own rules
+      self_addrs() {
+        awk '$1 == "inet" && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $2 !~ /^127\./ { print $2 }' | sort -u | tr '\n' ' '
+      }
+      # END self_addrs
+      # BEGIN guard_rules: the anchor's rules from what the guard read ($addrs, $resolvers, $block: '' for none, all, or
+      # "port { <ports> }"; $squat), the play's file ($static) and the login's own ports ($own, $selfok);
+      # github_runner_macos_guard_functional_test.go parses them with pfctl -n
+      guard_rules() {
+        echo "table <nova_runner_self> const { 127.0.0.0/8 ::1 $addrs}"
+        for r in $resolvers; do
+          case $r in *:*) f=inet6 ;; *) f=inet ;; esac
+          echo "pass out quick $f proto { tcp, udp } from any to $r port 53 user $u keep state"
+        done
+        cat "$static"
+        case $block in
+          '') ;;
+          all) echo "block return out quick proto { tcp, udp } from any to <nova_runner_self> user $u" ;;
+          *) echo "block return out quick proto { tcp, udp } from any to <nova_runner_self> $block user $u" ;;
+        esac
+        [ -z "$selfok" ] || echo "pass out quick proto tcp from any to <nova_runner_self> port { $selfok } user $u keep state"
+        echo "pass out quick proto { tcp, udp } from any to <nova_runner_self> port $own user $u keep state"
+        echo "block return out quick proto { tcp, udp } from any to <nova_runner_self> user $u"
+        [ -z "$squat" ] || echo "block return in quick proto tcp from any to <nova_runner_self> port { $squat} user $u"
+      }
+      # END guard_rules
       tcp=$(/usr/sbin/lsof +c 0 -nP -iTCP -sTCP:LISTEN -F Lcn 2>/dev/null) || tcp=''
       udp=$(/usr/sbin/lsof +c 0 -nP -iUDP -F Lcn 2>/dev/null) || udp=''
       if [ -n "$tcp" ]; then
@@ -280,27 +333,22 @@
         block=all
       fi
       squat=$(tr '\n' ' ' <"$seen" 2>/dev/null) || squat=''
-      {
-        awk '$1 == "nameserver" { print $2 }' /etc/resolv.conf 2>/dev/null | sort -u | while read -r r; do
-          case $r in *:*) f=inet6 ;; *) f=inet ;; esac
-          echo "pass out quick $f proto { tcp, udp } from any to $r port 53 user $u keep state"
-        done
-        cat /etc/pf.anchors/nova-runner-login
-        case $block in
-          '') ;;
-          all) echo "block return out quick proto { tcp, udp } from any to (self) user $u" ;;
-          *) echo "block return out quick proto { tcp, udp } from any to (self) $block user $u" ;;
-        esac
-        [ -z "$squat" ] || echo "block return in quick proto tcp from any to (self) port { $squat} user $u"
-      } >"$gen.new"
-      if ! cmp -s "$gen.new" "$gen" || [ "$(/sbin/pfctl -a "$a" -s rules 2>/dev/null | grep -c -E 'to (100\.64\.0\.0/10|fd7a:115c:a1e0::/48) port (= )?(22|ssh)( |$)')" != 2 ]; then
-        if /sbin/pfctl -a "$a" -f "$gen.new"; then
+      resolvers=$(awk '$1 == "nameserver" { print $2 }' /etc/resolv.conf 2>/dev/null | sort -u | tr '\n' ' ')
+      addrs=$(/sbin/ifconfig -a 2>/dev/null | self_addrs) || addrs=''
+      guard_rules >"$gen.new"
+      # loaded again when the rules changed, or when the anchor lacks the tailnet ssh rules or the loopback wall. Loaded
+      # as written (-o none): pfctl's optimizer drops a rule that is a subset of a later one, so the tailnet ssh rules,
+      # inside the blocked 100.64.0.0/10 and fc00::/7, were never in the anchor to be counted, and each run loaded again
+      if ! cmp -s "$gen.new" "$gen" || [ "$(/sbin/pfctl -a "$a" -s rules 2>/dev/null | grep -c -E 'to (100\.64\.0\.0/10|fd7a:115c:a1e0::/48) port (= )?(22|ssh)( |$)')" != 2 ] ||
+        [ "$(/sbin/pfctl -a "$a" -s rules 2>/dev/null | grep -c -E 'to (<nova_runner_self>|127\.0\.0\.0/8) user ')" -lt 2 ]; then
+        if /sbin/pfctl -o none -a "$a" -f "$gen.new"; then
           mv -f "$gen.new" "$gen"
         else
-          # never an empty anchor: the play's own rules alone, and a failure launchd and the play both see
+          # never an empty anchor and never an open loopback: the play's own rules and every loopback port refused to the
+          # login (ssh localhost too), and a failure launchd and the play both see
           rm -f "$gen.new" "$gen"
-          /sbin/pfctl -a "$a" -f /etc/pf.anchors/nova-runner-login
-          echo "nova-runner-login-guard: the generated rules did not load; the play's rules alone are loaded" >&2
+          { cat "$static"; echo "block return out quick proto { tcp, udp } from any to { 127.0.0.0/8, ::1 } user $u"; } | /sbin/pfctl -o none -a "$a" -f -
+          echo "nova-runner-login-guard: the generated rules did not load; the play's rules and a closed loopback are loaded" >&2
           exit 1
         fi
       fi
@@ -348,6 +396,7 @@
     /sbin/pfctl -s info 2>/dev/null | sed -n 's/^Status: \([A-Za-z]*\).*/STATUS \1/p'
     /sbin/pfctl -s rules 2>/dev/null | grep -q '^anchor "com.apple/\*"' && echo MAIN-ANCHOR
     echo "RULES $(/sbin/pfctl -a {{ github_runner_macos_pf_anchor | quote }} -s rules 2>/dev/null | grep -c -E 'to (100\.64\.0\.0/10|fd7a:115c:a1e0::/48) port (= )?(22|ssh)( |$)')"
+    echo "LOOPBACK $(/sbin/pfctl -a {{ github_runner_macos_pf_anchor | quote }} -s rules 2>/dev/null | grep -c -E 'to (<nova_runner_self>|127\.0\.0\.0/8) user ')"
     s={{ github_runner_macos_tailscaled_socket | quote }}
     [ -S "$s" ] && echo "SOCKET $(stat -f '%Su:%Sg %Lp' "$s")"
     launchctl print system/com.nova.runner-login-guard >/dev/null 2>&1 && echo GUARD-LOADED
@@ -380,7 +429,8 @@
       launchctl bootstrap system /Library/LaunchDaemons/com.nova.runner-login-guard.plist
     fi
     for n in $(seq 1 50); do
-      [ "$(/sbin/pfctl -a {{ github_runner_macos_pf_anchor | quote }} -s rules 2>/dev/null | grep -c -E 'to (100\.64\.0\.0/10|fd7a:115c:a1e0::/48) port (= )?(22|ssh)( |$)')" = 2 ] && break
+      [ "$(/sbin/pfctl -a {{ github_runner_macos_pf_anchor | quote }} -s rules 2>/dev/null | grep -c -E 'to (100\.64\.0\.0/10|fd7a:115c:a1e0::/48) port (= )?(22|ssh)( |$)')" = 2 ] &&
+        [ "$(/sbin/pfctl -a {{ github_runner_macos_pf_anchor | quote }} -s rules 2>/dev/null | grep -c -E 'to (<nova_runner_self>|127\.0\.0\.0/8) user ')" -ge 2 ] && break
       sleep 0.2
     done
     echo RAN
@@ -394,6 +444,7 @@
     not ansible_check_mode and (github_runner_pf_rules is changed or github_runner_guard_script is changed
     or github_runner_guard_daemon is changed or 'GUARD-LOADED' not in github_runner_guard_now.stdout_lines
     or 'STATUS Enabled' not in github_runner_guard_now.stdout_lines or 'RULES 2' not in github_runner_guard_now.stdout_lines
+    or github_runner_guard_now.stdout_lines | select('match', '^LOOPBACK ([2-9]|[1-9][0-9]+)$') | list | length == 0
     or (github_runner_guard_now.stdout_lines | select('match', '^SOCKET ') | reject('equalto', 'SOCKET root:' ~ github_runner_macos_tailscaled_group ~ ' 660') | list | length > 0))
 
 # sudo's own answer for the login, read as root in the C locale: any rule that names it (a group, a drop-in, ALL) fails
@@ -411,8 +462,10 @@
 # The proof, as the runner login: it reads nothing of the fleet login's (home, ~/.ssh, the seat keys in
 # ~/.config/nova-secrets, ~/.nexus) or of another home, enters no data volume but those accepted (whose trees hold no
 # key, token or credential it can read), owns and may write nothing outside its home and the shared scratch places
-# (by mode or ACL, on every writable volume), its home is its own, and no other login's TCP listener it can reach is
-# left but those proven to authenticate (github_runner_macos_listen_ok). Nothing is changed here.
+# (by mode or ACL, on every writable volume), its home is its own, no other login's TCP listener it can reach is
+# left but those proven to authenticate (github_runner_macos_listen_ok), and no other login's unix socket it may connect
+# to is left but macOS's own named in github_runner_macos_unix_ok (pf walls no unix socket: each is named, never taken
+# as walled). Nothing is changed here.
 # trustd keeps each login's analytics in /private/var/protected/sfanalytics/<its GeneratedUID>: the runner login's own
 # files there are named for the proof from its GeneratedUID (not a host's list).
 - name: the runner login's GeneratedUID (a read)
@@ -432,6 +485,7 @@
     PROOF_VOLUMES_OPEN: "{{ github_runner_macos_volumes_open | join('\n') }}"
     PROOF_LISTEN_OK: "{{ (github_runner_macos_listen_ok + github_runner_macos_listen_walled) | join('\n') }}"
     PROOF_WRITABLE_OK: "{{ (github_runner_macos_writable_ok + github_runner_macos_own_analytics) | join('\n') }}"
+    PROOF_UNIX_OK: "{{ github_runner_macos_unix_ok | join('\n') }}"
   become: true
   register: github_runner_macos_proof
   vars:
@@ -449,6 +503,15 @@
     msg: "RUNNER-LOGIN-SCAN {{ inventory_hostname }} {{ github_runner_user }}: the scan did not finish (rc={{ github_runner_macos_proof.rc }}): {{ github_runner_macos_proof.stderr | default('') | trim }}"
   when: github_runner_macos_proof.rc is defined and (github_runner_macos_proof.rc != 0 or 'SCAN-DONE' not in github_runner_macos_proof.stdout_lines | map('trim') | list)
 
+# Every unix socket of macOS's own the login may connect to, named: pf walls none of them, and the run says so.
+- name: the stock unix sockets the runner login may connect to (a receipt)
+  ansible.builtin.debug:
+    msg: >-
+      RUNNER-LOGIN-UNIX-SOCKETS {{ inventory_hostname }} {{ github_runner_user }}:
+      {{ github_runner_macos_proof.stdout_lines | map('trim') | select('match', '^UNIXSOCK-STOCK ') | map('regex_replace', '^UNIXSOCK-STOCK ', '') | join('; ') or 'none' }}
+      (macOS's own, judged in github_runner_macos_unix_ok; pf filters IP and walls no unix socket)
+  when: github_runner_macos_proof.stdout_lines is defined
+
 - name: anything of another login's it reaches, or anything outside its home it may write, fails the run
   ansible.builtin.fail:
     msg: >-
@@ -457,9 +520,11 @@
       read, name it in github_runner_macos_volumes_open in host_vars/{{ inventory_hostname }}.yml, which scans its tree;
       SECRET: chmod o-r or move it off the volume; NOOWNERS: diskutil enableOwnership <volume>; WRITABLE: chmod o-w, remove
       the ACL entry or take its owner back; LISTEN: stop the program, or once it is proven to authenticate every client,
-      name "<login> <command> <port>" in github_runner_macos_listen_ok in host_vars/{{ inventory_hostname }}.yml), then run again
+      name "<login> <command> <port>" in github_runner_macos_listen_ok in host_vars/{{ inventory_hostname }}.yml;
+      UNIXSOCK: pf cannot wall a unix socket, so close it to other logins (its mode, or a directory of 0700 around it) or
+      stop its program), then run again
   vars:
-    github_runner_macos_found: "{{ github_runner_macos_proof.stdout_lines | map('trim') | select('match', '^(OPEN|SECRET|NOOWNERS|HOMEMODE|WRITABLE|LISTEN) ') | list }}"
+    github_runner_macos_found: "{{ github_runner_macos_proof.stdout_lines | map('trim') | select('match', '^(OPEN|SECRET|NOOWNERS|HOMEMODE|WRITABLE|LISTEN|UNIXSOCK) ') | list }}"
   when: github_runner_macos_found | default([]) | length > 0 and github_runner_macos_proof.stdout_lines is defined
 
 # The live refusals: pf refuses its ssh connection to this machine's own tailnet address (which root reaches), and
@@ -494,20 +559,76 @@
       login's must be refused); run: sudo pfctl -a {{ github_runner_macos_pf_anchor }} -s rules; ls -l {{ github_runner_macos_tailscaled_socket }}
   when: github_runner_macos_net.stdout_lines is defined and not ansible_check_mode
 
-# The wall, proven as the runner login, with the guard run first (its rules as of now): each TCP port another login
-# listens on (a wildcard tried on 127.0.0.1 and ::1, the rest at their own address), but those proven to authenticate
-# (github_runner_macos_listen_ok), is tried by root and then by the login. One root reaches and the login does not is
-# WALLED; one root cannot reach either is UNTESTED (no control); one the login reaches fails the run. At least one
-# loopback listener must be WALLED, and a loopback server the login owns must take its own connection (OWN-REACHES), so
-# the wall neither passes on nothing tested nor breaks a job's own test servers. UDP is connectionless and not tried
-# here: the guard's rules name its ports. Read under --check too, once the login exists (then without running the
-# guard, and only a run fails on it).
+# The wall, proven as the runner login, with the guard run first (its rules as of now). It fails closed: pf disabled,
+# the main rules without the anchor, or the anchor without its loopback refusal is named (PF-...) and fails the run,
+# whatever the tries below find. Then root (another login) listens on 127.0.0.1 and ::1, TCP and UDP, at a port below
+# the ephemeral range that nothing else holds, after the guard read the listeners: root reaches each and the login
+# must not (PROBE-WALLED; the guard's refusal of every port not the login's own, not its per-port list). Then each TCP
+# port another login listens on (a wildcard tried on 127.0.0.1 and ::1, the rest at their own address), but those
+# proven to authenticate (github_runner_macos_listen_ok), is tried by root and then by the login: one root reaches and
+# the login does not is WALLED; one root cannot reach either is UNTESTED (no control); one the login reaches fails the
+# run. A loopback server the login owns must take its own connection (OWN-REACHES), so the wall neither passes on
+# nothing tested nor breaks a job's own test servers. Read under --check too, once the login exists (then without
+# running the guard, and only a run fails on it).
 - name: the runner login reaches no other login's listener (as that login)
   ansible.builtin.shell: |
     set -u
     u={{ github_runner_user | quote }}
     ok={{ github_runner_macos_listen_ok | join('\n') | quote }}
     {{ '' if ansible_check_mode else '/bin/sh ' ~ ((nova_shared_dir ~ '/libexec/nova-runner-login-guard.sh') | quote) ~ ' || echo GUARD-FAILED' }}
+    /sbin/pfctl -s info 2>/dev/null | grep -q '^Status: Enabled' || echo PF-DISABLED
+    /sbin/pfctl -s rules 2>/dev/null | grep -q '^anchor "com.apple/\*"' || echo PF-NO-MAIN-ANCHOR
+    [ "$(/sbin/pfctl -a {{ github_runner_macos_pf_anchor | quote }} -s rules 2>/dev/null | grep -c -E 'to (<nova_runner_self>|127\.0\.0\.0/8) user ')" -ge 2 ] || echo PF-NO-LOOPBACK-WALL
+    # root listens, the login tries: TCP with nc, UDP with a datagram root must not receive
+    /usr/bin/python3 -I -c '
+    import socket, subprocess, sys
+    u = sys.argv[1]
+    send = "import socket, sys; s = socket.socket(int(sys.argv[1]), socket.SOCK_DGRAM); s.sendto(bytes(4), (sys.argv[2], int(sys.argv[3])))"
+    def ok(argv):
+        return subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    def bound(fam, kind, host):
+        for p in range(40100, 40200):
+            s = socket.socket(fam, kind)
+            try:
+                s.bind((host, p))
+                return s, p
+            except OSError:
+                s.close()
+        return None, 0
+    def got(s):
+        try:
+            s.recv(64)
+            return True
+        except OSError:
+            return False
+    for fam, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+        s, p = bound(fam, socket.SOCK_STREAM, host)
+        if s is None:
+            print("PROBE-UNTESTED tcp " + host + " (no free port)")
+        else:
+            s.listen(8)
+            nc = ["/usr/bin/nc", "-z", "-G", "2", host, str(p)]
+            if not ok(nc):
+                print("PROBE-UNTESTED tcp %s:%d (root did not reach it)" % (host, p))
+            elif ok(["/usr/bin/sudo", "-n", "-u", u] + nc):
+                print("PROBE-REACHES tcp %s:%d" % (host, p))
+            else:
+                print("PROBE-WALLED tcp %s:%d" % (host, p))
+            s.close()
+        s, p = bound(fam, socket.SOCK_DGRAM, host)
+        if s is None:
+            print("PROBE-UNTESTED udp " + host + " (no free port)")
+            continue
+        s.settimeout(2)
+        args = ["-I", "-c", send, str(int(fam)), host, str(p)]
+        ok(["/usr/bin/python3"] + args)
+        if not got(s):
+            print("PROBE-UNTESTED udp %s:%d (root did not reach it)" % (host, p))
+        else:
+            ok(["/usr/bin/sudo", "-n", "-u", u, "/usr/bin/python3"] + args)
+            print(("PROBE-REACHES udp %s:%d" if got(s) else "PROBE-WALLED udp %s:%d") % (host, p))
+        s.close()
+    ' "$u" 2>&1
     /usr/sbin/lsof +c 0 -nP -iTCP -sTCP:LISTEN -F Lcn 2>/dev/null | awk '
       /^p/ { c = "-"; l = "-"; next }
       /^c/ { c = substr($0, 2); gsub(/[ \t]/, "_", c); if (c == "") c = "-"; next }
@@ -548,15 +669,20 @@
   ansible.builtin.assert:
     quiet: true
     that:
-      - github_runner_macos_walled.stdout_lines | select('match', '^WALLED \\S+ \\S+ (127\\.0\\.0\\.1|::1):') | list | length > 0
-      - "'OWN-REACHES' in github_runner_macos_walled.stdout_lines"
+      - github_runner_macos_walled.stdout_lines | select('match', '^PF-') | list | length == 0
       - "'GUARD-FAILED' not in github_runner_macos_walled.stdout_lines"
+      - github_runner_macos_walled.stdout_lines | select('match', '^PROBE-WALLED (tcp|udp) (127\\.0\\.0\\.1|::1):') | list | length == 4
+      - github_runner_macos_walled.stdout_lines | select('match', '^PROBE-(REACHES|UNTESTED) ') | list | length == 0
+      - "'OWN-REACHES' in github_runner_macos_walled.stdout_lines"
       - github_runner_macos_walled.stdout_lines | select('match', '^LOGIN-REACHES ') | list | length == 0
     fail_msg: >-
-      RUNNER-LOGIN-WALL {{ inventory_hostname }}: {{ github_runner_macos_walled.stdout_lines | reject('match', '^WALLED ') | join('; ') or 'nothing listed' }}
-      (want: a loopback listener WALLED (root reaches it, the login does not), OWN-REACHES for the login's own loopback
-      server, the guard run cleanly, and no LOGIN-REACHES; the guard blocks every port another login listens on but
-      github_runner_macos_listen_ok's); run: sudo pfctl -a {{ github_runner_macos_pf_anchor }} -s rules; sudo /bin/sh {{ nova_shared_dir }}/libexec/nova-runner-login-guard.sh
+      RUNNER-LOGIN-WALL {{ inventory_hostname }}: {{ github_runner_macos_walled.stdout_lines | reject('match', '^(PROBE-)?WALLED ') | join('; ') or 'nothing listed' }}
+      (want: pf enabled with the anchor and its loopback refusal loaded (no PF- line), the guard run cleanly, PROBE-WALLED
+      for TCP and UDP on 127.0.0.1 and ::1 (root reaches its own listener, the login does not), OWN-REACHES for the
+      login's own loopback server, and no LOGIN-REACHES; the guard refuses the login every port of this machine but its
+      own servers' (github_runner_macos_own_ports) and github_runner_macos_self_tcp_ok, and every port another login
+      listens on but github_runner_macos_listen_ok's); run: sudo pfctl -s info; sudo pfctl -a {{ github_runner_macos_pf_anchor }} -s rules;
+      sudo /bin/sh {{ nova_shared_dir }}/libexec/nova-runner-login-guard.sh
   when: github_runner_macos_walled.stdout_lines is defined and not ansible_check_mode
 
 # A Mac whose runners carry the simulator label: a simulator device made, booted, run in and deleted as the runner
