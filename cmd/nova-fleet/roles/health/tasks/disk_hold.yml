@@ -1,0 +1,140 @@
+---
+# The CI hold (main.yml includes this after the disk guard's state is read). While the guard holds the machine (its
+# ci-hold file: / or /tmp at nova_health_disk_guard_hold_pct, until every mount is under nova_health_disk_guard_warn_pct
+# again), each of its GitHub runners whose record gives it one of nova_health_disk_hold_labels loses that label on GitHub,
+# so no job naming it is dispatched there; a job running keeps running. What was taken off is kept on the machine, root's,
+# in nova_health_disk_hold_state_dir/<runner> ("<api path> <labels>"), and put back by the first run after the hold ends.
+# A label the record does not give (taken off by hand, as intel-1's nexus-pr on 12-22) is never put back by this.
+# GitHub is asked from the control node with gh, as wait-idle.yml does, only with GH_TOKEN in its environment (never a
+# keychain login) and never under --check: then the run says what it would do. A github-runners run in between puts
+# the record's labels back; the next health run takes them off again.
+- name: the runners that carry a hold label, by the record (name, API path, labels)
+  ansible.builtin.set_fact:
+    health_hold_want: >-
+      {%- set out = [] -%}
+      {%- for t in nova_runner_scopes | default([]) -%}
+      {%-   set ls = (t.labels | default([])) | intersect(nova_health_disk_hold_labels) -%}
+      {%-   set path = t.url | regex_replace('^https://[^/]+/', '') | regex_replace('/$', '') -%}
+      {%-   if ls | length > 0 and path is match('^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)?$') -%}
+      {%-     set api = ('repos/' if '/' in path else 'orgs/') ~ path ~ '/actions/runners' -%}
+      {%-     set stem = inventory_hostname ~ (('-' ~ t.set) if t.set | default('') else '') -%}
+      {%-     for i in range(1, (t.count | int) + 1) -%}
+      {%-       set _ = out.append({'name': stem ~ '-' ~ i, 'api': api, 'labels': ls}) -%}
+      {%-     endfor -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ out }}
+    health_hold_on: "{{ 'HOLD' in health_guard_state.stdout_lines | default([]) }}"
+    health_hold_gh: "{{ lookup('env', 'GH_TOKEN') | length > 0 }}"
+
+- name: the labels this hold took off, kept on the machine
+  ansible.builtin.shell: |
+    d={{ nova_health_disk_hold_state_dir | quote }}
+    [ -d "$d" ] || exit 0
+    for f in "$d"/*; do [ -f "$f" ] && printf '%s %s\n' "$(basename "$f")" "$(head -n 1 "$f")"; done
+  register: health_hold_kept
+  become: true
+  changed_when: false
+  check_mode: false
+
+- name: the kept records, read
+  ansible.builtin.set_fact:
+    health_hold_kept_rows: >-
+      {{ health_hold_kept.stdout_lines | default([])
+         | select('match', '^[A-Za-z0-9._-]+ (repos|orgs)/[A-Za-z0-9._/-]+/actions/runners [A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*$')
+         | map('split', ' ') | list }}
+
+- name: what the hold would do (--check, or no GH_TOKEN on the control node)
+  ansible.builtin.debug:
+    msg: >-
+      {{ ('WOULD-HOLD-LABELS ' ~ inventory_hostname ~ ': take ' ~ nova_health_disk_hold_labels | join(',') ~ ' off '
+          ~ (health_hold_want | map(attribute='name') | join(',') or 'no runner'))
+         if health_hold_on | bool else
+         ('WOULD-PUT-BACK ' ~ inventory_hostname ~ ': ' ~ (health_hold_kept_rows | map('join', ' ') | join('; '))) }}
+      {{- '' if health_hold_gh | bool else ' (no GH_TOKEN in the control node environment: run with it to change GitHub)' }}
+  when: >-
+    (ansible_check_mode or not health_hold_gh | bool)
+    and ((health_hold_on | bool and health_hold_want | length > 0) or (not health_hold_on | bool and health_hold_kept_rows | length > 0))
+
+# Over the hold line: each wanted runner loses the hold labels it carries now. One line a runner: OFF <name> <api> <labels>.
+- name: the hold labels, off on GitHub
+  ansible.builtin.shell: |
+    set -u
+    while read -r name api labels; do
+      [ -n "$name" ] || continue
+      id=$(gh api "$api?name=$name" -q "[.runners[] | select(.name == \"$name\") | .id] | first // empty") || continue
+      [ -n "$id" ] || { echo "MISSING $name"; continue; }
+      have=$(gh api "$api/$id" -q '[.labels[] | select(.type == "custom") | .name] | join(" ")') || continue
+      off=
+      for l in $(echo "$labels" | tr ',' ' '); do
+        case " $have " in *" $l "*) gh api -X DELETE "$api/$id/labels/$l" >/dev/null && off="${off:+$off,}$l" ;; esac
+      done
+      [ -z "$off" ] || echo "OFF $name $api $off"
+    done <<'ROWS'
+    {% for w in health_hold_want %}
+    {{ w.name }} {{ w.api }} {{ w.labels | join(',') }}
+    {% endfor %}
+    ROWS
+  args: { executable: /bin/bash }
+  delegate_to: localhost
+  become: false
+  register: health_hold_off
+  changed_when: health_hold_off.stdout_lines | select('match', '^OFF ') | list | length > 0
+  when: not ansible_check_mode and health_hold_gh | bool and health_hold_on | bool and health_hold_want | length > 0
+
+- name: the hold records' directory, root's
+  ansible.builtin.file: { path: "{{ nova_health_disk_hold_state_dir }}", state: directory, mode: "0700", owner: root, group: root }
+  become: true
+  when: health_hold_off is changed
+
+- name: what was taken off, kept on the machine (with what an earlier run kept)
+  vars:
+    was: "{{ (health_hold_kept_rows | selectattr(0, 'equalto', item.split(' ')[1]) | map(attribute=2) | first | default('')).split(',') | select | list }}"
+  ansible.builtin.copy:
+    dest: "{{ nova_health_disk_hold_state_dir }}/{{ item.split(' ')[1] }}"
+    content: "{{ item.split(' ')[2] }} {{ (was + item.split(' ')[3].split(',')) | unique | join(',') }}\n"
+    mode: "0600"
+    owner: root
+    group: root
+  loop: "{{ health_hold_off.stdout_lines | default([]) | select('match', '^OFF [A-Za-z0-9._-]+ \\S+ [A-Za-z0-9.,_-]+$') | list }}"
+  become: true
+  when: health_hold_off is not skipped
+
+# Under the warn line again: each kept runner gets its labels back, and its record goes.
+- name: the hold labels, back on GitHub
+  ansible.builtin.shell: |
+    set -u
+    while read -r name api labels; do
+      [ -n "$name" ] || continue
+      id=$(gh api "$api?name=$name" -q "[.runners[] | select(.name == \"$name\") | .id] | first // empty") || continue
+      if [ -z "$id" ]; then echo "BACK $name (gone from GitHub)"; continue; fi
+      args=
+      for l in $(echo "$labels" | tr ',' ' '); do args="$args -f labels[]=$l"; done
+      # shellcheck disable=SC2086
+      gh api -X POST "$api/$id/labels" $args >/dev/null && echo "BACK $name $labels"
+    done <<'ROWS'
+    {% for r in health_hold_kept_rows %}
+    {{ r | join(' ') }}
+    {% endfor %}
+    ROWS
+  args: { executable: /bin/bash }
+  delegate_to: localhost
+  become: false
+  register: health_hold_back
+  changed_when: health_hold_back.stdout_lines | select('match', '^BACK ') | list | length > 0
+  when: not ansible_check_mode and health_hold_gh | bool and not health_hold_on | bool and health_hold_kept_rows | length > 0
+
+- name: the records of labels put back, removed
+  ansible.builtin.file:
+    path: "{{ nova_health_disk_hold_state_dir }}/{{ item.split(' ')[1] }}"
+    state: absent
+  loop: "{{ health_hold_back.stdout_lines | default([]) | select('match', '^BACK [A-Za-z0-9._-]+( |$)') | list }}"
+  become: true
+  when: health_hold_back is not skipped
+
+- name: the hold's receipt
+  ansible.builtin.debug:
+    msg: >-
+      HOLD-LABELS {{ inventory_hostname }} {{ 'on' if health_hold_on | bool else 'off' }}:
+      {{ ((health_hold_off.stdout_lines | default([])) + (health_hold_back.stdout_lines | default([]))) | join('; ') or 'no change' }}
+  when: health_hold_off is not skipped or health_hold_back is not skipped

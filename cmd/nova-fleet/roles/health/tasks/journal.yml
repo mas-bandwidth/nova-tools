@@ -1,0 +1,22 @@
+---
+# The journal on disk, capped at health_journal_max_use (main.yml: nova_health_journal_max_use, or this machine's in
+# nova_health_journal_max_use_hosts; health.yml's managed play: nova_health_managed_journal_max_use).
+- name: the journal directory
+  ansible.builtin.file: { path: /var/log/journal, state: directory, mode: "2755", owner: root, group: systemd-journal }
+  become: true
+
+- name: the journald drop-in directory
+  ansible.builtin.file: { path: /etc/systemd/journald.conf.d, state: directory, mode: "0755" }
+  become: true
+
+- name: a persistent journal with room for earlier boots
+  ansible.builtin.copy:
+    dest: /etc/systemd/journald.conf.d/90-nova-journal.conf
+    mode: "0644"
+    content: |
+      # managed by Ansible (fleet/health.yml): the boots before a failure are kept to be read
+      [Journal]
+      Storage=persistent
+      SystemMaxUse={{ health_journal_max_use }}
+  become: true
+  notify: restart journald

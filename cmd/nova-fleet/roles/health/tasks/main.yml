@@ -68,27 +68,10 @@
   tags: [always]   # --tags memlock as well
 
 # ---- the journal, on disk ----
-- name: the journal directory
-  ansible.builtin.file: { path: /var/log/journal, state: directory, mode: "2755", owner: root, group: systemd-journal }
-  become: true
-  when: nova_health_journal | bool
-
-- name: the journald drop-in directory
-  ansible.builtin.file: { path: /etc/systemd/journald.conf.d, state: directory, mode: "0755" }
-  become: true
-  when: nova_health_journal | bool
-
-- name: a persistent journal with room for earlier boots
-  ansible.builtin.copy:
-    dest: /etc/systemd/journald.conf.d/90-nova-journal.conf
-    mode: "0644"
-    content: |
-      # managed by Ansible (fleet/health.yml): the boots before a failure are kept to be read
-      [Journal]
-      Storage=persistent
-      SystemMaxUse={{ nova_health_journal_max_use }}
-  become: true
-  notify: restart journald
+- name: the journal, on disk and capped (journal.yml)
+  ansible.builtin.include_tasks: journal.yml
+  vars:
+    health_journal_max_use: "{{ nova_health_journal_max_use_hosts[inventory_hostname] | default(nova_health_journal_max_use) }}"
   when: nova_health_journal | bool
 
 # ---- a panic reboots the machine ----
@@ -508,24 +491,173 @@
     and health_clean_units.results | default([]) | selectattr('item.0.unit', 'equalto', item.unit) | select('changed') | list | length > 0)
 
 # ---- /tmp's age rule ----
-# systemd-tmpfiles reads /etc/tmpfiles.d/tmp.conf in place of /usr/lib/tmpfiles.d/tmp.conf (the same name), so files/tmp.conf
-# carries the stock /var/tmp line too. Nothing is removed now: the system's own daily timer applies it.
-- name: /tmp ages out at 2 days, with what must never age excluded (/etc/tmpfiles.d/tmp.conf)
-  ansible.builtin.copy:
-    src: tmp.conf
+# systemd-tmpfiles reads /etc/tmpfiles.d/tmp.conf in place of /usr/lib/tmpfiles.d/tmp.conf (the same name): /tmp and /var/tmp
+# made with their modes and aged by nothing there, the disk guard below ageing them instead (templates/tmp.conf.j2); a
+# machine in nova_health_tmp_hold_hosts keeps the stock /tmp line. Only with the guard: without it the stock rule stays.
+- name: /tmp and /var/tmp aged by the disk guard, not file by file (/etc/tmpfiles.d/tmp.conf)
+  ansible.builtin.template:
+    src: tmp.conf.j2
     dest: /etc/tmpfiles.d/tmp.conf
     mode: "0644"
     owner: root
     group: root
   become: true
-  when: nova_health_tmp_age | bool
+  when: nova_health_tmp_age | bool and nova_health_disk_guard | bool
   tags: [tmp-age]
 
-- name: the stock /tmp age rule again (nova_health_tmp_age false)
+- name: the stock /tmp age rule again (nova_health_tmp_age or nova_health_disk_guard false)
   ansible.builtin.file: { path: /etc/tmpfiles.d/tmp.conf, state: absent }
   become: true
-  when: not (nova_health_tmp_age | bool)
+  when: not (nova_health_tmp_age | bool and nova_health_disk_guard | bool)
   tags: [tmp-age]
+
+# ---- the disk guard: every login's scratch, ccache caps, idle runners' trees, who fills a disk, images ----
+# files/nova-disk-guard as root, hourly (scratch ccache runners alert) and weekly (images); the defaults say what each
+# section takes. Its state (the DISK-TOP lines and the CI hold) is in /var/lib/nova-disk-guard, root's. Tagged tmp-age as
+# well: tmp.conf leaves /tmp and /var/tmp to it, so the two are never applied apart.
+- name: the guard's environment
+  ansible.builtin.set_fact:
+    health_guard_scratch: >-
+      {{ ([] if inventory_hostname in nova_health_tmp_hold_hosts else ['/tmp=' ~ nova_health_disk_guard_tmp_age_min])
+         + ['/var/tmp=' ~ nova_health_disk_guard_var_tmp_age_min] }}
+    health_guard_sections: >-
+      {{ ['scratch'] + (['ccache'] if nova_health_disk_guard_ccache | bool else [])
+         + (['runners'] if nova_health_disk_guard_runners | bool else []) + ['alert'] }}
+    health_guard_env:
+      DISK_GUARD_SCRATCH: "{{ (([] if inventory_hostname in nova_health_tmp_hold_hosts else ['/tmp=' ~ nova_health_disk_guard_tmp_age_min]) + ['/var/tmp=' ~ nova_health_disk_guard_var_tmp_age_min]) | join(':') }}"
+      DISK_GUARD_NEVER: "{{ nova_health_disk_guard_never | join(':') }}"
+      DISK_GUARD_FLEET_LOGIN: "{{ ansible_facts['user_id'] }}"
+      DISK_GUARD_WORK_AGE_MIN: "{{ nova_health_disk_guard_work_age_min }}"
+      DISK_GUARD_BUILD_AGE_MIN: "{{ nova_health_disk_guard_build_age_min }}"
+      DISK_GUARD_BUILD_DIRS: "{{ nova_health_disk_guard_build_dirs | join(':') }}"
+      DISK_GUARD_CACHE_AGE_MIN: "{{ nova_health_disk_guard_cache_age_min }}"
+      DISK_GUARD_DIAG_AGE_MIN: "{{ nova_health_disk_guard_diag_age_min }}"
+      DISK_GUARD_WARN_PCT: "{{ nova_health_disk_guard_warn_pct }}"
+      DISK_GUARD_HOLD_PCT: "{{ nova_health_disk_guard_hold_pct }}"
+      DISK_GUARD_TOP: "{{ nova_health_disk_guard_top }}"
+      DISK_GUARD_MOUNTS: "{{ nova_health_disk_guard_mounts | join(':') }}"
+      DISK_GUARD_IMAGE_LOGINS: "{{ nova_health_disk_guard_image_logins | join(':') }}"
+      DISK_GUARD_IMAGE_AGE_H: "{{ nova_health_disk_guard_image_age_h }}"
+  when: nova_health_disk_guard | bool
+  tags: [tmp-age, disk-guard]
+
+- name: the guard script
+  ansible.builtin.copy: { src: nova-disk-guard, dest: /usr/local/sbin/nova-disk-guard, mode: "0755", owner: root, group: root }
+  become: true
+  when: nova_health_disk_guard | bool
+  tags: [tmp-age, disk-guard]
+
+- name: the guard's settings (/etc/nova-disk-guard.env, read by both units)
+  ansible.builtin.template: { src: nova-disk-guard.env.j2, dest: /etc/nova-disk-guard.env, mode: "0644", owner: root, group: root }
+  become: true
+  when: nova_health_disk_guard | bool
+  tags: [tmp-age, disk-guard]
+
+- name: the guard's units and timers
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item.unit }}"
+    mode: "0644"
+    content: "{{ item.content }}"
+  loop:
+    - unit: nova-disk-guard.service
+      content: |
+        # managed by Ansible (fleet/health.yml)
+        [Unit]
+        Description=the disk guard: every login's scratch ({{ health_guard_scratch | join(', ') }}), ccache caps, idle runners' trees, DISK-TOP over {{ nova_health_disk_guard_warn_pct }}%
+        [Service]
+        Type=oneshot
+        Nice=19
+        IOSchedulingClass=idle
+        Environment="DISK_GUARD_DO={{ health_guard_sections | join(' ') }}"
+        EnvironmentFile=/etc/nova-disk-guard.env
+        ExecStart=/usr/local/sbin/nova-disk-guard
+    - unit: nova-disk-guard.timer
+      content: |
+        # managed by Ansible (fleet/health.yml)
+        [Unit]
+        Description=the disk guard ({{ nova_health_disk_guard_on_calendar }})
+        [Timer]
+        OnCalendar={{ nova_health_disk_guard_on_calendar }}
+        RandomizedDelaySec=10m
+        Persistent=true
+        [Install]
+        WantedBy=timers.target
+    - unit: nova-disk-guard-images.service
+      content: |
+        # managed by Ansible (fleet/health.yml)
+        [Unit]
+        Description=podman (and docker) images no container uses, made over {{ nova_health_disk_guard_image_age_h }}h ago, per runner login and {{ nova_health_disk_guard_image_logins | join(', ') }}
+        [Service]
+        Type=oneshot
+        Nice=19
+        IOSchedulingClass=idle
+        Environment=DISK_GUARD_DO=images
+        EnvironmentFile=/etc/nova-disk-guard.env
+        ExecStart=/usr/local/sbin/nova-disk-guard
+    - unit: nova-disk-guard-images.timer
+      content: |
+        # managed by Ansible (fleet/health.yml)
+        [Unit]
+        Description=the image prune ({{ nova_health_disk_guard_images_on_calendar }})
+        [Timer]
+        OnCalendar={{ nova_health_disk_guard_images_on_calendar }}
+        RandomizedDelaySec=6h
+        Persistent=true
+        [Install]
+        WantedBy=timers.target
+  loop_control: { label: "{{ item.unit }}" }
+  become: true
+  register: health_guard_units
+  when: nova_health_disk_guard | bool
+  tags: [tmp-age, disk-guard]
+
+- name: the system manager reads them
+  ansible.builtin.systemd_service: { daemon_reload: true }
+  become: true
+  when: nova_health_disk_guard | bool and health_guard_units is changed and not ansible_check_mode
+  tags: [tmp-age, disk-guard]
+
+- name: the guard's timers, enabled and started (the images' as nova_health_disk_guard_images says)
+  ansible.builtin.systemd_service:
+    name: "{{ item.name }}"
+    enabled: "{{ item.on }}"
+    state: "{{ 'started' if item.on else 'stopped' }}"
+  loop:
+    - { name: nova-disk-guard.timer, on: true }
+    - { name: nova-disk-guard-images.timer, on: "{{ nova_health_disk_guard_images | bool }}" }
+  loop_control: { label: "{{ item.name }}" }
+  become: true
+  when: nova_health_disk_guard | bool and not (ansible_check_mode and health_guard_units is changed)
+  tags: [tmp-age, disk-guard]
+
+- name: the guard's timers, off (nova_health_disk_guard false)
+  ansible.builtin.systemd_service: { name: "{{ item }}", enabled: false, state: stopped }
+  loop: [nova-disk-guard.timer, nova-disk-guard-images.timer]
+  become: true
+  failed_when: false
+  when: not (nova_health_disk_guard | bool)
+  tags: [tmp-age, disk-guard]
+
+# What the guard would remove now (-e nova_health_disk_guard_dry=true; under --check too, before the script is installed):
+# the play's own copy run as root with DISK_GUARD_DRY=1, every hourly section and the images: WOULD lines, nothing removed,
+# no state written.
+- name: what the guard would remove now (dry run)
+  ansible.builtin.script:
+    cmd: nova-disk-guard
+    executable: /bin/bash
+  environment: "{{ health_guard_env | combine({'DISK_GUARD_DRY': '1', 'DISK_NO_LOG': '1', 'DISK_GUARD_DO': (health_guard_sections + ['images']) | join(' ')}) }}"
+  register: health_guard_would
+  become: true
+  changed_when: false
+  check_mode: false
+  when: nova_health_disk_guard | bool and nova_health_disk_guard_dry | default(false) | bool
+  tags: [tmp-age, disk-guard]
+
+- name: the guard's dry run
+  ansible.builtin.debug:
+    msg: "{{ health_guard_would.stdout_lines | default([]) }}"
+  when: nova_health_disk_guard | bool and nova_health_disk_guard_dry | default(false) | bool
+  tags: [tmp-age, disk-guard]
 
 - name: the changes, applied now
   ansible.builtin.meta: flush_handlers
@@ -698,6 +830,36 @@
   register: health_show
   changed_when: false
   check_mode: false
+
+# Who fills a disk (the disk guard's DISK-TOP lines, written hourly at nova_health_disk_guard_warn_pct of / or /tmp, root's)
+# and whether it holds the machine out of new CI work (ci-hold, at nova_health_disk_guard_hold_pct until under the warn
+# line). The owning AI is not messaged from here: a machine holds no bus login, and the control node's bus read cannot
+# send as anyone, so the names are in the journal (nova-disk-guard, priority warning) and in this run's output.
+- name: the disk guard's state (who fills a disk, the CI hold)
+  ansible.builtin.shell: |
+    s=/var/lib/nova-disk-guard
+    [ -f "$s/top" ] && sed 's/^/TOP /' "$s/top"
+    [ -f "$s/ci-hold" ] && echo HOLD || echo FREE
+  register: health_guard_state
+  become: true
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  when: nova_health_disk_guard | bool
+  tags: [disk-guard]
+
+- name: who fills the disk
+  ansible.builtin.debug:
+    msg: "{{ health_guard_state.stdout_lines | select('match', '^TOP ') | map('regex_replace', '^TOP ', '') | list
+      + (['DISK-HOLD ' ~ inventory_hostname ~ ': out of new CI work (labels ' ~ nova_health_disk_hold_labels | join(',') ~ ')']
+         if 'HOLD' in health_guard_state.stdout_lines | default([]) else []) }}"
+  when: nova_health_disk_guard | bool and health_guard_state.stdout_lines | default([]) | select('match', '^(TOP |HOLD$)') | list | length > 0
+  tags: [disk-guard]
+
+- name: the CI hold, on GitHub (disk_hold.yml)
+  ansible.builtin.include_tasks: { file: disk_hold.yml, apply: { tags: [disk-guard] } }
+  when: nova_health_disk_guard | bool and nova_health_disk_hold_labels | length > 0
+  tags: [disk-guard]
 
 # An Intel 700-series NIC (X710, XL710, XXV710, X722) runs the in-tree i40e: AF_XDP zero copy is the mode, and Intel's
 # out-of-tree driver compiles it out (its src/i40e.h undefines HAVE_AF_XDP_ZC_SUPPORT for SUSE, Ubuntu and every kernel
