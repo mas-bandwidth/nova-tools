@@ -77,6 +77,7 @@ func TestHealthDiskGuardWiring(t *testing.T) {
 		"\nnova_health_disk_guard_hold_pct: 90\n",
 		"\nnova_health_disk_hold_labels: [nexus-pr, nexus-pr-large]\n",
 		"\nnova_health_disk_hold_in_check: false\n",
+		"\nnova_health_disk_guard_never_owners: [glenn]\n",
 		"\nnova_health_journal_max_use_hosts: {hetzner-2: 2G, hetzner-3: 2G}\n",
 		"\nnova_health_managed_journal_max_use: 2G\n",
 		"+ nova_health_disk_clean_work_never }}",

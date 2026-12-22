@@ -83,6 +83,11 @@ func TestFunctionalDiskGuardScratchAgesEveryEntryButTheKept(t *testing.T) {
 
 	out := runGuard(t, append(env, ahead(-24*time.Hour))...)
 	assert.NotContains(t, out, "CLEAN /", "a tree changed within the age went")
+	me, err := user.Current()
+	require.NoError(t, err)
+	out = runGuard(t, append(env, ahead(72*time.Hour), "DISK_GUARD_NEVER_OWNERS=nobody-else:"+me.Username)...)
+	assert.NotContains(t, out, "CLEAN /", "an entry of a fenced owner (the person's own login) went")
+	assert.True(t, exists(filepath.Join(d, "stale")))
 	out = runGuard(t, append(env, ahead(72*time.Hour), "DISK_GUARD_DRY=1")...)
 	for _, e := range []string{"stale", "stale-file.bundle"} {
 		assert.Contains(t, out, "WOULD "+filepath.Join(d, e)+" ")

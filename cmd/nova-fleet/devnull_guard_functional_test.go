@@ -42,12 +42,13 @@ func (r devnullRig) run(t *testing.T, statSays, uidMap string, env ...string) (s
 	chown := w("chown", `echo "chown $*" >> `+r.calls)
 	chmod := w("chmod", `echo "chmod $*" >> `+r.calls)
 	mknod := w("mknod", `echo "mknod $*" >> `+r.calls+`; : > "$3"`)
+	restorecon := w("restorecon", `echo "restorecon $*" >> `+r.calls)
 	uid := filepath.Join(r.dir, "uid_map")
 	require.NoError(t, os.WriteFile(uid, []byte(uidMap+"\n"), 0o644))
 	_ = os.Remove(r.calls) // ignored: absent on the first run
 	cmd := exec.Command("bash", "roles/health/files/nova-devnull-guard", r.path)
 	cmd.Env = append(os.Environ(), append([]string{"DISK_NO_LOG=1", "DEVNULL_STAT=" + stat, "DEVNULL_CHOWN=" + chown,
-		"DEVNULL_CHMOD=" + chmod, "DEVNULL_MKNOD=" + mknod, "DEVNULL_UIDMAP=" + uid, "DEVNULL_STATE=" + r.state}, env...)...)
+		"DEVNULL_CHMOD=" + chmod, "DEVNULL_MKNOD=" + mknod, "DEVNULL_RESTORECON=" + restorecon, "DEVNULL_UIDMAP=" + uid, "DEVNULL_STATE=" + r.state}, env...)...)
 	out, err := cmd.CombinedOutput()
 	c, _ := os.ReadFile(r.calls) // ignored: no call leaves no file
 	return string(out), string(c), err
@@ -92,7 +93,7 @@ func TestFunctionalDevnullGuardPutsTheOwnerAndModeBack(t *testing.T) {
 // A regular file (a redirect after an rm) or nothing at the path: a new node is made beside it and renamed over it.
 func TestFunctionalDevnullGuardReplacesAFileOrNothing(t *testing.T) {
 	t.Parallel()
-	for _, was := range []string{"81a4 0,0 0:0", "missing"} {
+	for _, was := range []string{"81a4 0,0 0:0", "missing", "21b6 1,5 0:0"} { // a file, nothing, /dev/zero moved over it
 		r := newDevnullRig(t)
 		require.NoError(t, os.MkdirAll(filepath.Dir(r.path), 0o755))
 		if was != "missing" {
@@ -103,6 +104,8 @@ func TestFunctionalDevnullGuardReplacesAFileOrNothing(t *testing.T) {
 		assert.Contains(t, out, "DEVNULL-HEALED "+r.path+" a new device node 1,3 root:root 0666 in place (was: "+was+")")
 		assert.True(t, strings.HasPrefix(calls, "mknod -m 0666 "+filepath.Dir(r.path)+"/.nova-devnull."), calls)
 		assert.Contains(t, calls, " c 1 3\nchown 0:0 -- ")
+		assert.Contains(t, calls, "restorecon -- "+r.path+"\n", "the null device's SELinux label")
+		assert.FileExists(t, r.state, "the heal was not kept for the health run")
 		b, err := os.ReadFile(r.path)
 		require.NoError(t, err)
 		assert.Empty(t, b, "the new node was not renamed over the path")
@@ -117,6 +120,9 @@ func TestFunctionalDevnullGuardLeavesADirectoryAndAUserNamespace(t *testing.T) {
 	t.Parallel()
 	r := newDevnullRig(t)
 	require.NoError(t, os.MkdirAll(r.path, 0o755))
+	out, _, err := r.run(t, "41ed 0,0 0:0", wholeMap, "DEVNULL_DRY=1")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "WOULD-FAIL "+r.path+" is a link or a directory")
 	out, calls, err := r.run(t, "41ed 0,0 0:0", wholeMap)
 	require.Error(t, err, out)
 	assert.Contains(t, out, "DEVNULL-FAIL "+r.path)

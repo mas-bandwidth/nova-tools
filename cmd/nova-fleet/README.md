@@ -3179,7 +3179,8 @@ cache trim and the reserve capacity below.
   - Scratch: a top-level entry of `/tmp` (2 days) or `/var/tmp` (14 days), whoever owns it, goes whole once nothing under it
     changed (ctime). Kept: a `.keep` file at its top, a socket or FIFO under it, a mount, a symlink, any process working
     in it, running from it, mapping it or holding a file of it open, and a name in `nova_health_disk_guard_never` (`tmp.conf`'s
-    `x` names, podman's run dirs and the work clean's fences, `emma-*`, `stella-*`, ...). This is the only age rule there:
+    `x` names, podman's run dirs and the work clean's fences, `emma-*`, `stella-*`, ...). Nothing owned by a login in
+    `nova_health_disk_guard_never_owners` (`glenn`, the person's own) is removed or cleaned by any section. This is the only age rule there:
     `tmp.conf` leaves both unaged, since systemd-tmpfiles ages file by file into live trees. On a machine in
     `nova_health_tmp_hold_hosts` the 2-day `/tmp` line is held: `tmp.conf` keeps the stock 10-day `/tmp` line and the guard
     leaves `/tmp` alone (the per-login clean above runs there as before: its own entries, never a git repository);
@@ -3322,6 +3323,7 @@ tail /Library/Logs/nova-files-watch.log            # a Mac: who held the files
 | `nova_health_disk_guard_tmp_age_min`, `nova_health_disk_guard_var_tmp_age_min` | `2880`, `20160` | minutes: every login's `/tmp` and `/var/tmp` entries |
 | `nova_health_tmp_hold_hosts` | `[amd-1, amd-2, amd-3, intel]` | machines whose 2-day `/tmp` line is held: the stock 10-day tmpfiles line there, no guard sweep of `/tmp` |
 | `nova_health_disk_guard_never` | `tmp.conf`'s `x` names, podman's run dirs, `nova_health_disk_clean_work_never` | top-level names in `/tmp` and `/var/tmp` never aged |
+| `nova_health_disk_guard_never_owners` | `[glenn]` | logins whose files the guard never removes or cleans (hulk's and vision's September buildah and nwd* dirs are his) |
 | `nova_health_disk_guard_ccache`, `nova_health_disk_guard_runners` | `true`, `true` | the ccache and runner sections |
 | `nova_health_disk_guard_work_age_min`, `_build_age_min`, `_cache_age_min`, `_diag_age_min`, `_build_dirs` | `2880`, `10080`, `20160`, `10080`, `[v1-build, v2-build, fleet-build]` | an idle runner's workspaces, build trees, tool and login caches, logs |
 | `nova_health_disk_guard_warn_pct`, `nova_health_disk_guard_hold_pct`, `nova_health_disk_guard_top`, `nova_health_disk_guard_mounts` | `85`, `90`, `5`, `[/, /tmp]` | `DISK-TOP` and the CI hold |

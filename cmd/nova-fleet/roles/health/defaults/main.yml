@@ -87,6 +87,9 @@ nova_health_disk_guard_never: >-
   {{ ['systemd-private-*', 'snap-private-tmp', 'storage-run-*', 'podman-run-*', 'containers-user-*', 'tmux-*', 'ssh-*',
       '.X11-unix', '.ICE-unix', '.XIM-unix', '.font-unix', 'lost+found', '*.lock', '*.lck', '*-runtime.*', 'nova-reserve']
      + nova_health_disk_clean_work_never }}
+# logins whose files the guard never removes or cleans, whatever their age (the person's own: hulk's and vision's /var/tmp
+# hold his buildah and nwd* dirs from September, never touched by hand either)
+nova_health_disk_guard_never_owners: [glenn]
 nova_health_disk_guard_ccache: true
 nova_health_disk_guard_runners: true
 nova_health_disk_guard_work_age_min: 2880       # a runner's finished workspace (_work/<repo>)
@@ -116,7 +119,7 @@ nova_health_devnull_guard: true
 nova_health_devnull_window_min: 120   # a heal this recent fails the run (health-watch runs hourly)
 
 # The journal's cap on the machines named here, over nova_health_journal_max_use (2026-12-22: hetzner-2 and -3 had none),
-# and on the managed group (health.yml's second play: journal and the site builds' proposal only).
+# and on the managed group (health.yml's second play: the journal, the /dev/null guard and the site builds' proposal).
 nova_health_journal_max_use_hosts: {hetzner-2: 2G, hetzner-3: 2G}
 nova_health_managed_journal_max_use: 2G
 # The Virtual Go site builds on the web box (files/nova-sites-keep): a proposal only, WOULD lines in the receipt.

@@ -531,6 +531,7 @@
     health_guard_env:
       DISK_GUARD_SCRATCH: "{{ (([] if inventory_hostname in nova_health_tmp_hold_hosts else ['/tmp=' ~ nova_health_disk_guard_tmp_age_min]) + ['/var/tmp=' ~ nova_health_disk_guard_var_tmp_age_min]) | join(':') }}"
       DISK_GUARD_NEVER: "{{ nova_health_disk_guard_never | join(':') }}"
+      DISK_GUARD_NEVER_OWNERS: "{{ nova_health_disk_guard_never_owners | join(':') }}"
       DISK_GUARD_FLEET_LOGIN: "{{ ansible_facts['user_id'] }}"
       DISK_GUARD_WORK_AGE_MIN: "{{ nova_health_disk_guard_work_age_min }}"
       DISK_GUARD_BUILD_AGE_MIN: "{{ nova_health_disk_guard_build_age_min }}"

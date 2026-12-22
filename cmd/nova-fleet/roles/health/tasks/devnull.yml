@@ -86,5 +86,5 @@
       {{ ([] if (health_devnull.stdout | default('DEVNULL ok') | trim) is match('^DEVNULL (ok|skipped)')
           else ['/dev/null is not the null device: ' ~ ((health_devnull.stdout | default('') | trim)
                 or ('the check did not run: ' ~ (health_devnull.stderr | default(health_devnull.msg | default('')) | trim | truncate(200))))
-                ~ ' (nova-devnull-guard puts it back within a minute)'])
-       + (['/dev/null was put back: ' ~ (health_devnull_heal.stdout | trim)] if health_devnull_heal.stdout | default('') | trim else []) }}
+                ~ ((' (left for a person)') if (health_devnull.stdout | default('')) is search('WOULD-FAIL') else ' (nova-devnull-guard puts it back within a minute)')])
+       + (['/dev/null was put back: ' ~ (health_devnull_heal.stdout | trim) ~ ' (fails the run for ' ~ nova_health_devnull_window_min ~ ' min; rm /var/lib/nova-devnull-guard/last-heal acknowledges it)'] if health_devnull_heal.stdout | default('') | trim else []) }}
