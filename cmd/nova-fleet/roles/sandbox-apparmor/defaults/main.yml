@@ -1,0 +1,11 @@
+---
+# The nova-sandbox binaries to profile: the root-owned copies the install and trial-users plays put down. A path with no
+# file is reported absent and gets no profile. Each must be root's, as must every directory above it, writable by no
+# one else (the play refuses otherwise): a login-owned copy (~/.local/bin) is never profiled.
+nova_sandbox_apparmor_paths:
+  - /opt/nova/bin/nova-sandbox
+  - /opt/nova/trial/bin/nova-sandbox
+# Root-owned copies to install and profile: each {src: a file on the control node, dest: an absolute path on the
+# machine}. The folder is made root's 0755 and the file root's 0755, then dest is profiled with the paths above. For a
+# program that lives under a login's home (a build tree), whose own path can never be profiled.
+nova_sandbox_apparmor_copies: []
