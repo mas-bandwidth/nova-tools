@@ -133,3 +133,41 @@ func TestRunnerCasefoldScratch(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(scan, `-path "$scratch"`))
 	assert.Equal(t, 3, strings.Count(scan, "scratch="), "set as the default, as the image's mount, and read as the find's argument; nothing else")
 }
+
+// A kernel without ext4 casefold gives the host no case-folding scratch, as an empty github_runner_casefold_dir in its
+// host_vars would, so such a host runs the play with no -e; a host whose runners carry the casefold label still fails by
+// name (CASEFOLD-KERNEL). The kernel is read under --check too, before the directory's own assert and the include.
+func TestRunnerCasefoldKernelDefault(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile("roles/github-runner/defaults/main.yml")
+	require.NoError(t, err)
+	var d map[string]any
+	require.NoError(t, yaml.Unmarshal(b, &d))
+	req := asText(d["github_runner_casefold_required"])
+	assert.Contains(t, req, "'casefold' in")
+	assert.Contains(t, req, "nova_runner_scopes")
+	assert.Contains(t, req, "github_runner_labels")
+
+	main := roleTaskFile(t, "main.yml")
+	kernel := runnerTask(t, main, "the kernel's ext4 casefold support (Linux)")
+	assert.Equal(t, "/sys/fs/ext4/features/casefold", kernel["ansible.builtin.stat"].(map[string]any)["path"])
+	assert.Equal(t, "github_runner_casefold_kernel", asText(kernel["register"]))
+	assert.Equal(t, false, kernel["check_mode"], "read under --check too")
+	assert.Equal(t, "ansible_facts['system'] == 'Linux' and github_runner_casefold_dir | length > 0", asText(kernel["when"]))
+
+	off := runnerTask(t, main, "a kernel without ext4 casefold gives the host no case-folding scratch (Linux)")
+	assert.Equal(t, map[string]any{"github_runner_casefold_dir": ""}, off["ansible.builtin.set_fact"])
+	assert.Equal(t, "ansible_facts['system'] == 'Linux' and github_runner_casefold_dir | length > 0 "+
+		"and not github_runner_casefold_required | bool and not github_runner_casefold_kernel.stat.exists", strings.TrimSpace(asText(off["when"])))
+
+	k := taskIndex(main, "the kernel's ext4 casefold support (Linux)")
+	o := taskIndex(main, "a kernel without ext4 casefold gives the host no case-folding scratch (Linux)")
+	assert.Less(t, k, o)
+	assert.Less(t, o, taskIndex(main, "the case-folding directory is a path of its own (Linux)"))
+	assert.Less(t, o, taskIndex(main, "the runner login of its own (Linux)"), "before the lockdown scan and the unit's write set read the dir")
+	assert.Less(t, o, taskIndex(main, "the case-folding scratch volume (Linux)"))
+
+	// a required host still meets casefold.yml's CASEFOLD-KERNEL
+	noKernel := runnerTask(t, roleTaskFile(t, "casefold.yml"), "a kernel without ext4 casefold fails the run")
+	assert.Contains(t, asText(noKernel["ansible.builtin.fail"].(map[string]any)["msg"]), "CASEFOLD-KERNEL")
+}
