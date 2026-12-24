@@ -72,6 +72,7 @@ func TestFleetPolicyGuardsRootAndTheControlNode(t *testing.T) {
 	isTag := func(v any) bool { s, _ := v.(string); return strings.HasPrefix(s, "tag:") }
 	p := fleetPolicy()
 	hosts, _ := p["hosts"].(map[string]any)
+	groups, _ := p["groups"].(map[string]any)
 	if _, ok := p["acls"]; ok {
 		t.Error(`the policy has "acls": the fleet's rules are grants only`)
 	}
@@ -85,18 +86,23 @@ func TestFleetPolicyGuardsRootAndTheControlNode(t *testing.T) {
 			t.Errorf("grant %s: a wildcard source or destination", canon(g))
 		}
 		for _, s := range src {
-			if _, host := hosts[s.(string)]; !isTag(s) && s != "autogroup:admin" && s != "autogroup:member" && !host {
-				t.Errorf("grant %s: source %v is neither a fleet tag, a named host, the members nor the admins", canon(g), s)
+			_, host := hosts[s.(string)]
+			_, group := groups[s.(string)]
+			if !isTag(s) && s != "autogroup:admin" && s != "autogroup:member" && !host && !group {
+				t.Errorf("grant %s: source %v is neither a fleet tag, a named host, a declared group, the members nor the admins", canon(g), s)
 			}
 		}
 		for _, d := range dst {
 			if _, host := hosts[d.(string)]; !isTag(d) && !host {
-				t.Errorf("grant %s: destination %v is neither a fleet tag nor a named host", canon(g), d)
+				t.Errorf("grant %s: destination %v is neither a fleet tag nor a named host (nothing reaches a person's devices)", canon(g), d)
 			}
 		}
 		admin, control, nova := has(src, "autogroup:admin"), canon(src) == `["tag:control"]`, canon(src) == `["tag:nova"]`
-		gitOnly := !slices.ContainsFunc(dst, func(d any) bool { return d != "tag:git" && d != "tag:git-robot" })
-		if !admin && !control && !nova && (has(g["ip"], "*") || (has(g["ip"], "tcp:22") && !gitOnly)) {
+		gitOnly := !slices.ContainsFunc(dst, func(d any) bool { return d != "tag:git" && d != "tag:git-robot" && d != "tag:git-mas" })
+		// The cofounders' group (Glenn, 2026-12-14) reaches git-robot, hetzner1 and hetzner2 whole, and nothing else whole.
+		cofounders := canon(src) == `["group:cofounders"]` &&
+			!slices.ContainsFunc(dst, func(d any) bool { return d != "tag:git-robot" && d != "tag:cofounders" })
+		if !admin && !control && !nova && !cofounders && (has(g["ip"], "*") || (has(g["ip"], "tcp:22") && !gitOnly)) {
 			t.Errorf("grant %s: a source other than the admins, the control node or Glenn's laptop gets every port, or sshd beyond the git hosts (git-gate)", canon(g))
 		}
 		if has(src, "tag:runner") && has(dst, "tag:runner") {
@@ -117,6 +123,66 @@ func TestFleetPolicyGuardsRootAndTheControlNode(t *testing.T) {
 		}
 		if has(dst, "tag:control") && g["action"] != "check" {
 			t.Errorf("ssh %s: into the control node other than a check", canon(g))
+		}
+	}
+}
+
+// The shared ccache on git-robot (:8099) is reached by the robothub CI runners alone (tag:ci-runner, 2026-12-19): a
+// cache writer can poison objects CI links in, and benches and sprint workers (tag:runner) run code other AIs wrote.
+// tag:ci-runner opens nothing else, and nothing but the owners (admins, the control node, the laptop, the cofounders)
+// opens :8099 too.
+func TestSharedCcacheIsCIRunnersOnly(t *testing.T) {
+	t.Parallel()
+	owner := func(s any) bool {
+		return s == "autogroup:admin" || s == "tag:control" || s == "tag:nova" || s == "group:cofounders"
+	}
+	n := 0
+	for _, r := range fleetPolicy()["grants"].([]any) {
+		g := r.(map[string]any)
+		src, ip := g["src"].([]any), g["ip"].([]any)
+		opens := slices.ContainsFunc(ip, func(v any) bool { return v == "tcp:8099" || v == "*" })
+		if slices.Contains(src, any("tag:ci-runner")) {
+			n++
+			if canon(src) != `["tag:ci-runner"]` || canon(g["dst"]) != `["tag:git-robot"]` || canon(ip) != `["tcp:8099"]` {
+				t.Errorf("grant %s: tag:ci-runner opens only git-robot tcp:8099", canon(g))
+			}
+		} else if opens && slices.ContainsFunc(g["dst"].([]any), func(d any) bool { return d == "tag:git-robot" || d == "tag:git" }) &&
+			!slices.ContainsFunc(src, owner) {
+			t.Errorf("grant %s: opens the shared ccache to a source other than tag:ci-runner", canon(g))
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d grants from tag:ci-runner, want the one to the shared ccache", n)
+	}
+}
+
+// The uptime monitor reaches only what it checks: each grant from tag:uptime is one of these, and every one is there.
+func TestUptimeMonitorReachesOnlyWhatItChecks(t *testing.T) {
+	t.Parallel()
+	want := map[string]bool{
+		`["tag:git"] ["tcp:22","tcp:443"]`:                              true,
+		`["tag:monitor"] ["tcp:443"]`:                                   true,
+		`["tag:infra"] ["tcp:80","tcp:443"]`:                            true,
+		`["tag:control"] ["tcp:6379","tcp:5432"]`:                       true,
+		`["tag:control","tag:runner","tag:git","tag:infra"] ["icmp:*"]`: true,
+		`["tag:crash-db"] ["tcp:5432"]`:                                 true,
+	}
+	got := map[string]bool{}
+	for _, r := range fleetPolicy()["grants"].([]any) {
+		g := r.(map[string]any)
+		src, _ := g["src"].([]any)
+		if !slices.Contains(src, any("tag:uptime")) {
+			continue
+		}
+		k := canon(g["dst"]) + " " + canon(g["ip"])
+		if len(src) != 1 || !want[k] {
+			t.Errorf("grant %s: the uptime monitor reaches more than it checks", canon(g))
+		}
+		got[k] = true
+	}
+	for k := range want {
+		if !got[k] {
+			t.Errorf("no uptime grant %s", k)
 		}
 	}
 }
@@ -340,11 +406,24 @@ func TestUpTagRules(t *testing.T) {
 	if !slices.Contains(r.Keep, "macbook") {
 		t.Errorf("nova_tailscale_keep = %v, want macbook kept", r.Keep)
 	}
-	if got := workerTags(r, "hetzner2"); !slices.Equal(got, []string{"tag:monitor", "tag:runner"}) {
+	if got := workerTags(r, "hetzner2"); !slices.Equal(got, []string{"tag:cofounders", "tag:monitor", "tag:runner"}) {
 		t.Errorf("hetzner2 = %v", got)
 	}
-	if got := workerTags(r, "amd-1"); !slices.Equal(got, []string{"tag:runner"}) {
+	if got := workerTags(r, "hetzner1"); !slices.Equal(got, []string{"tag:cofounders", "tag:runner"}) {
+		t.Errorf("hetzner1 = %v", got)
+	}
+	if got := workerTags(r, "amd-1"); !slices.Equal(got, []string{"tag:ci-runner", "tag:runner"}) {
 		t.Errorf("amd-1 = %v", got)
+	}
+	for _, h := range []string{"amd-2", "amd-3", "hetzner-1", "vision", "intel"} {
+		if got := workerTags(r, h); !slices.Equal(got, []string{"tag:ci-runner", "tag:runner"}) {
+			t.Errorf("%s = %v, want the robothub CI runner's tags", h, got)
+		}
+	}
+	for _, h := range []string{"hetzner-2", "hetzner-3", "hulk"} {
+		if got := workerTags(r, h); !slices.Equal(got, []string{"tag:runner"}) {
+			t.Errorf("%s = %v, want tag:runner alone (not a robothub CI runner)", h, got)
+		}
 	}
 	owners := fleetPolicy()["tagOwners"].(map[string]any)
 	for name, tags := range r.Service {
@@ -360,5 +439,46 @@ func TestUpTagRules(t *testing.T) {
 	code, out, errs := runArgs("up", "--check", "--tools", "v2.0.0", "macbook=203.0.113.7")
 	if code != 0 || !strings.Contains(out, "retagged=0") || strings.Contains(strings.Join(f.api.calls, "\n"), "/device/n-macbook/tags") {
 		t.Errorf("kept: code %d\n%s\n%s\n%v", code, out, errs, f.api.calls)
+	}
+}
+
+// The crash database (tag:crash-db, 2026-12-19): its PostgreSQL port is opened to the control node and to the uptime
+// monitor (a TCP connect, no login) alone (the owners' own devices reach every managed host whole); no other source
+// gets 5432 or every port on it, and the policy's own tests say so for every other non-owner source.
+func TestCrashDbIsControlOnly(t *testing.T) {
+	p := fleetPolicy()
+	if canon(p["tagOwners"].(map[string]any)["tag:crash-db"]) != `["autogroup:admin"]` {
+		t.Error("tag:crash-db is owned by the admins only")
+	}
+	n := 0
+	for _, r := range p["grants"].([]any) {
+		g := r.(map[string]any)
+		dst, _ := g["dst"].([]any)
+		if !slices.Contains(dst, any("tag:crash-db")) {
+			continue
+		}
+		n++
+		if (canon(g["src"]) != `["tag:control"]` && canon(g["src"]) != `["tag:uptime"]`) || canon(g["ip"]) != `["tcp:5432"]` {
+			t.Errorf("grant %s: tag:crash-db is reached by the control node and the uptime monitor on tcp:5432 only", canon(g))
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d grants to tag:crash-db, want the control node's and the uptime monitor's", n)
+	}
+	denied := map[string]bool{}
+	for _, r := range p["tests"].([]any) {
+		tc := r.(map[string]any)
+		src, _ := tc["src"].(string)
+		if d, _ := tc["deny"].([]any); slices.Contains(d, any("tag:crash-db:5432")) {
+			denied[src] = true
+		}
+		if a, _ := tc["accept"].([]any); slices.Contains(a, any("tag:crash-db:5432")) && src != "tag:control" && src != "tag:uptime" {
+			t.Errorf("policy test: %s accepts tag:crash-db:5432", src)
+		}
+	}
+	for _, src := range []string{"tag:runner", "tag:robot", "tag:git", "tag:infra", "tag:monitor", "tag:web-publish", "tag:virtualgo", "tag:ci-runner", "pdoane2@gmail.com"} {
+		if !denied[src] {
+			t.Errorf("the policy's tests do not deny %s tag:crash-db:5432", src)
+		}
 	}
 }

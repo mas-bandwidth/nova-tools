@@ -1,0 +1,25 @@
+# {{ nova_crash_restore_dir }}/pgbackrest.conf: managed by Ansible (fleet/crash-postgres.yml). A hand edit is overwritten.
+# The restore test's read-only view of the crash database's backups: the repository's read-only SFTP login, its own key,
+# the cipher's passphrase (this file is root:{{ nova_crash_restore_user }} 0640). pg1-path is given per run.
+[global]
+repo1-type=sftp
+repo1-sftp-host={{ nova_crash_backup_sftp_host }}
+repo1-sftp-host-port={{ nova_crash_backup_sftp_port }}
+repo1-sftp-host-user={{ nova_crash_restore_sftp_user }}
+repo1-sftp-private-key-file={{ crash_restore_key }}
+repo1-sftp-public-key-file={{ crash_restore_key }}.pub
+repo1-sftp-host-key-hash-type=sha256
+repo1-sftp-host-key-check-type=strict
+repo1-sftp-known-host={{ nova_crash_restore_dir }}/backup.known_hosts
+repo1-path={{ nova_crash_restore_repo_path }}
+repo1-cipher-type=aes-256-cbc
+repo1-cipher-pass={{ crash_restore_cipher }}
+lock-path={{ nova_crash_restore_dir }}/lock
+log-path={{ nova_crash_restore_dir }}/log
+spool-path={{ nova_crash_restore_dir }}/spool
+log-level-console=info
+log-level-file=off
+process-max=2
+
+[{{ nova_crash_backup_stanza }}]
+pg1-path={{ nova_crash_restore_dir }}/run/data

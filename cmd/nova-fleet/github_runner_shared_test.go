@@ -133,7 +133,7 @@ func TestSDKToolchainSharesTheSDKAsTheLogin(t *testing.T) {
 		`find "$d" -xdev ! -type l -perm -o+w -print -exec chmod o-w {} +`)
 	readable := runnerTask(t, link, "everything in the shared SDK is readable by other logins")
 	assert.Contains(t, asText(readable["ansible.builtin.shell"]), `\( ! -perm -o+r -o \( -type d ! -perm -o+x \) \)`)
-	assert.Equal(t, "sdk_shared_unreadable.rc != 0 or sdk_shared_unreadable.stdout | length > 0", asText(readable["failed_when"]))
+	assert.Equal(t, "sdk_shared_unreadable.rc != 0 or (sdk_shared_unreadable.stdout | length > 0 and not ansible_check_mode)", asText(readable["failed_when"]))
 	// an old SDK holding what the shared one lacks stays in use, and the run fails naming it
 	held := runnerTask(t, link, "an old SDK holding what the shared one lacks is kept")
 	assert.Contains(t, asText(held["ansible.builtin.fail"].(map[string]any)["msg"]), "SDK-TOOLCHAIN SHARE-HELD")

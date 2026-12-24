@@ -1,0 +1,13 @@
+# managed by nova-fleet (gate-sync.yml, roles/gate-sync); first made by hand as fleet change 2026-12-12.
+# Reconcile every 5 minutes, in case a hook signal was lost.
+[Unit]
+Description=gate-sync: periodic reconcile
+
+[Timer]
+OnBootSec=2min
+OnActiveSec=1min
+OnUnitInactiveSec=5min
+Persistent=false
+
+[Install]
+WantedBy=timers.target

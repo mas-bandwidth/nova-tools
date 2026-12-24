@@ -1,0 +1,16 @@
+# /etc/systemd/system/nova-crash-restore-test.service: managed by Ansible (fleet/crash-postgres.yml).
+# The nightly restore test of the crash database's latest backup, into a throwaway cluster, as {{ nova_crash_restore_user }}.
+# The outcome in the journal and {{ nova_crash_restore_dir }}/status.json.
+[Unit]
+Description=nova-crash-restore-test: restore the crash database's latest backup and check it
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User={{ nova_crash_restore_user }}
+Group={{ nova_crash_restore_user }}
+UMask=0077
+Nice=19
+IOSchedulingClass=idle
+ExecStart=/usr/local/sbin/nova-crash-restore-test

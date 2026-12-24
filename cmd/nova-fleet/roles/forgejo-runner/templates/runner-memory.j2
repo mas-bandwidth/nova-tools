@@ -1,0 +1,13 @@
+{% if forgejo_runner_job_memory_mib > 0 %}
+# Each job in a memory cgroup of its own (nova-fleet forgejo-runners, files/forgejo-job-shim.py): the runner in the leaf
+# "runner", each job in job-<id> beside it with memory.max {{ forgejo_runner_job_memory_mib }} MiB, no swap, killed whole
+# past it. The unit's MemoryMax holds the jobs and the runner; MemoryHigh is never set: with no swap it throttles the
+# whole unit, runner included, instead of killing anything.
+Delegate=yes
+DelegateSubgroup=runner
+Environment=NOVA_FORGEJO_JOB_MEMORY_MAX={{ forgejo_runner_job_memory_mib * 1048576 }}
+MemoryHigh=infinity
+MemoryMax={{ fj_unit_memory_mib }}M
+MemorySwapMax=0
+OOMPolicy=continue
+{% endif %}

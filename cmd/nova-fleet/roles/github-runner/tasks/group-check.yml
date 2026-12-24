@@ -24,7 +24,7 @@
       - --paginate
       - "orgs/{{ github_runner_path.split('/')[0] }}/actions/runner-groups"
       - --jq
-      - '.runner_groups[] | select(.name == "{{ github_runner_group }}") | [(.id | tostring), (.restricted_to_workflows | tostring), (.selected_workflows | join(" "))] | @tsv'
+      - '.runner_groups[] | select(.name == "{{ github_runner_group }}") | [(.id | tostring), (.restricted_to_workflows | tostring), (.selected_workflows | join(" "))] | join("|")'
   delegate_to: localhost
   become: false
   register: github_runner_group_read
@@ -32,14 +32,18 @@
   check_mode: false
   when: github_runner_group | length > 0
 
+# The fields are joined by "|", which no id or boolean holds; the workflows, last, keep any "|" of theirs (maxsplit 2).
+# They were a tab (jq's @tsv) split with '\t' inside this folded scalar, which the templar did not take for a tab: id
+# was the whole line, restricted false and workflows empty, so the assert below passed on nothing and group-members.yml
+# asked for a URL with tabs in it (hulk, 2026-12-12: "net/url: invalid control character in URL").
 - name: the group as GitHub has it
   ansible.builtin.set_fact:
     github_runner_group_main_only: "{{ github_runner_group_interop.stat.exists | default(false) }}"
     github_runner_group_have: >-
       {{ {'found': (github_runner_group_read.stdout | default('') | trim | length > 0),
-          'id': ((github_runner_group_read.stdout | default('')).split('\t')[0] | trim),
-          'restricted': ((github_runner_group_read.stdout | default('') ~ '\t').split('\t')[1] | trim) == 'true',
-          'workflows': ((github_runner_group_read.stdout | default('') ~ '\t\t').split('\t')[2] | default('')).split() | sort} }}
+          'id': ((github_runner_group_read.stdout | default('')).split('|', 2)[0] | trim),
+          'restricted': (((github_runner_group_read.stdout | default('')).split('|', 2) + ['', ''])[1] | trim) == 'true',
+          'workflows': (((github_runner_group_read.stdout | default('')).split('|', 2) + ['', ''])[2]).split() | sort} }}
 
 - name: the scope's runner group is one it may be in
   ansible.builtin.assert:

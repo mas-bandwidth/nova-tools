@@ -281,7 +281,7 @@ func TestRunnerPackagesInstallsOnlyWhatIsMissing(t *testing.T) {
 
 // TestRunnerPackagesRemovesOnlyTheNamedAbsent pins the removal: only nova_runner_packages_absent's names that dpkg has,
 // apt remove with no purge and no autoremove (nothing else a package pulled in goes with it), skipped under --check with
-// a WOULD-REMOVE twin; by default ansible and ansible-core on Debian.
+// a WOULD-REMOVE twin; by default ansible and ansible-core, node-exporter and the distro's Erlang and Elixir on Debian.
 func TestRunnerPackagesRemovesOnlyTheNamedAbsent(t *testing.T) {
 	t.Parallel()
 	which := taskNamed(t, "debian.yml", "the packages to remove that dpkg has")
@@ -306,8 +306,11 @@ func TestRunnerPackagesRemovesOnlyTheNamedAbsent(t *testing.T) {
 	b, err := os.ReadFile("group_vars/all.yml")
 	require.NoError(t, err)
 	require.NoError(t, yaml.Unmarshal(b, &vars))
-	assert.Equal(t, map[string][]string{"debian": {"ansible", "ansible-core"}}, vars.Absent,
-		"a runner's own ansible-playbook makes its functional tier run the play tests the others skip")
+	assert.Equal(t, map[string][]string{"debian": {"ansible", "ansible-core", "prometheus-node-exporter",
+		"prometheus-node-exporter-collectors", "elixir", "erlang-nox", "erlang-base", "z3"}}, vars.Absent,
+		"a runner's own ansible-playbook makes its functional tier run the play tests the others skip; "+
+			"node-exporter (*:9100) and the distro's epmd (*:4369) are public listeners no play wants; "+
+			"the distro's Z3 4.13.3 answers unsat on satisfiable fp.to_real queries (Z3Prover/z3#9471)")
 	assert.Empty(t, vars.GPU, "no host joins render by default")
 }
 

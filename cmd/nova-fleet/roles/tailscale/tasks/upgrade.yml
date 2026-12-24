@@ -150,10 +150,23 @@
   retries: 12
   delay: 5
   until: (ts_ver_after_raw.stdout | default('') | trim).startswith('{')
+  when: not (ts_wsl_daemon_off | default(false) | bool)
+
+# A WSL machine whose node is Windows's runs no tailscaled here (install-debian.yml): the release is the package's.
+- name: the release installed now (no daemon here; the node is Windows's)
+  ansible.builtin.shell: "{{ ts_bin }} version | head -n 1"
+  register: ts_ver_after_pkg
+  changed_when: false
+  check_mode: false
+  when: ts_wsl_daemon_off | default(false) | bool
 
 - name: the running release, parsed
   ansible.builtin.set_fact:
-    ts_ver_after: { stdout_lines: ["{{ ((ts_ver_after_raw.stdout | from_json).Version | default('0')).split('-') | first }}"] }
+    ts_ver_after:
+      stdout_lines:
+        - >-
+          {{ (ts_ver_after_pkg.stdout | trim) if ts_wsl_daemon_off | default(false) | bool
+             else ((ts_ver_after_raw.stdout | from_json).Version | default('0')).split('-') | first }}
 
 - name: the upgrade landed
   ansible.builtin.assert:
@@ -170,10 +183,10 @@
   become: true
   register: ts_autoupdate
   changed_when: false
-  when: ts_os == 'debian' and not ansible_check_mode
+  when: ts_os == 'debian' and not ansible_check_mode and not (ts_wsl_daemon_off | default(false) | bool)
 
 - name: the upgrade's receipt
   ansible.builtin.debug:
     msg: >-
       TAILNET VERSION {{ inventory_hostname }} {{ ts_ver_have }}{{ (' -> ' ~ (ts_ver_after.stdout_lines | first)) if ts_up_job is changed else (' WOULD-UPGRADE ' ~ ts_ver_want if (ansible_check_mode and ts_ver_stale | bool) else ' current') }}
-      auto-update={{ 'on' if ts_os == 'debian' else ('homebrew' if ts_root_daemon else 'app') }}
+      auto-update={{ ('off (no daemon here; each run upgrades)' if ts_wsl_daemon_off | default(false) | bool else 'on') if ts_os == 'debian' else ('homebrew' if ts_root_daemon else 'app') }}

@@ -1,0 +1,18 @@
+# pg_hba.conf of cluster {{ nova_crash_pg_version }}/{{ nova_crash_pg_cluster }}: managed by Ansible (fleet/crash-postgres.yml). A hand edit is overwritten.
+# postgres over the unix socket (this play, pgBackRest, the nightly backup); every login role into {{ nova_crash_pg_db }}
+# only, from the tailnet only, over TLS only, by password (scram-sha-256). No plain `host` line lets anyone in: a
+# connection without TLS is rejected first, and anything the lines above did not let in is rejected last.
+#
+# TYPE     DATABASE        USER                ADDRESS                   METHOD
+local      all             postgres                                      peer
+local      replication     postgres                                      peer
+hostnossl  all             all                 0.0.0.0/0                 reject
+hostnossl  all             all                 ::/0                      reject
+{% for r in crash_roles | selectattr('login') %}
+hostssl    {{ '%-15s' | format(nova_crash_pg_db) }} {{ '%-19s' | format(r.name) }} {{ '%-25s' | format(nova_crash_pg_allow_cidr) }} scram-sha-256
+{% if nova_crash_pg_allow_cidr6 %}
+hostssl    {{ '%-15s' | format(nova_crash_pg_db) }} {{ '%-19s' | format(r.name) }} {{ '%-25s' | format(nova_crash_pg_allow_cidr6) }} scram-sha-256
+{% endif %}
+{% endfor %}
+host       all             all                 0.0.0.0/0                 reject
+host       all             all                 ::/0                      reject

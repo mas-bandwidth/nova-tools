@@ -197,3 +197,45 @@ func TestFunctionalGitRoles(t *testing.T) {
 	require.NoError(t, c.QueryRow(ctx, `SELECT roles FROM config.machines WHERE name = 'old-bench'`).Scan(&roles))
 	assert.Equal(t, "bench,runner", roles)
 }
+
+// TestFunctionalHetzner: a store whose rented table checks provider against latitude and aws only
+// (testdata/before-providers.sql, its inline check named rented_provider_check by PostgreSQL) takes hetzner once
+// schema.sql has run on it, twice, holding its rows; a provider outside the three is still refused by the store.
+func TestFunctionalHetzner(t *testing.T) {
+	t.Parallel()
+	dsn := startPG(t, "testdata/before-providers.sql")
+	ctx := context.Background()
+	c, err := pgx.Connect(ctx, dsn)
+	require.NoError(t, err)
+	defer func() { _ = c.Close(ctx) }() // ignored: closing the check connection
+	const row = `INSERT INTO config.rented (name, provider, purpose, rented_by, rented_at) VALUES ($1, $2, 'p', 'alice', '2026-12-14T15:00:00Z')`
+	_, err = c.Exec(ctx, row, "bench-x", "latitude")
+	require.NoError(t, err)
+	_, err = c.Exec(ctx, row, "old-hz", "hetzner")
+	require.Error(t, err, "the old check refuses hetzner")
+
+	schema, err := os.ReadFile("schema.sql")
+	require.NoError(t, err)
+	for range 2 { // twice: the check is replaced once
+		_, err = c.Exec(ctx, string(schema))
+		require.NoError(t, err)
+	}
+	var def string
+	require.NoError(t, c.QueryRow(ctx, `SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'config.rented'::regclass AND conname = 'rented_provider_check'`).Scan(&def))
+	assert.Contains(t, def, "hetzner")
+	var n int
+	require.NoError(t, c.QueryRow(ctx, `SELECT count(*) FROM pg_constraint WHERE conrelid = 'config.rented'::regclass AND pg_get_constraintdef(oid) LIKE '%latitude%'`).Scan(&n))
+	assert.Equal(t, 1, n, "one provider check, the old one gone")
+
+	env := map[string]string{"NOVA_PG_DSN": dsn}
+	code, _, errs := realRun(t, env, "rented", "add", "virtualgo", "--provider", "hetzner", "--provider_id", "12345678", "--price", "0.016", "--price_from", "recalled",
+		"--purpose", "Virtual Go game backend", "--rented_by", "alice", "--rented_at", "2026-12-14T15:00:00Z", "--standing", "the game backend", "--actor", "a")
+	require.Equal(t, 0, code, errs)
+	_, err = c.Exec(ctx, `INSERT INTO config.rented (name, provider, market, purpose, rented_by, rented_at) VALUES ('hz-spot', 'hetzner', 'spot', 'p', 'alice', '2026-12-14T15:00:00Z')`)
+	assert.Error(t, err, "a market is an aws box's (rented_market)")
+	_, err = c.Exec(ctx, row, "odd", "owned")
+	assert.Error(t, err, "a provider outside the three is refused by the store")
+	var p string
+	require.NoError(t, c.QueryRow(ctx, `SELECT provider FROM config.rented WHERE name = 'bench-x'`).Scan(&p))
+	assert.Equal(t, "latitude", p)
+}

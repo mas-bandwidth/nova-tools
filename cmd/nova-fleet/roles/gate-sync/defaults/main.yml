@@ -1,0 +1,21 @@
+# roles/gate-sync (gate-sync.yml says what and why). The machines and their sites are nova_gate_sync in group_vars.
+
+# Seconds gate-sync.service waits before a drain, so a burst of pushes is one drain and starts are spaced apart.
+nova_gate_sync_coalesce_sec: 2
+# Seconds before each retry, in the same run, of a repo that failed for a reason that may pass (Forgejo busy or
+# restarting). A ref Forgejo refused is never retried (the reconcile's protect lift is for that).
+nova_gate_sync_retry_delays: [5, 30]
+# gate-sync-watch is red when pushes have not reached Forgejo for this many minutes: the reconcile runs every 5, so 15
+# is three missed in a row; a push waits in the spool for seconds normally.
+nova_gate_sync_watch_lag_min: 15
+
+# Push the watch to a Gatus external endpoint: the Gatus base URL (empty: no push), the endpoint key (Gatus's
+# <group>_<name>, lower case), and the environment variable of the control node holding the push key. Each machine
+# gets its own token, sha256("<key>:gate-sync:<machine>"), so one machine cannot push for another, and none can push
+# as its own security check (sha256("<key>:<machine>")); the Gatus side derives the same.
+nova_gate_sync_push_url: ""
+nova_gate_sync_push_endpoint: "gate-sync_{{ inventory_hostname }}"
+nova_gate_sync_push_key_env: NOVA_SECURITY_CHECK_PUSH_KEY
+# With no push URL the machine's push files are left as they are, so a run that cannot hand over the key never stops
+# its pushes; true removes them (turning the push off on purpose).
+nova_gate_sync_push_remove: false

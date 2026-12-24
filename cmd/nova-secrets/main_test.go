@@ -35,6 +35,7 @@ type harness struct {
 	store       string
 	key         string
 	calls       []call
+	gitRaw      []call // each git as it ran, before run reads past gitQuietArgs
 	stdout      bytes.Buffer
 	stderr      bytes.Buffer
 	stdin       string
@@ -143,6 +144,11 @@ func (e exitErr) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
 func (e exitErr) ExitCode() int { return int(e) }
 
 func (h *harness) run(stdin io.Reader, env []string, dir, name string, args ...string) ([]byte, error) {
+	if name == "git" { // every git asks nothing (TestGitAsksNothing); the cases below read the verb after it
+		h.gitRaw = append(h.gitRaw, call{env: env, dir: dir, name: name, args: args})
+		require.True(h.t, len(args) > len(gitQuietArgs) && slices.Equal(args[:len(gitQuietArgs)], gitQuietArgs), "git %v", args)
+		args = args[len(gitQuietArgs):]
+	}
 	c := call{env: env, dir: dir, name: name, args: args}
 	if stdin != nil {
 		b, _ := io.ReadAll(stdin) // ignored: a bytes reader
@@ -396,6 +402,35 @@ func TestSetSetsOneValueAndCommits(t *testing.T) {
 	assert.Equal(t, [][]string{{"add", "--", "ada.yaml"}, {"commit", "-q", "-m", "set NEW in ada.yaml", "--", "ada.yaml"}}, git)
 	assert.Contains(t, h.stdout.String(), "SECRETS SET OK as=ada name=NEW file=ada.yaml")
 	h.noLeak("fresh-value-123", "sealed-old")
+}
+
+// TestGitAsksNothing: every git nova-secrets runs (here a set: git var, rev-parse, add, commit) has no
+// system config (a Mac's credential.helper=osxkeychain raises a keychain prompt), no credential
+// helper and no terminal prompt, keeps the rest of the caller's environment (HOME: the global config
+// with the commit identity) without its repository variables; the push it tells the caller to run
+// carries the same settings.
+func TestGitAsksNothing(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.environ = append(h.environ, "HOME=/home/ada", "GIT_DIR=/elsewhere/.git", "GIT_TERMINAL_PROMPT=1", "GIT_CONFIG_NOSYSTEM=0")
+	h.seed("ada", map[string]string{"OLD": "sealed-old"})
+	h.stdin = "fresh-value-123\n"
+	require.Equal(t, 0, h.main(h.set("NEW")...), h.stderr.String())
+	var verbs []string
+	for _, c := range h.gitRaw {
+		assert.Equal(t, []string{"-c", "credential.helper="}, c.args[:2], "git %v", c.args)
+		verbs = append(verbs, c.args[2])
+		env := envMap(c.env)
+		assert.Equal(t, "1", env["GIT_CONFIG_NOSYSTEM"], "git %v", c.args)
+		assert.Equal(t, "0", env["GIT_TERMINAL_PROMPT"], "git %v", c.args)
+		assert.Equal(t, "/home/ada", env["HOME"], "the global config stays")
+		assert.NotContains(t, env, "GIT_DIR")
+		for _, k := range []string{"GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT"} {
+			assert.Len(t, slices.DeleteFunc(slices.Clone(c.env), func(kv string) bool { return !strings.HasPrefix(kv, k+"=") }), 1, "%s once", k)
+		}
+	}
+	assert.Subset(t, verbs, []string{"add", "commit"})
+	assert.Equal(t, "SECRETS SET OK as=ada name=NEW file=ada.yaml committed; run: GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git -c credential.helper= -C "+h.store+" push\n", h.stdout.String())
 }
 
 func TestSetStartsASeatFile(t *testing.T) {

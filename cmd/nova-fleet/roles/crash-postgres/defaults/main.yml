@@ -1,0 +1,89 @@
+---
+# crash-postgres.yml's defaults (cmd/nova-fleet/README.md, "crash-postgres"): the crash backend's own PostgreSQL
+# (foundation docs/design/crash-storage.md, sections 2.1 and 7.1). Override them beside the inventory or with -e.
+# No value here names a machine: the database machines are -e nova_crash_db_hosts=<machines>, the restore-test
+# machines -e nova_crash_restore_hosts=<machines>, and the backup repository's address nova_crash_backup_* below.
+
+# One major, the one the restore-test machine runs too (a restore needs the same major).
+nova_crash_pg_version: "18"
+nova_crash_pg_cluster: main
+# Where postgresql-<version> and pgbackrest come from: as postgres.yml's nova_pg_source (auto, distro or pgdg).
+nova_crash_pg_source: auto
+nova_crash_pg_port: 5432
+nova_crash_pg_db: crash
+# The ranges allowed in, by password over TLS (hostssl, scram-sha-256), one line per role: the tailnet's. The server
+# listens on its tailnet addresses only; everything else is rejected.
+nova_crash_pg_allow_cidr: 100.64.0.0/10
+nova_crash_pg_allow_cidr6: "fd7a:115c:a1e0::/48"
+nova_crash_pg_syslog_ident: crash-pg
+# TLS 1.3 only. The key exchange groups, in order: the ML-KEM hybrid first (post-quantum), X25519 for a client that
+# has not got it. The certificates are ECDSA P-384 from the machine's own CA (tls below).
+nova_crash_pg_ssl_groups: "X25519MLKEM768:X25519"
+# Memory, as a fraction of the machine's RAM (a resize changes them on the next run).
+nova_crash_pg_shared_buffers_pct: 25
+nova_crash_pg_effective_cache_pct: 70
+nova_crash_pg_max_connections: 100
+# A 202 is a promise (DurableBeforeReceipt): at most this much WAL is ever unarchived on an idle-ish server.
+nova_crash_pg_archive_timeout: 60s
+
+# The play's directory on the database machine: the role passwords (<role>.pass, root 0600), the backup cipher's
+# passphrase, the TLS material (tls/, root 0700; the server key's copy postgres reads in tls-postgres/).
+nova_crash_pg_dir: /var/lib/nova-crash-pg
+# The server certificate's lifetime, and how close to its end a run makes a new one.
+nova_crash_pg_cert_days: 397
+nova_crash_pg_cert_renew_days: 30
+
+# The roles (design 2.1). crash_owner owns the database and, through the migrations, the schema and every table; it
+# never logs in. crash_migrate and crash_maint are members of it (migrations; partition DDL). Each login role has a
+# password made once on the machine and, with nova_seal_store, nova_seal_seat and nova_seal_key, sealed into that seat
+# as its secret. The grants on tables come from the schema's numbered migration, never from this play.
+# role, member_of (a role of this list or ""), login (true/false), secret (the nova-secrets name, "" none).
+nova_crash_pg_roles:
+  - { role: crash_owner,       member_of: "",          login: false, secret: "" }
+  - { role: crash_migrate,     member_of: crash_owner, login: true,  secret: CRASH_PG_MIGRATE_PASSWORD }
+  - { role: crash_ingest,      member_of: "",          login: true,  secret: CRASH_PG_INGEST_PASSWORD }
+  - { role: crash_web_read,    member_of: "",          login: true,  secret: CRASH_PG_WEB_READ_PASSWORD }
+  - { role: crash_web_control, member_of: "",          login: true,  secret: CRASH_PG_WEB_CONTROL_PASSWORD }
+  - { role: crash_export,      member_of: "",          login: true,  secret: CRASH_PG_EXPORT_PASSWORD }
+  - { role: crash_maint,       member_of: crash_owner, login: true,  secret: CRASH_PG_MAINT_PASSWORD }
+# The CA root the clients verify the server with (sslmode=verify-full), sealed beside the passwords as one line, the
+# PEM file base64-encoded (nova-secrets takes no multi-line value); "" not sealed.
+nova_crash_pg_ca_secret: CRASH_PG_CA_CERT_BASE64
+# The backup cipher's passphrase, sealed so a restore needs nothing from the database machine; "" not sealed.
+nova_crash_pg_cipher_secret: CRASH_PG_BACKUP_CIPHER_PASS
+
+# ---- backups: pgBackRest over SFTP to a repository on another machine (design 2.1), encrypted ----
+# The repository: host, port, login, and the path under the login's home. The database machine writes there with its
+# own key (made on it, ed25519: libssh2, which pgBackRest's SFTP uses, takes no post-quantum key); the restore-test
+# machine reads through nova_crash_restore_sftp_user, a read-only login whose home is the repository itself.
+# The host's keys (known_hosts lines, "[host]:port type key") are given, never learnt at the first connection.
+nova_crash_backup_sftp_host: ""
+nova_crash_backup_sftp_port: 23
+nova_crash_backup_sftp_user: ""
+nova_crash_backup_repo_path: /repo
+nova_crash_backup_known_hosts: []
+nova_crash_restore_sftp_user: ""
+nova_crash_restore_repo_path: /
+nova_crash_backup_stanza: crash
+nova_crash_backup_retention_full: 14
+nova_crash_backup_on_calendar: "*-*-* 02:30:00 UTC"
+# The database (owned by postgres, never the crash roles') the backup stamps before each full backup, and the
+# restore test reads back: a restore that does not hold the stamp is not the backup it claims to be.
+nova_crash_backup_canary_db: nova_canary
+
+# ---- the restore test (design 2.1), on nova_crash_restore_hosts ----
+nova_crash_restore_user: crashrestore
+nova_crash_restore_dir: /var/lib/nova-crash-restore
+nova_crash_restore_on_calendar: "*-*-* 05:00:00 UTC"
+# The port of the throwaway cluster: it listens on a unix socket in the run's own directory and no TCP address.
+nova_crash_restore_port: 55432
+# The newest stamp a restore may hold: the backup must be no older than this many hours, or the test is red.
+nova_crash_restore_max_age_hours: 26
+# Push the result to a Gatus external endpoint: the Gatus base URL ("" none: the machine's push files are left as they
+# are, so a run that cannot hand over the token never stops its pushes), the endpoint key (Gatus's <group>_<name>,
+# lower case), and the environment variable of the control node holding the push token (a random value minted into
+# nova-secrets; the Gatus side holds the same). nova_crash_restore_push_remove: true with no URL removes the files.
+nova_crash_restore_push_url: ""
+nova_crash_restore_push_endpoint: "crash_restore-test"
+nova_crash_restore_push_token_env: CRASH_RESTORE_PUSH_TOKEN
+nova_crash_restore_push_remove: false

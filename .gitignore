@@ -10,3 +10,6 @@ scratch/
 
 # the release workflow builds into dist/; an untracked dist/ stamps every later binary +dirty
 /dist/
+
+# Python bytecode from running a role's tests in place
+__pycache__/

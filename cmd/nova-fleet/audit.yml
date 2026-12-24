@@ -20,6 +20,9 @@
 #   nova-fleet audit -- -l <machine>
 - name: the fleet's runner requirements, checked as the runner login
   hosts: "{{ ('bench:runner:&' ~ nova_join_host) if nova_join_host is defined else 'bench:runner' }}"   # join: the machine joining, when it is a bench or runner
+  pre_tasks:
+    - name: a service-only machine is refused before anything (roles/service-only)
+      ansible.builtin.include_role: { name: service-only }
   gather_facts: true
   gather_subset: [min]
   vars:
@@ -436,6 +439,7 @@
           elseif ($WinPort -eq 0) {
             if ($sshd -and ($sshd.StartMode -ne 'Disabled' -or $sshd.State -ne 'Stopped')) { 'MISSING wsl-winssh sshd is not stopped and disabled (off)' }
             elseif ($fw) { 'MISSING wsl-winssh firewall rule nova-fleet-winssh-tailscale still present (off)' }
+            elseif (Test-Path -LiteralPath $ak) { 'MISSING wsl-winssh administrators_authorized_keys still present (off)' }
             else { 'OK wsl-winssh' }
           }
           elseif (-not $sshd -or $sshd.StartMode -ne 'Auto' -or $sshd.State -ne 'Running') { 'MISSING wsl-winssh sshd service not Auto/Running' }

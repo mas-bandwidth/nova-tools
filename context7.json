@@ -8,6 +8,7 @@
     "cmd/nova-cairn",
     "cmd/nova-config",
     "cmd/nova-fleet",
+    "cmd/nova-release",
     "cmd/nova-reserve",
     "cmd/nova-roadmap",
     "cmd/nova-sandbox",

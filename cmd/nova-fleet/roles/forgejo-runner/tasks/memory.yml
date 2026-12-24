@@ -1,0 +1,77 @@
+---
+# The capacity that fits the runner. With forgejo_runner_job_memory_mib, the unit's MemoryMax is
+# forgejo_runner_memory_percent of the machine's memory, and the jobs whose limits fit in it beside the daemon's share:
+# a job past its own limit is killed, and the jobs together never reach the unit's. With forgejo_runner_threads_per_job,
+# at most the runner's threads (the kit unit's AllowedCPUs, else the machine's) over that. The capacity is the smaller;
+# forgejo_runner_capacity 0 takes it and a larger one is refused. With neither, the capacity is forgejo_runner_capacity
+# (0: the enrolled value).
+- name: Read the machine's memory
+  ansible.builtin.command: awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo
+  register: fj_meminfo
+  changed_when: false
+  check_mode: false
+  when: forgejo_runner_job_memory_mib > 0
+
+- name: Read the machine's threads
+  ansible.builtin.command: nproc --all
+  register: fj_nproc
+  changed_when: false
+  check_mode: false
+  when: forgejo_runner_threads_per_job > 0
+
+- name: The unit's memory and the capacity that fits
+  ansible.builtin.set_fact:
+    fj_unit_memory_mib: "{{ (fj_meminfo.stdout | int) * forgejo_runner_memory_percent // 100 }}"
+    fj_fits: >-
+      {{ ((fj_meminfo.stdout | int) * forgejo_runner_memory_percent // 100 - forgejo_runner_daemon_memory_mib)
+      // forgejo_runner_job_memory_mib }}
+  when: forgejo_runner_job_memory_mib > 0
+
+# AllowedCPUs as the kit unit writes it (4-7,12-15): the threads it names
+- name: The runner's threads and the capacity they fit
+  ansible.builtin.set_fact:
+    fj_threads: >-
+      {% if forgejo_runner_kit and forgejo_runner_kit_allowed_cpus %}{% set ns = namespace(n=0) %}{% for part in
+      forgejo_runner_kit_allowed_cpus.split(',') %}{% set r = part.split('-') %}{% set ns.n = ns.n + ((r[1] | int)
+      - (r[0] | int) + 1 if r | length == 2 else 1) %}{% endfor %}{{ ns.n }}{% else %}{{ fj_nproc.stdout | int }}{% endif %}
+  when: forgejo_runner_threads_per_job > 0
+
+- name: The threads' fit
+  ansible.builtin.set_fact:
+    fj_cpu_fits: "{{ (fj_threads | int) // forgejo_runner_threads_per_job }}"
+  when: forgejo_runner_threads_per_job > 0
+
+- name: Require room for one job at least, and no capacity past what fits
+  ansible.builtin.assert:
+    that:
+      - forgejo_runner_job_memory_mib == 0 or fj_fits | int >= 1
+      - forgejo_runner_job_memory_mib == 0 or forgejo_runner_capacity <= fj_fits | int
+      - forgejo_runner_threads_per_job == 0 or fj_cpu_fits | int >= 1
+      - forgejo_runner_threads_per_job == 0 or forgejo_runner_capacity <= fj_cpu_fits | int
+    fail_msg: >-
+      {{ inventory_hostname }}:
+      {% if forgejo_runner_job_memory_mib > 0 %}{{ fj_meminfo.stdout }} MiB, the unit {{ fj_unit_memory_mib }} MiB
+      ({{ forgejo_runner_memory_percent }}%), less {{ forgejo_runner_daemon_memory_mib }} MiB for the runner, fits
+      {{ fj_fits }} jobs of {{ forgejo_runner_job_memory_mib }} MiB;{% endif %}
+      {% if forgejo_runner_threads_per_job > 0 %}{{ fj_threads }} threads fit {{ fj_cpu_fits }} jobs of
+      {{ forgejo_runner_threads_per_job }};{% endif %}
+      not forgejo_runner_capacity {{ forgejo_runner_capacity }}: lower the capacity or the job's share, or give the unit more.
+      run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
+    quiet: true
+
+- name: The capacity
+  ansible.builtin.set_fact:
+    fj_capacity: >-
+      {% set fits = ([fj_fits | int] if forgejo_runner_job_memory_mib > 0 else [])
+      + ([fj_cpu_fits | int] if forgejo_runner_threads_per_job > 0 else []) %}{{ (forgejo_runner_capacity
+      if forgejo_runner_capacity > 0 else fits | min) if fits else forgejo_runner_capacity }}
+
+- name: Report the memory
+  ansible.builtin.debug:
+    msg: >-
+      FORGEJO-MEMORY {{ inventory_hostname }} {{ fj_unit }}
+      {% if forgejo_runner_job_memory_mib > 0 %}machine={{ fj_meminfo.stdout }}M unit MemoryMax={{ fj_unit_memory_mib }}M
+      MemoryHigh=infinity swap=0 job={{ forgejo_runner_job_memory_mib }}M fits={{ fj_fits }}
+      {% else %}no job memory (forgejo_runner_job_memory_mib 0){% endif %}
+      {% if forgejo_runner_threads_per_job > 0 %}threads={{ fj_threads }} per-job={{ forgejo_runner_threads_per_job }}
+      cpu-fits={{ fj_cpu_fits }}{% endif %} capacity={{ fj_capacity }}

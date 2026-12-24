@@ -117,25 +117,23 @@ func TestFunctionalTailscaleSSHOffKeepsTheControlNodesWayIn(t *testing.T) {
 					c["become"] = false
 				}
 			}
-			if ak, ok := task["ansible.posix.authorized_key"].(map[string]any); ok {
-				w := map[string]any{"path": filepath.Join(r.dir, ".ssh", "authorized_keys")}
-				for k, v := range ak {
-					w[k] = v
-				}
-				c["ansible.posix.authorized_key"] = w
-			}
 			out = append(out, c)
 		}
 		return out
 	}
 	vars := func(r *playRun, runSSH, want bool, ips ...string) map[string]any {
-		return map[string]any{"ts_join": false, "ts_root_daemon": true, "nova_tailscale_ssh": want, "nova_control_ssh_pubkey": testControlKey,
+		return map[string]any{"ts_join": false, "ts_root_daemon": true, "nova_tailscale_ssh": want, "nova_control_ssh_pubkey": testControlKey, "nova_control_key_types": []string{"ssh-ed25519"},
+			// the control key is written to the run's own file, as this test's user (home-file.sh, its getent fake)
+			"ts_authorized_keys": filepath.Join(r.dir, ".ssh", "authorized_keys"), "role_path": tsRolePath(t),
 			"nova_sshd": filepath.Join(r.bin, "sshd"), "ts_self": map[string]any{"TailscaleIPs": ips},
 			"ts_prefs": map[string]any{"stdout": `{"RunSSH": ` + strconv.FormatBool(runSSH) + `}`}}
 	}
 	setup := func(t *testing.T, conf string) *playRun {
 		r := newPlayRun(t)
 		writeTailscaleFakes(t, r)
+		r.ownHome(t)
+		// the control node holds the key it authorizes (controlkey's guard): the fake agent lists it
+		require.NoError(t, os.WriteFile(r.agent, []byte(testControlKey+"\n"), 0o600))
 		if conf != "" {
 			require.NoError(t, os.WriteFile(filepath.Join(r.dir, "sshd.conf"), []byte(conf), 0o600))
 		}
@@ -308,4 +306,11 @@ func mustUser(t *testing.T) string {
 	me, err := user.Current()
 	require.NoError(t, err)
 	return me.Username
+}
+
+func tsRolePath(t *testing.T) string {
+	t.Helper()
+	p, err := filepath.Abs("roles/tailscale")
+	require.NoError(t, err)
+	return p
 }

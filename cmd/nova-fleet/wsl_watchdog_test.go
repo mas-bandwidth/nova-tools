@@ -154,3 +154,124 @@ func TestTailnetPolicyClosesOutOfBandWindowsSSH(t *testing.T) {
 		}
 	}
 }
+
+// TestWSLWatchdogPurgesAdminKeysWhenWinSSHDisabled: with -WinSshPort 0 (Windows sshd off because Win32-OpenSSH has no
+// post-quantum key exchange or user keys), wsl-watchdog.ps1 purges any stale C:\ProgramData\ssh\administrators_authorized_keys
+// left from an earlier port, validates stdin against classical key types only when -WinSshPort > 0 (so a post-quantum
+// nova_control_ssh_pubkey never aborts -WinSshPort 0 with BAD-SSH-KEY), and audit.yml flags a leftover file as MISSING.
+func TestWSLWatchdogPurgesAdminKeysWhenWinSSHDisabled(t *testing.T) {
+	t.Parallel()
+	psBytes, err := fs.ReadFile(tree, roleDir+"/files/wsl-watchdog.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps := string(psBytes)
+	offStart := strings.Index(ps, "if ($WinSshPort -eq 0) {")
+	if offStart < 0 {
+		t.Fatal("wsl-watchdog.ps1 lacks if ($WinSshPort -eq 0) branch")
+	}
+	offEnd := strings.Index(ps[offStart:], "exit 0")
+	if offEnd < 0 {
+		t.Fatal("wsl-watchdog.ps1 -WinSshPort 0 branch lacks exit 0")
+	}
+	offBranch := ps[offStart : offStart+offEnd]
+	for _, want := range []string{
+		"administrators_authorized_keys",
+		"Remove-Item -LiteralPath $akOff -Force -ErrorAction SilentlyContinue",
+		"if (-not (Test-Path -LiteralPath $akOff)) { $keysOff = 'deleted'; $sshDid = 'set' }",
+		"WINSSH-KEYS-PURGE-FAILED",
+		"keys=$keysOff",
+	} {
+		if !strings.Contains(offBranch, want) {
+			t.Errorf("wsl-watchdog.ps1 -WinSshPort 0 branch lacks %q", want)
+		}
+	}
+	if strings.Index(offBranch, "Remove-Item -LiteralPath $akOff") > strings.Index(offBranch, "if (-not (Test-Path -LiteralPath $akOff))") {
+		t.Error("wsl-watchdog.ps1 must verify post-delete Test-Path after Remove-Item before claiming keys=deleted")
+	}
+	badKeyIdx := strings.Index(ps, "BAD-SSH-KEY")
+	if badKeyIdx < 0 {
+		t.Fatal("wsl-watchdog.ps1 lacks BAD-SSH-KEY validation")
+	}
+	if badKeyIdx < offStart+offEnd {
+		t.Error("wsl-watchdog.ps1 validates stdin against classical keyRe before -WinSshPort 0 exits, rejecting a PQ nova_control_ssh_pubkey")
+	}
+
+	auditBytes, err := fs.ReadFile(tree, "audit.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit := string(auditBytes)
+	aStart := strings.Index(audit, "elseif ($WinPort -eq 0) {")
+	if aStart < 0 {
+		t.Fatal("audit.yml lacks elseif ($WinPort -eq 0) branch")
+	}
+	aEnd := strings.Index(audit[aStart:], "elseif (-not $sshd")
+	if aEnd < 0 {
+		t.Fatal("audit.yml lacks enabled WinPort branch after $WinPort -eq 0")
+	}
+	if !strings.Contains(audit[aStart:aStart+aEnd], "Test-Path -LiteralPath $ak") {
+		t.Error("audit.yml $WinPort -eq 0 branch does not flag a leftover administrators_authorized_keys ($ak)")
+	}
+}
+
+// TestWSLWatchdogTailscaleReachAndRestart: rung 1 restarts Windows Tailscale through RestartService (stop, wait for
+// STOPPED, start, wait for RUNNING; never a start while the stop is pending, the back-to-back sc stop/start that left
+// tailscaled down and rebooted a machine), logs TAILSCALE-RESTART and keeps the receipt for rung 2's line; Classify
+// treats a running tailscaled whose peers answer as ok whatever Self.Online says; a tailnet-only miss gets the
+// play's tail grace; and -DryObs (the forced test) is refused without -Dry.
+func TestWSLWatchdogTailscaleReachAndRestart(t *testing.T) {
+	t.Parallel()
+	psBytes, err := fs.ReadFile(tree, roleDir+"/files/wsl-watchdog.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps := string(psBytes)
+	for _, want := range []string{
+		"public static bool RestartService(",
+		"public static string ParseScState(",
+		"public static int Thr(bool wsl, int threshold, int tailGrace)",
+		`if (o.Backend == "running" && o.Peers) { return "ok"; }`,
+		"[NovaWslWatch]::RestartService($qry, $ctl, $nap, $nowMs, 30000, 10000, 30000, 500, [ref]$receipt)",
+		"'query Tailscale'",
+		"'/F /IM tailscaled.exe'",
+		`Write-WatchLog "TAILSCALE-RESTART $receipt"`,
+		"TAILSCALE-RESTART dry",
+		"after restart: ",
+		"-DryObs is honoured only with -Dry",
+		"tailGrace = $TailGrace",
+		"$cfg.PSObject.Properties['tailGrace']",
+	} {
+		if !strings.Contains(ps, want) {
+			t.Errorf("wsl-watchdog.ps1 lacks %q", want)
+		}
+	}
+	for _, bad := range []string{
+		`o.Self ? "ok" : "remote"`,
+		`Invoke-Bounded 'C:\Windows\System32\sc.exe' 'start Tailscale'`,
+	} {
+		if strings.Contains(ps, bad) {
+			t.Errorf("wsl-watchdog.ps1 still has %q", bad)
+		}
+	}
+	// RestartService never starts a service that has not reached STOPPED: the start follows the STOPPED gate
+	body := ps[strings.Index(ps, "public static bool RestartService("):]
+	body = body[:strings.Index(body, "\n  }\n")]
+	if i, j := strings.Index(body, `if (st != "STOPPED") {`), strings.Index(body, `control("start")`); i < 0 || j < 0 || j < i {
+		t.Error("RestartService must refuse to start before the STOPPED check")
+	}
+	task, err := fs.ReadFile(tree, roleDir+"/tasks/wsl-watchdog.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(task), "-TailGrace {{ github_runner_wsl_watchdog_tail_grace | int }}") {
+		t.Error("wsl-watchdog.yml does not pass -TailGrace")
+	}
+	defaults, err := fs.ReadFile(tree, roleDir+"/defaults/main.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(defaults), "github_runner_wsl_watchdog_tail_grace: 3") {
+		t.Error("defaults lack github_runner_wsl_watchdog_tail_grace")
+	}
+}

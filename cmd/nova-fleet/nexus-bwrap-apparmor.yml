@@ -14,6 +14,9 @@
 #   nova-fleet nexus-bwrap-apparmor -- -l <machine>
 - name: an AppArmor profile for each runner's own nexus bubblewrap
   hosts: runner   # a machine whose kernel has no AppArmor userns restriction (WSL2, macOS) is reported and left alone
+  pre_tasks:
+    - name: a service-only machine is refused before anything (roles/service-only)
+      ansible.builtin.include_role: { name: service-only }
   gather_facts: true
   gather_subset: [min]
   roles:

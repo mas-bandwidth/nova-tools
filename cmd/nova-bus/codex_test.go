@@ -999,3 +999,130 @@ func TestCodexFaultLinesNameTheNextCommand(t *testing.T) {
 	require.NoError(t, deliver(context.Background(), c, msgN("7-0", "hi"), &out, &errOut))
 	assert.Contains(t, errOut.String(), "HOOK WAKE FAULT harness=codex id=7-0 result=unknown first=7-0 file="+filepath.Join(c.dir, "7-0.json")+"; run: nova-bus show codex-wake --as beta --codex-thread "+testThread+"\n")
 }
+
+// msgOn is msgN from another stream, sent by from.
+func msgOn(stream, id, from string) Msg {
+	return Msg{ID: id, Stream: stream, Fields: map[string]string{"from": from, "subject": "from " + from + " on " + stream, "body": "body of " + from + " " + id}}
+}
+
+// A stream id is unique only within its stream: two senders' streams to one
+// name mint the same ids, interleaved with the hook's own. Each stream keeps
+// its own mark and its own files: nothing is skipped as woken because
+// another stream's mark is past it, no saved event overwrites another's, and
+// one wake names one stream's messages, the rest in the next. Plant: one
+// mark across streams and the lower ids are skipped; <id>.json alone and
+// the second 5-0 overwrites the first.
+func TestCodexTwoStreamsKeepTheirOwnMarksAndFiles(t *testing.T) {
+	t.Parallel()
+	busy := rolloutMeta + rolloutTurn + rolloutComplete + rolloutTurn
+	c, r, f, rollout := codexSetup(t, busy, time.Minute)
+	ctx := context.Background()
+	const own, s1, s2 = "bus:beta", "nb:from:alpha:to:beta", "nb:from:gamma:to:beta"
+	l1, l2 := laneOf("beta", s1), laneOf("beta", s2)
+	require.Len(t, l1, 16)
+	require.NotEqual(t, l1, l2)
+	assert.Empty(t, laneOf("beta", own), "the hook's own stream keeps today's names")
+	assert.Empty(t, laneOf("beta", ""))
+	sent := []Msg{msgOn(own, "9-0", "alpha"), msgOn(s1, "5-0", "alpha"), msgOn(s2, "5-0", "gamma"), msgOn(s2, "6-0", "gamma"), msgOn(s1, "9-0", "alpha"), msgOn(own, "10-0", "delta")}
+	var out, errOut bytes.Buffer
+	for _, m := range sent {
+		require.NoError(t, deliver(ctx, c, m, &out, &errOut))
+	}
+	assert.NotContains(t, out.String(), "SKIPPED", "nothing is skipped: each stream's ids are new on it")
+	assert.Empty(t, r.calls, "a busy chat gets nothing")
+	files := map[string]string{"9-0": "alpha", "10-0": "delta", l1 + "-5-0": "alpha", l1 + "-9-0": "alpha", l2 + "-5-0": "gamma", l2 + "-6-0": "gamma"}
+	for stem, from := range files {
+		b, err := os.ReadFile(filepath.Join(c.dir, stem+".json"))
+		require.NoError(t, err, stem)
+		assert.Contains(t, string(b), `"from": "`+from+`"`, stem)
+		assert.Contains(t, string(b), `"event_id": "`+stem+`"`, stem)
+	}
+	b, err := os.ReadFile(filepath.Join(c.dir, l2+"-5-0.json"))
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"stream": "`+s2+`"`)
+	b, err = os.ReadFile(filepath.Join(c.dir, "9-0.json"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), `"stream"`, "the hook's own stream's event is as before")
+
+	// Idle: each poll wakes one stream's messages, and the next waits for
+	// that wake's turn to start.
+	content := busy + rolloutComplete
+	idle := func() {
+		writeRollout(t, rollout, content, f.clock.Add(-time.Minute))
+	}
+	var woke []string
+	for i := range 3 {
+		idle()
+		out.Reset()
+		why, err := c.poll(ctx, &out, &errOut)
+		require.NoError(t, err)
+		require.Empty(t, why, "poll %d", i)
+		require.Len(t, r.calls, i+1)
+		woke = append(woke, strings.TrimSpace(out.String()))
+		content += r.calls[i][5] + "\n" + rolloutComplete // the app drains the row: its text, then the turn ends
+	}
+	assert.Equal(t, []string{"HOOK WAKE OK harness=codex id=10-0 messages=2", "HOOK WAKE OK harness=codex id=9-0 lane=" + l1 + " messages=2", "HOOK WAKE OK harness=codex id=6-0 lane=" + l2 + " messages=2"}, woke)
+	assert.Contains(t, r.calls[1][5], "read each "+c.dir+"/"+l1+"-<id>.json from 5-0 to 9-0")
+	assert.Contains(t, r.calls[2][5], "read each "+c.dir+"/"+l2+"-<id>.json from 5-0 to 6-0")
+	assert.Empty(t, c.waiting)
+	for name, want := range map[string]string{"woken": "10-0", "woken-" + l1: "9-0", "woken-" + l2: "6-0"} {
+		w, ok := readRecord(c.dir, name)
+		require.True(t, ok, name)
+		assert.Equal(t, want, w.last, name)
+	}
+	idle()
+	out.Reset()
+	why, err := c.poll(ctx, &out, &errOut)
+	require.NoError(t, err)
+	assert.Empty(t, why)
+	assert.Empty(t, out.String(), "nothing waits")
+	assert.Len(t, r.calls, 3)
+
+	// A restarted hook reads each stream's mark: a replay of any is woken
+	// already, and a new id on one stream below another's mark is new.
+	c2, err := startCodex(testThread, c.s, f, io.Discard)
+	require.NoError(t, err)
+	assert.Empty(t, c2.waiting)
+	assert.Equal(t, map[string]string{l1: "9-0", l2: "6-0"}, c2.lanes)
+	for _, m := range sent {
+		out.Reset()
+		require.NoError(t, deliver(ctx, c2, m, &out, &errOut))
+		assert.Contains(t, out.String(), "HOOK WAKE SKIPPED harness=codex id="+m.ID+" reason=woken-already")
+	}
+	out.Reset()
+	require.NoError(t, deliver(ctx, c2, msgOn(s2, "7-0", "gamma"), &out, &errOut))
+	assert.Contains(t, out.String(), "HOOK WAKE OK harness=codex id=7-0 lane="+l2+"\n")
+	assert.Len(t, r.calls, 4)
+}
+
+// A wake of another stream whose outcome is unknown is faulted under that
+// stream's lane: shown with its <lane>-<id>, resolved by it, and never
+// confused with the hook's own stream's same id.
+func TestCodexStreamFaultIsShownAndResolvedByLane(t *testing.T) {
+	t.Parallel()
+	c, r, _, _ := codexSetup(t, rolloutMeta+rolloutTurn+rolloutComplete, time.Minute)
+	const s1 = "nb:from:alpha:to:beta"
+	l1 := laneOf("beta", s1)
+	r.out, r.err = "boom", errors.New("exit status 1")
+	var out, errOut bytes.Buffer
+	require.NoError(t, deliver(context.Background(), c, msgOn(s1, "7-0", "alpha"), &out, &errOut))
+	assert.Equal(t, []codexFault{{lane: l1, last: "7-0", first: "7-0", result: "unknown", attempts: 1, size: int64(len(rolloutMeta + rolloutTurn + rolloutComplete)), start: "nova-bus 7-0 for beta from ", err: "codex queue: exit status 1: boom"}}, readFaults(c.dir))
+	_, err := os.Stat(filepath.Join(c.dir, "faults", l1+"-7-0"))
+	require.NoError(t, err)
+	assert.Contains(t, errOut.String(), "HOOK WAKE FAULT harness=codex id=7-0 lane="+l1+" result=unknown first=7-0 file="+filepath.Join(c.dir, l1+"-7-0.json"))
+
+	var show bytes.Buffer
+	require.Equal(t, 0, codexShow(c.s, "beta", testThread, &show, io.Discard))
+	assert.Contains(t, show.String(), l1+"-7-0\tfault\tresult=unknown")
+	var res, resErr bytes.Buffer
+	assert.Equal(t, 1, codexResolve(c.s, "beta", testThread, "7-0=woken", &res, &resErr), "the hook's own stream holds no 7-0 fault")
+	res.Reset()
+	require.Equal(t, 0, codexResolve(c.s, "beta", testThread, l1+"-7-0=woken", &res, &resErr))
+	assert.Equal(t, "HOOK RESOLVE OK id="+l1+"-7-0 first=7-0 result=woken\n", res.String())
+	assert.Empty(t, readFaults(c.dir))
+	w, ok := readRecord(c.dir, "woken-"+l1)
+	require.True(t, ok)
+	assert.Equal(t, "7-0", w.last)
+	_, ok = readRecord(c.dir, "woken")
+	assert.False(t, ok, "the hook's own stream's mark is untouched")
+}

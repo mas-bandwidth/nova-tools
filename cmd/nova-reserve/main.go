@@ -32,7 +32,8 @@ slot, or with --exclusive every slot, while a command runs.
   nova-reserve [run] [--slots N | --exclusive] [--wait D] [--why TEXT] [--dir DIR] -- <cmd> [args...]
   nova-reserve status [--dir DIR]
   nova-reserve set --slots N [--dir DIR]
-  nova-reserve help [run|status|set]
+  nova-reserve follow --probe URL --fields A,B [--idle D] [--why TEXT] [--dir DIR]
+  nova-reserve help [run|status|set|follow]
 
 DIR: --dir, else $NOVA_RESERVE_DIR, else /var/tmp/nova-reserve; one per machine, on a
 local disk. Exit: 0 done; 1 refused (no slot within --wait, capacity in use); 2 could not
@@ -69,6 +70,19 @@ it runs, when free=0. A holder is read from <lock>.holder, if its pid is alive.
 Store this machine's capacity, N slots (1..1024); prints CAPACITY SET slots=N.
 Refused (exit 1) while any slot is held.
 `,
+	"follow": `nova-reserve follow --probe URL --fields A,B [--idle D] [--why TEXT] [--dir DIR]
+
+Hold this machine's exclusive reservation while a local server is busy, and only then.
+Every 5 s it reads URL (http on a loopback address; a JSON object) and sums the
+numeric fields named by --fields; above 0 is busy. Busy: it takes the --exclusive hold
+(waiting for running holders to end, keeping new ones out). Not busy for --idle
+(default 2m) while held, or not busy while still waiting: it lets go. A probe that
+fails counts as not busy. It runs until stopped; status shows its hold with --why.
+  --probe URL   e.g. http://127.0.0.1:8080/health
+  --fields A,B  e.g. active,queued
+  --idle D      the quiet time before letting go (above 0: 90s, 2m)
+One line on stderr per change: HELD, RELEASED, WAITING, GAVE-UP, PROBE-FAILED, PROBE-OK.
+`,
 }
 
 // verbFlags is what each verb takes; any other flag is a refusal.
@@ -76,14 +90,18 @@ var verbFlags = map[string][]string{
 	"run":    {"slots", "exclusive", "wait", "why", "dir"},
 	"status": {"dir"},
 	"set":    {"slots", "dir"},
+	"follow": {"probe", "fields", "idle", "why", "dir"},
 }
 
 // wants is what a flag's value must be, for the one-line refusal.
 var wants = map[string]string{
-	"slots": "1..1024",
-	"wait":  "a duration above 0, like 90s or 15m",
-	"why":   "text",
-	"dir":   "a directory",
+	"slots":  "1..1024",
+	"wait":   "a duration above 0, like 90s or 15m",
+	"why":    "text",
+	"dir":    "a directory",
+	"probe":  "an http URL on a loopback address, like http://127.0.0.1:8080/health",
+	"fields": "comma-separated JSON field names, like active,queued",
+	"idle":   "a duration above 0, like 90s or 2m",
 }
 
 // exitError is a refusal with its exit code: 1 the tool said no, 2 could not run,
@@ -109,8 +127,11 @@ type options struct {
 	dir       string
 	dirSet    bool
 	argv      []string
-	args      []string // the command line as given, for a remedy that reruns it
-	dirFrom   string   // where dir came from, to name it in a refusal
+	args      []string      // the command line as given, for a remedy that reruns it
+	dirFrom   string        // where dir came from, to name it in a refusal
+	probe     string        // follow: the busy probe's URL
+	fields    []string      // follow: the JSON fields whose sum above 0 is busy
+	idle      time.Duration // follow: quiet time before letting go; 0: defaultIdle
 }
 
 // remedy is a nova-reserve command line that keeps an explicit --dir.
@@ -166,10 +187,10 @@ func parse(args []string, env func(string) string) (options, error) {
 	}
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		switch args[0] {
-		case "run", "status", "set", "help":
+		case "run", "status", "set", "follow", "help":
 			o.verb, args = args[0], args[1:]
 		default:
-			return o, refuse(2, "unknown verb %q; verbs: run, status, set, help; a command goes after --: nova-reserve -- %s; run: nova-reserve help",
+			return o, refuse(2, "unknown verb %q; verbs: run, status, set, follow, help; a command goes after --: nova-reserve -- %s; run: nova-reserve help",
 				args[0], shellQuote(args[0]))
 		}
 	}
@@ -180,7 +201,7 @@ func parse(args []string, env func(string) string) (options, error) {
 		case len(args) == 1 && verbHelp[args[0]] != "":
 			o.help, o.verb = true, args[0]
 		default:
-			return o, refuse(2, "help takes one of run, status, set, not %q; run: nova-reserve -h", strings.Join(args, " "))
+			return o, refuse(2, "help takes one of run, status, set, follow, not %q; run: nova-reserve -h", strings.Join(args, " "))
 		}
 		return o, nil
 	}
@@ -241,6 +262,8 @@ func parse(args []string, env func(string) string) (options, error) {
 		return o, refuse(2, "--exclusive takes every slot; --slots does not apply; run: %s", hint)
 	case o.verb == "set" && o.slots == 0:
 		return o, refuse(2, "set wants --slots N (1..1024); run: %s", hint)
+	case o.verb == "follow" && (o.probe == "" || len(o.fields) == 0):
+		return o, refuse(2, "follow wants --probe URL and --fields A,B; run: %s", hint)
 	}
 	return o, nil
 }
@@ -260,6 +283,16 @@ func (o *options) set(name, val string) bool {
 		o.why = val
 	case "dir":
 		o.dir, o.dirSet, o.dirFrom = val, true, "--dir"
+	case "probe":
+		o.probe = val
+		return loopbackHTTP(val)
+	case "fields":
+		o.fields = strings.Split(val, ",")
+		return !slices.ContainsFunc(o.fields, func(f string) bool { return !fieldName(f) })
+	case "idle":
+		d, err := time.ParseDuration(val)
+		o.idle = d
+		return err == nil && d > 0
 	}
 	return val != ""
 }
@@ -284,6 +317,7 @@ type world struct {
 	groups         func([]int) [][]int   // physical-core SMT sibling sets; none where the OS has none
 	pin            func(cpus []int) error
 	stdout, stderr io.Writer
+	probe          func(url string) ([]byte, error) // follow: one GET of the busy probe
 }
 
 // poll is how often a waiting taker tries again; a --wait shorter than the
@@ -292,7 +326,7 @@ const poll = time.Second
 
 func main() {
 	os.Exit(run(os.Args[1:], world{os.Getenv, os.Environ, osLock, time.Now, time.Sleep,
-		exec.LookPath, runCommand, running, os.Getpid(), runtime.NumCPU(), usableCPUs, smtGroups, pin, os.Stdout, os.Stderr}))
+		exec.LookPath, runCommand, running, os.Getpid(), runtime.NumCPU(), usableCPUs, smtGroups, pin, os.Stdout, os.Stderr, httpProbe}))
 }
 
 func run(args []string, w world) int {
@@ -383,6 +417,9 @@ func do(o options, w world) error {
 	}
 	if o.verb == "set" {
 		return setCapacity(o, w)
+	}
+	if o.verb == "follow" {
+		return follow(o, w)
 	}
 	t, err := acquire(w, o)
 	if err != nil {

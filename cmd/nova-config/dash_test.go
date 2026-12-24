@@ -284,10 +284,15 @@ func TestHealthLinesAreReadToTheirGrammar(t *testing.T) {
 		{"journal not persistent", "journal not persistent"},
 		{"kernel.panic is not 10", "kernel.panic is not 10"},
 		{"the user slice has no MemoryMax", "the user slice has no MemoryMax"},
+		{"nova-sshd's binary is missing", "nova-sshd's binary is missing"},
+		{"the recovery sshd is not ready", "the recovery sshd is not ready"},
 		{"sshd -t refuses the live config: /etc/ssh/x line 2: Bad key " + secret, "sshd -t refuses the live config"},
 		{"the crypto drop-in is set aside as /etc/ssh/00-nova-crypto.conf.disabled (run: nova-fleet sshd -- -l b)", "the crypto drop-in is set aside as /etc/ssh/00-nova-crypto.conf.disabled"},
 		{"DISK-WARN bench-2 root=96% " + secret, "another reason (read the health run)"},
 		{"journal not persistent " + secret, "another reason (read the health run)"},
+		{"bus entries dropped: 2 in the last 2h (run: nova-bus dropped)", "bus entries dropped: 2 in the last 2h (run: nova-bus dropped)"},
+		{"bus entries dropped: 2 in the last 2h (run: nova-bus dropped) " + secret, "another reason (read the health run)"},
+		{"the bus was not read (run: nova-bus dropped)", "the bus was not read (run: nova-bus dropped)"},
 	} {
 		assert.Equal(t, c.want, healthReason(c.in), "reason %q", c.in)
 	}

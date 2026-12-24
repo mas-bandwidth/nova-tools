@@ -1,0 +1,160 @@
+#!/usr/bin/python3 -I
+# gate-sync-watch: managed by nova-fleet (gate-sync.yml, roles/gate-sync). Says whether pushes to the git gate still
+# reach Forgejo, and pushes that to a Gatus external endpoint, as nova-security-check and the crash restore test push
+# theirs. Run every minute by gate-sync-watch.timer, as root (it reads fjsync's 0700 state and the 2730 spool; it
+# writes nothing). Red when any of these has lasted over LAG (the site file's WATCH_LAG_MIN, default 15 minutes:
+# three missed reconciles, which run every 5):
+#   - the newest reconcile that left every repo synced started over LAG ago (or none ever did): Forgejo is behind;
+#   - a push has waited in the spool over LAG (the push-triggered drain is not running);
+#   - gate-sync.path has not been active for over LAG (pushes no longer start a drain; the reconcile's heal step
+#     restarts it every 5 minutes, so this means the heal failed too).
+# Gatus turns the endpoint red as well when no push came for its heartbeat, so a watch that stops is seen.
+#
+#   gate-sync-watch                  check, print one GATE-SYNC-WATCH line, push it (if /etc/gate-sync-watch/push.conf)
+#   gate-sync-watch --no-push        check and print only
+#   gate-sync-watch --status-dir D --spool-dir S    read another state (the alarm's test: an old status, real push)
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+CONF_FILE = "/etc/gate-sync.conf"
+STATUS_DIR = "/var/lib/gate-sync"
+SPOOL_DIR = "/var/spool/gate-sync"
+PUSH_DIR = "/etc/gate-sync-watch"
+DEFAULT_LAG_MIN = 15
+
+
+# ---- pure logic (unit-tested: time is an argument; no sockets, network or systemd) ----
+
+def lag_seconds(conf):
+    try:
+        m = int(conf.get("WATCH_LAG_MIN", DEFAULT_LAG_MIN))
+    except ValueError:
+        m = DEFAULT_LAG_MIN
+    return max(m, 1) * 60
+
+
+def parse_show(text):
+    """`systemctl show -p ActiveState -p StateChangeTimestamp --timestamp=unix` -> (state, since epoch or None)."""
+    kv = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+    since = kv.get("StateChangeTimestamp", "").lstrip("@")
+    return kv.get("ActiveState", "unknown"), (int(since) if since.isdigit() else None)
+
+
+def mins(s):
+    return f"{int(s // 60)}m{int(s % 60):02d}s"
+
+
+def verdict(now, lag, reconcile, drain, spool, path_state, path_since):
+    """now: epoch seconds; lag: seconds; reconcile, drain: the status-<cmd>.json dicts ({} if none); spool: {name:
+    mtime}; path_state/path_since: gate-sync.path's ActiveState and when it entered it. -> (green, text)."""
+    red = []
+    last_ok = reconcile.get("last_ok")
+    if last_ok is None:
+        red.append("no reconcile has synced every repo yet")
+    elif now - last_ok > lag:
+        red.append(f"Forgejo behind the gate: the last reconcile that synced every repo started {mins(now - last_ok)} ago"
+                   + (f" (last run left {reconcile.get('bad')})" if reconcile.get("bad") else ""))
+    if spool:
+        oldest = min(spool.values())
+        if now - oldest > lag:
+            waiting = sorted(n for n, t in spool.items() if now - t > lag)
+            red.append(f"push waiting {mins(now - oldest)} in the spool, no drain: {waiting[:5]}")
+    if path_state != "active" and (path_since is None or now - path_since > lag):
+        red.append(f"gate-sync.path is {path_state}"
+                   + (f" for {mins(now - path_since)}" if path_since is not None else "") + ": pushes start no drain")
+    if red:
+        return False, "; ".join(red)
+    parts = [f"reconcile synced all {mins(now - last_ok)} ago"]
+    if drain.get("finished") is not None:
+        parts.append(f"last drain {mins(now - drain['finished'])} ago")
+    parts.append(f"spool {len(spool)}")
+    parts.append(f"path {path_state}")
+    return True, ", ".join(parts)
+
+
+def push_url(base, endpoint, green, text):
+    q = {"success": "true" if green else "false"}
+    if not green:
+        q["error"] = text[:900]
+    return f"{base.rstrip('/')}/api/v1/endpoints/{urllib.parse.quote(endpoint, safe='')}/external?" + urllib.parse.urlencode(q)
+
+
+def parse_push_conf(text):
+    kv = {}
+    for line in text.splitlines():
+        f = line.split()
+        if len(f) == 2 and not f[0].startswith("#"):
+            kv[f[0]] = f[1]
+    return kv
+
+
+# ---- side effects ----
+
+def read_json(path):
+    try:
+        with open(path) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def main(argv):
+    status_dir, spool_dir, push = STATUS_DIR, SPOOL_DIR, True
+    args = argv[1:]
+    while args:
+        a = args.pop(0)
+        if a == "--no-push":
+            push = False
+        elif a == "--status-dir" and args:
+            status_dir = args.pop(0)
+        elif a == "--spool-dir" and args:
+            spool_dir = args.pop(0)
+        else:
+            print("usage: gate-sync-watch [--no-push] [--status-dir DIR] [--spool-dir DIR]", file=sys.stderr)
+            return 2
+    conf = {}
+    try:
+        with open(CONF_FILE) as f:
+            for line in f:
+                line = line.split("#", 1)[0].strip()
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    conf[k.strip()] = v.strip()
+    except FileNotFoundError:
+        pass
+    now = time.time()
+    spool = {}
+    for e in os.scandir(spool_dir):
+        if e.is_file(follow_symlinks=False):
+            spool[e.name] = e.stat(follow_symlinks=False).st_mtime
+    show = subprocess.run(["systemctl", "show", "gate-sync.path", "-p", "ActiveState", "-p", "StateChangeTimestamp",
+                           "--timestamp=unix"], capture_output=True, text=True)
+    state, since = parse_show(show.stdout)
+    green, text = verdict(now, lag_seconds(conf), read_json(os.path.join(status_dir, "status-reconcile.json")),
+                          read_json(os.path.join(status_dir, "status-drain.json")), spool, state, since)
+    pushed = "off"
+    pc = os.path.join(PUSH_DIR, "push.conf")
+    if push and os.path.exists(pc):
+        with open(pc) as f:
+            kv = parse_push_conf(f.read())
+        with open(os.path.join(PUSH_DIR, "push.header")) as f:
+            name, _, value = f.read().strip().partition(": ")
+        try:
+            req = urllib.request.Request(push_url(kv["url"], kv["endpoint"], green, text), b"", {name: value}, method="POST")
+            urllib.request.urlopen(req, timeout=20).read()
+            pushed = "ok"
+        except Exception as e:   # noqa: BLE001 -- one line; Gatus's heartbeat turns red if this keeps failing
+            pushed = f"failed ({type(e).__name__}: {str(e)[:120]})"
+        del value
+    print(f"GATE-SYNC-WATCH {'green' if green else 'red'} {text} push={pushed}")
+    return 0 if green else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

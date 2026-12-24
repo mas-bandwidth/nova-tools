@@ -1,6 +1,6 @@
 ---
-# A Homebrew cluster on macOS (cmd/nova-fleet/README.md, "postgres"): the role owns its pg_hba.conf and pg_ident.conf and
-# nothing else there (the server, the roles, the database and their passwords are left as they are). Every local
+# A Homebrew cluster on macOS (cmd/nova-fleet/README.md, "postgres"): these tasks own its pg_hba.conf and pg_ident.conf
+# and nothing else there (the server, the roles, the database and their passwords are left as they are). Every local
 # connection is peer: an OS login is its own PostgreSQL role, and the cluster's owner (a superuser already) may also be
 # any role, through the map nova. Loopback TCP takes a password (scram-sha-256), but for the roles of
 # nova_pg_loopback_trust on nova_pg_db; the tailnet takes one for nova_pg_db; everything else is rejected. The new file

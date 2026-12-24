@@ -191,14 +191,79 @@ nova-secrets exec --only NOVA_PG_PASSWORD -- nova-fleet rented
 ```text
 RENTED spill-1 provider=aws id=i-0abc market=spot age=1h30m rate=0.60 price_from=provider cost=0.90 return_by=2026-11-13T09:00:00Z purpose="load rows"
 RENTED bench-x provider=latitude id=sv_1 market=- age=3h00m rate=4.06 price_from=recalled cost=12.18 return_by=2026-11-13T04:00:00Z PAST purpose="XDP pair"
-RENTED TOTAL machines=2 rate=4.66 cost=13.08 unknown=0 past=1
+RENTED virtualgo provider=hetzner id=12345678 market=- age=2h00m rate=0.016 price_from=recalled cost=0.03 return_by=- purpose="Virtual Go game backend"
+RENTED TOTAL machines=3 rate=4.676 cost=13.11 unknown=0 past=1
 ```
 
 `cost` is the hourly price times the hours since `rented_at` (a stopped box bills less: its disk only); `cost=unknown`
 is a box with no price or no `rented_at`, left out of the total and counted in `unknown`; `price_from=recalled` is a price not read from the provider; `PAST`
-marks a box kept beyond its `return_by`. `--json` prints the same as one object, `{"machines": [...], "total":
+marks a box kept beyond its `return_by`. A `hetzner` box (Hetzner Cloud, billed by the hour up to a monthly cap, its
+`rate` still dollars an hour) kept standing has no `return_by` (`return_by=-`) and is never `PAST`, here or in the
+`health` play's `RENTED-PAST` lines. A record with its `closed` line written is a returned box: no `rented` verb
+lists, counts, checks, reaps or renews it. `--json` prints the same as one object, `{"machines": [...], "total":
 {...}}`. A record that cannot be read is one line naming nova-config's own error; a nova-config on PATH older than the
 rented rows has no `rented` verb, and its refusal is passed on, never read as a fleet with none rented.
+
+### Return by the clock: check, reap, renew
+
+A rented box is a lease: `reap` returns it at its `return_by` unless someone `renew`s it first, and `check` finds
+what bills with no record. Both read the record and the machine rows through nova-config, and list the vendors whose
+key is in the environment: `aws` (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`; every region EC2 says is enabled:
+instances, Elastic IPs attached or not, volumes, the account's snapshots and images, spot fleets and spot requests),
+`hetzner` (`HETZNER_CLOUD_TOKEN`: Hetzner Cloud servers and primary IPs) and `latitude` (`LATITUDE_API_KEY`:
+servers). `check` only reads; give it read-only keys where the vendor has them. `--aws-skip-region <r,r>` leaves out an
+enabled region whose endpoint cannot be reached: each is a `RENTED SKIPPED` line on every run, nothing there is proven
+clean, and a record naming a handle there is not matched.
+
+```sh
+nova-secrets exec --only NOVA_PG_PASSWORD,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,HETZNER_CLOUD_TOKEN -- nova-fleet rented check
+nova-secrets exec --only NOVA_PG_PASSWORD,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,HETZNER_CLOUD_TOKEN -- nova-fleet rented reap --dry-run
+nova-secrets exec --only NOVA_PG_PASSWORD -- nova-fleet rented renew bench-1 --until +12h --why 'the load test runs overnight'
+```
+
+```text
+RENTED PAST bench-1 provider=aws id=i-0bench overdue=1h30m return_by=2026-11-13T09:00:00Z rate=0.5 usd/h cost=1.00 cost_past_due=0.75 purpose="bench"
+RENTED DUE spill-h provider=hetzner id=101 in=3h00m return_by=2026-11-13T12:00:00Z rate=0.008 usd/h: it is returned then unless renewed: nova-fleet rented renew spill-h --until <time> --why <reason>
+RENTED ORPHAN aws eip eipalloc-0orphan region=us-east-1 name=- state=unattached rate=0.005 usd/h (3.65 usd/mo) age=-: no record names it; name it in its record (nova-config rented set <name> --resources <ids>) or delete it at aws
+RENTED GONE gone-1 aws i-0dead region=us-east-1: the record names it and aws lists none; once it is returned, clear it from the record: nova-config rented set gone-1 (--provider_id '' | --spot_request '' | --resources <the rest>)
+RENTED STANDING bench-image aws image ami-0bench region=us-east-1 rate=0 usd/h (0.00 usd/mo) reason="the bench image, kept for the next bench"
+RENTED CHECK findings=4 records=5 resources=14 standing=1 vendors=aws,hetzner at=2026-11-13T10:30:00Z
+```
+
+- **check** finds, on the record's clock: a box past its `return_by` (`PAST`: how far, its cost since), one due within
+  12 hours and again within one (`DUE`, naming the renew command), and one with neither `return_by` nor `standing`
+  (`NO-RETURN-BY`). At the vendors: whatever bills and no record accounts for (`ORPHAN`, with its rate an hour and a
+  month and its age), a record's handle the vendor lists no more (`GONE`), a listing that failed (`UNLISTED`: nothing
+  there is proven clean) and a record at a vendor whose key was not given (`UNVERIFIED`). A resource is accounted for
+  when a record names it (`provider_id`, `spot_request`, `resources`), when it is a fleet machine (a server whose name
+  or public address is a machine row's), or when it belongs to one that is: a volume on a named instance, an instance
+  of a named spot fleet, a primary IP on a matched server, a snapshot of a named image. An Elastic IP is accounted for
+  only by name: it bills alone once its instance goes. A resource kept on purpose is a record with `standing` (a
+  bench image and its snapshot); its lines are `STANDING`, never findings. AWS's rates are its us-east-1 list prices
+  (an instance's is the record's `price`); Hetzner's are its own, in euros.
+- **reap** returns every record past its `return_by` that is not `standing`: exactly the handles the record names,
+  each matched to one listed resource by id, by the record's `region` and by name (a server's name, an instance's
+  `Name` tag, is the record's), never a fleet machine's or one another record names. An instance is terminated, an
+  Elastic IP disassociated and released, a volume or snapshot deleted, an image deregistered, a spot fleet cancelled
+  with its instances, a spot request cancelled, a Hetzner server or primary IP and a Latitude server deleted. A volume
+  or primary IP still on the record's own box waits for it to let go: the run lists again every 30 seconds, ten
+  times at most, and the next run goes on. Once nothing the record names is listed, its `closed` line (when, and the
+  final cost) is written, its handles cleared and the record removed; the history keeps it. A handle it cannot match
+  exactly is `UNMATCHED` and never touched; a refused return is `RETURN-FAILED`; both keep the record. `--dry-run`
+  returns nothing and prints `WOULD-RETURN`.
+- **renew** moves `return_by` later (`--until` an RFC 3339 time, or `+12h`) and writes `renewal`: who (`--by`, default
+  `NOVA_ACTOR`, else the login), when, why, and the old and new times; a standing record, a time not after now and a
+  record that does not exist are refused.
+
+**Alerts.** `--mail-to a,b --mail-from <address> --smtp <host:port> --smtp-password-env <NAME> --state <file>` (all
+or none) mails the findings through a submission server, STARTTLS required, logged in as `--mail-from`: each finding
+when first seen and again every 6 hours while it lasts, then one `CLEARED` mail once it is gone; a reap's `RETURNED`
+lines are mailed once. `--state` is where what was mailed is kept between runs. A mail that cannot be sent exits 2
+and keeps the state, so the next run sends it.
+
+**Scheduled.** A `service` row with `every 3600` on an always-on machine runs both each hour, its keys handed by its
+seat (`services`): `nova-fleet rented reap <mail flags> --state <reap state>; nova-fleet rented check <mail flags>
+--state <check state>`. Exit: 0 clean, 1 findings, 2 could not run.
 
 ## Commit guard
 
@@ -255,15 +320,17 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | Play | Purpose | Needs |
 |---|---|---|
 | `admin-login` | the record's login loses root: proven first that the machine's admin login (its row's `admin`) reaches root from the control node, then every sudoers rule and privileged group that lets the login act as root without a password is removed, each kept for the rollback (Linux machines whose row names an admin login; a runner still running as the login stops it, WSL with interop on is left) | `nova_admin_strip_logins` (default the row's user; `<login>:nopasswd`), `nova_admin_login_rollback`, `nova_admin_login_runners_ok` |
-| `ai-logins` | one login per AI on every Linux machine: its own group, a 0700 home, its own public keys alone; `NOPASSWD` sudo only for the entries marked `sudo`, every other login in no privileged group and refused by sudo (all Linux machines; on WSL only the sudo logins) | `nova_ai_logins` (`-e @<vars file>`) |
+| `ai-logins` | one login per AI on every Linux machine: its own group, a 0700 home, its own public keys alone; `NOPASSWD` sudo only for the entries marked `sudo`, every other login in no privileged group and refused by sudo (all Linux machines but those of `nova_ai_logins_never`, default `virtualgo` and `uptime`, where any AI login present fails the run; on WSL only the sudo logins) | `nova_ai_logins` (`-e @<vars file>`), `nova_ai_logins_never` |
 | `audit` | every Linux bench and runner checked against `runner-requirements.tsv`, as the login CI jobs run as; read-only, a machine with a gap fails naming it | nothing; `-l` the machines |
 | `ci-rules` | the CI rules on every GitHub Actions runner a machine runs, whoever registered it (bench, runner and services groups) | nothing; `-l` the machines |
+| `forgejo-runners` | Install one Forgejo Actions runner on a selected Linux or macOS runner host | One host, one instance alias, a pinned release or build and a private enrolled configuration on that host |
 | `github-runners` | GitHub Actions runners on every machine of the runner group, as its record's runner_scopes name them | the machine records' `runner_scopes` (or `github_runner_url`, `github_runner_scope` for one url); `gh` on the control node logged in with admin on each repository or organization |
 | `health` | guards that let a Linux machine get itself out of trouble, a disk report and clean, and a Mac's Go build cache trim (bench, runner and services groups); each machine's last housekeeping run, and the rented boxes past due and unattached volumes (the control node, read only) | nothing; `NOVA_PG_PASSWORD` and the AWS keys for the cost lines |
 | `install` | install one nova-tools release, by tag, on the machines named (bench, runner and services groups) | `nova_tools_version` (a tag `vX.Y.Z`; no default) |
 | `nexus-bwrap-apparmor` | an AppArmor profile for each runner's own nexus bubblewrap (`~ghrunner/.cache/nexus-ci/<runner>/sandbox-build/sandbox/bwrap/bwrap`), allowing user namespaces for that one path and nothing else, so the Claude driver's token wall runs on Ubuntu runners whose login has no sudo (runner group) | nothing; `-l` the machines |
 | `netwatch` | a Linux machine that loses its network or the tailnet recovers by itself, and a hung one resets (bench, runner and services groups) | nothing; `-l` the machines |
 | `join` | a new machine joins the fleet: its row, its login, the tailnet, the tools a seat needs, its seat | the machine as the argument; its row's fields; `NOVA_PG_DSN` and `NOVA_PG_PASSWORD` in the environment, and `NOVA_FLEET_AUTHKEY` (`up` mints it) or `TAILSCALE_AUTHKEY` for a machine not on the tailnet |
+| `crash-postgres` | the crash backend's own PostgreSQL on the machines `nova_crash_db_hosts` names (tailnet only, TLS 1.3, a role per binary, pgBackRest to an encrypted repository off the machine), and the nightly restore test on `nova_crash_restore_hosts` | `nova_crash_db_hosts`, `nova_crash_restore_hosts`, the repository (`nova_crash_backup_sftp_host`, `nova_crash_backup_sftp_user`, `nova_crash_backup_known_hosts`, `nova_crash_restore_sftp_user`); `nova_seal_*` to seal its secrets |
 | `postgres` | the PostgreSQL nova-config keeps the fleet in, on each machine of the services group | `nova_seal_*` to seal its password |
 | `prompt` | each login's shell prompt, the networknext relay prompt: `<machine> [<linux|mac|wsl2>]` in cyan, then the directory and `#`; a managed block in `~/.bashrc`, and `~/.zshrc` for a zsh login (all machines) | nothing |
 | `push-guard` | each seat login's git pre-push hook, so a push sending a commit an AI made under a guarded person's address is refused (`commit-guard`); no repository's own hook runs, only the gates pinned in `nova_push_guard_gates` (bench, runner and services groups, but `nova_push_guard_skip`) | `nova_push_guard_people`, `nova_push_guard_markers` (`-e @<vars file>`); `nova-fleet` with `commit-guard` on each machine (`install`) |
@@ -272,14 +339,17 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `sdk-toolchain` | the pinned language toolchains in each bench and runner login's `~/sdk` (Go, Node, Dart, Erlang/Elixir, Java, .NET 10 and 8, linters, fuzzers, provers), Rust through a pinned rustup; as the login, only what is missing. `join` runs it for a bench or runner | nothing; `-l` the machines |
 | `trial-assets` | what schema's benchmark trial walls read on each bench: `~/schema-referee` (the private schema-referee repository at a commit, copied out from the control node, mode 0700) and, in the login's SDK, an offline Go module cache and a coursier cache (exactly its lock's artifacts, each by SHA-256) for schema (bench group) | `nova_schema_referee_ref` and `nova_schema_ref` (each a 40-hex commit; no default) unless `nova_trial_parts=coursier`; `gh` on the control node logged in with read access to both repositories; `sdk-toolchain` run first |
 | `seat` | each machine's seat in the secrets store (all machines but plain Windows and managed ones) | `nova_seal_store` |
+| `security-check` | an hourly read-only check on every Linux machine: post-quantum keys only in every authorized_keys file, the main sshd (and that it takes the post-quantum key type) and the recovery sshd, logins and sudoers files, public listeners and the firewall, against the expected values given; a status file, an optional push to Gatus, and a red machine fails by name (all machines; a Mac is skipped) | `nova_security_check_expect` (`-e @<vars file>`); for the push, `nova_security_check_push_url` and its key in the environment |
 | `secrets-refresh` | the control node's encrypted store pushed to every machine (but plain Windows and managed ones) with `ansible.posix.synchronize` (`verify_host: true`, no `.git`, stale files deleted, 0700/0600); no machine runs a timer (pull mode is retired; one left is removed) | `nova_seal_store` (the control node's clone) to push |
 | `services` | one supervised unit per service record, on the machine the record names (bench, runner and services groups) | the inventory's `nova_services` |
 | `ssh-names` | `ssh <machine>` by its tailnet name: each login's ssh config and the fleet's host keys from the record, then every machine-to-machine login checked refused and the control node's checked open (all machines; one asleep or away is reported offline) | nothing |
-| `openssh` | a Linux machine's sshd and ssh client moved to a verified OpenSSH build (`nova_openssh_version`, under `/opt/nova`) that takes post-quantum user keys, beside the distro's (kept as the rollback): proven on a second listener, then switched on port 22 under a dead-man's switch and proven again (all Linux machines but WSL and the control node; Macs left) | Rowan's post-quantum identity in the control node's nova-secrets (`nova_openssh_proof_*`) |
+| `openssh` | a Linux machine's sshd and ssh client moved to a verified OpenSSH build (`nova_openssh_version`, under `/opt/nova`) that takes post-quantum user keys, beside the distro's (kept as the rollback): proven on a second listener, then switched on its ssh port (`ansible_port`, default 22) under a dead-man's switch and proven again (all Linux machines, WSL host and guest distros included with `-e nova_openssh_wsl=true`, control node and Macs left) | Rowan's post-quantum identity in the control node's nova-secrets (`nova_openssh_proof_*`) |
 | `sshd` | sshd's key exchange post-quantum only (ML-KEM and sntrup761 hybrids) and 256-bit ciphers, each machine checked on a fresh connection from the control node and rolled back if it fails (all machines but the control node unless named) | nothing |
 | `windows-runners` | a WSL machine held running from boot with its `SYSTEM` self-heal watchdog, unattended Windows settings, out-of-band Windows OpenSSH, and any Windows-side GitHub Actions runners | the record's `windows_runners` and `windows_admin_runners`; `gh` on the control node logged in with admin on each repository or organization; each admin runner's password in the machine's seat |
 | `trial-users` | one unprivileged trial user per nova-reserve slot on each Linux bench `trial_users_hosts` names (`trial1`..`trialN`, a scratch, input and output directory each, hard limits), root's `nova-sandbox` from the release, `nova-trial-reset` and the pinned opencode (`/opt/nova/trial/bin/opencode`, the trial's harness), and a sudoers rule that lets the login run that `nova-sandbox` as them, only with `--system-roots minimal --net-deny`, and `nova-trial-reset` as root (bench group; `-l` required) | `trial_users_hosts`, `nova_tools_version`, `nova_reserve_slots`, `trial_users_logins` |
 | `ai-users-macos` | each AI its own hidden, password-less, non-admin user on every Mac (`stella`, `johnny`, `emma`, `alex`, `aurora`, uid = gid 451..455, a private group each, all in `nexus-ai` (gid 450) with the login), home `/Users/<name>` its own `0700`, the login's home no looser than `0750`; ssh as itself with its own key only, agent forwarding to fleet machines only and sshd forwarding an agent for the AIs only; the Nexus server's launch-as-user sudo rule (`/etc/sudoers.d/nexus-ai`, the person runs one fixed command as each AI, never as root) and its runtime root; on the control node each AI's seat keys copied into its own `~/.config/nova-secrets` (every machine whose row is darwin) | `nova_ai_logins` (ai-logins' vars file) |
+| `gate-sync` | the git gate's copy to Forgejo on each git host `nova_gate_sync` names (git-robot, git-mas): the post-receive signal, a drain per burst of pushes and the 5-minute reconcile as the login `fjsync`, neither with a start limit, the reconcile healing the path unit first; a repo that fails for a reason that may pass retried in the run; and a watch every minute, pushed to Gatus, red when pushes have not reached Forgejo for `nova_gate_sync_watch_lag_min` (15) minutes | `nova_gate_sync` (group_vars/all.yml); the Forgejo bot's token from the 2026-12-12 kit on the machine; for the push, `nova_gate_sync_push_url` and its key in the environment |
+| `mail-relay` | a send-only mail relay at `/usr/sbin/sendmail` (postfix null client: no listener, one sender forced on envelope and From, only the domains listed, one recipient per message, STARTTLS and SASL to one host) and a load watch that mails through it, on each machine `nova_mail_relay` names (Linux) | `nova_mail_relay` (group_vars/all.yml); the password's variable in the environment: `nova-secrets exec --only <its secret> -- nova-fleet mail-relay -- -l <machine>` |
 | `tailscale` | each machine on the tailnet, its address the MagicDNS name, its firewall closed to all but the tailnet | `TAILSCALE_AUTHKEY` in the environment for a machine not on the tailnet (`up` mints it) |
 
 ```
@@ -312,6 +382,16 @@ runner and never a sprint worker. The worker plays never reach it (they target `
 neither do `seat` and `secrets-refresh` (they target `all:!windows:!managed`), so it holds no seat and no copy of
 the secrets store. `tailscale`, `sshd`, `openssh`, `prompt` and `ssh-names` do reach it: that is what such a machine
 needs. `join` skips its seat, grant and store, and `up` refuses it.
+**Service-only machines.** A machine of `nova_service_only_hosts` (`group_vars/all.yml`: `virtualgo`, `uptime`, `crash`)
+serves one thing and is never a CI runner, a sprint worker, a bench, a seat or a home for AI logins. Its row has the
+role `infra` and no runners, so the inventory puts it in `infra` and `managed`, which no worker play targets; and
+every play that makes those things (`github-runners`, `forgejo-runners`, `runner-packages`, `sdk-toolchain`, `audit`,
+`ci-rules`, `nexus-bwrap-apparmor`, `install`, `services`, `trial-assets`, `trial-users`, `push-guard`, `seat`) runs
+`roles/service-only` as its first step, which fails such a machine by name (`SERVICE-ONLY REFUSED <machine>`) before
+anything is written there, whatever its row or a `-l` says. `ai-logins` lists the same machines in
+`nova_ai_logins_never`.
+
+
 `NOVA_FLEET_DIR` names the private directory the plays were extracted to, which nova-fleet removes on every exit (it
 passes an interrupt, SIGTERM or hangup on to ansible-playbook and removes it after); a play keeps the control node's
 scratch there (trial-assets).
@@ -423,8 +503,8 @@ nova_service_path: "{{ nova_bin_dir }}:/usr/local/bin:/usr/bin:/bin"
 
 ## install
 
-A release is a git tag `v*` on this repository: eight binaries (nova-bus, nova-cairn, nova-config, nova-sandbox,
-nova-secrets, nova-reserve, nova-fleet, nova-roadmap) for linux/amd64, linux/arm64 and darwin/arm64, each asset
+A release is a git tag `v*` on this repository: nine binaries (nova-bus, nova-cairn, nova-config, nova-sandbox,
+nova-secrets, nova-reserve, nova-fleet, nova-roadmap, nova-release) for linux/amd64, linux/arm64 and darwin/arm64, each asset
 `<tool>_<tag>_<os>_<arch>`, with one `SHA256SUMS`. The play reads `SHA256SUMS`, downloads each asset and checks
 its digest before putting it in place. A binary that already holds the digest is left alone, so a second run changes
 nothing and `--check --diff` is clean. There is no default version, and a platform the release does not ship is
@@ -433,7 +513,7 @@ refused before anything is written.
 | Variable | Default | |
 |---|---|---|
 | `nova_tools_version` | none, required | the tag, `vX.Y.Z` |
-| `nova_tools_names` | the eight tools | which tools to install (and which `argv[0]` services prefixes) |
+| `nova_tools_names` | every tool but nova-release, which goes only where releases are made (name it) | which tools to install (and which `argv[0]` services prefixes) |
 | `nova_bin_dir` | `~/.local/bin` | where they go; v2 binaries replace v1's of the same name there, so a v1 sprint still running from it stops working after `up` (accepted) |
 | `nova_tools_repo` | `mas-bandwidth/nova-tools` | whose release (`--repo`); `--names` is `nova_tools_names`, empty for every binary listed |
 | `nova_tools_release_url` | `nova_tools_repo`'s GitHub releases | `<base>/<tag>/<asset>` |
@@ -456,7 +536,7 @@ before it is copied):
 
 ```
 v=local; mkdir -p dist
-for t in bus cairn config fleet reserve roadmap sandbox secrets; do
+for t in bus cairn config fleet release reserve roadmap sandbox secrets; do
   for p in linux/amd64 linux/arm64 darwin/arm64; do
     GOOS=${p%/*} GOARCH=${p#*/} CGO_ENABLED=0 go build -trimpath -o dist/nova-${t}_${v}_${p%/*}_${p#*/} ./cmd/nova-$t
   done
@@ -497,6 +577,8 @@ nova-fleet services -- -e nova_service_restart=reader
   `nova_bin_dir`. `{"argv":["nova-bus","hook","--as","reader"],"env":{"NOVA_BUS_REDIS":"redis-host:6379"}}` runs
   `<nova_bin_dir>/nova-bus hook --as reader` with that variable set. `PATH` includes `nova_bin_dir`; a row's `env`
   wins over `HOME` and `PATH`. Env values are strings: write the string you mean. Output appends to the row's `log`.
+- On Linux a line break in an `argv` word or an env value (a multi-line `sh -c` script) is written as systemd's C
+  escape `\n` inside the quoted word, which systemd unquotes, so the program gets the text as written.
 - launchd does not search `PATH`, so on macOS a bare `argv[0]` is resolved with `command -v` against the unit's
   `PATH`; not found fails the play before anything is written.
 - A Linux unit sets `LimitMEMLOCK=` `nova_service_memlock` (`1G`): the kernel charges io_uring's locked pages to the
@@ -528,6 +610,256 @@ nova-fleet services -- -e nova_service_restart=reader
 - Each host ends with one receipt line: `SERVICES host=<machine> place=<unit dir> records=<n> enabled=<n>
   written=<n> retired=<n>`, then ` restarted=<names>` (` would-restart=`), ` only=<names>` and ` (check: nothing
   changed)` where they apply.
+
+## forgejo-runners
+
+Install one Forgejo Actions runner per instance on a Linux x86-64 or ARM64
+machine in the runner group. Select exactly one machine with `-l`. This
+standalone play skips managed and Windows hosts and does not join new machines.
+
+1. Have the instance administrator [register a distinct runner](https://forgejo.org/docs/latest/admin/actions/registration/)
+   for the destination. Use a release supporting `server.connections`.
+   On the destination, provision its complete configuration at
+   `/etc/forgejo-runner/team.yml` in a root-owned directory, as a regular
+   root-owned file with mode 0600 or 0400. The filename stem is the instance
+   alias. Set the URL, [labels](https://forgejo.org/docs/latest/admin/actions/configuration/),
+   capacity and job timeout there. Keep that file out of inventory and Git.
+   Each machine needs its own registration, even for the same instance.
+2. Verify the [upstream binary](https://forgejo.org/docs/latest/admin/actions/installation/binary/)
+   for the destination architecture and record its SHA-256. Put the following
+   public settings in a local `runner.yml`, replacing the placeholder digest.
+
+```yaml
+forgejo_runner_instance: team
+forgejo_runner_version: "13.0.0"
+forgejo_runner_sha256: "<64 lowercase hex digits>"
+```
+
+```sh
+nova-fleet forgejo-runners --check --diff -- -l bench-1 -e @runner.yml
+nova-fleet forgejo-runners -- -l bench-1 -e @runner.yml
+```
+
+By default, `nova-forgejo-team.service` uses systemd's dynamic user, a private
+state directory and a read-only configuration supplied through LoadCredential.
+The host needs systemd 247 or newer. The play grants no sudo or container
+socket access. Use host execution only for trusted jobs, which share the
+runner identity and can read its configuration. Install job tools separately.
+
+For a runner that needs local tools or a custom build, the same settings
+file accepts these optional fields.
+
+```yaml
+forgejo_runner_static_user: true
+forgejo_runner_preinstalled: true
+forgejo_runner_per_commit_seconds: 120
+forgejo_runner_sdk_links:
+  - tool-1.0
+  - dl/tool-1.0.tar.gz
+```
+
+* For static mode, first provision the dedicated non-login account
+  `nova-forgejo-team` with a non-root primary group and no extra privileges.
+  Use this mode if archive extraction fails under a dynamic account.
+  Keep the account name and instance alias aligned. Drain the runner before
+  changing modes and verify that it can write its private state after restart.
+* For a local build, provision the executable at `/usr/local/bin/nova-forgejo-team`
+  as a regular root-owned file with mode 0755 or 0555. Supply its version
+  (a suffix such as `+build.1` is allowed) and SHA-256. Both check and apply
+  verify the file and skip the upstream download. Set a positive commit limit
+  only for a build that implements `FORGEJO_RUNNER_PER_COMMIT_LIMIT`. This sets
+  the environment value in seconds. Verify push and pull request enforcement
+  separately from scheduled and manual jobs. The default is unset.
+* List the SDK entries the jobs use, including any archives the jobs hash.
+  At startup the service account links each missing entry from `/opt/nova/sdk`
+  into its own `$HOME/sdk`. Use single names or `dl/filename`. Existing local
+  builds survive restarts. A missing source for a new link or a dangling
+  destination link stops startup. The play never writes into the shared SDK.
+
+The runner's cache server (`actions/cache`, `setup-go`'s cache) listens on the
+configuration's `cache.host`, and on every address when it names none. The
+play owns that one setting: `forgejo_runner_cache_host` (default `127.0.0.1`,
+a loopback address only: host-executor jobs reach it there) is set as
+`cache.host` with `cache.enabled: true` in the enrolled file, or
+`forgejo_runner_cache_enabled: false` sets `cache.enabled: false`. A file with
+no `cache` section gets one appended and keeps the rest byte for byte; one
+whose section differs is written again from its parsed form, its other keys
+kept. The file is read and written without logging (it holds the token); the
+line `FORGEJO-CACHE <machine> <unit> was ... now ...` shows the host and enabled
+only. A changed setting restarts a running runner once its unit runs no job
+(no process in its cgroup but the runner, three times 5 s apart, polled every
+30 s `forgejo_runner_idle_retries` times; still busy fails the run and leaves
+it running). On Linux the restart stays owed until it is done: the play records
+it in `forgejo_runner_restart_dir` (`/var/lib/nova-forgejo-runner/<unit>.restart-pending`,
+root's) as soon as a change lands and clears it only after the restart, so the
+next run restarts a runner that a busy spell or a timeout left on its old
+settings, though it finds every file already as wanted. Undo: remove the `cache` section and restart the drained runner.
+
+The job labels and capacity can be the play's too. `forgejo_runner_labels` (a list of names) is written as
+`runner.labels`, each `<name>:host` (the host executor; a name carrying its own executor is refused), and
+`forgejo_runner_capacity` (above 0) as `runner.capacity`; the rest of the runner section is kept. Left at their defaults
+(`[]`, `0`) the enrolled values stand. A change restarts the runner once it runs no job, as the cache setting does, and
+the runner declares its labels to the instance at start. The line `FORGEJO-LABELS <machine> <unit> was ... now ...`
+shows them.
+
+```yaml
+forgejo_runner_labels: [self-hosted, Linux, X64, fleet, tlc, long]
+forgejo_runner_capacity: 1
+```
+
+A local build can come from the control node: `forgejo_runner_binary_src` (an absolute path there) is checked against
+`forgejo_runner_sha256` before the copy and again on the machine after it, then used as a preinstalled build is
+(`forgejo_runner_per_commit_seconds` included). With `forgejo_runner_static_user`, `forgejo_runner_make_user: true`
+makes the system account `nova-forgejo-<alias>` (nologin, home its state directory) when it is absent.
+
+### Each job's memory (Linux)
+
+A job is OOM-killed alone when it passes its memory, and the runner and the other jobs go on. Each job runs in a cgroup
+of its own, `job-<id>` (its `RUNNER_TEMP`), with `memory.max` `forgejo_runner_job_memory_mib` (default 6144), no swap
+and `memory.oom.group` 1. The runner daemon runs in a leaf of its own, `runner`. The play sets up three pieces:
+
+* **The unit.** It is delegated (`Delegate=yes`, `DelegateSubgroup=runner`). Its `MemoryMax` is
+  `forgejo_runner_memory_percent` (default 65) of the machine's memory, `MemorySwapMax=0` and `OOMPolicy=continue`. It
+  never has a finite `MemoryHigh`. With no swap, a `MemoryHigh` throttles the whole unit, the runner with it, instead of
+  killing anything. That is how amd-2 and amd-3 froze on 2026-12-19: a burst of Frama-C proof jobs filled the unit's
+  one cgroup up to its `MemoryHigh` and nothing moved again.
+* **The shim** (`files/forgejo-job-shim.py`, at `/usr/local/lib/nova-forgejo-jobs`). The runner's host executor starts
+  each step by looking its program up on PATH. The shim's directory leads the unit's PATH, with a link for each of
+  `forgejo_runner_job_shims` (bash, sh, node, python3, python). Each link moves the step into its job's cgroup, writes
+  the limit, then execs the real program with the environment as it came and the shim's directory off PATH. It is
+  Python (`/usr/bin/python3 -IS`, which the play requires), never a shell: a shell drops environment names that are
+  not identifiers, and an action's inputs are such names (`INPUT_JAVA-VERSION`). The shell shim of 2026-12-19 emptied
+  every JavaScript action's inputs on amd-2 and amd-3 for ten minutes. A step the shim cannot place runs in the runner's leaf and says so on stderr.
+  The unit's `MemoryMax` still bounds that step. `cmd/nova-fleet/tla/JobCgroup.tla` models the shims of concurrent
+  jobs.
+* **The capacity.** It is what fits: the unit's `MemoryMax`, less `forgejo_runner_daemon_memory_mib` (default 1024) for
+  the runner, divided by the job's memory. `forgejo_runner_capacity` 0 takes that number, and a capacity above it is
+  refused. Two runners on one machine each take their own percent, so set it for each.
+* **Threads.** `forgejo_runner_threads_per_job` (default 0, off) caps the capacity at the runner's threads (the kit
+  unit's `AllowedCPUs`, else `nproc`) over it; the capacity is the smaller fit. foundation's TLC trace jobs start a JVM
+  per case at once: four of them on amd-3's 8 threads ran past the 2-minute rule, while at 6 threads a job they take
+  15-50 s.
+
+The line `FORGEJO-MEMORY <machine> <unit> machine=… unit MemoryMax=… job=… fits=… capacity=…` shows the numbers.
+`forgejo_runner_job_memory_mib: 0` sets none of this. A changed unit restarts the runner once it runs no job, as a
+changed configuration does. `daemon-reload` puts the new memory limits on the running unit at once.
+
+The play's own unit takes `forgejo_runner_cpu_weight` and `forgejo_runner_io_weight` (0, the default, leaves systemd's
+100). On a machine whose GitHub runners carry the github-runner role's `CPUWeight=10000`, give the robothub runner
+10000 too: at 100, a busy GitHub job leaves it about 1% of the CPU under contention (amd-1-rgd, 12-19: its jobs ran 3-20
+times slower than on the other runners and hit the 2-minute rule).
+
+### The layer-2b kit's runner
+
+`forgejo_runner_kit: true` adopts a runner the layer-2b kit installed, so the play manages it from then on. The kit's
+runner is `forgejo-runner-<alias>.service`, run as the login `fjrunner-<alias>` in `/home/fjrunner-<alias>`. It reads
+`/etc/forgejo-runner-<alias>/config.yml` itself (root, group the login, 0640), with the registration's token beside it as
+a credential. It runs behind the network fence unit `forgejo-runner-<alias>-net`.
+
+The play writes the whole unit. It folds in and removes the kit's drop-in `50-l3.conf`. It checks the executable
+`forgejo_runner_kit_executable` by SHA-256, and it owns the labels, capacity and memory as for its own runners. The kit's
+other settings are variables:
+
+* `forgejo_runner_kit_description`
+* `forgejo_runner_kit_path` (the shim's directory goes first)
+* `forgejo_runner_kit_allowed_cpus`
+* `forgejo_runner_kit_cpu_weight`
+* `forgejo_runner_kit_io_weight`
+* `forgejo_runner_kit_env`
+
+The play also writes the fence's file, `/etc/forgejo-runner-<alias>.nft` (`templates/runner-fence.nft.j2`): the login
+reaches robothub (tcp/443), MagicDNS and, with `forgejo_runner_shared_ccache`, the shared ccache store, and no other
+tailnet address, private range or cloud metadata. Every accept comes before every reject, since the tailnet's IPv6
+addresses are inside fc00::/7. A changed file is loaded with `nft -f`, which swaps the one table in a transaction; the
+play never restarts the `-net` unit, because the runner `Requires=` it and would restart too, ending its jobs.
+
+The login, home, token and `-net` unit stay the kit's. The play refuses a machine that lacks one, or whose home is not
+the login's.
+
+```yaml
+forgejo_runner_instance: rgd
+forgejo_runner_kit: true
+forgejo_runner_preinstalled: true
+forgejo_runner_kit_executable: /opt/forgejo-runner/bin/forgejo-runner-13.3.0-nova.7-linux-amd64
+forgejo_runner_version: "13.3.0+nova.7"
+forgejo_runner_sha256: f5ccb323ac7041b72462ff2ef590ec20d21c4428654f1aa7219568380f986248
+forgejo_runner_per_commit_seconds: 120
+forgejo_runner_kit_description: forgejo-runner amd-2-rgd (robothub, robotgamedevelopers)
+forgejo_runner_kit_allowed_cpus: 4-7,12-15
+forgejo_runner_kit_cpu_weight: 10000
+forgejo_runner_kit_io_weight: 1000
+forgejo_runner_kit_env: {CCACHE_DIR: /home/fjrunner-rgd/.cache/framework-ccache, CCACHE_MAXSIZE: 20G}
+forgejo_runner_shared_ccache: true
+forgejo_runner_labels: [self-hosted, Linux, X64, fleet, tlc, emsdk, framac]
+```
+
+### The shared ccache store's guard
+
+The fleet's shared ccache store (nginx's WebDAV on git-robot, tcp/8099) takes writes from any address of a machine
+tagged `tag:ci-runner`. The tag is the machine's, so without a guard every login there (an AI's, `ghrunner`'s GitHub
+jobs, a person's) could write objects that CI links in. Every Linux run of this play keeps the machine's guard
+(`tasks/ccache-guard.yml`): the nftables table `inet nova_ccache_guard` in `/etc/nova/ccache-guard.nft`, loaded at boot
+by `nova-ccache-guard.service` (no ExecStop, `PartOf=nftables.service`; no runner requires it). A connection to the
+store's addresses and port opens (its SYN passes) only from a socket owned by a runner login listed in
+`/etc/nova/ccache-guard.d` (a file per login); every other SYN is refused, root's too, and so is one from a kernel
+socket with no owner; anything forwarded (a container's) is refused whole. It guards sockets, not privilege: root, or
+anyone who can become a runner's uid (sudo, a rootful container group), can still get through. A runner's own run puts its login on the list
+with `forgejo_runner_shared_ccache: true` and takes it off with false (the default), so each run keeps the other
+runners' logins (runs on one machine are serial: two at once may each miss the other's login until the next run);
+a login no longer on the machine is left out. A runner with a dynamic user cannot be listed (its uid
+changes at each start). The refusal is ICMP admin-prohibited, so a refused connect fails at once (EHOSTUNREACH on IPv4,
+EACCES on IPv6). The jobs use the store only with `CCACHE_REMOTE_STORAGE` in their environment. The run reads the
+kernel's table back and prints `CCACHE-GUARD <machine> set|as declared ... through=<login>=<uid>,...`.
+Only a connection's opening is refused: a connection already open when a login leaves the list (or when the guard is
+first loaded) lasts until it closes. `systemctl stop nftables` (whose ExecStop flushes the ruleset) removes the guard
+until the next boot or run; a restart or reload of nftables.service loads it again.
+Undo on one machine: `systemctl disable nova-ccache-guard`, `nft delete table inet nova_ccache_guard`, remove
+`/etc/nova/ccache-guard.nft`, `/etc/nova/ccache-guard.d` and `/etc/systemd/system/nova-ccache-guard.service`. Every
+login there can then reach the store again, until the next forgejo-runners run on that machine puts the guard back.
+
+`forgejo_runner_hold: true` writes everything (unit, configuration, fence, guard) but never enables, starts or restarts
+the runner: a kit runner installed and not yet started stays so.
+
+### On a Mac
+
+An Apple silicon Mac in the runner group gets one LaunchDaemon, `com.nova.nova-forgejo-<alias>`, run as its own hidden
+login `nova-forgejo-<alias>`: uid and its own group's gid `forgejo_runner_uid` (required, a free id from 400 to 499), no
+password or shell, in no other group (the play refuses one in admin, staff, com.apple.access_ssh or nexus-ai), home
+`/Users/nova-forgejo-<alias>` 0700. The play makes the login; check mode says what it would make and makes nothing. The
+enrolled configuration is provisioned as on Linux (root, 0600 or 0400, `/etc/forgejo-runner/<alias>.yml`); launchd has
+no credential hand-off, so the login gets its own 0400 copy in its home, which its jobs can read. The daemon's PATH is
+`forgejo_runner_darwin_path` (default Homebrew's prefix and the system's; the login reads no person's home), its nice
+level `forgejo_runner_nice` (default 5), and its log `~/runner.log`. A changed configuration, executable or LaunchDaemon
+restarts it once the daemon has no child process (a job's steps are its children). Undo: `launchctl bootout
+system/com.nova.nova-forgejo-<alias>`, remove the plist, the executable, `/etc/forgejo-runner/<alias>.yml`, the login
+and its group (`dscl . -delete`) and its home, and have the administrator retire the registration.
+
+Pinned toolchains the jobs expect in the runner's home (virtualgo's Slang at `~/slang/2026.20`) are
+`forgejo_runner_toolchains`: each a release archive (`url`, https), the archive's `sha256`, a `dest` relative to the
+login's home, and an optional `check` (one shell line run in `dest` after an install). The login itself downloads it
+(`sudo -u`, never root writing in a home its jobs can write), the digest is checked before anything is unpacked, and the
+tree is unpacked beside `dest` and moved into place whole, with a marker naming the digest; a `dest` whose marker names
+the pin is left as it is. Nothing goes outside the home (no Homebrew, nothing in /usr/local). Check mode says what it
+would install. The line `FORGEJO-TOOLCHAIN <machine> <unit> <dest> ok|installed|would install` shows each. Not on Linux.
+Undo: remove `dest` from the login's home.
+
+```yaml
+forgejo_runner_toolchains:
+  - url: https://github.com/shader-slang/slang/releases/download/v2026.20/slang-2026.20-macos-aarch64.tar.gz
+    sha256: 07fa8833fdbb343c3674c84fdd885910f495f3daaaa0c732b32980151e8b58c4
+    dest: slang/2026.20
+    check: bin/slangc -version
+```
+
+Check mode plans the install. Only an apply verifies downloaded bytes.
+An apply enables the unit and starts it if stopped. For an update, drain
+jobs before restarting the service to pick up a new binary or configuration.
+Before retiring the previous host, confirm the destination's name and labels
+in Forgejo and run a real checkout and build there. Keep the previous runner
+available until that job passes. To roll back a new installation, drain it,
+run `systemctl disable --now nova-forgejo-team.service` on the destination
+and have the administrator retire that registration. Other instances are
+independent.
 
 ## github-runners
 
@@ -616,7 +948,7 @@ home (`github_runner_write_caches`) the play makes as the login before any unit 
 `-`, so a missing cache is made or the unit refuses to start (hulk, 2026-12-04: `CCACHE_DIR` was missing, its `-` entry was
 skipped, and every ccache step failed `mkdir: Read-only file system`); a leading `-` skips only a path outside the home, or
 the fleet login's `~/.cargo` and `~/.rustup`, that the host lacks. Not the runner login's home, not another runner's directory. `TMPDIR` is the runner's own job temp,
-`<runner dir>/_work/_temp` (`github_runner_tmpdir`, made by the play before the unit starts), which the runner
+`<runner dir>/_work/_temp` (`github_runner_tmpdir`, made by the play, self-bound with `_work/_tmp` and `_work/_var-tmp` as mount points so a job cannot unlink them while the unit runs, and recreated before namespace setup by the companion `nova-runner-dirs-<slug>-<i>.service` oneshot required via `Requires=` and `After=` without `BindPaths=`), which the runner
 empties after every job, so a test's leftovers never reach `/tmp` (amd-2 and amd-3, 2026-12-03: a 16G tmpfs `/tmp` at
 84% and the swap at 99%). A `TMPDIR` in the record's `runner_env` is one directory for every runner of the login, so the
 play refuses it on Linux (`RUNNER-TMPDIR`); remove it from the record. A job that breaks on the sandbox because it
@@ -726,8 +1058,34 @@ likewise on every writable volume under `/Volumes`; a volume root is judged by i
 (`SECRET`). Every TCP listener on the machine of another login is named (`LISTEN <login> <command> <address>`): a job
 can connect to anything on loopback, a wildcard or an address of the machine, so each must be proven to authenticate
 its clients and then named in `github_runner_macos_listen_ok` (`"<login> <command> <port>"`, globs, `_` for a space in a
-command; by default only sshd, `root launchd 22`), or closed. Any finding fails the run naming it
-(`RUNNER-LOGIN-REACHES`), as does a scan that did not finish (`RUNNER-LOGIN-SCAN`). On a Mac whose runners carry the
+command; by default only sshd, `root launchd 22`), or closed. Every unix socket of another login's that the login may
+connect to (`access(2)` as the login, on the data volume, the scratch places and each writable volume) is named too
+(`UNIXSOCK <owner> <path>`): pf filters IP and walls no unix socket, so each must be closed by its mode or its
+directory's, or its program stopped (Homebrew's postgres, `/tmp/.s.PGSQL.5432` at 0777 with `trust`, let every login
+on the MacBook in as a superuser, 2026-12-22). macOS's own sockets every process uses (`mDNSResponder`, `syslog`,
+`cupsd` and the others in `github_runner_macos_unix_ok`, each `<owner>:<path>`, judged one by one) are named in the
+run's receipt (`RUNNER-LOGIN-UNIX-SOCKETS`) instead; cupsd there as a deputy (its rss notifier PUTs to any host and port
+as its own user, past the login's pf rules), which `github_runner_macos_cupsd_off: true` turns off on a Mac that does
+not print (`RUNNER-LOGIN-CUPSD`). usbmuxd answers `ReadPairRecord` to any client, so with a pair record a job would
+reach any paired iPhone or iPad past pf: the guard makes its socket root's and `admin`'s, 0660, as tailscaled's, unless
+a host of device runners sets `github_runner_macos_usbmuxd_open: true`, and then the run fails while
+`/var/db/lockdown` holds a pair record (`RUNNER-LOGIN-PAIRED`). Any finding fails the run naming it
+(`RUNNER-LOGIN-REACHES`), as does a scan that did not finish (`RUNNER-LOGIN-SCAN`). The guard's pf rules refuse the
+login every TCP and UDP port of the machine (`127.0.0.0/8`, `::1` and its IPv4 addresses, a table the guard writes at
+each run, `<nova_runner_self>`; never `(self)`, which macOS's pf fills from no interface, so a rule naming it matched
+nothing) but its own servers' (`github_runner_macos_own_ports`, the ephemeral range, where a server bound to port 0
+lands) and sshd's 22 (`github_runner_macos_self_tcp_ok`, "ssh localhost"), and every port another login listens on
+in those too but `github_runner_macos_listen_ok`'s; the rules are loaded as written (`pfctl -o none`), and when they do
+not load the guard loads the play's file with loopback closed and fails. The run then proves the wall as the login
+(`RUNNER-LOGIN-WALL`): pf enabled, the anchor in the main rules and its loopback refusal loaded (else `PF-...`, a
+failure); each listener of another login is tried by root and by the login (`WALLED`, never `LOGIN-REACHES`); and
+`macos-runner-wall-probe.py` (as root, the login's side with `sudo -u`) has the login's own listeners on `127.0.0.1`
+and `::1`, TCP and UDP, take its own connections (`OWN-REACHES`, the control: a login sudo, nc or python3 fails for
+never passes as walled), root listen at the same four below the ephemeral range, which the login must not reach
+(`PROBE-WALLED`), and root listen once in the ephemeral range after the guard ran (`RACE OPEN|WALLED`, a measure, in
+the receipt `RUNNER-LOGIN-RACE`): a port another login opens there is open to the login until the guard's next run, up
+to `github_runner_macos_guard_interval` (60) seconds, and a connection made in that window outlives the reload, as
+`pfctl -f` flushes no state. On a Mac whose runners carry the
 `simulator` label (`github_runner_macos_simulator_label`), `macos-simulator-probe.sh` runs as the login from a
 system-domain launchd job, as its runners run: in a device set of its own it makes an iPhone device on the newest iOS
 runtime, boots it, runs a process in it, shuts it down and deletes it (`RUNNER-LOGIN-SIMULATOR <machine> <login>:
@@ -756,7 +1114,7 @@ the feature fails it, and the run fails with `CASEFOLD-MISSING` unless a directo
 
 **ssh localhost.** On a Mac a job can reach its own machine over `ssh
 localhost` (nexus's link tests do). `github_runner_ssh_localhost` (default `true`) gives the runner login a key of its own,
-`~/.ssh/nova-localhost` (ed25519, made on the machine once, never leaving it), authorized in `~/.ssh/authorized_keys` from
+`~/.ssh/nova-localhost` (`mldsa44-ed25519`, made on the machine, never leaving it; an older classical key and its `authorized_keys` line are replaced), authorized in `~/.ssh/authorized_keys` from
 loopback only (`from="127.0.0.1,::1"`), so no other machine can use it and the fleet's refusal of machine-to-machine logins
 (ssh-names) holds (a runner login of its own: in root's `/etc/ssh/nova-runner-login/<login>.keys`, the only file sshd
 reads for it, and its home written as itself); a `Host localhost 127.0.0.1 ::1` block first in `~/.ssh/config` (closed by `Match all`) offers that
@@ -781,7 +1139,7 @@ machine's seat (`nova-secrets set` on the control node, then `nova-secrets grant
 and `secrets-refresh`). For each, written as the runner login: the key in `<home>/.ssh/deploy-key-<owner>-<repo>` (0600,
 replaced only when it differs, and only by a value `ssh-keygen -y` reads as a private key), a `Host
 deploy-key-<owner>-<repo>` block first in `~/.ssh/config`, closed by `Match all` so the lines after it stay global,
-that offers that key alone (`IdentitiesOnly`, `BatchMode`) and checks the host against `github_runner_deploy_known_hosts` (GitHub's published host keys) in
+that offers that key alone (`IdentitiesOnly`, `BatchMode`), pins post-quantum key exchange only (`KexAlgorithms` from `github_runner_deploy_kex`, narrowed to the hybrids every client of `github_runner_deploy_ssh_clients` lists in `ssh -Q kex`), and checks the host against `github_runner_deploy_known_hosts` (GitHub's published host keys) in
 `~/.ssh/deploy-keys.known_hosts`, and in `~/.gitconfig` a `url.<alias>.insteadOf` of exactly that URL and of the same
 repository in ssh form (`git@<host>:<owner>/<repo>.git`, `ssh://git@<host>/<owner>/<repo>.git`: a bench holds no
 account key, so plain ssh to the host is refused), each with a `pushInsteadOf` that keeps a push to it where it was.
@@ -835,6 +1193,8 @@ events may use them.
 | `github_runner_ci_push_branches` | `[main, v2, sprint/*]`: the branches a push may run CI on, as globs where `*` and `?` stop at a `/` (tags always may); any other branch gets CI through its pull request |
 | `github_runner_deploy_keys` | the record's `nova_runner_deploy_keys` for the record's runner login, else `[]`: the runner login's read-only deploy keys, each `{url, secret}` ("Deploy keys") |
 | `github_runner_deploy_known_hosts` | the host keys a deploy key's connection accepts, in known_hosts form: GitHub's |
+| `github_runner_deploy_kex` | `nova_sshd_kex` (`[mlkem768x25519-sha256, sntrup761x25519-sha512, sntrup761x25519-sha512@openssh.com]`): the post-quantum key exchange algorithms a deploy key's alias allows, intersected across `github_runner_deploy_ssh_clients` |
+| `github_runner_deploy_ssh_clients` | `nova_ssh_names_clients` (`[ssh, /usr/bin/ssh]`): the ssh client binaries on the machine that must list the deploy key's `KexAlgorithms` in `ssh -Q kex` |
 
 **The token.** The play asks GitHub for it on the control node with that node's own `gh` login, `gh api -X POST
 <repos|orgs>/<path>/actions/runners/registration-token -q .token` (`remove-token` to retire), never a pasted token,
@@ -1209,11 +1569,23 @@ machine with interop:
    /bin/true` within 10 s under the WSL owner's elevated token—or an LSA `MSV1_0_S4U_LOGON` token with `LoadUserProfileW`
    when nobody is signed in—plus a 5 s TCP banner check on its `sshd`'s port; WSL2 is up when every one of them answers,
    `WslUp` in the model) and Windows Tailscale (classifying local faults versus remote coordination, relay or ISP outages
-   as `netwatch` does). After `github_runner_wsl_watchdog_threshold` (2) consecutive misses:
+   as `netwatch` does). Tailnet reach is judged by the data plane: `tailscaled` running and a peer answering
+   `tailscale ping` (DERP allowed) is healthy whatever `Self.Online` says; `Self.Online` is the coordination server's
+   view of the node and reads `False` through a routine control reconnect while peers still answer (on one machine that
+   began ten needless reboots in 2026-12; `WslWatch.tla`'s `Blip`, reversed witness `SelfGate`). After
+   `github_runner_wsl_watchdog_threshold` (2) consecutive misses, or that plus `github_runner_wsl_watchdog_tail_grace` (3)
+   when WSL2 is up and only the tailnet missed (a grace for transient tailnet faults):
    - **Rung 1**: stops every distro's keepalive task, runs `wsl.exe --shutdown` (all of them run in one VM), terminates
      lingering `wsl`/`wslhost`/`wslrelay` processes, restarts `WslService` and starts every `WSL2 keepalive (<distro>)` again (when WSL2 itself is healthy and only
-     Windows Tailscale missed, Rung 1 restarts only the Windows `Tailscale` service).
-   - **Rung 2** (after `github_runner_wsl_watchdog_backoff` ticks when WSL2 or local Windows Tailscale still fails):
+     Windows Tailscale missed, Rung 1 restarts only the Windows `Tailscale` service). Tailscale is restarted properly:
+     `sc stop`, then `sc query` until `STOPPED` (30 s; then `taskkill /F /IM tailscaled.exe` and 10 s more), and only
+     then `sc start` and `sc query` until `RUNNING` (30 s). A service that never reached `STOPPED` is never started (a
+     start sent while the stop is pending is refused and leaves `tailscaled` down, which Rung 2 would then reboot for;
+     reversed witness `RacyRestart`, property `NoSelfInflictedReboot`). Logged as `TAILSCALE-RESTART stop=STOPPED(<ms>)
+     stop_rc=<rc> start_rc=<rc> state=RUNNING(<ms>) ok=True` (or the step that failed) and kept in
+     `C:\nova-watchdog\tailrestart`, which Rung 2's log line quotes (`after restart: ...`).
+   - **Rung 2** (after `github_runner_wsl_watchdog_backoff` ticks when WSL2 or local Windows Tailscale still fails, that
+     is Tailscale confirmed down after that restart):
      reboots Windows (`shutdown.exe /r /t 5 /f`), bounded by `github_runner_wsl_watchdog_max_reboots` (2) reboots in
      `github_runner_wsl_watchdog_window` (21600 s) and the same count in a single outage. Once spent, the watchdog
      writes `C:\nova-watchdog\ALERT` and halts until a healthy tick or until an administrator deletes `ALERT`. An
@@ -1221,6 +1593,10 @@ machine with interop:
      healthy, and does not block recovery when WSL2 is dead (where a Windows worker may be wedged on WSL interop).
      State and capped logs (`watchdog.log`, 256 KiB) live in `C:\nova-watchdog`, created sealed to `SYSTEM` and
      `Administrators`.
+   - **A forced dry tick** acts on nothing and shows the ladder's decisions: copy `config.json` to a scratch directory
+     and run `wsl-watchdog.ps1 -Action tick -WatchdogDir <scratch> -Dry -DryObs <backend>,<self>,<peers>,<control>`
+     (for example `running,False,True,answers`, a control reconnect: no miss) as an administrator; `-DryObs` is refused
+     without `-Dry`.
 2. **Unattended Windows host settings**: AC standby and hibernate timeouts set to `0` (`powercfg`), kernel bugcheck
    `AutoReboot = 1` (`HKLM\SYSTEM\CurrentControlSet\Control\CrashControl`), Windows Error Reporting `DontShowUI = 1`,
    and `tailscale.exe set --unattended` (`ForceDaemon = true`) when Windows Tailscale is installed.
@@ -1228,7 +1604,8 @@ machine with interop:
    key exchange, with no ML-KEM, so Windows is reached through WSL2 `sshd` (`mlkem768x25519-sha256`) and interop
    (`ssh <machine> /mnt/c/Windows/System32/cmd.exe /c ver`, or `powershell.exe`). With `github_runner_win_sshd_port` at
    `0` (the default) the play stops the Windows `sshd` service and sets it `Disabled`, removes the Windows Firewall
-   rule `nova-fleet-winssh-tailscale`, keeps the stock `OpenSSH-Server-In-TCP` disabled, and deletes any DSA host key
+   rule `nova-fleet-winssh-tailscale`, keeps the stock `OpenSSH-Server-In-TCP` disabled, purges any
+   `C:\ProgramData\ssh\administrators_authorized_keys` left from an earlier port, and deletes any DSA host key
    (`ssh_host_dsa_key`); `tailscale-acl.hujson` grants no `tcp:2222` but to the forge on git-robot. With `-e github_runner_win_sshd_port=<port>` it is
    on: Windows OpenSSH `sshd` installed, `Automatic` (with
    `DelayedAutostart` cleared) and `Running` on that port (separate from WSL2 `sshd` on 22),
@@ -1242,7 +1619,7 @@ machine with interop:
 
 Receipts: `WATCHDOG <machine> <distro> ok|set task=WSL2 watchdog (<distro>) limit=PT5M dir=C:\nova-watchdog guests=<distro>,...|-`,
 `UNATTENDED <machine> ok|set sleep=off crash_autoreboot=1 wer_noui=1 tailscale_unattended=yes|absent`, and
-`WINSSH <machine> ok|set off service=disabled firewall=closed dsa=absent|deleted` (or, on,
+`WINSSH <machine> ok|set off service=disabled firewall=closed dsa=absent|deleted keys=absent|deleted` (or, on,
 `WINSSH <machine> ok|set port=<port> auth=key-only keys=<n> firewall=tailscale service=running admin=<win-admin>`). Under `--check`, nothing
 on Windows is touched and the play prints `WATCHDOG-PLAN` and `WINSSH-PLAN`.
 
@@ -1276,7 +1653,8 @@ and shut from `tag:runner`. The guest's name is its distro's name on Windows.
    `[automount] enabled=false`; the login with a locked password and no sudo, and it and root (the guest's admin login,
    its row's `--admin root`: "The admin login") authorizing the control node's key alone (the `controlkey` role); the
    guests' runner uid (`github_runner_wsl_guest_uid`) free in the host distro, else `WSL-GUEST` stops the run; `openssh-server` listening on the port (`/etc/ssh/sshd_config.d/10-nova-wsl-guest.conf`,
-   `ssh.service` rather than `ssh.socket`);
+   `ssh.service` rather than `ssh.socket`; once `openssh` has switched the guest to nova-sshd, the distro's units are
+   left as that switch set them);
    its ed25519 host key, read inside it the same way (as a provider's console shows a new machine's), is pinned in the
    control node's `~/.ssh/known_hosts` at `[<address>]:<port>`, so the first play over its own `sshd` checks a key that
    proves which machine it is;
@@ -1291,7 +1669,8 @@ write, own or move aside the guest's folder or one above it, checked on every ru
 keepalive and the watchdog hold it as they hold the host (above), and its Windows side is audited on the host. Every
 play that reaches the guest itself does so over its own `sshd`; on it `windows-runners`, `audit`'s Windows check,
 `tailscale` and the firewall do nothing (its node and its firewall are the host's Windows, and a rule set in it would
-bind the host distro), `openssh` leaves its distro's `sshd` as it is (it switches port 22, the host's), and `ssh-names`
+bind the host distro), `openssh` leaves WSL unless `-e nova_openssh_wsl=true` and then switches the guest on its own
+`ansible_port` (keeping `ssh.socket` off so port 22 stays the host distro's), and `ssh-names`
 writes its block as `Host <name>` with `Port <port>` and its keys at `[<address>]:<port>`.
 
 **Its runners.** The guest's record names them like any Linux machine's, and `github-runners` sets them on the guest
@@ -1376,8 +1755,32 @@ every runner running on the machines named, whoever registered it (`nova-fleet c
 |---|---|
 | `push` | runs only on a branch matching `github_runner_ci_push_branches` (default `main`, `v2` and `sprint/*`, one segment) or a tag; any other ref is refused before the first step: `::error::CI rule: push CI runs only on main, v2, sprint/* and tags, not <ref>; ...` (a card branch gets CI through its pull request) |
 | `push`, `pull_request`, `merge_group` | the job finishes within `github_runner_ci_limit_seconds` (default 120) of job wall time, counted from the end of the job-started hook; past it every process under the job's `Runner.Worker` is stopped and killed, each second until the job ends, and the job fails at the job-completed hook: `::error::CI rule: per-commit jobs finish in 2m; move longer work to a nightly (schedule) workflow` |
-| `schedule`, `workflow_dispatch` | nightly or manual: no limit |
+| `schedule` | a caller named `nightly.yml`, `nightly-*.yml`, `*-nightly.yml` or `*-nightly-*.yml` (also `.yaml`) runs from 01:00 to 07:00 America/New_York. The `nightly-watch` report and other schedules have no time limit |
+| `workflow_dispatch` | a dispatch marked with `inputs.nexus_nightly` runs in the window it names. Other manual runs have no time limit |
 | any, on a Mac drawing from its battery | refused at the job-started hook, before the first step (`pmset -g batt` says `'Battery Power'`): a laptop on battery is about to be carried and may sleep with the job in flight; on AC, or without `pmset`, nothing changes. `::error::CI rule: <host> is on battery power ...; rerun it and another runner takes it` |
+
+**Nightly window.** The runner checks the caller's `GITHUB_WORKFLOW_REF`, including for reusable workflows.
+For a dispatch, the marker in `GITHUB_EVENT_PATH` is three fields separated by hyphens. They are the Unix
+seconds at the window's opening, a decimal number and 16 lowercase hexadecimal characters. A missing or
+malformed input leaves a dispatch manual. The Linux and macOS hooks use Python 3.9+ and the system time
+zone database. Windows uses Eastern Standard Time with its daylight saving rules.
+
+The start hook refuses a nightly outside its window, including a job queued past 07:00 or marked for
+another night. Waiting for a build slot never extends the deadline. The watchdog uses that day's local
+07:00, so the spring transition allows five hours and the autumn transition seven, starting with the first
+01:00. The completed hook checks the deadline even if the job ended between watchdog checks.
+
+**A refusal is recorded** (`.sh` hooks: Linux and macOS). A refused job (any rule above, or a chained job-started
+hook that fails) ends its `Runner.Worker` with `kill -9`, so its `always()` steps cannot run, and that kill also takes the
+"Set up runner" step's log: GitHub shows the step with no log and no annotation. So the refusal is said where it
+can still be read: the hook prints its `::error::CI rule: ...` line, then waits `NOVA_CI_REFUSE_PAUSE` seconds
+(default 3 in a runner, 30 at most; the runner's service sets it, a job cannot) so the runner can post that annotation
+before the kill. A signal that ends the hook during the pause kills the worker first. It also appends one line,
+printable characters only (any other byte a `?`), to `<runner>/.nova-ci-rules/state/refused.log` (its last 1000 lines
+kept) and to the system log (`logger -t nova-ci-rules`: the journal on Linux, the unified log on macOS):
+`<UTC time> refused repo= run=<id>/<attempt> job= event= ref= workflow=: <why>`. The refusal
+itself, its exit code and the kill are unchanged. On 12-18..12-22 main's nexus nightly was refused every night (its
+GitHub `schedule` arrived at 15:00-19:00Z, outside the window) with nothing on GitHub to say why.
 
 **Measured, never enforced** (`.sh` hooks: Linux and macOS). At its end every job prints, into its own log and onto
 the host's `~/.local/state/nova/ci-jobs.log`:
@@ -1412,6 +1815,37 @@ killed: <file>`, with control characters and `::` in the name made harmless so i
 lock a git may hold, a listing that cannot say, or a `find` error is a `::warning::` line and the locks stay; none
 fails the job.
 
+**The job's directories are emptied at its end** (`.sh` hooks: Linux and macOS; `github_runner_ci_clean_workspace`,
+from the machine record's `runner_env` key `NOVA_CI_CLEAN_WORKSPACE=on`; off when unset). A runner keeps each repository's workspace between jobs, so a machine with many
+runners holds a checkout and its build trees per runner and repository (mini-m5 reached 98% on 2026-12-12). The
+job-completed hook, after any chained hook, empties `GITHUB_WORKSPACE` and `RUNNER_TEMP`, keeping the directories
+themselves. It empties only this runner's own: the workspace must be `<runner>/_work/<repo>/<path>` (two or more
+levels down, its first part not one of the runner's `_` directories) and the temp directory `<runner>/_work/_temp`,
+each reached with no symlink anywhere in its path. The removal runs inside the directory, entered once and checked to
+be that physical path, and names entries relative to it. A read-only tree is opened first, as above. `rm -rf` removes a
+symlink and never what it names. The runner's own `_runner_file_commands` in the temp directory stays. A runner
+configured with a work folder other than `_work` (`config.sh --work`) is not supported: its jobs are left as they are,
+with a warning. The hook prints `CI rule: emptied the job's workspace <dir> (<n> MiB)`. A workspace
+it may not empty, or one it cannot empty, is a `::warning::` line; neither changes the job's result. What a workflow
+keeps beside its workspace on purpose (an incremental build directory in `_work/<repo>/`) and the runner's `_actions`
+and `_tool` are never touched. The next job's checkout fetches again.
+
+**Build slots** (`.sh` hooks: Linux and macOS; `github_runner_ci_build_slots` and `github_runner_ci_build_repos`,
+from the machine record's `runner_env` keys `NOVA_CI_BUILD_SLOTS` (0, unset, is no cap) and `NOVA_CI_BUILD_REPOS`
+(owner/repo globs, blank separated), so they follow the machine whatever its runner login). A job of a repository that matches a glob takes one of
+the machine's build slots at its job-started hook, after the chained hook and before the time limit is armed (so the
+wait is not this rule's job time, though it counts toward a workflow's own `timeout-minutes`), and holds it until the job-completed hook or until its `Runner.Worker` is gone. At most that
+many such jobs run at once, across every runner and login on the machine. The slots are nova-reserve's, in
+`github_runner_ci_build_dir` (default `/var/lib/nova-ci-builds`; root's, mode 1777, made by the play, and a
+`ReadWritePaths` entry of a sandboxed Linux unit; never under `/var/tmp`, which such a unit binds to each runner's own).
+A process holds each slot (`nova-reserve ... -- nova-ci-rules.sh hold <worker>`), so the OS frees it when the holder
+ends, however it ends. The completed hook ends nova-reserve, which passes the signal on and frees the lock. A job that waits prints `CI rule: waiting
+for one of the <n> build slots on <host>`, then `CI rule: holds a build slot after <s>s: <slot>`. Another runner's
+job (a Forgejo job, which has no hooks) shares the slots by running its build under `nova-reserve --dir
+/var/lib/nova-ci-builds --slots <n> -- <build>`. No nova-reserve on PATH, no `Runner.Worker` above the hook, or a
+refusal (a pool whose stored capacity differs: run `nova-reserve --dir /var/lib/nova-ci-builds set --slots <n>` while
+no job holds a slot) is a `::warning::`, and the job runs without a slot. Nothing here fails a job.
+
 Two limits of the listing. On macOS `lsof` shows a git's working directory and open files but not its environment, so
 a git started elsewhere with `GIT_DIR` pointing into the workspace, holding no file open there, is not seen; only the
 age guard stands between it and its lock. On a Linux machine where another login runs git (a shared bench), that
@@ -1428,11 +1862,11 @@ run in parallel, is the rule repositories follow; no hook checks it.
 
 **How.** The runner's own job hooks (GitHub's "Running scripts before or after a job"): `ACTIONS_RUNNER_HOOK_JOB_STARTED`
 and `ACTIONS_RUNNER_HOOK_JOB_COMPLETED` in the runner's `.env`, pointing at `job-started` and `job-completed` (`.sh`, or
-`.ps1` on Windows) in `<runner dir>/.nova-ci-rules/`, beside `nova-ci-rules.sh` (`.ps1`), `limit` (the seconds) and `push-branches` (the globs, blank separated). The
+`.ps1` on Windows) in `<runner dir>/.nova-ci-rules/`, beside `nova-ci-rules.sh` (`.ps1`), `limit` (the seconds), `push-branches` (the globs, blank separated), and, for the `.sh` hooks, `clean-workspace` (`on` or `off`), `build-slots`, `build-repos` and `build-dir`, which `apply` writes from `NOVA_CI_CLEAN_WORKSPACE`, `NOVA_CI_BUILD_SLOTS`, `NOVA_CI_BUILD_REPOS` and `NOVA_CI_BUILD_DIR` (the play sets them from the role's variables). A change to these files needs no runner restart: the hooks read them at each job. The
 started hook arms a watchdog, a detached process that the completed hook stops; a job that ends in time leaves
 nothing behind. A hook the `.env` held before is kept as `NOVA_CI_CHAIN_JOB_STARTED` / `_COMPLETED` and run from ours, in its
-own process by its extension (after the push check, before the watchdog is armed, so waiting for a lock is not job
-time). Each started hook first stops any watchdog and verdict an earlier job left, so a runner that died mid-job
+own process by its extension (after the push check, before the watchdog is armed, so waiting for a lock does
+not consume a per-commit budget). Each started hook first stops any watchdog and verdict an earlier job left, so a runner that died mid-job
 never fails the next one. A chained hook naming a file that is not there is
 dropped from the `.env`, never chained (the unchain rule). The limit and the push branches are one value
 each for the fleet (`group_vars` or `-e`), never per repository.
@@ -1570,6 +2004,112 @@ admin console, the seat's rule and its grants file reverted in the store (`git r
 and the MagicDNS name, and on the machine `userdel -r <login>` and `rm /etc/sudoers.d/90-nova-<login>`. A rejoin
 under the same name is refused by the seat pin until it is removed.
 
+## mail-relay
+
+A machine whose programs send mail but must never hold a mail password (a game backend's alerts, the machine's own
+overload mail) gets a send-only relay: `sendmail` works for every login, and the one password sits in a root-only
+file. Its entry in `nova_mail_relay` (`group_vars/all.yml`, by machine name) says everything:
+
+| Key | |
+|---|---|
+| `sender` | the one address every message leaves as: postfix's `sender_canonical_maps` rewrites the envelope sender and every sender header to it, and `smtp_header_checks` replaces the whole `From:` (a display name the caller gave, or the submitting login's name, goes) and drops `Sender:`; `-f` and `From:` are accepted and overridden, never trusted |
+| `login` | the SASL login at the relay host (default `sender`) |
+| `secret` | the name of the control node's environment variable that holds the password; the play runs under `nova-secrets exec --only <secret>` and writes `/etc/postfix/nova-relay-sasl` and its `.db`, `root:root 0600` (no_log, no diff), which postfix's smtp client opens as root before it drops privilege; no other login can read either |
+| `relay_host`, `relay_port` | where every message goes, STARTTLS required and the certificate checked against `relay_host` (`smtp_tls_security_level = secure`, `nexthop`) |
+| `domains` | the recipient domains: a regexp transport sends those to the relay host; every other recipient takes `default_transport`, an error (`5.7.1 this relay sends only to ...`) |
+| `alert_to` | the load watch's recipients (within `domains`); none: no load watch |
+
+Nothing listens: `inet_interfaces = loopback-only` and the `smtp`, `submission`, `smtps` and `submissions` lines of
+`master.cf` are commented out, so mail enters only through `sendmail`'s local `postdrop`. Local delivery is off.
+`smtp_destination_recipient_limit = 1`: one recipient per submission, because Mox holds each recipient about 15 s for
+a sender without reputation and a three-recipient submission passes the client's 30 s timeout, so the message is
+retried and arrives twice. The run ends with postfix's own check, `ss` (no socket of `master`), and the map's owner
+and mode: `MAIL-RELAY <machine> sender=<sender> via=<host>:<port> domains=<...> check=ok listeners=0
+sasl=root:root:600 sasl=root:root:600 per-message=1`.
+
+The load watch (`roles/load-watch`, `/usr/local/sbin/nova-load-watch`) runs every minute from `nova-load-watch.timer`
+as its own system login `nova-load-watch` (no shell, no home, no group but its own; not `DynamicUser`, which turns setgid
+off and so leaves `sendmail`'s setgid `postdrop` unable to queue), and reads `/etc/nova/load-watch.conf` (`nova_load_watch`, and a machine's own in
+`nova_load_watch_overrides[<machine>]`):
+
+| Condition | Over when (defaults) |
+|---|---|
+| cpu | `/proc/pressure/cpu` some avg60 at or over `LW_CPU_PSI` (80 %); with no PSI, load1 per core |
+| memory | `/proc/pressure/memory` full avg60 at or over `LW_MEM_PSI` (10 %), or MemAvailable under `LW_MEM_AVAIL_PCT` (10 %) |
+| swap | swap in use at or over `LW_SWAP_MB` (512 MiB) |
+| disk | `/` at or over `LW_DISK_PCT` (90 %) used |
+| network | the busier direction of the default route's interface (or `LW_IFACE`) at or over `LW_NET_MBPS` (800 Mbit/s) over the last minute |
+
+A condition held `LW_SUSTAIN_MIN` (5) minutes mails `[<machine>] ALERT <condition>: <what was read>` to `alert_to`; while
+it holds, `STILL` at most every `LW_REMAIL_MIN` (60) minutes; when it clears after a mail, one `RECOVERED`. Each run
+writes one journal line per condition (`journalctl -u nova-load-watch`). `nova-load-watch --dry-run` reads every
+condition and logs the mail it would send for each, sending nothing and keeping no state.
+
+```
+nova-secrets exec --only MOX_ALERTS_PASSWORD -- nova-fleet mail-relay --check --diff -- -l virtualgo
+nova-secrets exec --only MOX_ALERTS_PASSWORD -- nova-fleet mail-relay -- -l virtualgo
+nova-secrets exec --only MOX_ALERTS_PASSWORD -- nova-fleet mail-relay -- -l virtualgo \
+  -e '{"nova_load_watch_overrides": {"virtualgo": {"LW_DISK_PCT": 1, "LW_SUSTAIN_MIN": 1}}}'   # prove a mail; run again without it
+```
+
+**Check.** As an unprivileged login: `printf 'Subject: t\n\nx\n' | sendmail -i <a recipient>` arrives with `From:` and
+the envelope sender exactly `sender`, DKIM signed by its domain where the relay host signs; `-f someone@else` arrives
+the same; a recipient outside `domains` is bounced at once; `cat /etc/postfix/nova-relay-sasl` is refused.
+**Rollback.** `systemctl disable --now nova-load-watch.timer postfix`, `apt-get purge postfix`, and remove
+`/etc/postfix/nova-relay-*`, `/usr/local/sbin/nova-load-watch`, `/etc/nova/load-watch.conf` and the two units.
+
+## gate-sync
+
+Each git host serves its org's repos from the git gate (`/srv/git/<org>/<repo>.git`, sovereign's git play), and its
+Forgejo (robothub on git-robot, mashub on git-mas) holds a copy, so Forgejo's push and PR triggers fire. gate-sync
+keeps the copy: made by hand on 2026-12-12 (the forgejo-l4 kit), kept by this play since 2026-12-19. The machines are
+`nova_gate_sync` (`group_vars/all.yml`): `org`, `domain` (the Forgejo's public name, reached on loopback at `port`,
+default 3443, with the TLS name check on), `bot` (default `gate-sync`), `no_actions` (public repos that keep GitHub
+Actions). The play writes:
+
+| Path | |
+|---|---|
+| `/usr/local/lib/gate-sync/gate_sync.py` | `drain` (the repos the spool names), `reconcile` (every repo), `repo NAME`: per repo the gate's heads and tags force-pushed where Forgejo differs, refs it synced and the gate deleted removed with a lease, refs only Forgejo has never touched; a repo that fails for a reason that may pass (ls-remote or push exits non-zero, an LFS call fails) tried again after each of `RETRY_DELAYS` (`nova_gate_sync_retry_delays`, 5 and 30 s) in the same run; a ref Forgejo refused is left to the reconcile's `protect lift`. Each drain and reconcile writes `/var/lib/gate-sync/status-<cmd>.json` (when it ran, what it left unsynced, `last_ok`) |
+| `post-receive` | each gate repo's `hooks/post-receive` links here: it adds `/var/spool/gate-sync/<org>+<repo>.git` and nothing else |
+| `cred` | git's credential helper: the token from `/var/lib/gate-sync/token` (fjsync 0400), never on a command line |
+| `heal`, `prep`, `protect` | the reconcile's root steps: `heal` starts `gate-sync.path` again (reset first) if it is not active; `prep` puts the hook in new gate repos and makes a missing Forgejo repo; `protect` lifts a branch rule for one verified gate force push and restores it |
+| `gate-sync-watch` | the watch (below) |
+| `/etc/gate-sync.conf` | the site file (names only) |
+| units | `gate-sync.path` (the spool not empty) starts `gate-sync.service` (waits `nova_gate_sync_coalesce_sec`, 2 s, so a burst is one drain, then drains as `fjsync`: loopback only, `/srv/git` read-only); `gate-sync-reconcile.timer` (5 minutes after each run); both services `StartLimitIntervalSec=0`; `gate-sync-watch.timer` (every minute) |
+
+**Why no start limit.** 2026-12-19 19:11-19:12Z a script pushed nova-stella one ref every ~1.8 s; each push started a
+drain (each ~0.7 s and green), systemd's default limit (5 starts in 10 s) was hit at 19:12:23 (`gate-sync.service:
+Start request repeated too quickly`, `gate-sync.path: Failed with result 'unit-start-limit-hit'`), and a path unit
+whose service hit its limit stays failed. The reconcile kept Forgejo within 5 minutes, but pushes no longer started a
+drain until a hand reset at 19:55. Now the services have no limit, the 2 s wait spaces starts and folds a burst into
+one drain, the reconcile heals the path unit, and the watch says so if all of that fails.
+
+**The watch.** `gate-sync-watch` (root, writes nothing) is red when, for over `nova_gate_sync_watch_lag_min` (15:
+three missed reconciles) minutes, the newest reconcile that synced every repo is that old (or none has), a push has
+waited in the spool, or `gate-sync.path` has not been active. It prints `GATE-SYNC-WATCH green|red <why> push=<ok|failed|off>`
+(`journalctl -u gate-sync-watch`) and, with `nova_gate_sync_push_url` (a Gatus base URL), pushes the result to the
+Gatus external endpoint `nova_gate_sync_push_endpoint` (default `gate-sync_<machine>`: group `Gate sync`) as
+`security-check` pushes its own: `success=true`, or `success=false` with the cause. Each machine's token is
+`sha256("<key>:gate-sync:<machine>")` from the control node's `nova_gate_sync_push_key_env` (default
+`NOVA_SECURITY_CHECK_PUSH_KEY`) in `/etc/gate-sync-watch/push.header` (root 0600); the Gatus side (sovereign
+`uptime/`) derives the same. Give the endpoint a heartbeat of a few runs (5 minutes), so a watch that stops reads red
+too. No URL leaves the push files as they are (`push=unchanged`); `-e nova_gate_sync_push_remove=true` removes them.
+`gate-sync-watch --no-push` checks and prints only; `--status-dir D --spool-dir S` reads another state (the alarm's
+test: a copy of the status with an old `last_ok`, pushed for real, turns the endpoint red without touching the sync).
+
+The Forgejo side (the restricted bot user, its team, its one `write:repository` token) is the kit's, made once; a
+machine without `/var/lib/gate-sync/token` stops the run by name. The run clears a failed state left on the units,
+runs one reconcile and one watch, and ends with `GATE-SYNC <machine> start-limit=0/<burst> active=active,active,active
+push=<on|unchanged|removed> GATE-SYNC-WATCH green ...`; a red reconcile or watch fails the run after it.
+
+```
+nova-fleet gate-sync --check --diff -- -l git-robot
+nova-secrets exec --only NOVA_SECURITY_CHECK_PUSH_KEY -- nova-fleet gate-sync -- -e nova_gate_sync_push_url=http://uptime.tailbd3740.ts.net:8080
+```
+
+**Rollback.** Run the previous release's files from the kit (`/root/gate-sync-setup/install-gate-sync.sh` keeps the
+token) and `systemctl disable --now gate-sync-watch.timer`; remove `/etc/gate-sync-watch` and the watch's units.
+
 ## tailscale
 
 Each machine on the tailnet, its address in nova-config its MagicDNS name, and its firewall closed to everything but
@@ -1595,15 +2135,23 @@ one. On a Mac machine, open the Tailscale app once at its console and approve it
    we did not write: CI runners, benches, sprint workers), `tag:git` (the git hosts), `tag:infra` (managed hosts that
    never run work), `tag:robot` (a robotgamedevelopers-only worker: git-robot, never git-mas; the role never sets
    it), and the legacy `tag:nova` (the owner's laptop alone, kept as it is: `nova_tailscale_keep`). A device may add
-   service tags that name what it serves (`tag:git-robot`, `tag:git-mas`, `tag:monitor`, `tag:inky`:
-   `nova_tailscale_service_tags`), so the policy holds no addresses and no user. `up` and the `tailscale` role read
+   service tags that name what it serves (`tag:git-robot`, `tag:git-mas`, `tag:monitor`, `tag:inky`,
+   `tag:web-publish`, `tag:cofounders`, `tag:uptime`, `tag:ci-runner`: `nova_tailscale_service_tags`), so the policy
+   holds no addresses. `tag:ci-runner` marks the robothub CI runners (amd-1/2/3, hetzner-1, vision and intel here, machine-wide, so on the machines the forgejo-runners play runs, its guard (`inet nova_ccache_guard`, "The shared ccache store's guard") lets only the runner logins reach the store (spot-ci-* and the arm64 Lima guests have none yet); the spot runners get it from their
+   minted key), the only machines that reach the shared compiler cache on git-robot, and the only writers nginx lets
+   PUT there; a bench or sprint worker never carries it. A person
+   other than the owner is named once, in `groups` (`group:cofounders`: Patrick, who reaches git-robot, hetzner1 and
+   hetzner2 on every port and nothing else), and only a group appears in a rule. `up` and the `tailscale` role read
    both lists from `roles/tailscale/defaults/main.yml`. The control node is found as the node the run comes from (its
    own `tailscale status` Self.ID), never by its current tag. A replace prints one `UP TAILNET REMOVED <section>
    <rule>` line for each rule of the live policy the file does not hold (`WOULD-REMOVE` under `--check`). A read with
    no ETag is refused: the write is always conditional. Your own devices (`autogroup:admin`) and the control node reach everything;
    a runner reaches the bus and the store on the control node (`tcp:6379`, `tcp:5432`), git-gate and Forgejo on the git
-   hosts (`tcp:22`, `tcp:443`), the inky servers, and the monitoring host's Loki; nothing on another runner, nothing on
-   the managed hosts, and no sshd but the git hosts'. Each grant names the flow it serves. Its `tests` run on every
+   hosts (`tcp:22`, `tcp:443`), the shared compiler cache on git-robot (`tcp:8099`, `tag:ci-runner` only; never on git-mas), the inky
+   servers, and the monitoring host's Loki; nothing on another runner, nothing on
+   the managed hosts, and no sshd but the git hosts'. The uptime monitor (`tag:uptime`: Gatus and ntfy) reaches only what it
+   checks: the git hosts' `tcp:22` and `tcp:443`, the monitoring host's `tcp:443`, the managed hosts' `tcp:80` and `tcp:443`, the
+   control node's `tcp:6379` and `tcp:5432` (a connect check), and ICMP echo to the control node, runners, git and managed hosts; runners, git and managed hosts reach it on `tcp:8080` alone, to push their `security-check` result to Gatus. Each grant names the flow it serves. Its `tests` run on every
    save, so a policy that lets a runner move sideways is refused by the API itself. No `nodeAttrs`: Funnel is granted
    to no one. Tailscale SSH rules are non-root only, `check` for people.
 
@@ -1640,7 +2188,13 @@ one. On a Mac machine, open the Tailscale app once at its console and approve it
    job (apt `--only-upgrade`, or on the open-source `tailscaled` `brew upgrade tailscale` then `launchctl kickstart -k
    system/sh.brew.tailscale`); the play reconnects, reads the daemon's version, and fails if it did not move. On apt Tailscale's own
    auto-update is turned on (`tailscale set --auto-update`); the macOS app updates itself. One line per machine:
-   `TAILNET VERSION <machine> <before> -> <after> auto-update=<on|homebrew|app>`.
+   `TAILNET VERSION <machine> <before> -> <after> auto-update=<on|homebrew|app>`. A WSL machine whose tailnet node is
+   Windows's Tailscale (mirrored networking, `nova_tailscale_wsl_windows`) keeps the package but runs no `tailscaled` of
+   its own, which could only sit logged out on random udp ports on every address: it is stopped and disabled, and the
+   drop-in `nova_tailscale_wsl_daemon_dropin` (`ConditionVirtualization=!wsl`) holds it off through a package upgrade's
+   restart (`nova_tailscale_wsl_daemon` true leaves it running). The version read is the package's, there is no
+   auto-update (`auto-update=off (no daemon here; each run upgrades)`), Windows's Tailscale is brought to that release,
+   and nothing else of the join applies: `TAILNET WINDOWS <machine> <release> current node=windows (...) distro-tailscaled=off`.
 2. `tailscale up --reset --auth-key=file:/dev/stdin --hostname=<machine> --advertise-tags=tag:nova[,tag:runner]`, so
    Tailscale SSH is off (`--ssh` is added only with `nova_tailscale_ssh` true, on Linux and on the open-source
    `tailscaled`; the macOS app does not serve Tailscale SSH). `tag:runner` is added for a machine in
@@ -1788,7 +2342,7 @@ Per machine, one at a time:
    it in `nova_openssh_deadman` seconds (`systemd-run --on-active`). Then `ssh.socket` and `ssh.service` are stopped
    and disabled (`KillMode=process`: open sessions stay), `/etc/ssh/sshd_not_to_be_run` is written (the distro units'
    own `ConditionPathExists`, so a package upgrade cannot start them), and `nova-sshd.service` is enabled and started.
-4. From the control node, new connections on port 22 with both keys; the banner must be the new version. Then the
+4. From the control node, new connections on `ansible_port` (default 22, or a WSL guest distro's port such as 2022) with both keys; the banner must be the new version. Then the
    dead-man's switch is cancelled and the client (`ssh`, `scp`, `sftp`, `ssh-add`, `ssh-agent`, `ssh-keygen`,
    `ssh-keyscan`) is linked into `/usr/local/bin`, ahead of `/usr/bin` on every PATH.
 
@@ -1804,7 +2358,7 @@ beside the running ones (`/etc/ssh/nova-sshd.conf.next`, read only by the second
 first switch recorded (both units' state, or the run stops: the live state is the switch's own, disabled), so a failed
 upgrade lands on the distro's sshd, where the login's classical key gets in; a host key the run set aside is put back
 (the new one kept as `.unproven`). The proofs need `nova_openssh_proof_secret` to be a key of the new build's type, authorised for root on the machine
-first (`sshd` identities). Left: the control node, Macs, and WSL unless `-e nova_openssh_wsl=true`. One line per machine:
+first (`sshd` identities). Left: the control node, Macs, and WSL (host and guest distros) unless `-e nova_openssh_wsl=true`. One line per machine:
 `OPENSSH <machine> <version> probe=<kex> pq-probe=<kex> port22=<kex> pq-port22=<kex> hostkey=<alg> <switched|upgraded from <build>|as declared>`.
 
 A git host (git-mas, git-robot: git-gate over their sshd, and the benches' git cache fetching from them) is moved
@@ -1830,6 +2384,85 @@ banner: `OPENSSH WITNESS <machine> ...`. A plain run afterwards switches it forw
 nova-fleet openssh -- -l <one machine>     # a canary first
 nova-fleet openssh
 sudo /usr/local/sbin/nova-sshd-revert      # undo, on a machine
+```
+
+### openssh: a second listener
+
+A machine on an older fleet build whose clients hold keys of both spellings (10.5's `@openssh.com` keys, which the
+pinned build no longer loads, and 10.6's, which the older build does not know) can keep its sshd on port 22 as it is
+and serve the new spelling beside it: `-e nova_openssh_second_listener=true`, on machines named with `-l` (the play
+stops without one). The pinned build is built (on `nova_openssh_build_host` when the control node holds none, as
+above) and unpacked under `nova_openssh_prefix`, then run as a standing second sshd:
+
+- its own post-quantum host key, `/etc/ssh/nova-sshd-<port>_host_mldsa44_ed25519_key`, made on the machine;
+- its own whole config, `/etc/ssh/nova-sshd-<port>.conf` (no `Include`): the tailnet addresses only, port
+  `nova_openssh_second_port` (2206), the post-quantum host key, key exchanges and user key type only, `AllowUsers`
+  `nova_openssh_second_users` (`git`), the same `AuthorizedKeysFile`, publickey only, no root, no forwarding or tty;
+  checked with `sshd -t` before it is written and `sshd -T` after;
+- its own unit, `nova-sshd-<port>.service`, enabled, restarting until the tailnet address is up after a boot. It makes
+  the privilege-separation directory `/run/sshd` and does not own it, so stopping it never removes it from under the
+  running sshd.
+
+The running sshd's config, unit, post-quantum host key and revert, `sshd_config`, the first login's
+`authorized_keys`, and nova-sshd's pid and binary are hashed before and after: a run that changed any of them
+stops (`OPENSSH STOP`). The control node's `ssh-keyscan` must get the pinned version's banner and the host key made
+there. In check mode nothing is built, unpacked, started or scanned: the run previews the packages the build would add,
+the host key, config and unit. A later plain run still moves port 22 as above. The receipt:
+`OPENSSH-SECOND <machine> <version> listen=<addresses>:<port> users=<logins> hostkey=<type> untouched=nova-sshd pid=<pid> exe=<binary>`.
+
+```
+nova-fleet openssh --check --diff -- -l <machine> -e nova_openssh_second_listener=true
+nova-fleet openssh -- -l <machine> -e nova_openssh_second_listener=true
+sudo systemctl disable --now nova-sshd-2206.service    # undo, on a machine; then remove its unit and config
+```
+
+## recovery-sshd
+
+A second way into every Linux machine as root, for when nova-sshd is broken: its tree under `/opt/nova` removed
+(space, 2026-12-15: the running daemon lived on, every new login was reset, and the machine needed its provider's
+console), its config refused, or its unit stopped. It shares nothing with nova-sshd but the kernel, PAM and tailscaled.
+No distro sshd on the fleet takes a post-quantum user key (Ubuntu 26.04's 10.2p1, 24.04's 9.6p1), so it is the pinned
+build openssh.yml makes (the same task block, the same verified release and the same control-node cache), copied:
+
+- under `nova_recovery_root` (`/usr/local/lib/nova-recovery-ssh/openssh-<version>`, never `/opt/nova`: the play
+  refuses a prefix there), unpacked beside and moved into place whole, owned by root and written by no one else;
+  its config names its own `sshd-session`, `sshd-auth` and `sftp-server` (`SshdSessionPath`, `SshdAuthPath`,
+  `Subsystem`), so nothing under the build's compiled-in prefix is run, and the proof checks the session's binary;
+- `/etc/ssh/recovery/` (0700) with its own post-quantum host key, made on the machine;
+- `/etc/ssh/recovery_authorized_keys` (root's, 0644), the lines of `nova_recovery_authorized_keys` (`-e @file`, never
+  this repository; post-quantum types only, else the run stops before any change), apart from every login's own;
+- `/etc/ssh/recovery_sshd_config`, whole (no `Include`): `AllowUsers root`, `PermitRootLogin prohibit-password`,
+  publickey only, the post-quantum key type, kex and host key only, no forwarding; `UsePAM yes` (root's password
+  field is `!` on most machines, and without PAM sshd refuses a locked account even by key); checked with `sshd -t`
+  before it is written and `sshd -T` after;
+- `nova-recovery-sshd.socket` on the tailnet addresses and the machine's port only (`nova_recovery_ports[<machine>]`,
+  else `nova_recovery_port`, 2022), `FreeBind` (it listens
+  from boot, before tailscaled has its address), and `nova-recovery-sshd@.service`, one `sshd -i` per connection.
+  Never a standing daemon: `/run/sshd`, the privilege-separation chroot every build has compiled in, is nova-sshd's
+  `RuntimeDirectory`, so stopping nova-sshd removes it and a standing sshd then resets every login (amd-3,
+  2026-12-17); each connection makes it first. ufw allows tailscale0 already; the kernel's list of what is bound on
+  the port is checked to be the tailnet addresses alone.
+
+The port is not 22, the machine's login port, a WSL guest's port, openssh.yml's probe port (2222, also Forgejo's on
+the git hosts) nor its second port. From the
+control node, on new connections: `ssh-keyscan` gets the pinned banner and the host key made there (written to
+`nova_openssh_cache/recovery_known_hosts.<machine>`, the only host key the proofs trust); root logs in with
+`nova_recovery_proof_secret` alone (base64, from the control node's nova-secrets, seat `nova_openssh_proof_seat`, in a
+throwaway agent) and the session's binary is the recovery build's `sshd-session`; a password or keyboard-interactive
+offer gets `Permission denied (publickey).`. nova-sshd's config, unit and revert, `sshd_config`, root's own
+`authorized_keys`, and nova-sshd's pid and binary are hashed before and after and must be equal. The health play says
+`nova-sshd's binary is missing` and `the recovery sshd is not ready` as HEALTH FAIL. The control node and Macs are
+left, and WSL unless `-e nova_recovery_wsl=true`. The distros of one Windows share one port space (the host distro's
+sshd on 22, a guest's on its own port), so a WSL machine names its own port in `nova_recovery_ports` (else the run
+stops before any change); under mirrored networking Windows' tailscaled holds the tailnet addresses, and the play
+reads them from the distro's interfaces when `tailscale ip` answers nothing there. The receipt: `RECOVERY-SSHD <machine> <version> listen=<addresses>:<port> hostkey=<type> proof=ok password=refused untouched=nova-sshd pid=<pid> exe=<binary>`.
+
+```
+nova-fleet recovery-sshd --check --diff -- -e @recovery.vars.yml -l <canary>
+nova-fleet recovery-sshd -- -e @recovery.vars.yml
+nova-fleet recovery-sshd -- -e @recovery.vars.yml -e nova_recovery_wsl=true -l <wsl machine>   # its port in nova_recovery_ports
+ssh -F /dev/null -i <recovery key> -o IdentitiesOnly=yes -o UserKnownHostsFile=<cache>/recovery_known_hosts.<machine> -p 2022 root@<machine>
+sudo systemctl disable --now nova-recovery-sshd.socket    # undo, on a machine; then remove the files above
 ```
 
 ## sshd
@@ -1876,7 +2509,7 @@ machine's OpenSSH cannot read (made by 10.5 under the old name) is moved to `<ke
 
 One machine at a time (`serial: 1`):
 
-1. The live config is read by `sshd -t`. One sshd refuses is reported (`SSHD <machine> LIVE-INVALID: ...`), and a
+1. On a Mac, Apple's own `sshd` must be the one that runs (`/System/Library/LaunchDaemons/ssh.plist` -> `/usr/libexec/sshd-keygen-wrapper` -> `/usr/sbin/sshd`, a regular executable file, with no custom `sshd` LaunchDaemon in `/Library/LaunchDaemons` beside `com.nova.sshd-guard.plist` and no `/opt/nova/openssh*` install: `SSHD CUSTOM-MACOS`), also under `--check`. Then the live config is read by `sshd -t`. One sshd refuses is reported (`SSHD <machine> LIVE-INVALID: ...`), and a
    `--check` run fails on it.
 2. The machine's OpenSSH must offer a post-quantum kex of `nova_sshd_kex` (`sntrup761x25519` from 9.0,
    `mlkem768x25519` from 9.9), else the run stops there naming the upgrade (`SSHD UPGRADE`) and changes nothing.
@@ -1940,7 +2573,7 @@ nova-fleet sshd -- -l <one machine> -e nova_ssh_identity_dir=<dir> -e '{"nova_ss
 ## ai-logins
 
 One login per AI on every Linux machine (`all:!windows`; Macs and an offline machine are left, `AI-LOGINS <machine>
-OFFLINE`). The AIs are `nova_ai_logins`, from a vars file beside the inventory (`-e @<vars file>`), one entry each:
+OFFLINE`), but a machine of `nova_ai_logins_never` (below), where none may exist. The AIs are `nova_ai_logins`, from a vars file beside the inventory (`-e @<vars file>`), one entry each:
 
 ```
 # ai-logins.vars.yml
@@ -1962,11 +2595,22 @@ Per machine, as root:
 | `/home/<name>`, `~/.ssh` | `<name>:<name>` `0700` |
 | `~/.ssh/authorized_keys` | `0600`, its own keys and nothing else (the whole file) |
 | `/etc/sudoers.d/90-nova-ai-<name>` | only for `sudo: true`: `<name> ALL=(ALL:ALL) NOPASSWD: ALL`, `root:root` `0440`, read by `visudo -cf` before it is installed |
+| `~/.gitconfig` `user.name`, `user.email` | the AI's own git identity (below); every other line of the file is left |
+
+**Git identity.** Every commit an AI makes is its own, never a person's (`commit-guard` refuses an AI-marked commit
+under a guarded person's address, and the cause is a login that commits as one): each login's `~/.gitconfig` gets
+`user.name` and `user.email`, the entry's `git_name` and `git_email`, or by default the name capitalised and
+`<name>@<nova_ai_git_domain>` (`robotgamedevelopers.ai`, `group_vars/all.yml`), as in
+`{ name: rowan, key: ..., git_email: rowan@mas-bandwidth.com }`. A name that is not plain, an address that is not one,
+two AIs with one address, or an address of `nova_push_guard_people` (when the run is given them) refuses the run before
+anything is written (`AI-GIT-IDENTITY REFUSED`). `ai-users-macos` gives each AI user the same, in `/Users/<name>`. The
+receipt's `git=<login>=<address> <unchanged|changed|would-change>...` names each. **Rollback:** `git config --file
+~<name>/.gitconfig --unset user.name` and `--unset user.email`.
 
 A `90-nova-ai-*` drop-in whose name has no sudo in the list is removed. An AI without sudo is root through no other login: a line of any
 other login's `~/.ssh/authorized_keys` (root, the fleet login, a person's, a provider's) that holds any of those AIs'
 keys, or whose comment is the AI's name or starts with it and `-`, `@`, `.` or `_` (a key minted for it elsewhere, such
-as `<name>-fleet-<date>`), is removed by its exact key (`ansible.posix.authorized_key`, `state: absent`) and named in
+as `<name>-fleet-<date>`), is removed by its exact key (`home-file.sh keys absent`, as the login; any type) and named in
 `removed`. A sudo AI's keys elsewhere, each AI's own file, and a line with a forced command (`command="..."`, which gives no
 shell: a git gate) are left. On WSL, whose interop runs `wsl.exe -u root`
 for any login, only the sudo logins are made; the rest are `withheld`. Then each login is read back (`id -nG`,
@@ -1975,11 +2619,48 @@ or a sudo login that sudo does not let run all, stops the run (`AI-LOGINS STOP <
 nothing. A login of a name the list no longer has is left as it is and named `stale`. One line per machine:
 
 ```
-AI-LOGINS <machine> logins=<names> sudo=<names> withheld=<names (WSL: interop is root)|-> pq-keys=<yes|no (...)> stale=<names|-> removed=<name-key-from-login,...|->
+AI-LOGINS <machine> logins=<names> sudo=<names> withheld=<names (WSL: interop is root)|-> pq-keys=<yes|no (...)> stale=<names|-> git=<login>=<address> <state>... removed=<name-key-from-login,...|->
 ```
 
 `pq-keys` is whether the running sshd (nova-sshd where `openssh` switched the machine, else the distro's) takes a
 post-quantum user key; `no` names the run that changes it (`nova-fleet openssh -- -l <machine>`).
+
+A machine in `nova_ai_logins_never` (roles/ai-logins/defaults/main.yml, by inventory name; default `[virtualgo]`, a
+managed infra host serving the Virtual Go game backend) never carries an AI's login: the play makes no login, no
+`nova-ai` group and no drop-in there, and before anything is written it reads whether a login of `nova_ai_logins`, a
+login whose comment is `nova-fleet ai-logins` or a `/etc/sudoers.d/90-nova-ai-*` drop-in is there. One found fails the
+run naming each, and none is removed (the admin decides: `userdel -r <login>`, `rm <drop-in>`, or take the machine out
+of the list):
+
+```
+AI-LOGINS NEVER <machine>: present login alice, /etc/sudoers.d/90-nova-ai-alice; this machine is in nova_ai_logins_never, where no AI login may exist; nothing was removed: ...
+```
+
+The AI keys in other logins and every key on record (below) are held there as on any machine. Its line is:
+
+```
+AI-LOGINS <machine> NEVER none present kept=<names|-> removed=<name-key-from-login,...|-> unrecorded=<n>
+```
+
+A login its owner keeps on such a machine by hand is named in `nova_ai_logins_never_kept` (`{virtualgo: [stella]}`):
+that login and its own `90-nova-ai-<name>` drop-in fail nothing and are named `kept=`; the play never makes, changes or
+removes them, and its `authorized_keys` is still held to `nova_authorized_keys` (the play writes nothing there, so
+the audit is the only reader: list the login's keys under its name, `stella: [...]`). Any other login of
+the list, of the play's comment or drop-in there still fails the run.
+
+`--check` reads the logins there are and compares the home, `~/.ssh` and `authorized_keys` of each AI login that is
+there already, so a key the vars no longer name shows as a diff before a run rewrites it; a login `--check` would only
+make is not compared (it has nothing yet).
+
+| Variable | Default | |
+|---|---|---|
+| `nova_ai_logins` | `[]` (refused) | the AIs, from the vars file |
+| `nova_ai_logins_never` | `[virtualgo, uptime]` | machines on which no AI login may exist; `-e '{"nova_ai_logins_never": [...]}'` replaces the list |
+| `nova_ai_logins_never_kept` | `{}` | a machine of `nova_ai_logins_never` -> the AI logins kept there by hand (named `kept=`, never made or removed) |
+| `nova_ai_logins_comment` | `nova-fleet ai-logins` | the logins' comment: how a run knows the logins it made |
+| `nova_ai_logins_sudoers` | `/etc/sudoers.d/90-nova-ai-` | a sudo login's drop-in, `<prefix><name>` |
+| `nova_authorized_keys` | `{}` | every other login's keys on record (below) |
+| `nova_authorized_keys_exclusive` | `false` | remove an unrecorded key instead of failing on it |
 
 ```
 nova-fleet ai-logins --check --diff -- -e @ai-logins.vars.yml
@@ -2006,7 +2687,7 @@ machine's admin login (`nova_admin_login`, root or another; "The admin login"); 
 (`from="127.0.0.1,::1"`, comment `nova-localhost@<machine>`, github-runners); and a line with a forced command. Every
 other key fails the run, after the play's writes, naming each (`AI-LOGINS UNRECORDED <machine>: <login> <file> <type>
 <comment>; ...`). With `-e nova_authorized_keys_exclusive=true` each is removed by its exact key instead
-(`ansible.posix.authorized_key`, `state: absent`; `--check` lists them as `would-remove=`), but only from a login the
+(`home-file.sh keys absent`, as the login, any type; `--check` lists them as `would-remove=`), but only from a login the
 map lists (a login it does not list is never pruned: nothing says what it should hold, so its keys stay named), and
 never from a login the plays log in as while the control node's key is not in its file (the plays reach it some other
 way). The receipt adds `unrecorded=<n>` and, when exclusive, `pruned=<logins>`.
@@ -2335,13 +3016,14 @@ database nova` and rolls back. Upgrading a store made by v1 to the v2 tables is 
 | `nova_pg_allow_cidr` | `100.64.0.0/10` | the range tailscale assigns |
 | `nova_pg_dir` | `/var/lib/nova-pg` | passwords and dumps |
 | `nova_pg_brew_data`, `nova_pg_brew_bin`, `nova_pg_brew_socket` | `/opt/homebrew/var/postgresql@<version>`, its `bin`, `/tmp` | macOS: the Homebrew cluster, its tools and its socket directory |
+| `nova_pg_brew_label`, `nova_pg_guard_every` | `sh.brew.postgresql@<version>`, `10` | macOS: Homebrew's launchd job for the cluster, and the seconds between the stale-lock guard's looks |
 | `nova_pg_loopback_trust` | `[nova_read]` | macOS: roles let in on loopback to `nova_pg_db` with no password |
 | `nova_pg_loopback_proof` | `{nova_config: NOVA_PG_PASSWORD, nova_sprint: NOVA_SPRINT_PG_PASSWORD}` | macOS: roles proven on loopback after the reload, each with the environment variable holding its password |
 | `nova_pg_dump_on_calendar`, `nova_pg_dump_keep_days` | `*-*-* 03:15:00 UTC`, `14` | |
 | `nova_pg_roles` | nova-config's three | each `{role, schema, secret, seats}`: the role, the schema it owns (`""` none), the nova-secrets name its password is sealed as (`""` none), the seats that name is granted to; optional `flags`, `want` (default `LOGIN NOCREATEDB NOCREATEROLE`, `t\|f\|f`). A name that is not a plain identifier, or one given twice, stops the run first |
 
-**On macOS** the role manages a Homebrew cluster's `pg_hba.conf` and `pg_ident.conf` and nothing else
-(`roles/postgres/tasks/darwin.yml`; the data directory `nova_pg_brew_data`, by default
+**On macOS** the role manages a Homebrew cluster's `pg_hba.conf` and `pg_ident.conf`, and the stale-lock guard below,
+and nothing else (`roles/postgres/tasks/darwin.yml`, `darwin-guard.yml`; the data directory `nova_pg_brew_data`, by default
 `/opt/homebrew/var/postgresql@<version>`). Over the socket every connection is `peer` through the map `nova`: an OS
 login is the role of its own name, and the cluster's owner (a superuser already) may be any role. On loopback a password
 (`scram-sha-256`), but for the roles `nova_pg_loopback_trust` names (default `nova_read`, the read role, which has no
@@ -2362,10 +3044,72 @@ nova-secrets exec --only NOVA_PG_PASSWORD,NOVA_SPRINT_PG_PASSWORD -- nova-fleet 
 nova-secrets exec --only NOVA_PG_PASSWORD,NOVA_SPRINT_PG_PASSWORD -- nova-fleet postgres -- -l <mac>
 ```
 
+A power cut leaves the cluster's lock file, `postmaster.pid`. When macOS gives the pid in it to another program after
+the reboot, PostgreSQL exits 1 (`lock file "postmaster.pid" already exists`), and Homebrew's launchd job restarts it
+only after a crash. The guard `com.nova.postgres-guard`, a LaunchAgent of the cluster's owner, looks at login and every
+`nova_pg_guard_every` seconds. It acts only when the lock was written before this boot and no postgres runs on the data
+directory: it renames the lock to `postmaster.pid.stale-<time>-<pid>`, never deletes it, and starts the job
+`nova_pg_brew_label` with `launchctl kickstart`. A clean stop leaves no lock, so a database stopped on purpose stays
+stopped. Homebrew's own plist is never written. What it did is in `~/.local/state/nova/services/postgres-guard.log`. A
+cluster `brew services` does not run as its owner gets no guard, and the run says so. One line: `PG <machine> stale-lock
+guard set|WOULD-SET|as declared starts=<job> every=<n>s`. To remove it: `launchctl bootout
+gui/<uid>/com.nova.postgres-guard`, then delete its plist from `~/Library/LaunchAgents`.
+
 **Check.** `PG OK <machine> version=18 db=nova listen=<100.x>:5432 roles=3 timer=enabled changed=nothing` and `PG
 REACH from=control`; a run with a gap ends `PG FAIL` with what is wrong. **Rollback.** `systemctl disable --now
 nova-pg-dump.timer`; remove `conf.d/nova.conf`, restore `pg_hba.conf` and restart the cluster. The database, the
 roles and the dumps are left.
+
+## crash-postgres
+
+The production database of foundation's crash backend (foundation `docs/design/crash-storage.md`, sections 2.1 and
+7.1): a self-run PostgreSQL on a machine of its own, reached over the tailnet only, in the shape of `postgres`. It runs
+only on the machines it is given; with neither variable it matches no host.
+
+- **The database machines** (`-e nova_crash_db_hosts=<machines>`): `postgresql-<nova_crash_pg_version>` and pgBackRest
+  from `postgres`'s source rules. `conf.d/nova-crash.conf`: the machine's two tailnet addresses only, TLS 1.3 only
+  (`ssl_groups` puts the ML-KEM hybrid `X25519MLKEM768` first), a server certificate from the machine's own CA (ECDSA
+  P-384, both made on the machine, the certificate for its tailnet name and addresses, renewed 30 days before its end),
+  `wal_level = replica`, `archive_mode = on` with pgBackRest's `archive_command` and `archive_timeout = 60s`, memory
+  from the machine's RAM. `pg_hba.conf`: postgres over the socket by peer; every connection without TLS rejected;
+  `hostssl` from the tailnet's ranges per login role into the one database by `scram-sha-256`; everything else
+  rejected. The roles of `nova_crash_pg_roles`: `crash_owner` (owns the database, never logs in), `crash_migrate` and
+  `crash_maint` (its members), `crash_ingest`, `crash_web_read`, `crash_web_control`, `crash_export`; each login role's
+  password is made once on the machine and proven over TLS. `CONNECT` on the database is the login roles' only; the
+  grants on tables are the schema's numbered migration, never this play's. pgBackRest writes over SFTP to the
+  repository the variables name, encrypted (`aes-256-cbc`, the passphrase made once on the machine), the repository's
+  host keys given and checked strictly (never learnt); the stanza is made once, `pgbackrest check` proves the archive,
+  and `nova-crash-pg-backup.timer` takes a full backup nightly (14 kept, with the WAL to restore to any point in them),
+  stamping database `nova_canary` first. A repository login that does not take the machine's key yet stops the run by
+  name and prints the key to authorize.
+- **The restore-test machines** (`-e nova_crash_restore_hosts=<machines>`): the same major's server binaries (no
+  cluster made), pgBackRest, a login of its own (`crashrestore`: no shell, no password, no sudo), its key for the
+  repository's read-only login, and `nova-crash-restore-test.timer`: nightly, the latest full backup is restored into a
+  throwaway cluster on a unix socket in a fresh directory, recovery must end, the canary must be the backup's own stamp
+  and no older than 26 hours, every table of every database must read, `crashstore migrate --check` runs where
+  crashstore is installed, and the directory is removed. The outcome is `/var/lib/nova-crash-restore/status.json` and
+  `RESTORE-TEST OK|FAIL` in the journal. With `nova_crash_restore_push_url` (a Gatus base URL) the play writes
+  `push.conf` and `push.header` beside it (root:crashrestore 0640; the token is the control node's
+  `nova_crash_restore_push_token_env`, default `CRASH_RESTORE_PUSH_TOKEN`, a random value minted into nova-secrets, never on a command
+  line) and each result is pushed to the Gatus external endpoint `nova_crash_restore_push_endpoint` (default
+  `crash_restore-test`) as `security-check` pushes its own: `success=true`, or `success=false` with the cause. Give the
+  endpoint a heartbeat of a little over a day, so a night the test never ran reads red too. No URL leaves the push files as
+  they are (`push=unchanged`); `-e nova_crash_restore_push_remove=true` removes them. A run starts the test once.
+- **The proof** (control node): each login role connects to the machine's tailnet name with `sslmode=verify-full`
+  against the CA and gets TLS 1.3; `sslmode=disable` is refused by `pg_hba`; nothing answers on the public address.
+
+With `nova_seal_store`, `nova_seal_seat` and `nova_seal_key`, each login role's password (`CRASH_PG_<ROLE>_PASSWORD`),
+the CA certificate (`CRASH_PG_CA_CERT_BASE64`, the PEM file base64-encoded on one line) and the cipher's passphrase (`CRASH_PG_BACKUP_CIPHER_PASS`) are sealed into
+that seat; none is ever shown.
+
+```
+nova-fleet crash-postgres --check -- -e @<vars file> -e nova_crash_db_hosts=<db> -e nova_crash_restore_hosts=<host>
+nova-fleet crash-postgres -- -e @<vars file> -e nova_crash_db_hosts=<db> -e nova_crash_restore_hosts=<host> \
+  -e nova_seal_store=<store> -e nova_seal_seat=<seat> -e nova_seal_key=<key>
+```
+
+The tailnet policy gives the database machine `tag:crash-db` beside `tag:infra` and opens its port 5432 to the control
+node alone; the crash binaries' hosts get their own tag and grant when they are deployed.
 
 ## secrets-refresh
 
@@ -2451,12 +3195,65 @@ cache trim and the reserve capacity below.
   holds the Go build cache to `nova_health_disk_clean_gocache_max_gb` (20), oldest files first, the age stepping down from
   a day to `nova_health_disk_clean_pressed_min` and never below it: Go refreshes an entry it uses only past an hour, so a younger
   file may belong to a running build. A cache still over the cap there stays and says `CLEAN-OVER-CAP` at priority warning. A Go build cache anywhere under `nova_health_disk_clean_cache_roots` (`/var/tmp`, the home; found by Go's `trim.txt` and README, whatever the folder is called) loses its files unchanged for the same age. `DISK-WARN` is at 85% used (under 15% free).
+- `nova-disk-guard` every hour from `nova-disk-guard.timer`, as root, over every login (the clean above takes only its
+  own login's; 2026-12-22: AI logins' `/tmp` never aged, a 61G tmpfs on vision at 96%). Each section says one line per act
+  (`CLEAN`, `WOULD`, `KEEP-HELD`, `KEEP-BUSY`, `CLEAN-FAIL`) and a `GUARD-DONE` line, in the journal (`-t nova-disk-guard`).
+  A removal is done as the entry's owner (`setpriv`, no groups), never as root for another's tree: the entry is renamed
+  beside itself, looked at again (a process in it now: put back, `KEEP-HELD`), then removed.
+  - Scratch: a top-level entry of `/tmp` (2 days) or `/var/tmp` (14 days), whoever owns it, goes whole once nothing under it
+    changed (ctime). Kept: a `.keep` file at its top, a socket or FIFO under it, a mount, a symlink, any process working
+    in it, running from it, mapping it or holding a file of it open, and a name in `nova_health_disk_guard_never` (`tmp.conf`'s
+    `x` names, podman's run dirs and the work clean's fences, `emma-*`, `stella-*`, ...). Nothing owned by a login in
+    `nova_health_disk_guard_never_owners` (`glenn`, the person's own) is removed or cleaned by any section. This is the only age rule there:
+    `tmp.conf` leaves both unaged, since systemd-tmpfiles ages file by file into live trees. On a machine in
+    `nova_health_tmp_hold_hosts` the 2-day `/tmp` line is held: `tmp.conf` keeps the stock 10-day `/tmp` line and the guard
+    leaves `/tmp` alone (the per-login clean above runs there as before: its own entries, never a git repository);
+    `/var/tmp` is the guard's everywhere.
+  - ccache: every cache in a home (`~/.ccache`, or one holding `ccache.conf` or `0/stats` under `~/.cache`) gets `ccache -c`
+    as its owner with no `CCACHE_*` of anyone else's, so its own `max_size` holds (a job's larger `CCACHE_MAXSIZE` took one
+    to 17G of 5G).
+  - Runners: each GitHub runner of the machine with no job (no `Runner.Worker` of its `bin/`, nothing in its `_work`): each
+    thing in a workspace `_work/<repo>/` but its build trees unchanged 2 days, each child of `_work/<repo>/{v1,v2,fleet}-build`
+    unchanged 7 days, each of
+    `_work/_tool/*` and `_work/_actions/*` unchanged 14 days, a `_diag` file unchanged 7 days; a runner login of its own
+    (not the fleet login), while none of its runners has a job, its `~/.cache/*` and the `~/.rust-homes/*` of runners no
+    longer on the machine, unchanged 14 days. Forgejo runners are not judged.
+  - Alert: `/` or `/tmp` at `nova_health_disk_guard_warn_pct` (85) used: a `DISK-TOP` line at priority warning naming the
+    five largest directories (to depth 3 under `/`, 1 under any other mount) and their owners, in the journal, and in the
+    health run's output as `DISK-WARN-TOP`, which health-watch puts on the bus with its other `DISK-WARN` lines. The owning
+    AI is not messaged: a machine holds no bus login. At
+    `nova_health_disk_guard_hold_pct` (90) it holds the machine out of new CI work until every mount is under 85% again: the
+    health run takes `nova_health_disk_hold_labels` (`nexus-pr`, `nexus-pr-large`) off each of its GitHub runners whose
+    record gives one (`gh` on the control node, only with `GH_TOKEN` in its environment, and under `--check` only with
+    `-e nova_health_disk_hold_in_check=true`; else `WOULD-HOLD-LABELS`), keeping them first in
+    `/var/lib/nova-fleet/runner/disk-off/<runner>`, and puts back the first run after what the record still gives.
+  - Weekly, `nova-disk-guard-images.timer`: `podman image prune -a --filter until=168h` as `nova` and as each runner login
+    with a store (its runner unit's `XDG_RUNTIME_DIR`; a runner login only while none of its runners has a job), docker's
+    too where its daemon answers: images made over 7 days ago that no container, running or stopped, uses at that moment
+    (podman keeps no last-use time). An AI's own store is not touched.
+  - `-e nova_health_disk_guard_dry=true` runs the play's own copy with `DISK_GUARD_DRY=1` (under `--check` too) and prints
+    every `WOULD` line; nothing is removed.
+- `nova-devnull-guard` every minute from `nova-devnull-guard.timer`, as root, on every Linux machine (the managed group too):
+  /dev/null must be the character device 1,3, root:root 0666. A wrong owner or mode is put back; anything else at the path
+  (missing, or a regular file) is replaced by a new node renamed over it; a directory or link is a `DEVNULL-FAIL` left for a
+  person. It reads numbers (mode bits, device, uid:gid), never stat's words, and only says so in a user namespace. Each repair
+  is a `DEVNULL-HEALED` line at priority warning (`journalctl -t nova-devnull-guard`), kept in
+  `/var/lib/nova-devnull-guard/last-heal`: a run that finds /dev/null wrong, or a heal within
+  `nova_health_devnull_window_min` (120), fails by name, so health-watch reports it. git-robot, 2026-12-22 17:09Z: a root
+  `cp -p <forgejo.db> /dev/null` gave it forgejo:forgejo 0644, and every git-over-ssh failed until it was put back by hand.
+  `nova_health_devnull_guard` (`true`) turns it off.
+- The managed group (health.yml's second play, `roles/health/tasks/managed.yml`) gets the journal cap
+  (`nova_health_managed_journal_max_use`, 2G), the /dev/null guard and, where `/var/www/virtualgo-sites` is, `nova-sites-keep`'s proposal: the
+  builds a symlink in `/var/www` points at (the live site, the alias rollback target) and the two newest others are kept,
+  every other is a `WOULD` line. Nothing is removed there.
 
 ```
 nova-fleet health --check --diff
 nova-fleet health
 journalctl -t nova-disk-report --since -1d        # the disk lines
 journalctl -t nova-disk-clean --since -1d         # what the clean removed
+journalctl -t nova-disk-guard --since -1d         # what the guard removed, DISK-TOP, DISK-HOLD
+nova-fleet health --check -- -e nova_health_disk_guard_dry=true   # every WOULD line now
 cat ~/Library/Logs/nova-go-cache-clean.log         # a Mac: what the trim removed
 ```
 
@@ -2490,6 +3287,18 @@ admin's, by name. The whole fleet's housekeeping and cost in one place, changing
 ```
 nova-secrets exec --only NOVA_PG_PASSWORD,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- nova-fleet health -- --check --tags housekeeping
 ```
+
+The bus, also once on the control node and read only (`roles/health/tasks/bus.yml`, tags `housekeeping` and `bus`):
+`nova-bus dropped --since <nova_health_bus_dropped_window>` (2h) with the environment's `NOVA_BUS_REDIS`,
+`NOVA_BUS_USER` and `NOVA_BUS_PASSWORD`, which lists the entries nova-bus hooks dropped unread (cmd/nova-bus/README.md,
+"Delivery": an entry the Nexus server refuses, which once deafened its inbox for good). A `BUS-DROPPED name=<inbox>
+id=<id> <bad>` line for each, re-derived to that shape, and `BUS dropped=<n> window=<w>`; without `NOVA_BUS_REDIS`, or
+a read that fails, `BUS dropped=?` with the reason, and nothing fails. Any drop names a reason on the summary below,
+`HEALTH FAIL <nova_health_bus_host>: bus entries dropped: <n> in the last <w> (run: nova-bus dropped)`
+(`nova_health_bus_host` is the `services` group's first machine, the bus's Redis), and then fails the run with that
+line as its last task (`bus_page.yml`), so health-watch pages on it while the drop is in the window. A read that ran
+and failed pages the same way, `the bus was not read (run: nova-bus dropped)`: a watch that cannot see drops says so.
+The window is a Go duration (`2h`, `90m`).
 
 The fleet page's health column (`nova-config dash --health <file>`): with `nova_health_summary_host` and
 `nova_health_summary_path` both set, a whole run (no `--tags` and no `--limit`, so a part of the fleet never replaces
@@ -2533,6 +3342,19 @@ tail /Library/Logs/nova-files-watch.log            # a Mac: who held the files
 | `nova_health_disk_report`, `nova_health_disk_warn_pct`, `nova_health_disk_on_calendar` | `true`, `80`, every 6 hours | |
 | `nova_health_disk_clean`, `nova_health_disk_clean_dirs`, `nova_health_disk_clean_caches` | `true`, `/tmp`, `~/.cache/go-build` | |
 | `nova_health_disk_clean_age_min`, `nova_health_disk_clean_pressed_min`, `nova_health_disk_clean_on_calendar` | `2880`, `360`, hourly | minutes |
+| `nova_health_tmp_age` | `true` | `/etc/tmpfiles.d/tmp.conf` (`roles/health/templates/tmp.conf.j2`) over systemd's own, with the disk guard only: `/tmp` and `/var/tmp` made with their modes and aged by nothing there (the guard ages them); on a machine in `nova_health_tmp_hold_hosts`, `/tmp` keeps the stock 10 days. The `x` lines never age. `--tags tmp-age` applies it and the guard alone; `false` (or the guard off) removes it and the stock rule applies |
+| `nova_health_disk_guard`, `nova_health_disk_guard_on_calendar` | `true`, hourly | the disk guard; `false` turns it off and puts the stock tmpfiles rule back |
+| `nova_health_disk_guard_tmp_age_min`, `nova_health_disk_guard_var_tmp_age_min` | `2880`, `20160` | minutes: every login's `/tmp` and `/var/tmp` entries |
+| `nova_health_tmp_hold_hosts` | `[amd-1, amd-2, amd-3, intel]` | machines whose 2-day `/tmp` line is held: the stock 10-day tmpfiles line there, no guard sweep of `/tmp` |
+| `nova_health_disk_guard_never` | `tmp.conf`'s `x` names, podman's run dirs, `nova_health_disk_clean_work_never` | top-level names in `/tmp` and `/var/tmp` never aged |
+| `nova_health_disk_guard_never_owners` | `[glenn]` | logins whose files the guard never removes or cleans (hulk's and vision's September buildah and nwd* dirs are his) |
+| `nova_health_disk_guard_ccache`, `nova_health_disk_guard_runners` | `true`, `true` | the ccache and runner sections |
+| `nova_health_disk_guard_work_age_min`, `_build_age_min`, `_cache_age_min`, `_diag_age_min`, `_build_dirs` | `2880`, `10080`, `20160`, `10080`, `[v1-build, v2-build, fleet-build]` | an idle runner's workspaces, build trees, tool and login caches, logs |
+| `nova_health_disk_guard_warn_pct`, `nova_health_disk_guard_hold_pct`, `nova_health_disk_guard_top`, `nova_health_disk_guard_mounts` | `85`, `90`, `5`, `[/, /tmp]` | `DISK-TOP` and the CI hold |
+| `nova_health_disk_hold_labels`, `nova_health_disk_hold_state_dir`, `nova_health_disk_hold_in_check` | `[nexus-pr, nexus-pr-large]`, `/var/lib/nova-fleet/runner/disk-off`, `false` | labels taken off a held machine's runners, where they are kept, and whether a `--check` run (health-watch) may act with `GH_TOKEN` |
+| `nova_health_disk_guard_images`, `_images_on_calendar`, `_image_age_h`, `_image_logins` | `true`, weekly, `168`, `[nova]` | the weekly image prune, per runner login and these |
+| `nova_health_journal_max_use_hosts`, `nova_health_managed_journal_max_use` | `{hetzner-2: 2G, hetzner-3: 2G}`, `2G` | the journal cap per machine over `nova_health_journal_max_use`, and on the managed group |
+| `nova_health_sites_dir`, `nova_health_sites_links`, `nova_health_sites_keep_newest` | `/var/www/virtualgo-sites`, `/var/www`, `2` | the site builds' proposal on a managed box |
 | `nova_health_files_watch`, `nova_health_files_watch_interval`, `nova_health_files_watch_max`, `nova_health_files_watch_top` | `true`, `10`, `50000`, `10` | a Mac; seconds, open files, processes |
 | `nova_health_housekeeping_status` | `~/.nexus/server/housekeeping.status` | the HOUSEKEEPING line's file; empty: not read |
 | `nova_health_summary_host`, `nova_health_summary_path` | empty, empty | where a whole run writes its per-machine summary for `nova-config dash --health`; either empty: none is written |
@@ -2653,6 +3475,79 @@ tailnet=<interface> dry=False watchdog=<interval> device=yes panic=<n> oops=<n> 
 `/etc/systemd/system.conf.d/90-nova-watchdog.conf` (then `systemctl daemon-reexec`) and
 `/etc/sysctl.d/91-nova-lockup.conf`.
 
+## security-check
+
+An hourly, read-only check of each Linux machine's ssh keys, sshd, logins, public listeners and firewall, which fails
+by name: no person has to remember to look. The play installs `/usr/local/sbin/nova-security-check`, its expected
+values `/etc/nova-security/expected.conf` (from `nova_security_check_expect`) and `nova-security-check.timer`
+(`OnCalendar=hourly`, `RandomizedDelaySec` `nova_security_check_delay`, `Persistent`), runs the check once through
+`nova-security-check.service` and prints
+
+```
+SECURITY-CHECK <machine> status=<green|red> findings=<n> at=<time> push=<on|unchanged|removed>
+```
+
+A red machine then fails the play with each finding, and so does a run whose unit exited non-zero (`SECURITY-CHECK RED host=<machine>: <check>: <detail> | ...`).
+A machine that is not Linux prints `SECURITY-CHECK SKIPPED`. The check changes nothing on the machine but
+`/var/lib/nova-security/status.json`, and the play writes only its own files: it never touches an authorized_keys
+file, an sshd config, a login or a firewall rule. Each finding is red:
+
+| Check | Red when |
+|---|---|
+| `keys` | a line of an authorized_keys file has a key type not in `nova_security_check_pq_types` (default: the post-quantum types `sshd` adds, in both spellings), or no type the check can read; or the file is a symlink, FIFO or anything but a regular file (never opened, so a planted FIFO cannot hang the check). The files: each passwd login's `~/.ssh/authorized_keys` and `authorized_keys2`, the main sshd's `AuthorizedKeysFile` as it applies to that login (its Match blocks included; a login with no home keeps its absolute, non-`%h` paths), and `nova_security_check_key_files`. A finding names the file, line, type and comment, never the key. |
+| `sshd` | no unit of `nova_security_check_main_sshd` is active (or its `.socket`); its ExecStart binary or `-f` config is missing; `sshd -t` fails; `sshd -T -C user=<login>,host=<machine>,addr=127.0.0.1` sets an `AuthorizedKeysCommand` for any login; or root's does not list each of `nova_security_check_sshd_accepts` in `pubkeyacceptedalgorithms`, so a client offering that type cannot log in; or a Match block, in the config or a file it Includes (or an Include inside a Match), sets `AuthorizedKeysFile`, `AuthorizedKeysCommand`, `PubkeyAcceptedAlgorithms`, `AuthorizedPrincipalsFile`, `AuthorizedPrincipalsCommand` or `TrustedUserCAKeys`, since `-C` sees one arrival only |
+| `recovery` | no unit of `nova_security_check_recovery_units` is active, nothing listens on tcp `nova_security_check_recovery_port`, a connection to it gets no `SSH-2.0-` banner, a host key its `sshd -T` names is missing, or the recovery sshd fails `-t -f`: `nova_security_check_recovery_test` (`<binary> <config>`, default recovery-sshd's build and config), or, set empty, the ExecStart of the active unit's service (`<name>@.service` for a socket, whose port systemd holds even when the sshd behind it is broken). An entry may set its own `recovery_units` (`[]` for a machine without a recovery sshd), `recovery_test` and `recovery_port` (a WSL machine's, from `nova_recovery_ports`). |
+| `logins` | a login with uid at least `nova_security_check_min_uid` (65534 aside) and a shell is not in the entry's `logins`; a login other than root has uid 0; `/etc/sudoers` does not have the entry's `sudoers_main` SHA-256; a file of `/etc/sudoers.d` (README aside) is not in the entry's `sudoers` or not its SHA-256 there; a member of the group `sudo`, `admin` or `wheel` is not in the entry's `sudo_members` (`<group>:<login>`) |
+| `public` | a tcp or udp socket listens on an address that is not loopback (127/8, ::1, or any address on the `lo` interface, such as WSL's DNS tunnel 10.255.255.254), link-local or the tailnet's (100.64.0.0/10, fd7a:115c:a1e0::/48, or bound to tailscale0) and its `<port>/<proto>` is not in the entry's `public`, nor a daemon of the entry's `public_procs` (`{name: <process>/<proto>, exe: <path>}`, for a daemon whose ports are random, such as tailscaled's udp): every pid behind the socket must run that executable (`/proc/<pid>/exe`), owned by root and writable by no one else, as root, since a process name alone can be set by anyone. An entry with `public_judged_by: <machine>` (a WSL guest distro) reads no listener: the WSL2 distros of one Windows run in one VM with one socket table, so each sees the other's sockets without their processes, and `<machine>`'s check judges every socket of both |
+| `firewall` | the entry's `firewall` is `ufw` and ufw is inactive or does not deny incoming by default, `nft` and no input chain has policy drop, or `wsl` (a WSL distro whose tailnet node is Windows's) and the table `inet nova_wsl_input` of `tailscale.yml` (firewall-wsl.yml) is not loaded or has no input chain with policy drop (`none` checks nothing) |
+| `windows` | (an entry with `windows:`, a WSL distro with interop) Windows, read through interop's PowerShell (`nova_security_check_windows_powershell`, one `-EncodedCommand` script that only reads): a firewall profile (Domain, Private, Public) is off or does not block inbound by default; the Hyper-V firewall of WSL's VM creator (`nova_security_check_windows_vmcreator`) is off or does not block inbound; its rule `nova-wsl-tailnet` is missing, not an enabled allow, or admits other ranges than `nova_security_check_tailnet_cidrs`; the enabled inbound allow rules of the Hyper-V firewall (what may reach WSL) differ from `windows.hyperv_allow_count` and `windows.hyperv_allow_sha256` (the SHA-256 of their sorted `name\|protocol\|localports\|remoteaddresses\|vmcreator` lines, joined by newlines); Windows OpenSSH's `sshd` is not stopped and disabled; or PowerShell gives no complete answer. A `C:\ProgramData\ssh\administrators_authorized_keys` file is a `keys` finding (Win32-OpenSSH takes no post-quantum key). A guest distro with interop off has none of this: its host distro's entry reads the one Windows |
+| `config` | the expected values are missing or hold an unknown line |
+| `push` | a push to Gatus (below) failed: the run is red, so the status file never says green for a run Gatus did not hear |
+
+Each machine needs an entry in `nova_security_check_expect`, given in a vars file; a machine without one stops the
+play by name:
+
+```yaml
+nova_security_check_expect:
+  bench-1:
+    logins: [alice]
+    sudoers: { 90-alice: <sha256 of the file> }
+    sudoers_main: <sha256 of /etc/sudoers>
+    sudo_members: ["sudo:alice"]
+    public: [41641/udp, 68/udp, 22/tcp]
+    firewall: ufw
+  wsl-1:              # a WSL distro whose tailnet node is Windows's (interop on)
+    ...
+    public: [22/tcp, 2022/tcp]   # its own sshd and its guest's (one socket table)
+    firewall: wsl
+    windows: { hyperv_allow_count: 117, hyperv_allow_sha256: <sha256> }
+    recovery_port: 2023
+  wsl-1-ci:           # its guest distro (interop off)
+    ...
+    public_judged_by: wsl-1
+    firewall: none
+    recovery_port: 2024
+```
+
+With `nova_security_check_push_url` (a Gatus base URL) each run also posts its result to the Gatus external endpoint
+`nova_security_check_push_endpoint` (default `security_<machine>`): `success=true`, or `success=false` with the count
+and first findings. Give the endpoint a heartbeat of about two runs, so a machine that stops checking reads red too. Each
+machine gets its own token, `sha256("<key>:<machine>")` from the control node's `nova_security_check_push_key_env`
+(default `NOVA_SECURITY_CHECK_PUSH_KEY`), in `/etc/nova-security/push.header` (root 0600, handed to curl as a header
+file, so it is on no command line); the Gatus side derives the same, and one machine cannot push for another. A
+failed push is a `push` finding. A run with no `nova_security_check_push_url` (empty, or not given) leaves a machine's
+`push.conf` and `push.header` as they are (`push=unchanged`), so a run that cannot hand over the key does not stop that
+machine's pushes; `-e nova_security_check_push_remove=true` with no URL removes both (`push=removed`).
+
+```
+nova-fleet security-check --check -- -e @<vars file> -l bench-1
+nova-secrets exec --only NOVA_SECURITY_CHECK_PUSH_KEY -- nova-fleet security-check -- -e @<vars file>
+```
+
+On a machine, `systemctl start nova-security-check.service` runs the check now (the unit fails when the machine is
+red) and `cat /var/lib/nova-security/status.json` reads the last result:
+`{"host":...,"checked_at":...,"epoch":...,"status":"green|red","findings":[{"check":...,"detail":...}]}`.
+
 ## audit
 
 What a Linux bench or runner needs for the fleet's CI work is one file, `runner-requirements.tsv`, one requirement per
@@ -2730,7 +3625,7 @@ Debian and Ubuntu the compilers, assemblers and build systems (`build-essential`
 zlib, OpenGL), a Linux desktop window's build (Wayland, xkbcommon, libdecor and fontconfig's headers, and
 `fonts-dejavu-core` for its headless screenshots' text), headless Vulkan for a render build's offscreen tests (`libvulkan1`, the
 loader, and `mesa-vulkan-drivers`, Lavapipe's CPU device), the runtimes (`golang-go`, `dotnet-sdk-10.0`, Mono, a Java runtime, `opam`, Python's pip and venv),
-the analysers and provers (`cppcheck`, `valgrind`, `cbmc`, `cadical`, `z3`, `gappa`, `sollya`), the store clients
+the analysers and provers (`cppcheck`, `valgrind`, `cbmc`, `cadical`, `gappa`, `sollya`; Z3 is `sdk-toolchain`'s pin), the store clients
 (`postgresql-client-18`, `redis-tools`, `redis-server`, `sqlite3`), containers, VMs and emulation (`podman`, `bubblewrap`, `virtme-ng`,
 `qemu-system-x86`, `qemu-user`, `qemu-system-s390x` with the s390x cross compilers, and the s390x libraries a
 big-endian build links, `libsodium-dev:s390x`, `libbpf-dev:s390x`, `libxdp-dev:s390x` and `libstdc++6:s390x`, from the
@@ -2763,7 +3658,7 @@ one). A list without the `:s390x` packages goes with the architecture off, `-e '
 | `nova_runner_vm_kernel_dir` | `<home>/vm-kernels` | where the copies go, as `vmlinuz-<version>` |
 | `nova_runner_gpu_hosts` | `[]` | Debian/Ubuntu: the hosts whose login (the fleet login) joins `render`, the group the GPU's render node `/dev/dri/renderD*` is open to, so Vulkan finds the GPU and not only lavapipe; a named host with no `render` group is refused |
 | `nova_xcode_platforms` | `[iOS]` | macOS, read by the `sdk-toolchain` play: the Xcode simulator platforms whose general runtime is downloaded by `xcodebuild -downloadPlatform <name>` at background priority, when `xcrun simctl list runtimes` names none (Xcode's own runtime of a beta device family, such as `iOS-27-2-iPhone19-4`, has no iPhone or iPad Pro devices); `WOULD-INSTALL xcodebuild -downloadPlatform <name>` under `--check`; a Mac without Xcode is named and skipped; an empty list skips it |
-| `nova_runner_packages_absent` | `{debian: [ansible, ansible-core]}` | per OS as `nova_runner_packages`: packages removed where dpkg has them (`apt remove`: no purge, no autoremove; `WOULD-REMOVE` under `--check`), for one that came on outside the list and must not stay. A runner's own `ansible-playbook` makes its functional tier run the play tests that skip on every other runner |
+| `nova_runner_packages_absent` | `{debian: [ansible, ansible-core, prometheus-node-exporter, prometheus-node-exporter-collectors, elixir, erlang-nox, erlang-base, z3]}` | per OS as `nova_runner_packages`: packages removed where dpkg has them (`apt remove`: no purge, no autoremove, but apt takes what depends on a named one with it; `WOULD-REMOVE` under `--check`), for one that came on outside the list and must not stay. A runner's own `ansible-playbook` makes its functional tier run the play tests that skip on every other runner; node-exporter (`*:9100`, scraped by nothing) and the distro's Erlang, whose socket-activated epmd listens on `*:4369` (the runners' Erlang and Elixir are `sdk-toolchain`'s), are public listeners the security check refuses. The distro's `z3` (4.13.3, unsound on `fp.to_real`: Z3Prover/z3#9471) goes too, and each login's `~/.why3.conf` (in `/home` and root's) that named `/usr/bin/z3` has its provers detected again as that login with `/opt/nova/sdk/bin` first (`RUNNER-PACKAGES WHY3-Z3 DETECTED`; `LEFT` where the shared SDK has no why3 and z3 yet). Before that, where `/opt/nova/sdk` is the fleet login's (the shared SDK), every entry under it another login owns (a hand-made SDK's `bin` and `dl`) is handed to the login, which sdk-toolchain, never root, needs to write there, except `emsdk`, which stays as its owner left it (`RUNNER-PACKAGES SDK-OWNER CHOWNED`; `WOULD-CHOWN` under `--check`); run `runner-packages` before `sdk-toolchain` |
 | `nova_runner_tla_jar`, `nova_runner_tla_jar_sha256` | `/opt/tla/tla2tools.jar`; the sha256 of TLA+ tools v1.7.4 (the one `tests/tla/tla2tools.sha256` pins) | Debian/Ubuntu: **TLC's jar**, below; an empty sha256 skips it |
 | `nova_runner_tla_jar_url` | the TLA+ v1.7.4 release's `tla2tools.jar` | where a missing jar is downloaded from |
 | `nova_runner_msan_libcxx_prefix`, `nova_runner_msan_libcxx_sha256` | `/opt/msan-libcxx-`; the llvm-project source sha256 of clang 18.1.3 and 21.1.8 | Debian/Ubuntu x86_64: **The MemorySanitizer libc++**, below; an empty map skips it |
@@ -2855,7 +3750,7 @@ nova-fleet sdk-toolchain -- -l bench
 ```
 
 On x86_64 Linux and WSL: Go, Node, Dart, Erlang/OTP, Elixir, a Temurin JDK, .NET 10 with the .NET 8 SDK and runtime in
-the same directory, golangci-lint, staticcheck, nilaway, wasmtime (the wasm32-wasip1 runner), modernize (gopls v0.23.0's analyzer, prebuilt so a gate runs it offline), ESBMC, SpotBugs with find-sec-bugs, Deno, Jazzer,
+the same directory, golangci-lint, staticcheck, nilaway, wasmtime (the wasm32-wasip1 runner), the pinned Emscripten (`emsdk`: emsdk d7b4130, Emscripten 6.0.13, in place with its cache prebuilt; `. <sdk>/emsdk/env.sh` activates it, and a login that cannot write the cache seeds its own `~/.cache/emscripten-6.0.13`; a root-owned hand-made one with `env.sh` is adopted as it is), modernize (gopls v0.23.0's analyzer, prebuilt so a gate runs it offline), ESBMC, SpotBugs with find-sec-bugs, Deno, Jazzer,
 google-java-format, TypeScript, ESLint, sbcl, Lua, luacheck, StyLua, Luau, moo (built from its tag, the commit it was
 built from in `~/sdk/moo-v<version>/PIN` and, beside the analyzer, `bin/PIN`; and the same tag built with
 `MOO_OVERFLOW_ERRORS=ON`, the CLI only, as `~/sdk/moo-v<version>-checked`, linked as `moo-checked` and named by `MOO_CHECKED`), Goose, Lobster, Squirrel (and a second Squirrel built as sq64 with
@@ -2863,7 +3758,7 @@ built from in `~/sdk/moo-v<version>/PIN` and, beside the analyzer, `bin/PIN`; an
 wheels (`python3.11`, `python3.15`, as `~/sdk/python-<version>`), CRuby 3.4 (the floor) and 4.0 built from source with YJIT
 and psych against a pinned libyaml source, each with RuboCop, Steep and RBS from hash-locked source gems (`ruby3.4`, `ruby4.0`,
 as `~/sdk/ruby-<version>`, named by `RUBY_FLOOR` and `RUBY`), serialize v2.1.1's release tree, the family corpus, as
-`~/sdk/serialize-v2.1.1` (its commit in `PIN`, nothing built or linked), clang-format, LLVM (as `~/sdk/llvm`, not on PATH), cppcheck, AFL++, Frama-C with Alt-Ergo and Why3 in their own opam root (`~/sdk/opam`), MrDocs, FFmpeg (built from
+`~/sdk/serialize-v2.1.1` (its commit in `PIN`, nothing built or linked), clang-format, LLVM (as `~/sdk/llvm`, not on PATH), cppcheck, AFL++, Frama-C with Alt-Ergo and Why3 in their own opam root (`~/sdk/opam`), Z3 5.5.0 (the GitHub release, as `~/sdk/z3-5.5.0`; the distro's 4.13.3 answers unsat on satisfiable `fp.to_real` queries, Z3Prover/z3#9471, and the login's `~/.why3.conf` is detected again where its Why3 lists no Z3 5.5.0), MrDocs, FFmpeg (built from
 its release tarball), KataGo with its networks, a gtp config and `~/sdk/katago/katago.env`, SharpFuzz's command line
 (a wrapper on the SDK's dotnet), TLC's jar (TLA+ tools 1.7.4 as `~/sdk/tla/tla2tools.jar`, where nexus's nightly model
 checks look first: the same file as `runner-packages`' `/opt/tla/tla2tools.jar`, its run probe holding it to the pinned
@@ -3373,6 +4268,7 @@ It runs on every machine whose row's `os` is `darwin` (others end before anythin
 | group `<name>` | `PrimaryGroupID` the uid, `Password *`, `RealName` "AI `<name>`": a private group, never `staff` |
 | user `<name>` | `UniqueID` and `PrimaryGroupID` the uid, `UserShell` `/bin/zsh`, `NFSHomeDirectory` `/Users/<name>`, `IsHidden 1`, `Password *`, no `AuthenticationAuthority`; in no group `admin`, so no sudo |
 | `/Users/<name>` | `<name>:<name>` `0700`, made with `mkdir` (no template) |
+| `/Users/<name>/.gitconfig` `user.name`, `user.email` | the AI's own git identity, as `ai-logins` gives it ("Git identity" there), from the same `nova_ai_logins` |
 
 | AI | uid = gid |
 |---|---|

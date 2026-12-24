@@ -520,7 +520,7 @@ func (t tool) set(args []string) error {
 	if err := t.commit(o, "", "set "+name+" in "+file, "the file is written: run:", file); err != nil {
 		return err
 	}
-	fmt.Fprintf(t.stdout, "SECRETS SET OK as=%s name=%s file=%s committed; run: git -C %s push\n", o.as, name, file, o.store)
+	fmt.Fprintf(t.stdout, "SECRETS SET OK as=%s name=%s file=%s committed; run: %s\n", o.as, name, file, pushHint(o.store))
 	return nil
 }
 
@@ -742,7 +742,7 @@ func (t tool) seatRemove(args []string) error {
 	if err := t.commit(o, "-A", "seat remove "+seat, "the files are removed: run:", files...); err != nil {
 		return err
 	}
-	fmt.Fprintf(t.stdout, "SECRETS SEAT REMOVE OK seat=%s rule=%s files=%d committed; run: git -C %s push\n", seat, map[bool]string{true: "removed", false: "none"}[hadRule], len(files)-map[bool]int{true: 1, false: 0}[hadRule], o.store)
+	fmt.Fprintf(t.stdout, "SECRETS SEAT REMOVE OK seat=%s rule=%s files=%d committed; run: %s\n", seat, map[bool]string{true: "removed", false: "none"}[hadRule], len(files)-map[bool]int{true: 1, false: 0}[hadRule], pushHint(o.store))
 	return nil
 }
 
@@ -1209,13 +1209,28 @@ func sealedTo(out []byte, file string, want []string) error {
 	return nil
 }
 
-// gitRun runs git in dir without the caller's repository variables.
+// gitQuiet is what every git nova-secrets runs is given, so none can ask anything: no system
+// config (a Mac's names credential.helper=osxkeychain, whose keychain prompt a person must answer),
+// no credential helper at all (an empty value clears the list the global config may add to), and
+// no terminal prompt. The user's global config stays: it carries the commit identity.
+var (
+	gitQuietEnv  = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0"}
+	gitQuietArgs = []string{"-c", "credential.helper="}
+)
+
+// pushHint is the push a person or an AI is told to run, with gitQuiet's settings: pasted, it asks nothing.
+func pushHint(store string) string {
+	return strings.Join(gitQuietEnv, " ") + " git " + strings.Join(gitQuietArgs, " ") + " -C " + store + " push"
+}
+
+// gitRun runs git in dir without the caller's repository variables, and with gitQuiet's settings.
 func (t tool) gitRun(dir string, args ...string) ([]byte, error) {
 	if _, err := t.lookPath("git"); err != nil {
 		return nil, deny("git", "git not found on PATH; install it: apt install git (Debian, Ubuntu), brew install git (macOS)")
 	}
-	repo := []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}
-	return t.run(nil, envWhere(t.environ, func(k string) bool { return !slices.Contains(repo, k) }), dir, "git", args...)
+	drop := []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT"}
+	env := append(envWhere(t.environ, func(k string) bool { return !slices.Contains(drop, k) }), gitQuietEnv...)
+	return t.run(nil, env, dir, "git", append(slices.Clone(gitQuietArgs), args...)...)
 }
 
 func (t tool) git(dir string, args ...string) error {
@@ -1650,7 +1665,7 @@ func (t tool) grant(args []string) error {
 		if err := t.commitGrant(o, file, names); err != nil {
 			return err
 		}
-		fmt.Fprintf(t.stdout, "SECRETS GRANT OK from=%s to=%s names=%d changed=0 committed (written before, not committed until now); run: git -C %s push\n", o.as, o.to, len(names), o.store)
+		fmt.Fprintf(t.stdout, "SECRETS GRANT OK from=%s to=%s names=%d changed=0 committed (written before, not committed until now); run: %s\n", o.as, o.to, len(names), pushHint(o.store))
 		return nil
 	}
 	out, err := t.seal(o, values, file, pub, rec)
@@ -1667,7 +1682,7 @@ func (t tool) grant(args []string) error {
 	if err := t.commitGrant(o, file, names); err != nil {
 		return err
 	}
-	fmt.Fprintf(t.stdout, "SECRETS GRANT OK from=%s to=%s names=%d changed=1 committed; run: git -C %s push\n", o.as, o.to, len(names), o.store)
+	fmt.Fprintf(t.stdout, "SECRETS GRANT OK from=%s to=%s names=%d changed=1 committed; run: %s\n", o.as, o.to, len(names), pushHint(o.store))
 	return nil
 }
 
@@ -1884,7 +1899,7 @@ func (t tool) rekey(args []string) error {
 			return err
 		}
 	}
-	fmt.Fprintf(t.stdout, "SECRETS REKEY OK seats=%d files=%d resealed=%d pins=%d %s; run: git -C %s push\n", len(seats), len(files), len(copies), len(pins), map[bool]string{true: "committed", false: "unchanged"}[changed], o.store)
+	fmt.Fprintf(t.stdout, "SECRETS REKEY OK seats=%d files=%d resealed=%d pins=%d %s; run: %s\n", len(seats), len(files), len(copies), len(pins), map[bool]string{true: "committed", false: "unchanged"}[changed], pushHint(o.store))
 	return nil
 }
 

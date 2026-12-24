@@ -17,6 +17,9 @@
 # Variables: roles/nova-tools-install/defaults/main.yml.
 - name: nova-tools release on the machine
   hosts: bench:runner:services   # the fleet's workers, never all: a managed machine (group managed: roles -, no runners) gets no software (D13, 2026-11-07)
+  pre_tasks:
+    - name: a service-only machine is refused before anything (roles/service-only)
+      ansible.builtin.include_role: { name: service-only }
   gather_facts: true
   gather_subset: [min]
   roles:
@@ -24,6 +27,9 @@
 
 - name: the pinned opencode a bench worker runs
   hosts: bench
+  pre_tasks:
+    - name: a service-only machine is refused before anything (roles/service-only)
+      ansible.builtin.include_role: { name: service-only }
   gather_facts: true
   gather_subset: [min]
   roles:

@@ -397,6 +397,25 @@ func TestSchemaHoldsEveryField(t *testing.T) {
 	}
 }
 
+// TestSchemaRentedProviders: the store takes the providers the rented kind does, under the check's own name, and a
+// store made before hetzner has its check replaced, once (the DO block reads the check's definition first).
+func TestSchemaRentedProviders(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("schema.sql")
+	require.NoError(t, err)
+	schema := string(raw)
+	assert.Contains(t, schema, "    provider   text NOT NULL CONSTRAINT rented_provider_check CHECK (provider IN ('latitude', 'aws', 'hetzner')),\n")
+	assert.Contains(t, schema, "conrelid = 'config.rented'::regclass AND conname = 'rented_provider_check')) !~ 'hetzner' THEN\n"+
+		"        ALTER TABLE config.rented DROP CONSTRAINT rented_provider_check;\n"+
+		"        ALTER TABLE config.rented ADD CONSTRAINT rented_provider_check\n"+
+		"            CHECK (provider IN ('latitude', 'aws', 'hetzner'));\n")
+	assert.Less(t, strings.Index(schema, "CREATE TABLE IF NOT EXISTS config.rented ("), strings.Index(schema, "AND conname = 'rented_provider_check'"))
+	for _, p := range []string{"latitude", "aws", "hetzner"} {
+		assert.Regexp(t, providerWord, p)
+	}
+	assert.NotRegexp(t, providerWord, "owned")
+}
+
 // TestKindsAreTheLibraryColumns keeps the kinds and the config package's row
 // types in step: a list verb reads exactly the columns the library's readers
 // read, in the same order, so the two print the same fields.

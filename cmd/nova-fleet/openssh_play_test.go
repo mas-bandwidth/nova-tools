@@ -199,6 +199,44 @@ func TestOpenSSHPreflightAndHostKeyRestore(t *testing.T) {
 	assert.True(t, strings.HasSuffix(asText(d["nova_openssh_proof_store"]), "/.config/nova-secrets/store"), "the git store, not the stale ~/.local/share copy")
 }
 
+// The host key set aside is put back by the rescue whatever fails after it: the set-aside is the first task of the
+// block that rescue guards, and the new key, the config sshd -t validates, the -T answer and the unit are all inside
+// it. Before, they ran ahead of the block, and a failure there left a key the running older build cannot read at the
+// live path, so a later restart dropped the post-quantum host key (Aurora's review of #6666).
+func TestOpenSSHHostKeySetAsideIsUnderTheRescue(t *testing.T) {
+	t.Parallel()
+	var block []any
+	var rescue []any
+	for _, raw := range opensshPlay(t)["tasks"].([]any) {
+		task := raw.(map[string]any)
+		if asText(task["name"]) == "switch, proven, or put back" {
+			block, rescue = anyList(task["block"]), anyList(task["rescue"])
+		}
+	}
+	require.NotEmpty(t, block)
+	var names []string
+	for _, b := range block {
+		names = append(names, asText(b.(map[string]any)["name"]))
+	}
+	assert.Equal(t, "a post-quantum host key the new build cannot read, set aside (.unreadable) to be made again", names[0])
+	for _, want := range []string{
+		"the post-quantum host key (made on the machine; the private half never leaves it)",
+		"the new sshd's config (the distro's, plus the post-quantum key type)",
+		"the new sshd's answer",
+		"it takes the post-quantum key type and only the post-quantum kex",
+		"the unit",
+		"the revert, recording the distro units as they are before the switch",
+		"the dead-man's switch (the revert in {{ nova_openssh_deadman }} s unless cancelled)",
+	} {
+		assert.Contains(t, names, want)
+	}
+	var rescued []string
+	for _, r := range rescue {
+		rescued = append(rescued, asText(r.(map[string]any)["name"]))
+	}
+	assert.Contains(t, rescued, "the post-quantum host key set aside this run, put back")
+}
+
 // The post-quantum proof offers that one identity only and never writes the private key anywhere: it goes from the
 // environment into a throwaway agent on stdin, and the variable is unset before ssh runs.
 func TestOpenSSHProofOffersOnlyThePQIdentity(t *testing.T) {
@@ -463,9 +501,93 @@ func TestKexIsWhatEachSSHDKnows(t *testing.T) {
 	o, err := os.ReadFile("openssh.yml")
 	require.NoError(t, err)
 	conf := string(o)
-	assert.Contains(t, conf, "          KexAlgorithms {{ nova_sshd_kex | join(',') }}\n"+
-		"          PubkeyAcceptedAlgorithms +{{ nova_sshd_pubkey_add | join(',') }}\n"+
-		"          HostKeyAlgorithms ^{{ nova_sshd_hostkey_add | join(',') }}\n"+
-		"          Include /etc/ssh/sshd_config\n", "nova-sshd's list before the distro's config")
+	_, byName, _ := opensshOrder(t)
+	newConf := asText(byName["the new sshd's config (the distro's, plus the post-quantum key type)"]["ansible.builtin.copy"].(map[string]any)["content"])
+	assert.Contains(t, newConf, "KexAlgorithms {{ nova_sshd_kex | join(',') }}\n"+
+		"PubkeyAcceptedAlgorithms +{{ nova_sshd_pubkey_add | join(',') }}\n"+
+		"HostKeyAlgorithms ^{{ nova_sshd_hostkey_add | join(',') }}\n"+
+		"Include /etc/ssh/sshd_config\n", "nova-sshd's list before the distro's config")
 	assert.Contains(t, conf, "| split(' ') | last | split(',')) == nova_sshd_kex")
+}
+
+// openssh.yml switches a machine on its own ansible_port (22 by default, or a WSL guest distro's port such as 2022 when
+// -e nova_openssh_wsl=true), checks that nova-sshd's resolved config listens on that port without colliding with the
+// probe or second listener, avoids starting ssh.socket in the revert when ssh.socket was not enabled (its hardcoded
+// port 22 belongs to the WSL host distro in their shared network), and keeps a non-22 guest's login proofs under its
+// own inventory name and [host]:port known-hosts alias so the host distro's port-22 ssh_config block cannot poison it.
+func TestOpenSSHParameterizedOnAnsiblePortForHostAndWSLGuest(t *testing.T) {
+	t.Parallel()
+	vars := opensshPlay(t)["vars"].(map[string]any)
+	assert.Equal(t, "{{ ansible_port | default(22) | int }}", vars["openssh_port"])
+	assert.Equal(t, "{{ openssh_target if (openssh_port | int) == 22 else '[' ~ openssh_target ~ ']:' ~ (openssh_port | string) }}", vars["openssh_hostkey_alias"])
+	assert.Equal(t, "{{ ['-o', 'HostName=' ~ openssh_target, inventory_hostname] if (openssh_port | int) != 22 else [openssh_target] }}", vars["openssh_login_dest"])
+
+	_, byName, _ := opensshOrder(t)
+	left := asText(byName["why this machine is left"]["ansible.builtin.set_fact"].(map[string]any)["openssh_left"])
+	assert.NotContains(t, left, "WSL guest of ", "WSL guests take 10.6p2 on their own ansible_port under nova_openssh_wsl=true")
+	assert.Contains(t, left, "(nova_wsl_host is defined or 'microsoft' in (ansible_facts['kernel'] | lower)) and not (nova_openssh_wsl | default(false) | bool)")
+
+	secondGate := listText(byName["the second-listener mode runs only on machines named with -l, never with the witness"]["ansible.builtin.assert"].(map[string]any)["that"])
+	assert.Contains(t, secondGate, "openssh_port | int")
+
+	tGate := listText(byName["it takes the post-quantum key type and only the post-quantum kex"]["ansible.builtin.assert"].(map[string]any)["that"])
+	assert.Contains(t, tGate, "(nova_openssh_probe_port | int) != (openssh_port | int)")
+	assert.Contains(t, tGate, "'port ' ~ (openssh_port | string)")
+
+	rev := asText(byName["the revert, recording the distro units as they are before the switch"]["ansible.builtin.copy"].(map[string]any)["content"])
+	assert.NotContains(t, rev, "\nsystemctl start ssh.socket\n", "a guest with ssh.socket disabled must not start ssh.socket on the host distro's port 22")
+	assert.Contains(t, rev, "{{ 'systemctl start ssh.socket' if openssh_was_socket == 'enabled' else ")
+
+	probeLogin := asText(byName["a new connection to it with the login's key"]["ansible.builtin.command"].(map[string]any)["argv"])
+	assert.Contains(t, probeLogin, "'HostKeyAlias=' ~ openssh_hostkey_alias")
+	assert.Contains(t, probeLogin, "openssh_login_dest")
+
+	p22Login := asText(byName["a new connection on port 22 with the login's key"]["ansible.builtin.command"].(map[string]any)["argv"])
+	assert.Contains(t, p22Login, "'-p', openssh_port | string")
+	assert.Contains(t, p22Login, "openssh_login_dest")
+
+	p22PQ := asText(byName["a new connection on port 22 as root with only the post-quantum identity"]["ansible.builtin.command"].(map[string]any)["argv"])
+	assert.Contains(t, p22PQ, "openssh_pq_cmd + [openssh_port | string,")
+	assert.NotContains(t, p22PQ, "['22'")
+
+	witLogin := asText(byName["a new connection on port 22 after it fired (witness)"]["ansible.builtin.command"].(map[string]any)["argv"])
+	assert.Contains(t, witLogin, "'-p', openssh_port | string")
+	assert.Contains(t, witLogin, "openssh_login_dest")
+}
+
+// amd-3 and every runner machine, 2026-12-17: once the client moved to 10.6p2, each AI login's fleet ssh config, written
+// by ssh-names under 10.5 (ssh-mldsa44-ed25519@openssh.com), stopped all its ssh. The run now names such logins after
+// the client is linked, outside the switch's block (its rescue would revert a good sshd over a client config), as a
+// read under --check too, and sends them to ssh-names. The file is an AI's own and the task is root's, so it is read
+// as text and never given to ssh: ssh -G would run a Match exec as root (openssh_names_functional_test.go proves it).
+func TestOpenSSHNamesTheLoginsWhoseFleetConfigTheNewClientCannotRead(t *testing.T) {
+	t.Parallel()
+	const readName = "each login whose fleet ssh config names an algorithm the client in /usr/local/bin does not know"
+	names, byName, rescue := opensshOrder(t)
+	client := indexOf(t, names, "the client in /usr/local/bin")
+	read := indexOf(t, names, readName)
+	stop := indexOf(t, names, "every login's fleet ssh config reads under this client")
+	receipt := indexOf(t, names, "the receipt")
+	assert.True(t, client < read && read < stop && stop < receipt, "order: %v", names)
+	assert.NotContains(t, rescue, readName)
+	for _, raw := range opensshPlay(t)["tasks"].([]any) {
+		task := raw.(map[string]any)
+		for _, b := range anyList(task["block"]) {
+			assert.NotEqual(t, readName, asText(b.(map[string]any)["name"]), "outside the switch's block")
+		}
+	}
+	r := byName[readName]
+	assert.Equal(t, false, r["check_mode"])
+	assert.Equal(t, false, r["changed_when"])
+	sh := asText(r["ansible.builtin.shell"])
+	assert.NotContains(t, sh, " -G", "an AI's file is never given to ssh as root")
+	assert.NotContains(t, sh, " -F ", "an AI's file is never given to ssh as root")
+	assert.Contains(t, sh, `"$c" -Q "$q"`, "the names the client knows come from the client alone")
+	assert.Contains(t, sh, `for p in "$h/.ssh" "$h/.ssh/config.d" "$f"; do`, "no part of the path is followed when a link")
+	assert.Contains(t, sh, `[ -L "$p" ] && { echo "$u: $p is a link`, "a link is named, a stop")
+	assert.Contains(t, sh, `$h/.ssh/config.d/nova-fleet`)
+	a := byName["every login's fleet ssh config reads under this client"]["ansible.builtin.assert"].(map[string]any)
+	assert.Equal(t, "openssh_names_unread.stdout_lines | length == 0", asText(a["that"]))
+	assert.Contains(t, asText(a["fail_msg"]), "OPENSSH SSH-NAMES OWED")
+	assert.Contains(t, asText(a["fail_msg"]), "run: nova-fleet ssh-names")
 }

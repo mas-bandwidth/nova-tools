@@ -1,0 +1,166 @@
+---
+- name: The kit's runner, adopted (its login, home, token and fence stay the kit's)
+  ansible.builtin.include_tasks: kit.yml
+  when: forgejo_runner_kit
+
+- name: The machine's memory, the unit's and each job's, and the capacity that fits
+  ansible.builtin.include_tasks: memory.yml
+
+- name: The enrolled configuration, its cache server, labels and capacity
+  ansible.builtin.include_tasks: config.yml
+
+# A changed configuration owes a restart from here on, whatever ends this run: recorded before any other step can fail
+- name: Record the restart a changed configuration owes
+  ansible.builtin.include_tasks: restart-pending.yml
+  when: not ansible_check_mode and fj_config_file is changed
+
+- name: Make the dedicated service account when it is absent
+  become: true
+  ansible.builtin.user:
+    name: "{{ fj_unit }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: "/var/lib/{{ fj_unit }}"
+    create_home: false
+    password: "!"
+  register: fj_made
+  when: forgejo_runner_static_user and forgejo_runner_make_user
+
+- name: Each job's own memory cgroup, entered by the shim that leads the runner's PATH
+  ansible.builtin.include_tasks: jobs.yml
+  when: forgejo_runner_job_memory_mib > 0
+
+- name: Local git mirrors the jobs borrow objects from
+  ansible.builtin.include_tasks: mirrors.yml
+  when: forgejo_runner_mirrors | length > 0
+
+- name: Look up the dedicated service account
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ fj_unit }}"
+    fail_key: false
+  register: fj_account
+  when: forgejo_runner_static_user
+
+- name: Require an existing non-root service account
+  ansible.builtin.assert:
+    that:
+      - fj_account.ansible_facts.getent_passwd[fj_unit] is not none
+      - fj_account.ansible_facts.getent_passwd[fj_unit][1] | int > 0
+      - fj_account.ansible_facts.getent_passwd[fj_unit][2] | int > 0
+    fail_msg: >-
+      Provision a dedicated non-root account for {{ fj_unit }} (or set forgejo_runner_make_user).
+      run: nova-fleet forgejo-runners --check -- -l {{ inventory_hostname }} -e @runner.yml
+    quiet: true
+  when: forgejo_runner_static_user and not (ansible_check_mode and fj_made is changed)
+
+# Every Linux run, whatever this runner's forgejo_runner_shared_ccache: the guard is the machine's, and a runner that
+# never used the store still keeps every other login off it
+- name: The machine's guard on the shared ccache store (only the listed runner logins reach it)
+  ansible.builtin.include_tasks: ccache-guard.yml
+
+- name: The runner's executable
+  ansible.builtin.include_tasks: binary.yml
+
+- name: Install the isolated service
+  become: true
+  ansible.builtin.template:
+    src: "{{ 'runner-kit.service.j2' if forgejo_runner_kit else 'runner.service.j2' }}"
+    dest: "/etc/systemd/system/{{ fj_unit }}.service"
+    owner: root
+    group: root
+    mode: "0644"
+  register: fj_service
+
+- name: Record the restart a changed unit owes
+  ansible.builtin.include_tasks: restart-pending.yml
+  when: not ansible_check_mode and fj_service is changed
+
+# The kit's layer-3 drop-in set the executable and the per-commit limit; the unit above holds both now
+- name: Remove the kit's drop-in, folded into the unit
+  become: true
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ fj_unit }}.service.d/50-l3.conf"
+    state: absent
+  register: fj_dropin
+  when: forgejo_runner_kit
+
+- name: Record the restart a removed drop-in owes
+  ansible.builtin.include_tasks: restart-pending.yml
+  when: not ansible_check_mode and fj_dropin | default({}) is changed
+
+# Check mode does not create the unit. Asking systemd to enable it would
+# fail on a new host. A normal run never interrupts an existing job.
+- name: Enable and start the runner without bouncing an active process
+  become: true
+  ansible.builtin.systemd_service:
+    name: "{{ fj_unit }}.service"
+    daemon_reload: true
+    enabled: true
+    state: started
+  register: fj_started
+  when: not forgejo_runner_hold and (not ansible_check_mode or not fj_service.changed)
+
+- name: A held runner's changed unit, read by systemd (never enabled or started)
+  become: true
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: forgejo_runner_hold and not ansible_check_mode and fj_service is changed
+
+# Owed by this run or by an earlier one that never got to restart (the runner was busy throughout, or the run ended)
+- name: Is a restart owed
+  become: true
+  ansible.builtin.stat:
+    path: "{{ forgejo_runner_restart_dir }}/{{ fj_unit }}.restart-pending"
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: fj_pending
+
+# A running runner reads its configuration only at start (LoadCredential), so a changed configuration (cache, labels,
+# capacity) or unit (its delegation and PATH take effect only at start; daemon-reload above has already put its memory
+# limits on the running unit) restarts it, and only when its unit runs no job: no process in its cgroup or any cgroup
+# under it (each job's) but the runner itself (a host-executor job's steps are its children), seen three times 5 s
+# apart. The runner then stops taking tasks at SIGTERM
+# and gives a job that started in between shutdown_timeout to end. Still busy after the retries: the run fails, the
+# runner is left running, and the restart stays owed (restart-pending.yml): the next run tries again. Only a restart
+# that systemctl reports done clears it. An owed restart is done even when this run started the unit (a start that may
+# only have enabled a running runner): an extra restart of an idle runner costs seconds, a lost one leaves it on old
+# settings.
+- name: Restart the runner for its new configuration once it runs no job
+  become: true
+  ansible.builtin.shell: |
+    set -eu
+    unit={{ (fj_unit ~ '.service') | quote }}
+    idle() {
+      main=$(systemctl show -p MainPID --value "$unit")
+      cg=/sys/fs/cgroup$(systemctl show -p ControlGroup --value "$unit")
+      [ "$main" != 0 ] && [ -d "$cg" ] || return 0
+      [ -z "$(find "$cg" -name cgroup.procs -exec cat {} + | grep -vx "$main")" ]
+    }
+    for i in 1 2 3; do
+      idle || { echo BUSY; exit 0; }
+      [ "$i" = 3 ] || sleep 5
+    done
+    systemctl restart "$unit"
+    rm -f "$FJ_PENDING"
+    echo RESTARTED
+  args: { executable: /bin/sh }
+  environment:
+    FJ_PENDING: "{{ forgejo_runner_restart_dir }}/{{ fj_unit }}.restart-pending"
+  register: fj_restart
+  until: fj_restart.stdout == 'RESTARTED'
+  retries: "{{ forgejo_runner_idle_retries }}"
+  delay: 30
+  changed_when: fj_restart.stdout == 'RESTARTED'
+  failed_when: fj_restart.rc != 0 or fj_restart.stdout != 'RESTARTED'
+  when: >-
+    not forgejo_runner_hold and not ansible_check_mode and (fj_pending.stat.exists
+    or (fj_started is not changed and (fj_config_file is changed or fj_service is changed or fj_dropin | default({}) is changed)))
+
+- name: Report the instance and the next verification
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }} {{ fj_unit }} {{ forgejo_runner_version }}
+      {% if ansible_check_mode %}(check: nothing changed)
+      {% else %}verify a job on this runner; drain before restarting an existing runner to pick up changes{% endif %}

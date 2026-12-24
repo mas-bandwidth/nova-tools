@@ -97,6 +97,23 @@ func TestWSLGuestSetupTurnsInteropOff(t *testing.T) {
 	assert.NotContains(t, sh, "NOPASSWD", "the login gets no sudo: root is the guest's admin login")
 }
 
+// TestWSLGuestSetupLeavesSwitchedSSHD: once openssh.yml has switched a guest to nova-sshd (enabled, the distro units
+// disabled, /etc/ssh/sshd_not_to_be_run), the setup leaves the distro units alone: no ssh.service enabled again and no
+// restart owed for it, so a windows-runners run neither undoes the switch nor terminates the guest (captain-ci,
+// 2026-12-17: every run re-enabled ssh.service and terminated the guest).
+func TestWSLGuestSetupLeavesSwitchedSSHD(t *testing.T) {
+	t.Parallel()
+	sh := fileText(t, roleDir+"/files/wsl-guest-setup.sh")
+	i := strings.Index(sh, "/usr/sbin/sshd -t\n")
+	require.Positive(t, i)
+	units := sh[i:strings.Index(sh, "echo \"GUEST-SETUP $name")]
+	switched := "if [ -e /etc/ssh/sshd_not_to_be_run ] && systemctl is-enabled nova-sshd.service >/dev/null 2>&1; then\n\t:\nelif "
+	require.Contains(t, units, switched)
+	assert.Less(t, strings.Index(units, switched), strings.Index(units, "systemctl enable ssh.service"), "the distro unit is enabled only on the branch after it")
+	assert.Equal(t, 1, strings.Count(units, "restart=owed"), "the one restart is the distro unit's own branch")
+	assert.Equal(t, 1, strings.Count(sh, "systemctl enable ssh.service"))
+}
+
 // TestWSLGuestHeldByItsHost: each guest gets its own keepalive task (found by name, since its interop is off), its
 // sshd is waited for on its port, and the host's watchdog is given every guest to watch.
 func TestWSLGuestHeldByItsHost(t *testing.T) {
@@ -137,8 +154,8 @@ func TestWSLWatchdogWatchesEveryDistro(t *testing.T) {
 }
 
 // TestWSLGuestSkipsWhatIsItsHosts: on a guest the tailscale role and the firewall do nothing (its node and its network
-// are its host's), the audit leaves its Windows side to the host, openssh leaves its sshd (it switches port 22, the
-// host's), the VM tier sees WSL by its kernel, and its runner login takes a uid of its own.
+// are its host's), the audit leaves its Windows side to the host, openssh leaves WSL unless nova_openssh_wsl is set
+// (and then switches the guest on its own ansible_port), the VM tier sees WSL by its kernel, and its runner login takes a uid of its own.
 func TestWSLGuestSkipsWhatIsItsHosts(t *testing.T) {
 	t.Parallel()
 	ts := fileText(t, "roles/tailscale/tasks/main.yml")
@@ -146,7 +163,7 @@ func TestWSLGuestSkipsWhatIsItsHosts(t *testing.T) {
 	fw := fileText(t, "roles/tailscale/tasks/firewall.yml")
 	assert.Less(t, strings.Index(fw, "when: nova_wsl_host is defined"), strings.Index(fw, "- name: the IPv6 fragment guard (Linux)"), "the guard and the input chain are the host's")
 	assert.Contains(t, fileText(t, "audit.yml"), "when: audit_wsl and nova_wsl_host is not defined")
-	assert.Contains(t, fileText(t, "openssh.yml"), "('WSL guest of ' ~ nova_wsl_host ~ ': its sshd keeps port ' ~ ansible_port")
+	assert.Contains(t, fileText(t, "openssh.yml"), "(nova_wsl_host is defined or 'microsoft' in (ansible_facts['kernel'] | lower)) and not (nova_openssh_wsl | default(false) | bool)")
 	login := roleTaskFile(t, "unix-login.yml")
 	user := runnerTask(t, login, "the runner login (locked, its own group and kvm only)")
 	assert.Equal(t, "{{ github_runner_wsl_guest_uid if nova_wsl_host is defined else omit }}", asText(user["ansible.builtin.user"].(map[string]any)["uid"]))

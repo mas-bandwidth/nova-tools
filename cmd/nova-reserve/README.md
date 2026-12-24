@@ -96,6 +96,40 @@ nova-reserve status
 It is a snapshot; it can lag a moment behind the locks. Spaces in values show
 as `\s`.
 
+## Hold the machine while a server is busy
+
+A long-running server (an inference or build server under a service manager)
+cannot wrap itself in a run. `follow` stands beside it: every 5 seconds it reads
+a JSON health URL on this machine and sums the named numeric fields. While the
+sum is above 0 it holds the machine as an `--exclusive` run would. Once the sum
+has been 0 for `--idle` (default 2m), it lets go. A follower still waiting for
+running holders lets go as soon as the server is quiet.
+
+```sh
+nova-reserve follow --probe http://127.0.0.1:8080/health --fields active,queued --why "model server busy"
+```
+
+```text
+nova-reserve follow: FOLLOWING at=2026-11-05T22:03:32Z probe=http://127.0.0.1:8080/health busy_when=active+queued>0 idle=2m0s dir=/var/tmp/nova-reserve
+nova-reserve follow: HELD at=2026-11-05T22:10:07Z mode=exclusive slot=all pid=811080 active=1 queued=0
+nova-reserve follow: RELEASED at=2026-11-05T22:31:12Z last_busy=2026-11-05T22:29:12Z
+```
+
+Name only fields that count work: requests running and requests queued. A
+gauge that stays above 0 while the server is idle (warm workers, allocated
+lanes, cached sessions) keeps the machine held for ever. Check the fields on
+the idle server first: each must read 0.
+
+It runs until stopped, so run it under the service manager beside the server.
+Each change is one stderr line: `HELD`, `RELEASED`, `WAITING`, `GAVE-UP`,
+`PROBE-FAILED` and `PROBE-OK`. A probe that fails (the server is down or too
+slow to answer in 5 s) counts as not busy. The URL must be `http` on a loopback
+address, so a follower reads only its own machine. Everyone else reads the
+state with `status` (the follower's hold shows `why=`), and a `run` waits for
+it or, with `--wait`, is refused naming it. A benchmark that drives the same
+server runs under `run --exclusive`. The follower waits behind it and takes
+the hold only if the server is still busy once the benchmark ends.
+
 ## Refusals and what to do next
 
 Every refusal is one line on stderr.
@@ -114,7 +148,7 @@ Every refusal is one line on stderr.
 | `capacity=? # corrupt: ...` | 0 | The capacity file is damaged. Run the printed `set` command while no job holds a slot. |
 
 A bad or repeated flag, a missing command, a number outside 1 to 1024, or a
-`--wait` not above zero exits 2; `nova-reserve help run` (or `status`, `set`)
+`--wait` not above zero exits 2; `nova-reserve help run` (or `status`, `set`, `follow`)
 shows the usage. A run that starts returns the
 command's own status; if a signal ended it, 128 plus the signal number, and
 stderr says so: `nova-reserve: make ended by signal SIGKILL; exit 137`.

@@ -37,6 +37,9 @@
 #   nova-fleet seat -- -l <machine> -e nova_seat_pq=swap
 - name: the seat's post-quantum key, minted beside the seat key, swapped in or swapped back (only with nova_seat_pq)
   hosts: "{{ (nova_join_host ~ ':!managed') if nova_join_host is defined else 'all:!windows:!managed' }}"   # a managed machine (group managed) has no seat
+  pre_tasks:
+    - name: a service-only machine is refused before anything (roles/service-only)
+      ansible.builtin.include_role: { name: service-only }
   gather_facts: true
   gather_subset: [min]
   tasks:
@@ -246,6 +249,9 @@
 
 - name: the seat key, made on the machine, and its rule in the store
   hosts: "{{ (nova_join_host ~ ':!managed') if nova_join_host is defined else 'all:!windows:!managed' }}"   # a plain Windows host (group windows) or a managed one (group managed) has no seat
+  pre_tasks:
+    - name: a service-only machine is refused before anything (roles/service-only)
+      ansible.builtin.include_role: { name: service-only }
   gather_facts: true
   gather_subset: [min]
   tasks:

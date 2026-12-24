@@ -14,7 +14,10 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"regexp"
+
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 // github_runner_path_functional_test.go renders the runner role's two service files through ansible-core's templar on
@@ -36,7 +39,7 @@ const runnerPathPlay = `- hosts: localhost
     - ansible.builtin.copy:
         content: "{{ lookup('ansible.builtin.template', fleet ~ '/roles/github-runner/templates/' ~ item) }}"
         dest: "{{ out }}/{{ item }}"
-      loop: [runner.service.j2, runner.plist.j2]
+      loop: [runner.service.j2, runner-dirs.service.j2, runner.plist.j2]
     - ansible.builtin.copy:
         content: "{{ github_runner_write_caches | default([]) | to_json }}"
         dest: "{{ out }}/write-caches.json"
@@ -50,6 +53,18 @@ func renderRunnerUnits(t *testing.T, extra ...string) (service, plist, home stri
 	p, err := os.ReadFile(filepath.Join(dir, "runner.plist.j2"))
 	require.NoError(t, err)
 	return string(s), string(p), home
+}
+
+func renderRunnerUnitsWithDirs(t *testing.T, extra ...string) (service, dirsService, plist, home string) {
+	t.Helper()
+	dir, home := renderRunnerDir(t, extra...)
+	s, err := os.ReadFile(filepath.Join(dir, "runner.service.j2"))
+	require.NoError(t, err)
+	d, err := os.ReadFile(filepath.Join(dir, "runner-dirs.service.j2"))
+	require.NoError(t, err)
+	p, err := os.ReadFile(filepath.Join(dir, "runner.plist.j2"))
+	require.NoError(t, err)
+	return string(s), string(d), string(p), home
 }
 
 // renderRunnerWriteCaches renders the Linux unit and the caches the play makes before it starts (github_runner_write_caches).
@@ -212,4 +227,317 @@ func TestRunnerDaemonOfAMacRunnerLoginRenders(t *testing.T) {
 	_, plist, _ = renderRunnerUnits(t, "-e", `{"github_runner_env": {"RUSTUP_HOME": "/r"}}`)
 	assert.Contains(t, plist, "<key>RUSTUP_HOME</key>\n    <string>/r</string>\n")
 	assert.NotContains(t, plist, ".rust-homes")
+}
+
+type runnerDirectRenderOpts struct {
+	CurrentUser string
+	EnvHome     string
+	PasswdHome  string
+	RunnerUser  string
+	RunnerHome  string
+	RunnerDir   string
+	RunnerUnit  string
+	RunnerName  string
+	RunnerPath  string
+	Sandbox     bool
+}
+
+// renderRunnerUnitsDirect evaluates roles/github-runner/templates/runner.service.j2 and runner-dirs.service.j2 directly
+// in Go against roles/github-runner/defaults/main.yml so Linux functional tests still render and boot the real templates
+// under systemd when ansible-playbook is not installed on a CI runner. TestFunctionalRunnerUnitRecreatesBindSourcesBeforeNamespace
+// asserts byte-for-byte identity against ansible-playbook across fleet-login, dedicated-login, and unsandboxed modes.
+func renderRunnerUnitsDirect(t *testing.T, opts runnerDirectRenderOpts) (service, dirsService string, writeCaches []string) {
+	t.Helper()
+	me, err := user.Current()
+	require.NoError(t, err)
+	if opts.CurrentUser == "" {
+		opts.CurrentUser = me.Username
+	}
+	if opts.PasswdHome == "" {
+		opts.PasswdHome = me.HomeDir
+	}
+	if opts.EnvHome == "" {
+		opts.EnvHome = opts.PasswdHome
+	}
+	if opts.RunnerUser == "" {
+		opts.RunnerUser = opts.CurrentUser
+	}
+	if opts.RunnerHome == "" {
+		if opts.RunnerUser == opts.CurrentUser {
+			opts.RunnerHome = opts.PasswdHome
+		} else {
+			opts.RunnerHome = "/home/" + opts.RunnerUser
+		}
+	}
+	if opts.RunnerDir == "" {
+		opts.RunnerDir = "/runners/o-r-1"
+	}
+	if opts.RunnerUnit == "" {
+		opts.RunnerUnit = "github-runner-o-r-1"
+	}
+	if opts.RunnerName == "" {
+		opts.RunnerName = "h-1"
+	}
+	if opts.RunnerPath == "" {
+		opts.RunnerPath = "o/r"
+	}
+
+	rawDefaults, err := os.ReadFile("roles/github-runner/defaults/main.yml")
+	require.NoError(t, err)
+	var defs map[string]any
+	require.NoError(t, yaml.Unmarshal(rawDefaults, &defs))
+	toolsExpr, ok := defs["github_runner_write_tools"].(string)
+	require.True(t, ok, "github_runner_write_tools in defaults/main.yml")
+	lb, rb := strings.Index(toolsExpr, "["), strings.Index(toolsExpr, "]")
+	require.GreaterOrEqual(t, lb, 0)
+	require.Greater(t, rb, lb)
+	quoted := regexp.MustCompile(`'([^']+)'`).FindAllStringSubmatch(toolsExpr[lb:rb+1], -1)
+	require.NotEmpty(t, quoted)
+	for _, m := range quoted {
+		writeCaches = append(writeCaches, opts.RunnerHome+"/"+m[1])
+	}
+
+	isDedicated := opts.RunnerUser != opts.CurrentUser
+	dirsUnit := "nova-runner-dirs-" + strings.TrimPrefix(opts.RunnerUnit, "github-runner-")
+	binDir := opts.EnvHome + "/.local/bin"
+	if isDedicated {
+		binDir = "/opt/nova/bin"
+	}
+	defaultPath := binDir + ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin"
+	tmpdir := "/srv/runner-tmp"
+	jobTemp := opts.RunnerDir + "/_work/_temp"
+	varTmp := opts.RunnerDir + "/_work/_var-tmp"
+	tmp := opts.RunnerDir + "/_work/_tmp"
+	base := filepath.Base(opts.RunnerDir)
+	rustHomes := opts.RunnerHome + "/.rust-homes"
+	rustupHome := rustHomes + "/" + base + "/rustup"
+	cargoHome := rustHomes + "/" + base + "/cargo"
+
+	var writePaths []string
+	seen := map[string]bool{}
+	addWP := func(p string) {
+		if !seen[p] {
+			seen[p] = true
+			writePaths = append(writePaths, p)
+		}
+	}
+	for _, p := range []string{opts.RunnerDir, tmpdir, "/var/tmp", "/tmp"} {
+		addWP(p)
+	}
+	if isDedicated {
+		addWP(rustHomes + "/" + base)
+	}
+	for _, c := range writeCaches {
+		addWP(c)
+	}
+	if !isDedicated {
+		addWP("-" + opts.RunnerHome + "/.cargo")
+		addWP("-" + opts.RunnerHome + "/.rustup")
+	}
+	addWP("-/srv/casefold/scratch")
+
+	sandboxEnv := [][2]string{
+		{"ANSIBLE_HOME", opts.RunnerDir + "/_cache/ansible"},
+		{"ANSIBLE_LOCAL_TEMP", opts.RunnerDir + "/_cache/ansible/tmp"},
+		{"ANSIBLE_REMOTE_TEMP", opts.RunnerDir + "/_cache/ansible/tmp"},
+	}
+
+	vars := map[string]string{
+		"github_runner_unit":           opts.RunnerUnit,
+		"github_runner_dirs_unit":      dirsUnit,
+		"github_runner_name":           opts.RunnerName,
+		"github_runner_path":           opts.RunnerPath,
+		"github_runner_user":           opts.RunnerUser,
+		"github_runner_dir":            opts.RunnerDir,
+		"github_runner_dir | basename": base,
+		"github_runner_tmpdir":         tmpdir,
+		"github_runner_job_temp":       jobTemp,
+		"github_runner_var_tmp":        varTmp,
+		"github_runner_tmp":            tmp,
+		"github_runner_rust_homes":     rustHomes,
+		"github_runner_rustup_home":    rustupHome,
+		"github_runner_cargo_home":     cargoHome,
+		"github_runner_env.get('PATH', github_runner_default_path_linux)": defaultPath,
+		"github_runner_tmpdir if github_runner_sandbox | bool else github_runner_job_temp": func() string {
+			if opts.Sandbox {
+				return tmpdir
+			}
+			return jobTemp
+		}(),
+		"github_runner_var_tmp if github_runner_sandbox | bool else ''": func() string {
+			if opts.Sandbox {
+				return varTmp
+			}
+			return ""
+		}(),
+	}
+
+	evalCond := func(cond string) bool {
+		switch strings.TrimSpace(cond) {
+		case "github_runner_sandbox | bool":
+			return opts.Sandbox
+		case "github_runner_user != ansible_facts['user_id']":
+			return isDedicated
+		case "github_runner_deny_vsock | bool":
+			b, err := os.ReadFile("/proc/sys/kernel/osrelease")
+			return err == nil && strings.Contains(strings.ToLower(string(b)), "microsoft")
+		case "github_runner_sandbox | bool and github_runner_uid is defined",
+			"github_runner_uid is defined",
+			"github_runner_private_pids | bool",
+			"github_runner_ci_build_slots | int > 0",
+			"github_runner_cpus | string | length > 0":
+			return false
+		default:
+			t.Fatalf("unhandled Jinja condition %q", cond)
+			return false
+		}
+	}
+
+	var renderBlock func(src string, local map[string]string) string
+	renderBlock = func(src string, local map[string]string) string {
+		var out strings.Builder
+		i := 0
+		for i < len(src) {
+			nextStmt := strings.Index(src[i:], "{%")
+			nextExpr := strings.Index(src[i:], "{{")
+			if nextStmt < 0 && nextExpr < 0 {
+				out.WriteString(src[i:])
+				break
+			}
+			if nextExpr >= 0 && (nextStmt < 0 || nextExpr < nextStmt) {
+				out.WriteString(src[i : i+nextExpr])
+				i += nextExpr
+				end := strings.Index(src[i:], "}}")
+				require.GreaterOrEqual(t, end, 0, "unclosed {{ in template")
+				expr := strings.TrimSpace(src[i+2 : i+end])
+				if v, ok := local[expr]; ok {
+					out.WriteString(v)
+				} else if v, ok := vars[expr]; ok {
+					out.WriteString(v)
+				} else {
+					t.Fatalf("unhandled Jinja expression %q", expr)
+				}
+				i += end + 2
+				continue
+			}
+
+			out.WriteString(src[i : i+nextStmt])
+			i += nextStmt
+			end := strings.Index(src[i:], "%}")
+			require.GreaterOrEqual(t, end, 0, "unclosed {%% in template")
+			tag := strings.TrimSpace(src[i+2 : i+end])
+			i += end + 2
+			if i < len(src) && src[i] == '\n' {
+				i++ // Ansible trim_blocks=True
+			}
+
+			if cond, ok := strings.CutPrefix(tag, "if "); ok {
+				depth := 1
+				elseStart := -1
+				bodyStart := i
+				var trueBody, falseBody string
+				for i < len(src) {
+					sIdx := strings.Index(src[i:], "{%")
+					require.GreaterOrEqual(t, sIdx, 0, "unclosed if %q", cond)
+					tStart := i + sIdx
+					tEndRel := strings.Index(src[tStart:], "%}")
+					require.GreaterOrEqual(t, tEndRel, 0)
+					inner := strings.TrimSpace(src[tStart+2 : tStart+tEndRel])
+					afterTag := tStart + tEndRel + 2
+					if afterTag < len(src) && src[afterTag] == '\n' {
+						afterTag++
+					}
+					if strings.HasPrefix(inner, "if ") {
+						depth++
+					} else if inner == "else" && depth == 1 {
+						trueBody = src[bodyStart:tStart]
+						elseStart = afterTag
+					} else if inner == "endif" {
+						depth--
+						if depth == 0 {
+							if elseStart >= 0 {
+								falseBody = src[elseStart:tStart]
+							} else {
+								trueBody = src[bodyStart:tStart]
+							}
+							i = afterTag
+							break
+						}
+					}
+					i = afterTag
+				}
+				if evalCond(cond) {
+					out.WriteString(renderBlock(trueBody, local))
+				} else if elseStart >= 0 {
+					out.WriteString(renderBlock(falseBody, local))
+				}
+				continue
+			}
+
+			if loopSpec, ok := strings.CutPrefix(tag, "for "); ok {
+				depth := 1
+				bodyStart := i
+				var loopBody string
+				for i < len(src) {
+					sIdx := strings.Index(src[i:], "{%")
+					require.GreaterOrEqual(t, sIdx, 0, "unclosed for %q", loopSpec)
+					tStart := i + sIdx
+					tEndRel := strings.Index(src[tStart:], "%}")
+					require.GreaterOrEqual(t, tEndRel, 0)
+					inner := strings.TrimSpace(src[tStart+2 : tStart+tEndRel])
+					afterTag := tStart + tEndRel + 2
+					if afterTag < len(src) && src[afterTag] == '\n' {
+						afterTag++
+					}
+					if strings.HasPrefix(inner, "for ") {
+						depth++
+					} else if inner == "endfor" {
+						depth--
+						if depth == 0 {
+							loopBody = src[bodyStart:tStart]
+							i = afterTag
+							break
+						}
+					}
+					i = afterTag
+				}
+				switch {
+				case strings.HasPrefix(loopSpec, "k, v in github_runner_env.items()"):
+					// empty github_runner_env in default render
+				case strings.HasPrefix(loopSpec, "k, v in github_runner_sandbox_env.items()"):
+					for _, kv := range sandboxEnv {
+						child := map[string]string{"k": kv[0], "v": kv[1]}
+						out.WriteString(renderBlock(loopBody, child))
+					}
+				case loopSpec == "p in github_runner_write_paths":
+					for _, p := range writePaths {
+						child := map[string]string{"p": p}
+						out.WriteString(renderBlock(loopBody, child))
+					}
+				default:
+					t.Fatalf("unhandled Jinja loop %q", loopSpec)
+				}
+				continue
+			}
+
+			t.Fatalf("unexpected Jinja tag %q", tag)
+		}
+		return out.String()
+	}
+
+	renderFile := func(rel string) string {
+		b, err := os.ReadFile(rel)
+		require.NoError(t, err)
+		res := renderBlock(string(b), nil)
+		if !strings.HasSuffix(res, "\n") {
+			res += "\n"
+		}
+		require.NotContains(t, res, "{{")
+		require.NotContains(t, res, "{%")
+		return res
+	}
+
+	return renderFile("roles/github-runner/templates/runner.service.j2"),
+		renderFile("roles/github-runner/templates/runner-dirs.service.j2"),
+		writeCaches
 }

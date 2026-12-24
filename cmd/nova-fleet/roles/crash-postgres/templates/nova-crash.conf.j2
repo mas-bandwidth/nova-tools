@@ -1,0 +1,35 @@
+# conf.d/nova-crash.conf of cluster {{ nova_crash_pg_version }}/{{ nova_crash_pg_cluster }}: managed by Ansible (fleet/crash-postgres.yml).
+# A hand edit is overwritten. postgresql.conf's `include_dir = 'conf.d'` reads it last, so every line here wins.
+# A change restarts the cluster (listen_addresses, shared_buffers, ssl files and archive_mode take effect at a restart).
+# The crash backend's database (foundation docs/design/crash-storage.md 2.1): the tailnet addresses only, TLS 1.3
+# only, every WAL segment archived off the machine by pgBackRest.
+listen_addresses = '{{ crash_listen | join(',') }}'
+port = {{ nova_crash_pg_port }}
+max_connections = {{ nova_crash_pg_max_connections }}
+password_encryption = scram-sha-256
+
+ssl = on
+ssl_cert_file = '{{ crash_tls_pg }}/server.crt'
+ssl_key_file = '{{ crash_tls_pg }}/server.key'
+ssl_min_protocol_version = 'TLSv1.3'
+ssl_groups = '{{ nova_crash_pg_ssl_groups }}'
+
+# memory, from this machine's {{ ansible_facts['memtotal_mb'] }} MB
+shared_buffers = {{ (ansible_facts['memtotal_mb'] * nova_crash_pg_shared_buffers_pct / 100) | int }}MB
+effective_cache_size = {{ (ansible_facts['memtotal_mb'] * nova_crash_pg_effective_cache_pct / 100) | int }}MB
+maintenance_work_mem = {{ [((ansible_facts['memtotal_mb'] / 16) | int), 2048] | min }}MB
+work_mem = 16MB
+
+wal_level = replica
+archive_mode = on
+archive_command = 'pgbackrest --stanza={{ nova_crash_backup_stanza }} archive-push %p'
+archive_timeout = {{ nova_crash_pg_archive_timeout }}
+max_wal_senders = 3
+
+# the journal, through syslog (`journalctl -t {{ nova_crash_pg_syslog_ident }}`)
+log_destination = 'syslog'
+syslog_ident = '{{ nova_crash_pg_syslog_ident }}'
+logging_collector = off
+log_connections = 'authentication'
+log_timezone = 'UTC'
+timezone = 'UTC'

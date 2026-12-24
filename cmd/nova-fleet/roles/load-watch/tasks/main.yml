@@ -1,0 +1,61 @@
+# roles/load-watch: the machine mails when it is overloaded, through the relay (mail-relay.yml says what and why).
+- name: the load watch's own system login (no shell, no home, no privilege)
+  ansible.builtin.user:
+    name: nova-load-watch
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: false
+    home: /nonexistent
+    comment: nova-fleet load-watch
+
+- name: the load watch's program
+  ansible.builtin.copy:
+    src: nova-load-watch
+    dest: /usr/local/sbin/nova-load-watch
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: its settings (/etc/nova/load-watch.conf)
+  ansible.builtin.template:
+    src: load-watch.conf.j2
+    dest: /etc/nova/load-watch.conf
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: its unit and timer
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [nova-load-watch.service, nova-load-watch.timer]
+  notify: load watch reloaded
+
+- name: systemd reads them now
+  ansible.builtin.meta: flush_handlers
+
+- name: the timer enabled and running
+  ansible.builtin.systemd_service:
+    name: nova-load-watch.timer
+    enabled: true
+    state: started
+
+- name: one run now, as the timer runs it
+  ansible.builtin.systemd_service:
+    name: nova-load-watch.service
+    state: started
+  when: not ansible_check_mode
+  changed_when: false
+
+- name: that run's lines
+  ansible.builtin.command: journalctl -u nova-load-watch.service -n 5 -o cat --no-pager
+  register: load_watch_run
+  changed_when: false
+  check_mode: false
+
+- name: the receipt
+  ansible.builtin.debug:
+    msg: "LOAD-WATCH {{ inventory_hostname }} to={{ mail_relay.alert_to | join(',') }} timer=every 1 min {{ load_watch_run.stdout_lines | select('match', 'LOAD-WATCH') | list | join(' | ') }}"

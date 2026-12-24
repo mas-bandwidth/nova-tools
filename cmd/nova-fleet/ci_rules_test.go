@@ -10,9 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -50,7 +52,7 @@ func ciRun(t *testing.T, sh ciShell, dir, stdin string, env []string, args ...st
 	argv := sh.argv(filepath.Join(dir, "nova-ci-rules"+sh.ext), args...)
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin = strings.NewReader(stdin)
-	cmd.Env = append(append(os.Environ(), "GITHUB_WORKSPACE="), env...) // never the CI job's own checkout
+	cmd.Env = append(append(os.Environ(), "GITHUB_WORKSPACE=", "GITHUB_EVENT_PATH=", "GITHUB_WORKFLOW_REF="), env...) // never the CI job's checkout or event
 	out, err := cmd.Output()
 	if ee, ok := err.(*exec.ExitError); ok {
 		return ee.ExitCode(), string(out)
@@ -72,6 +74,11 @@ func ciCopy(t *testing.T, limit string) string {
 		b, err := os.ReadFile(filepath.Join(ciRulesDir, e.Name()))
 		if err != nil {
 			t.Fatal(err)
+		}
+		// Disposable hooks represent an ordinary runner. PowerShell on Unix has no
+		// WindowsPrincipal. Model that one Windows input in the test copy only.
+		if runtime.GOOS != "windows" && e.Name() == "nova-ci-rules.ps1" {
+			b = []byte(strings.Replace(string(b), "function Get-AdminRefusal {", "function Get-AdminRefusal { return $null\n", 1))
 		}
 		if err := os.WriteFile(filepath.Join(dir, e.Name()), b, 0o755); err != nil {
 			t.Fatal(err)
@@ -122,6 +129,81 @@ func TestCIRulesPushScope(t *testing.T) {
 				t.Errorf("%s push-ok %s = %d, want %d", sh.name, ref, got, want)
 			}
 		}
+	}
+}
+
+func TestFunctionalCINightlyWindow(t *testing.T) {
+	t.Parallel()
+	const marked = `{"inputs":{"nexus_nightly":"1797487200-3-381ea4e77644deef"}}`
+	const night = "nightly.yml"
+	const manual = "workflow_dispatch"
+	const open = 1797487200 // 2026-12-17 01:00 EST
+	const closeAt = 1797508800
+	for _, sh := range ciShells(t) {
+		path := filepath.Join(t.TempDir(), "event.json")
+		for _, tc := range []struct {
+			event, file, payload string
+			now, want            int
+		}{
+			{"schedule", night, "", open - 1, -1},
+			{"schedule", night, "", open, closeAt},
+			{"schedule", "nightly-tests.yaml", "", closeAt - 1, closeAt},
+			{"schedule", "nightly.yaml", "", closeAt, -1},
+			{"schedule", "nightly-tests.yml", "", closeAt + 1, -1},
+			{"schedule", "fuzz-nightly.yml", "", open, closeAt},
+			{"schedule", "fuzz-nightly.yaml", "", closeAt, -1},
+			{"schedule", "schema-nightly-tests.yml", "", open, closeAt},
+			{"schedule", "schema-nightly-tests.yaml", "", closeAt, -1},
+			{"schedule", "fortnightly-tests.yml", "", closeAt, 0},
+			{"schedule", "nightly-watch.yml", "", closeAt, 0},
+			{"schedule", "cache-warm.yml", "", closeAt, 0},
+			{"schedule", "ci.yml", "", closeAt, 0},
+			{"pull_request", night, marked, closeAt, 0},
+			{manual, night, "", closeAt, 0},
+			{manual, night, "{", closeAt, 0},
+			{manual, night, `{"inputs":{"nexus_nightly":"true"}}`, closeAt, 0},
+			{manual, night, `{"inputs":{"NEXUS_NIGHTLY":"1797487200-3-381ea4e77644deef"}}`, closeAt, 0},
+			{manual, night, `{"inputs":{"nexus_nightly":"1797487200-3-381ea4e77644deefx"}}`, closeAt, 0},
+			{manual, night, marked, open, closeAt},
+			{manual, night, marked, open + 86400, -1},
+			{manual, night, marked, closeAt, -1},
+			// A spring-forward night lasts five hours. Both occurrences of 01:00
+			// in the autumn fold share the same seven-hour window.
+			{"schedule", night, "", 1772949600, 1772967600},
+			{"schedule", night, "", 1793509200, 1793534400},
+			{"schedule", night, "", 1793512800, 1793534400},
+		} {
+			env := []string{"GITHUB_EVENT_NAME=" + tc.event, "GITHUB_WORKFLOW_REF=org/repo/.github/workflows/" + tc.file + "@refs/heads/main"}
+			if tc.payload != "" {
+				require.NoError(t, os.WriteFile(path, []byte(tc.payload), 0o600))
+				env = append(env, "GITHUB_EVENT_PATH="+path)
+			}
+			code, out := ciRun(t, sh, ciRulesDir, "", env, "nightly-deadline", strconv.Itoa(tc.now))
+			require.Equalf(t, 0, code, "%s %v: %q", sh.name, tc, out)
+			assert.Equalf(t, strconv.Itoa(tc.want), strings.TrimSpace(out), "%s %v", sh.name, tc)
+		}
+	}
+}
+
+func TestFunctionalCINightlyHooks(t *testing.T) {
+	t.Parallel()
+	for _, sh := range ciShells(t) {
+		dir := ciCopy(t, "")
+		event := filepath.Join(dir, "event.json")
+		require.NoError(t, os.WriteFile(event, []byte(`{"inputs":{"nexus_nightly":"1000-3-381ea4e77644deef"}}`), 0o600))
+		env := []string{"GITHUB_EVENT_NAME=workflow_dispatch", "GITHUB_EVENT_PATH=" + event, "NOVA_CI_WORKER_PID=",
+			"NOVA_CI_CHAIN_JOB_STARTED=", "NOVA_CI_CHAIN_JOB_COMPLETED=", "NOVA_CI_JOBS_LOG=" + filepath.Join(dir, "log")}
+		code, out := ciRun(t, sh, dir, "", env, "started")
+		require.Equal(t, 1, code, out)
+		assert.Contains(t, out, "nightly outside")
+		// A job completing after the deadline but before the watchdog's next tick also fails.
+		state := filepath.Join(dir, "state")
+		require.NoError(t, os.MkdirAll(state, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(state, "nightly"), []byte("1000"), 0o600))
+		code, out = ciRun(t, sh, dir, "", env, "completed")
+		require.Equal(t, 1, code, out)
+		assert.Contains(t, out, "nightly reached 07:00")
+		assert.NoFileExists(t, filepath.Join(state, "nightly"))
 	}
 }
 
@@ -248,7 +330,8 @@ func TestCIRulesStartedRefusesAPushOutsideTheScope(t *testing.T) {
 	}
 }
 
-func TestCIRulesStartedLeavesNightliesUnlimited(t *testing.T) {
+func TestFunctionalCIUnmarkedJobsHaveNoDeadline(t *testing.T) {
+	t.Parallel()
 	for _, sh := range ciShells(t) {
 		for _, ev := range []string{"schedule", "workflow_dispatch"} {
 			dir := ciCopy(t, "")
@@ -261,6 +344,34 @@ func TestCIRulesStartedLeavesNightliesUnlimited(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Exercise the detached sh watchdog with a disposable worker and a clock fixed
+// five seconds before cutoff. Only that worker's descendants can be targeted.
+func TestFunctionalCINightlyAbsoluteWatchdog(t *testing.T) {
+	t.Parallel()
+	sh := ciShells(t)[0]
+	dir := ciCopy(t, "")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "date"), []byte("#!/bin/sh\necho 1797508795\n"), 0o755))
+	worker := exec.Command("sleep", "60")
+	require.NoError(t, worker.Start())
+	t.Cleanup(func() { _ = worker.Process.Kill(); _ = worker.Wait() })
+	env := []string{
+		"PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"GITHUB_EVENT_NAME=schedule", "GITHUB_WORKFLOW_REF=org/repo/.github/workflows/nightly.yml@refs/heads/main",
+		"NOVA_CI_WORKER_PID=" + strconv.Itoa(worker.Process.Pid), "NOVA_CI_CHAIN_JOB_STARTED=", "NOVA_CI_CHAIN_JOB_COMPLETED=",
+		"NOVA_CI_JOBS_LOG=" + filepath.Join(dir, "log"),
+	}
+	code, out := ciRun(t, sh, dir, "", env, "started")
+	require.Equal(t, 0, code, out)
+	deadline, err := os.ReadFile(filepath.Join(dir, "state", "nightly"))
+	require.NoError(t, err)
+	assert.Equal(t, "1797508800", strings.TrimSpace(string(deadline)))
+	pidFile := filepath.Join(dir, "state", "watchdog.pid")
+	assert.FileExists(t, pidFile)
+	code, out = ciRun(t, sh, dir, "", env, "completed")
+	require.Equal(t, 0, code, out)
+	assert.NoFileExists(t, pidFile)
 }
 
 // A read-only tree an earlier job left in the workspace (mode 555, and one with no bits at all below it) is made
@@ -651,5 +762,115 @@ func TestCIRulesStartedRefusalKillsScopedRunnerWorker(t *testing.T) {
 		}, "started")
 		assert.Equal(t, 0, code)
 		assert.NoFileExists(t, filepath.Join(dir, "state", "sampler.pid"), "%s: non-runner dir must not spawn a sampler", sh.name)
+	}
+}
+
+// A refusal is said where it can be read after the kill that takes the step's log: the ::error:: line on stdout, one
+// line in state/refused.log naming the run, the job and why, and the exit unchanged (12-18..12-22: main's nexus nightly
+// was refused every night with nothing on GitHub to say why). A failing chained hook is announced and recorded too.
+func TestCIRulesRefusalIsRecorded(t *testing.T) {
+	for _, sh := range ciShells(t) {
+		if sh.ext != ".sh" {
+			continue
+		}
+		dir := ciCopy(t, "")
+		ids := []string{"GITHUB_REPOSITORY=o/r", "GITHUB_RUN_ID=42", "GITHUB_RUN_ATTEMPT=1", "GITHUB_JOB=build", "NOVA_CI_CHAIN_JOB_STARTED="}
+		code, out := ciRun(t, sh, dir, "", append([]string{"GITHUB_EVENT_NAME=push", "GITHUB_REF=refs/heads/card/x"}, ids...), "started")
+		assert.Equal(t, 1, code, "%s: %s", sh.name, out)
+		assert.Contains(t, out, "::error::CI rule: push CI runs only on")
+		b, err := os.ReadFile(filepath.Join(dir, "state", "refused.log"))
+		require.NoError(t, err, "%s: a refusal writes state/refused.log", sh.name)
+		assert.Regexp(t, `^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ refused repo=o/r run=42/1 job=build event=push ref=refs/heads/card/x workflow=\?: push CI runs only on `, string(b))
+
+		hook := filepath.Join(t.TempDir(), "fail.sh")
+		require.NoError(t, os.WriteFile(hook, []byte("exit 7\n"), 0o755))
+		env := append([]string{"GITHUB_EVENT_NAME=schedule", "GITHUB_REF=refs/heads/main"}, ids...)
+		code, out = ciRun(t, sh, dir, "", append(env, "NOVA_CI_CHAIN_JOB_STARTED="+hook), "started")
+		assert.Equal(t, 7, code, "%s: %s", sh.name, out)
+		assert.Contains(t, out, "::error::CI rule: the chained job-started hook "+hook+" exited 7")
+		b, err = os.ReadFile(filepath.Join(dir, "state", "refused.log"))
+		require.NoError(t, err)
+		lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+		require.Len(t, lines, 2, "%s: one line per refusal, appended", sh.name)
+		assert.Contains(t, lines[1], "event=schedule ref=refs/heads/main workflow=?: the chained job-started hook "+hook+" exited 7")
+	}
+}
+
+// NOVA_CI_REFUSE_PAUSE holds the kill so the runner can send the ::error:: annotation first; the worker still ends.
+func TestCIRulesRefusalPausesBeforeTheKill(t *testing.T) {
+	for _, sh := range ciShells(t) {
+		if sh.ext != ".sh" {
+			continue
+		}
+		dir := ciCopy(t, "")
+		w := exec.Command("sleep", "60")
+		require.NoError(t, w.Start())
+		t.Cleanup(func() { _ = w.Process.Kill(); _ = w.Wait() })
+		start := time.Now()
+		code, out := ciRun(t, sh, dir, "", []string{
+			"GITHUB_EVENT_NAME=push", "GITHUB_REF=refs/heads/card/x", "NOVA_CI_CHAIN_JOB_STARTED=",
+			"NOVA_CI_WORKER_PID=" + strconv.Itoa(w.Process.Pid), "NOVA_CI_REFUSE_PAUSE=1",
+		}, "started")
+		assert.Equal(t, 1, code, "%s: %s", sh.name, out)
+		assert.GreaterOrEqual(t, time.Since(start), time.Second, "%s: the kill waits NOVA_CI_REFUSE_PAUSE", sh.name)
+		assert.Error(t, w.Wait(), "%s: the refusal still ends Runner.Worker", sh.name)
+	}
+}
+
+// The refusal line is one line of printable text whatever the job's names carry (a workflow ref with a newline or an
+// escape), so a job cannot forge a second line in state/refused.log or the system log.
+func TestCIRulesRefusalLineIsSanitised(t *testing.T) {
+	for _, sh := range ciShells(t) {
+		if sh.ext != ".sh" {
+			continue
+		}
+		dir := ciCopy(t, "")
+		code, out := ciRun(t, sh, dir, "", []string{
+			"GITHUB_EVENT_NAME=push", "GITHUB_REF=refs/heads/card/x", "NOVA_CI_CHAIN_JOB_STARTED=",
+			"GITHUB_WORKFLOW_REF=o/r/.github/workflows/a.yml\n2026-01-01T00:00:00Z refused forged\x1b[31m@refs/heads/main",
+		}, "started")
+		assert.Equal(t, 1, code, "%s: %s", sh.name, out)
+		b, err := os.ReadFile(filepath.Join(dir, "state", "refused.log"))
+		require.NoError(t, err)
+		lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+		require.Len(t, lines, 1, "%s: one refusal is one line: %q", sh.name, b)
+		assert.Contains(t, lines[0], "workflow=o/r/.github/workflows/a.yml?2026-01-01T00:00:00Z refused forged?[31m@refs/heads/main: push CI runs only on")
+	}
+}
+
+// A signal that ends the hook during the pause still kills Runner.Worker first (else the refused job's always() steps
+// would run), and is taken at once rather than after the pause.
+func TestCIRulesRefusalSignalDuringThePauseKillsTheWorker(t *testing.T) {
+	for _, sh := range ciShells(t) {
+		if sh.ext != ".sh" {
+			continue
+		}
+		dir := ciCopy(t, "")
+		w := exec.Command("sleep", "60")
+		require.NoError(t, w.Start())
+		t.Cleanup(func() { _ = w.Process.Kill(); _ = w.Wait() })
+		argv := sh.argv(filepath.Join(dir, "nova-ci-rules"+sh.ext), "started")
+		hook := exec.Command(argv[0], argv[1:]...)
+		hook.Env = append(os.Environ(), "GITHUB_WORKSPACE=", "GITHUB_EVENT_PATH=", "GITHUB_WORKFLOW_REF=",
+			"GITHUB_EVENT_NAME=push", "GITHUB_REF=refs/heads/card/x", "NOVA_CI_CHAIN_JOB_STARTED=",
+			"NOVA_CI_WORKER_PID="+strconv.Itoa(w.Process.Pid), "NOVA_CI_REFUSE_PAUSE=20")
+		require.NoError(t, hook.Start())
+		// the pause has begun once the refusal is recorded
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			if _, err := os.Stat(filepath.Join(dir, "state", "refused.log")); err == nil {
+				break
+			}
+			require.True(t, time.Now().Before(deadline), "%s: no refusal recorded", sh.name)
+			time.Sleep(50 * time.Millisecond)
+		}
+		time.Sleep(300 * time.Millisecond)
+		start := time.Now()
+		require.NoError(t, hook.Process.Signal(syscall.SIGTERM))
+		err := hook.Wait()
+		assert.Less(t, time.Since(start), 5*time.Second, "%s: the signal is taken at once, not after the pause", sh.name)
+		var ee *exec.ExitError
+		require.ErrorAs(t, err, &ee, "%s: the hook exits non-zero", sh.name)
+		assert.Error(t, w.Wait(), "%s: Runner.Worker is killed even when the hook is signalled during the pause", sh.name)
 	}
 }

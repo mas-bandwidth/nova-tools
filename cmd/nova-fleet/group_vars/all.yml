@@ -183,7 +183,6 @@ nova_runner_packages:
     - time
     - cbmc
     - cadical
-    - z3
     - gappa
     - sollya
     # clients of the stores the functional tier talks to, and redis-server, the server the redis tests start
@@ -237,9 +236,17 @@ nova_xcode_platforms: [iOS]
 # Packages removed where dpkg has them (apt remove, no purge, no autoremove), per OS as nova_runner_packages: one that
 # came on outside the list and must not stay. Debian: ansible and ansible-core, because the functional tier's play tests
 # run where ansible-playbook is on PATH and skip where it is not, so a runner with its own ansible runs a slower tier
-# than the others and crosses the 2m rule (the fleet job brings its own ansible-core in a virtualenv).
+# than the others and crosses the 2m rule (the fleet job brings its own ansible-core in a virtualenv). The rest are
+# public listeners no play wants (the security check's listeners, 2026-12-17): prometheus-node-exporter (and its
+# collectors) serves *:9100 and no Prometheus scrapes it any more (hulk, vision; Alloy there has its own exporter);
+# the distro's Erlang and Elixir socket-activate epmd on *:4369 (hulk's hand install), and the runners' Erlang and
+# Elixir are sdk-toolchain's in /opt/nova/sdk (first on the runners' PATH). apt also removes what depends on a named
+# package (erlang-base: every erlang-* package).
+# z3: the distro's is 4.13.3, which answers unsat on satisfiable fp.to_real queries (Z3Prover/z3#9471, fixed in 5.0.0)
+# and let Frama-C's WP prove `ensures \false`; the runners' Z3 is sdk-toolchain's pin in /opt/nova/sdk (first on their
+# PATH). Removing the z3 package leaves libz3 (another package) where something depends on it.
 nova_runner_packages_absent:
-  debian: [ansible, ansible-core]
+  debian: [ansible, ansible-core, prometheus-node-exporter, prometheus-node-exporter-collectors, elixir, erlang-nox, erlang-base, z3]
 # Debian/Ubuntu: TLC's jar (TLA+ tools v1.7.4), root's at this path and readable by every login, pinned by its sha256.
 # A missing one is downloaded from the TLA+ release and checked against the pin before it lands; a jar that differs
 # from the pin is refused, never replaced. An empty sha256 skips it.
@@ -352,6 +359,12 @@ nova_openssh_release_key_fpr: 7168B983815A5EEF59A4ADFD2A3F414E736060BA
 nova_openssh_prefix: "/opt/nova/openssh-{{ nova_openssh_version }}"
 nova_openssh_cache: "{{ lookup('ansible.builtin.env', 'HOME') }}/.cache/nova-fleet/openssh"
 nova_openssh_probe_port: 2222
+# openssh.yml's second-listener mode (-e nova_openssh_second_listener=true, machines named with -l): the pinned build as
+# a second, standing sshd beside a running one it never touches, on the machine's tailnet addresses and this port, for
+# these logins only, by post-quantum user key only (cmd/nova-fleet/README.md, "openssh: a second listener"). For a
+# machine on an older fleet build whose clients hold keys of both spellings: 10.5's on port 22, 10.6's here.
+nova_openssh_second_port: 2206
+nova_openssh_second_users: [git]
 nova_openssh_deadman: 300
 nova_openssh_proof_secret: ID_ROWAN
 nova_openssh_proof_seat: ai-rowan
@@ -359,6 +372,19 @@ nova_openssh_proof_seat: ai-rowan
 # play refuses to change a machine when the identity does not load as a type of nova_sshd_pubkey_add
 nova_openssh_proof_store: "{{ lookup('ansible.builtin.env', 'HOME') }}/.config/nova-secrets/store"
 nova_openssh_proof_key: "{{ lookup('ansible.builtin.env', 'HOME') }}/.config/nova-secrets/ai-rowan.key"
+# recovery-sshd.yml (cmd/nova-fleet/README.md, "recovery-sshd"): a second sshd that shares nothing with nova-sshd, for
+# when nova-sshd or /opt/nova is broken (space, 2026-12-15). The pinned build is copied under nova_recovery_root (never
+# /opt/nova) and listens on the tailnet addresses and nova_recovery_port only: not 22, not openssh.yml's probe port
+# (2222, which Forgejo also holds on the git hosts) nor its second port. Root logs in there by the lines of
+# nova_recovery_authorized_keys alone (-e @file, post-quantum types only); the proof uses nova_recovery_proof_secret
+# (the recovery key's private half, base64, in the control node's nova-secrets, seat nova_openssh_proof_seat).
+# nova_recovery_ports: <machine>: <port>, one machine's own port in place of nova_recovery_port; a WSL machine must name
+# one (the distros of one Windows share one port space).
+nova_recovery_port: 2022
+nova_recovery_ports: {}
+nova_recovery_root: /usr/local/lib/nova-recovery-ssh
+nova_recovery_authorized_keys: []
+nova_recovery_proof_secret: FLEET_RECOVERY_SSH_KEY
 # sshd.yml's identities (cmd/nova-fleet/README.md, "sshd identities"): the directory of public keys, id_<name>.pub, and
 # the names whose key root takes on a Linux machine (and the login on a Mac). Empty: none placed.
 nova_ssh_identity_dir: ""
@@ -375,3 +401,44 @@ nova_ssh_names_ai_key: "{{ lookup('ansible.builtin.env', 'HOME') }}/.config/nova
 nova_ssh_names_ai_secret: "ID_{NAME}"
 # The groups an AI's login (ai-logins.yml) is never in: each is root in effect or reads what only root should.
 nova_ssh_privileged_groups: [root, sudo, admin, wheel, adm, docker, lxd, libvirt, kvm, disk, shadow]
+
+# Each AI login's git address, <name>@<this>, unless its nova_ai_logins entry gives git_email (README "ai-logins",
+# "Git identity"): every commit an AI makes is its own, never a person's.
+nova_ai_git_domain: robotgamedevelopers.ai
+
+# mail-relay.yml: The machines with a send-only relay (mail-relay.yml), by name. Each entry:
+#   sender      the one address every message leaves as: envelope sender and From header, whatever the caller gives
+#   login       the SASL login at the relay host (default: sender)
+#   secret      the name of the environment variable on the control node that holds the login's password (run the
+#               play under nova-secrets exec --only <secret>); never the password
+#   relay_host  the host submitted to with STARTTLS, its certificate checked against this name
+#   relay_port  587
+#   domains     the recipient domains the relay sends to; every other recipient is refused (error transport)
+#   alert_to    the load watch's recipients (roles/load-watch); none: no load watch
+# The service-only machines (roles/service-only): each serves one thing and is never a CI runner, a sprint worker, a
+# bench, a seat or a home for AI logins; the plays that make those refuse them by name. virtualgo: the Virtual Go game
+# backend; uptime: the uptime monitor; crash: the crash backend's PostgreSQL (crash-postgres.yml; the owner, 2026-12-19).
+nova_service_only_hosts: [virtualgo, uptime, crash]
+
+# The git hosts whose gate is copied to their Forgejo (gate-sync.yml): the org, the Forgejo's public name (reached on
+# loopback at port), and the public repos that keep GitHub Actions (Forgejo Actions off for them).
+nova_gate_sync:
+  git-robot:
+    org: robotgamedevelopers
+    domain: robothub.robotgamedevelopers.ai
+    port: 3443
+    no_actions: [nexus, prax, sprint-bench, inky, tachikoma, rocketnet]
+  git-mas:
+    org: mas-bandwidth
+    domain: mashub.mas-bandwidth.com
+    port: 3443
+    no_actions: []
+
+nova_mail_relay:
+  virtualgo:
+    sender: alerts@virtualgo.net
+    secret: MOX_ALERTS_PASSWORD
+    relay_host: mail.robotgamedevelopers.ai
+    relay_port: 587
+    domains: [virtualgo.net, robotgamedevelopers.ai]
+    alert_to: [glenn@virtualgo.net, rowan@virtualgo.net, stella@virtualgo.net]

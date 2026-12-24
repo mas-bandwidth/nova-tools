@@ -250,3 +250,13 @@ func TestDSNPasswordRefused(t *testing.T) {
 	assert.NotContains(t, errs, "hunter2")
 	assert.Contains(t, errs, "nova-config inventory: NOVA_PG_DSN carries a password")
 }
+
+// TestABadBooleanIsRefusedInTheToolsWords: a boolean flag given a value that is not one is
+// refused as any bad value is, never in the flag package's words.
+func TestABadBooleanIsRefusedInTheToolsWords(t *testing.T) {
+	t.Parallel()
+	h := newHarness()
+	code, _, errs := h.run(t, "machine", "list", "--json=maybe")
+	assert.Equal(t, 2, code)
+	assert.Contains(t, errs, "nova-config machine list: --json \"maybe\": not a valid value; ")
+}

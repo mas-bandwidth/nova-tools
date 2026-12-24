@@ -27,12 +27,16 @@ nova_pg_allow_cidr6: "fd7a:115c:a1e0::/48"
 nova_pg_shared_buffers: 1GB
 nova_pg_syslog_ident: nova-pg
 
-# On macOS (tasks/darwin.yml) the role manages a Homebrew cluster's pg_hba.conf and pg_ident.conf only: its prefix and
-# data directory.
+# On macOS the role manages a Homebrew cluster's pg_hba.conf and pg_ident.conf (tasks/darwin.yml) and its stale-lock
+# guard (tasks/darwin-guard.yml) only: its prefix and data directory.
 nova_pg_brew_prefix: /opt/homebrew
 nova_pg_brew_data: "{{ nova_pg_brew_prefix }}/var/postgresql@{{ nova_pg_version }}"
 nova_pg_brew_bin: "{{ nova_pg_brew_prefix }}/opt/postgresql@{{ nova_pg_version }}/bin"
 nova_pg_brew_socket: /tmp
+# Homebrew's launchd job for the cluster (`brew services info postgresql@<version>` names it), which the guard starts,
+# and the seconds between the guard's looks (a guess: soon enough that a store's readers retry through it).
+nova_pg_brew_label: "sh.brew.postgresql@{{ nova_pg_version }}"
+nova_pg_guard_every: 10
 # Roles let in on nova_pg_db from loopback with no password (macOS; tasks/darwin.yml). nova_read reads the record
 # and has no password a reader on the store's own machine could be given (nova-config friend watch runs as it there),
 # so it keeps loopback without one; every other role on loopback needs its password. [] asks one of every role.
@@ -67,3 +71,7 @@ nova_pg_roles:
 # Load `nova-config schema` (from the control node's nova-config) into the
 # database: on the first run, and again whenever its SQL changes.
 nova_pg_schema: true
+
+# As github-runner's (roles/github-runner/defaults/main.yml): on a Mac a task that becomes another login (pgd_owner,
+# when it is not the fleet login) starts in / rather than the ssh login's home, which that login may not read.
+ansible_become_exe: "{{ 'cd / && sudo' if (ansible_facts['system'] | default('')) == 'Darwin' else 'sudo' }}"

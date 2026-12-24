@@ -33,6 +33,14 @@
   ansible.builtin.include_tasks: debian.yml
   when: rp_os == 'debian' and rp_wanted | length > 0
 
+- name: the Why3 prover lists that named the removed distro z3 (Debian, Ubuntu)
+  ansible.builtin.include_tasks: debian-why3.yml
+  when: rp_os == 'debian' and 'z3' in (nova_runner_packages_absent['debian'] | default([]))
+
+- name: the shared SDK's entries all the fleet login's (Debian, Ubuntu; before sdk-toolchain)
+  ansible.builtin.include_tasks: debian-sdk-owner.yml
+  when: rp_os == 'debian'
+
 - name: the login's bwrap makes user namespaces (Debian, Ubuntu)
   ansible.builtin.include_tasks: debian-bwrap.yml
   when: rp_os == 'debian'

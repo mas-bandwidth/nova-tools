@@ -1,0 +1,21 @@
+---
+# The restart this run owes the runner, recorded on the machine (forgejo_runner_restart_dir) until it is done: the
+# restart step (install.yml) removes it only once systemctl has restarted the unit, so a restart lost to a busy runner
+# or to the end of the run is done by the next run, which finds every file already as wanted and changes nothing.
+- name: The owed-restart directory, root's
+  become: true
+  ansible.builtin.file:
+    path: "{{ forgejo_runner_restart_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Record the owed restart
+  become: true
+  ansible.builtin.copy:
+    dest: "{{ forgejo_runner_restart_dir }}/{{ fj_unit }}.restart-pending"
+    content: "{{ fj_unit }}: its configuration or unit changed; restart it once it runs no job\n"
+    owner: root
+    group: root
+    mode: "0600"

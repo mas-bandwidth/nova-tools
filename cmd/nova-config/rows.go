@@ -70,8 +70,13 @@ var (
 	harnessWord = regexp.MustCompile(`^(opencode|claude|codex)$`)
 	// a model's name: its provider's name, a slash, then the model id as its harness names it
 	modelName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*/[A-Za-z0-9_.:-]+(/[A-Za-z0-9_.:-]+)*$`)
-	// a box rented by the hour comes from a provider; one at AWS is on demand or spot
-	providerWord  = regexp.MustCompile(`^(latitude|aws)$`)
+	// a box rented by the hour comes from a provider (hetzner: Hetzner Cloud, hourly up to a monthly cap); one at AWS
+	// is on demand or spot
+	providerWord = regexp.MustCompile(`^(latitude|aws|hetzner)$`)
+	// a handle at the provider beside the box: an AWS id (eipalloc-, vol-, snap-, ami-, sfr-), or kind:id elsewhere
+	// (primary_ip:123 at hetzner)
+	handleWord    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
+	regionWord    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 	marketWord    = regexp.MustCompile(`^(on-demand|spot)$`)
 	priceFromWord = regexp.MustCompile(`^(provider|recalled)$`)
 	priceText     = regexp.MustCompile(`^[0-9]{1,6}(\.[0-9]{1,4})?$`)
@@ -152,7 +157,7 @@ var kinds = map[string]*kind{
 			{name: "enabled", typ: "bool", def: "true"},
 		}},
 	// A box rented by the hour, in its own table: a binary that predates it never reads the table, so a box no play may
-	// reach (an aws one, or one not yet created) is in no inventory any nova-config builds. A latitude box also gets a
+	// reach (an aws one, or one not yet created) is in no inventory any nova-config builds. A latitude or hetzner box also gets a
 	// machine row when it joins the fleet, as owned machines do.
 	"rented": {name: "rented", table: "rented", check: checkRented,
 		fields: []field{
@@ -168,6 +173,11 @@ var kinds = map[string]*kind{
 			{name: "rented_by", typ: "text", required: true},
 			{name: "rented_at", typ: "time", required: true},
 			{name: "return_by", typ: "time"},
+			{name: "region", typ: "word", word: regionWord},
+			{name: "resources", typ: "list", word: handleWord, hint: "<id,id>"},
+			{name: "standing", typ: "text", cut: true, free: true},
+			{name: "renewal", typ: "text", cut: true, free: true},
+			{name: "closed", typ: "text", cut: true, free: true},
 		}},
 }
 
@@ -969,6 +979,9 @@ func checkRented(r Row) error {
 	if v["return_by"] != "" && v["return_by"] < v["rented_at"] { // both RFC 3339 UTC, so they compare as text
 		p = append(p, fmt.Sprintf("rented %s: --return_by %s is before --rented_at %s; give a later --return_by", r.Name, v["return_by"], v["rented_at"]))
 	}
+	if v["return_by"] == "" && v["standing"] == "" {
+		p = append(p, fmt.Sprintf("rented %s has no --return_by; give --return_by <time> (it is returned then unless renewed: nova-fleet rented renew), or --standing <reason> for a box kept on purpose", r.Name))
+	}
 	if (v["price"] == "") != (v["price_from"] == "") {
 		p = append(p, fmt.Sprintf("rented %s: --price and --price_from go together; give --price <usd-per-hour> --price_from provider|recalled (provider: read from the provider; recalled: not read), or neither", r.Name))
 	}
@@ -993,6 +1006,9 @@ func rentHandles(r Row) string {
 	}
 	if sr := r.F["spot_request"]; sr != "" {
 		h = append(h, "spot request "+sr)
+	}
+	if rs := r.F["resources"]; rs != "" {
+		h = append(h, "resources "+rs)
 	}
 	return strings.Join(h, " and ")
 }

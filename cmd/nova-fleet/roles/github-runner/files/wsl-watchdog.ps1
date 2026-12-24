@@ -2,8 +2,8 @@
 # WSL machine (tasks/wsl-watchdog.yml, the windows-runners play; fleet/README.md, "WSL self-heal watchdog and Windows
 # OpenSSH"). Staged to C:\nova-stage (tasks/wsl-stage.yml) and proved before each elevated call.
 #
-#   install  -MachineId -User [-WatchdogDir] [-WinSshPort] [-WslSshPort] [-Guests] [-Threshold] [-Backoff] [-BusyBackoff]
-#            [-BusyWaitLimit] [-MaxReboots] [-WindowSeconds]
+#   install  -MachineId -User [-WatchdogDir] [-WinSshPort] [-WslSshPort] [-Guests] [-Threshold] [-TailGrace] [-Backoff]
+#            [-BusyBackoff] [-BusyWaitLimit] [-MaxReboots] [-WindowSeconds]
 #            -Guests "<distro>:<user>:<port>;...": this machine's guest distros (interop off, each a registered distro
 #            whose sshd listens on <port>, none of them -WslSshPort or -WinSshPort), watched beside this distro.
 #            stdin carries zero or more authorized SSH public key lines for the control node. Creates -WatchdogDir
@@ -14,18 +14,23 @@
 #            OpenSSH sshd on -WinSshPort with key-only auth, host private keys and administrators_authorized_keys
 #            sealed to SYSTEM and Administrators, and a Windows Firewall rule scoped to the tailnet
 #            (100.64.0.0/10,fd7a:115c:a1e0::/48); -WinSshPort 0 (the play default) instead stops and
-#            disables sshd and removes that rule; either way a DSA host key is deleted:
+#            disables sshd, removes that rule, and purges administrators_authorized_keys; either way a DSA host key is deleted:
 #            WATCHDOG <distro> ok|set task=<name> limit=PT5M dir=<dir> guests=<distro>,...|-
 #            UNATTENDED ok|set sleep=off crash_autoreboot=1 wer_noui=1 tailscale_unattended=yes|absent
 #            WINSSH ok|set port=<port> auth=key-only keys=<n> firewall=tailscale service=running admin=<win-user>
-#            WINSSH ok|set off service=disabled firewall=closed dsa=absent|deleted   (-WinSshPort 0)
-#   tick     [-WatchdogDir] [-Dry]
+#            WINSSH ok|set off service=disabled firewall=closed dsa=absent|deleted keys=absent|deleted   (-WinSshPort 0)
+#   tick     [-WatchdogDir] [-Dry [-DryObs <backend>,<self>,<peers>,<control>]]
 #            one 1-minute tick of cmd/nova-fleet/tla/WslWatch.tla as NT AUTHORITY\SYSTEM: starts any stopped automatic
 #            actions.runner.* or sshd service, probes WSL2 (for this distro and each guest: its keepalive Running +
 #            wsl.exe -d <distro> --exec /bin/true under the WSL owner's elevated or S4U token with user profile loaded +
-#            its sshd's TCP banner; WslUp: all of them) and Windows Tailscale with millisecond timeouts, advances
-#            Step, and runs rung 1 (WSL2, every distro's keepalive, / Tailscale restart) or rung 2 (rate-bounded
-#            shutdown.exe /r /t 5 /f). Logs capped lines to <WatchdogDir>\watchdog.log.
+#            its sshd's TCP banner; WslUp: all of them) and Windows Tailscale with millisecond timeouts (reach: a peer
+#            answering tailscale ping; Self.Online alone is never a fault), advances Step (rung 1 after threshold
+#            misses, threshold + tailGrace for a tailnet-only miss), and runs rung 1 (WSL2, every distro's keepalive, /
+#            Tailscale restarted properly: stop, wait for STOPPED, start, wait for RUNNING: TAILSCALE-RESTART <receipt>,
+#            kept in <WatchdogDir>\tailrestart) or rung 2 (rate-bounded shutdown.exe /r /t 5 /f, only when Tailscale is
+#            still down after that restart or WSL2 is). Logs capped lines to <WatchdogDir>\watchdog.log.
+#            -Dry acts on nothing (no service, WSL2, Tailscale or reboot); -DryObs, only with -Dry, replaces what is
+#            observed of Tailscale (a forced test; run it with -WatchdogDir on a scratch copy of config.json).
 param(
   [Parameter(Mandatory = $true)][ValidateSet('install', 'tick')][string]$Action,
   [string]$MachineId = '',
@@ -35,12 +40,14 @@ param(
   [int]$WslSshPort = 22,
   [string]$Guests = '',
   [int]$Threshold = 2,
+  [int]$TailGrace = 3,
   [int]$Backoff = 2,
   [int]$BusyBackoff = 2,
   [int]$BusyWaitLimit = 2,
   [int]$MaxReboots = 2,
   [int]$WindowSeconds = 21600,
-  [switch]$Dry
+  [switch]$Dry,
+  [string]$DryObs = ''
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -99,11 +106,14 @@ public sealed class TailObs {
 }
 
 public static class NovaWslWatch {
-  // Classify: turns TailObs into "ok", "local" or "remote", matching WslWatch.tla Classify.
+  // Classify: turns TailObs into "ok", "local" or "remote", matching WslWatch.tla Classify. Reach is the data plane:
+  // tailscaled running and a peer answering tailscale ping is "ok" whatever Self.Online says. Self.Online is the
+  // coordination server's view of this node; it reads False through a routine control long-poll reconnect while
+  // peers still answer (WslWatch.tla Blip), which began ten needless reboots of one machine in 2026-12.
   public static string Classify(TailObs o) {
     if (o.Backend == "stopped") { return "ok"; }
     if (o.Backend == "login") { return "remote"; }
-    if (o.Backend == "running" && o.Peers) { return o.Self ? "ok" : "remote"; }
+    if (o.Backend == "running" && o.Peers) { return "ok"; }
     if (o.Backend == "running" && o.Self) { return "remote"; }
     if (o.Control == "answers") { return "local"; }
     return "remote";
@@ -126,9 +136,15 @@ public static class NovaWslWatch {
   public static bool Rung1Wsl(bool wsl) { return !wsl; }
   public static bool Rung1Tail(string tail) { return tail != "ok"; }
 
+  // Thr: the misses before rung 1, matching WslWatch.tla Thr: a miss of the tailnet alone (WSL2 up) waits tailGrace
+  // ticks longer, so a transient tailnet fault passes before Tailscale is restarted.
+  public static int Thr(bool wsl, int threshold, int tailGrace) {
+    return wsl ? threshold + (tailGrace < 0 ? 0 : tailGrace) : threshold;
+  }
+
   // Step: one tick of WslWatch.tla Step.
   public static WatchState Step(WatchState s, bool wsl, string tail, bool worker, bool hold,
-      int threshold, int backoffStep, int busyBackoff, int maxReboots, int busyWaitLimit) {
+      int threshold, int tailGrace, int backoffStep, int busyBackoff, int maxReboots, int busyWaitLimit) {
     WatchState n = s.Clone();
     bool prot = Protected(wsl, worker, hold);
     if (wsl && tail == "ok") {
@@ -142,7 +158,7 @@ public static class NovaWslWatch {
       return n;
     }
     if (s.Halted) { return n; }
-    if (s.Misses < threshold) {
+    if (s.Misses < Thr(wsl, threshold, tailGrace)) {
       n.Misses = s.Misses + 1;
       return n;
     }
@@ -179,6 +195,91 @@ public static class NovaWslWatch {
     n.Reboots = s.Reboots + 1;
     n.Outage = s.Outage + 1;
     return n;
+  }
+
+  // ParseScState: the STATE of `sc.exe query <service>` output (RUNNING, STOPPED, STOP_PENDING, START_PENDING,
+  // PAUSED, ...), or "" when the output has none (sc failed, the service does not exist, or it timed out).
+  public static string ParseScState(string scOutput) {
+    if (string.IsNullOrEmpty(scOutput)) { return ""; }
+    foreach (string raw in scOutput.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)) {
+      string l = raw.Trim();
+      if (!l.StartsWith("STATE", StringComparison.Ordinal)) { continue; }
+      int c = l.IndexOf(':');
+      if (c < 0) { continue; }
+      string[] f = l.Substring(c + 1).Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+      if (f.Length >= 2) {
+        int code;
+        if (int.TryParse(f[0], NumberStyles.None, CultureInfo.InvariantCulture, out code)) { return f[1]; }
+      }
+    }
+    return "";
+  }
+
+  // WaitState: polls query every pollMs until it reads want or timeoutMs has passed since start; returns the last read.
+  static string WaitState(Func<string> query, Action<int> sleep, Func<long> nowMs, string want, int timeoutMs, int pollMs,
+      out long tookMs) {
+    long t0 = nowMs();
+    string st = query() ?? "";
+    while (st != want && nowMs() - t0 < timeoutMs) {
+      sleep(pollMs);
+      st = query() ?? "";
+    }
+    tookMs = nowMs() - t0;
+    return st;
+  }
+
+  // RestartService: restarts a Windows service the way rung 1 must restart Tailscale: stop, wait for STOPPED (on a stop
+  // that never ends, control("kill") and wait killWaitMs more), and only then start, and wait for RUNNING. A start
+  // issued while the stop is still pending is refused by the service manager and leaves the service down (the
+  // back-to-back `sc stop; sc start` that rebooted a machine at 2026-12-17 16:01Z), so a service that never reached
+  // STOPPED is never started. query reads the state (ParseScState); control runs "stop", "kill" or "start" and returns
+  // its exit code; sleep and nowMs are the clock (fakes in tests). receipt names each step with its time and result.
+  // Returns true when the service ended RUNNING.
+  public static bool RestartService(Func<string> query, Func<string, int> control, Action<int> sleep, Func<long> nowMs,
+      int stopTimeoutMs, int killWaitMs, int startTimeoutMs, int pollMs, out string receipt) {
+    StringBuilder r = new StringBuilder();
+    long took;
+    string st = query() ?? "";
+    if (st == "STOPPED") {
+      r.Append("stop=already-STOPPED");
+    } else {
+      int stopRc = control("stop");
+      st = WaitState(query, sleep, nowMs, "STOPPED", stopTimeoutMs, pollMs, out took);
+      if (st == "STOPPED") {
+        r.AppendFormat(CultureInfo.InvariantCulture, "stop=STOPPED({0}ms) stop_rc={1}", took, stopRc);
+      } else {
+        r.AppendFormat(CultureInfo.InvariantCulture, "stop={0}(timeout {1}ms) stop_rc={2}", st == "" ? "unknown" : st, took, stopRc);
+        int killRc = control("kill");
+        st = WaitState(query, sleep, nowMs, "STOPPED", killWaitMs, pollMs, out took);
+        r.AppendFormat(CultureInfo.InvariantCulture, " kill_rc={0} after-kill={1}({2}ms)", killRc, st == "" ? "unknown" : st, took);
+        if (st != "STOPPED") {
+          r.Append(" start=not-tried ok=False");
+          receipt = r.ToString();
+          return false;
+        }
+      }
+    }
+    int startRc = control("start");
+    st = WaitState(query, sleep, nowMs, "RUNNING", startTimeoutMs, pollMs, out took);
+    bool ok = st == "RUNNING";
+    r.AppendFormat(CultureInfo.InvariantCulture, " start_rc={0} state={1}({2}ms{3}) ok={4}", startRc, st == "" ? "unknown" : st, took,
+      ok ? "" : " timeout", ok ? "True" : "False");
+    receipt = r.ToString();
+    return ok;
+  }
+
+  // ParseDryObs: "<backend>,<self>,<peers>,<control>" (as -DryObs gives it) into a TailObs; null when malformed.
+  public static TailObs ParseDryObs(string spec) {
+    if (string.IsNullOrEmpty(spec)) { return null; }
+    string[] f = spec.Split(',');
+    if (f.Length != 4) { return null; }
+    string be = f[0].Trim().ToLowerInvariant();
+    string ct = f[3].Trim().ToLowerInvariant();
+    bool self, peers;
+    if (!bool.TryParse(f[1].Trim(), out self) || !bool.TryParse(f[2].Trim(), out peers)) { return null; }
+    if (Array.IndexOf(new string[] { "running", "stopped", "login", "other", "none" }, be) < 0) { return null; }
+    if (Array.IndexOf(new string[] { "answers", "error", "silent" }, ct) < 0) { return null; }
+    return new TailObs(be, self, peers, ct);
   }
 
   // ResolveStateBootId: uses kernelBootId when positive; on a registry read error (<= 0), preserves any valid bootId
@@ -957,7 +1058,7 @@ switch ($Action) {
       distro = $distro; user = $User; ownerSid = $ownerSid
       winDomain = $winDomain; winUser = $winUser
       wslSshPort = $WslSshPort; winSshPort = $WinSshPort; guests = @($guestList)
-      threshold = $Threshold; backoff = $Backoff
+      threshold = $Threshold; tailGrace = $TailGrace; backoff = $Backoff
       busyBackoff = $BusyBackoff; busyWaitLimit = $BusyWaitLimit
       maxReboots = $MaxReboots; windowSeconds = $WindowSeconds
     }
@@ -1076,11 +1177,7 @@ switch ($Action) {
     }
     "UNATTENDED $unDid sleep=off crash_autoreboot=1 wer_noui=1 tailscale_unattended=$tsUnattended"
 
-    $keyRe = '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) AAAA[A-Za-z0-9+/=]+( [ -~]*)?$'
     $inKeys = @([Console]::In.ReadToEnd() -split '\r?\n' | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
-    foreach ($k in $inKeys) {
-      if ($k -notmatch $keyRe) { "BAD-SSH-KEY $($k.Substring(0, [Math]::Min(32, $k.Length)))"; exit 2 }
-    }
     $sshDid = 'ok'
     $sshProgramData = 'C:\ProgramData\ssh'
     # DSA host keys are never kept, on or off
@@ -1090,7 +1187,7 @@ switch ($Action) {
       if (Test-Path -LiteralPath $dkPath -PathType Leaf) { Remove-Item -LiteralPath $dkPath -Force; $dsa = 'deleted'; $sshDid = 'set' }
     }
     if ($WinSshPort -eq 0) {
-      # off: Win32-OpenSSH has no ML-KEM key exchange; Windows is reached through WSL sshd and interop instead
+      # off: Win32-OpenSSH has no ML-KEM key exchange or PQ user keys; Windows is reached through WSL sshd and interop instead
       $sshdSvc = Get-CimInstance Win32_Service -Filter "Name = 'sshd'" -OperationTimeoutSec 10
       if ($sshdSvc) {
         if ($sshdSvc.State -ne 'Stopped') { Stop-Service -Name sshd -Force; $sshDid = 'set' }
@@ -1105,8 +1202,19 @@ switch ($Action) {
         if ($r -and $fwOff -eq 'nova-fleet-winssh-tailscale') { Remove-NetFirewallRule -Name $fwOff; $sshDid = 'set' }
         elseif ($r -and $r.Enabled -eq 'True') { Disable-NetFirewallRule -Name $fwOff | Out-Null; $sshDid = 'set' }
       }
-      "WINSSH $sshDid off service=disabled firewall=closed dsa=$dsa"
+      $akOff = Join-Path $sshProgramData 'administrators_authorized_keys'
+      $keysOff = 'absent'
+      if (Test-Path -LiteralPath $akOff) {
+        Remove-Item -LiteralPath $akOff -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path -LiteralPath $akOff)) { $keysOff = 'deleted'; $sshDid = 'set' }
+        else { 'WINSSH-KEYS-PURGE-FAILED administrators_authorized_keys still present'; exit 8 }
+      }
+      "WINSSH $sshDid off service=disabled firewall=closed dsa=$dsa keys=$keysOff"
       exit 0
+    }
+    $keyRe = '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) AAAA[A-Za-z0-9+/=]+( [ -~]*)?$'
+    foreach ($k in $inKeys) {
+      if ($k -notmatch $keyRe) { "BAD-SSH-KEY $($k.Substring(0, [Math]::Min(32, $k.Length)))"; exit 2 }
     }
     $sshdExe = 'C:\Windows\System32\OpenSSH\sshd.exe'
     if (-not (Test-Path -LiteralPath $sshdExe -PathType Leaf)) {
@@ -1206,9 +1314,20 @@ switch ($Action) {
   }
 
   'tick' {
+    $forced = $null
+    if ($DryObs) {
+      # a forced observation acts on nothing: it is refused without -Dry
+      if (-not $Dry) { [Console]::Error.WriteLine('WSLWATCH STOP: -DryObs is honoured only with -Dry'); exit 2 }
+      $forced = [NovaWslWatch]::ParseDryObs($DryObs)
+      if ($null -eq $forced) { [Console]::Error.WriteLine("WSLWATCH STOP: -DryObs '$DryObs' is not <running|stopped|login|other|none>,<True|False>,<True|False>,<answers|error|silent>"); exit 2 }
+    }
     $cfgPath = Join-Path $WatchdogDir 'config.json'
     if (-not (Test-Path -LiteralPath $cfgPath -PathType Leaf)) { exit 0 }
     $cfg = Get-Content -Raw -LiteralPath $cfgPath | ConvertFrom-Json
+    # a config.json an older install wrote has no tailGrace: the default grace
+    $tailGrace = if ($cfg.PSObject.Properties['tailGrace']) { [int]$cfg.tailGrace } else { 3 }
+    $tailRestartFile = Join-Path $WatchdogDir 'tailrestart'
+
     $logFile = Join-Path $WatchdogDir 'watchdog.log'
     $stateFile = Join-Path $WatchdogDir 'state'
     $rebootsFile = Join-Path $WatchdogDir 'reboots'
@@ -1292,10 +1411,18 @@ switch ($Action) {
     $wslOk = [NovaWslWatch]::WslUp($oks)
     $wslWhy = "donor=$donorPid $($whys -join '; ')"
 
+    # Reach is a peer answering `tailscale ping` (DERP allowed): the data plane. Self.Online is only the coordination
+    # server's view of this node and reads False through a routine control reconnect (Classify ignores it when a peer
+    # answers). No probe of WSL's sshd over the tailnet is made from here: under mirrored networking WSL's sessions live
+    # in the WSL VM (Windows' Get-NetTCPConnection saw none of them on :22/:2022, 2026-12-17), and a connect from
+    # Windows to its own tailnet address never leaves the host, so it would prove only that the address is assigned.
     $tsExe = 'C:\Program Files\Tailscale\tailscale.exe'
     $obs = New-Object TailObs('running', $true, $true, 'answers')
     $tailWhy = 'absent'
-    if (Test-Path -LiteralPath $tsExe -PathType Leaf) {
+    if ($null -ne $forced) {
+      $obs = $forced
+      $tailWhy = "backend=$($obs.Backend) self=$($obs.Self) peers=$($obs.Peers) control=$($obs.Control) (forced)"
+    } elseif (Test-Path -LiteralPath $tsExe -PathType Leaf) {
       $backend = 'none'; $selfOn = $false; $peersAns = $false; $ctrl = 'silent'
       $st = Invoke-Bounded $tsExe 'status --json' 10000
       $peerIps = @()
@@ -1389,7 +1516,7 @@ switch ($Action) {
     $cur.Alerted = Test-Path -LiteralPath $alertFile
 
     $next = [NovaWslWatch]::Step($cur, $wslOk, $tail, $worker, $hold,
-      [int]$cfg.threshold, [int]$cfg.backoff, [int]$cfg.busyBackoff, [int]$cfg.maxReboots, [int]$cfg.busyWaitLimit)
+      [int]$cfg.threshold, $tailGrace, [int]$cfg.backoff, [int]$cfg.busyBackoff, [int]$cfg.maxReboots, [int]$cfg.busyWaitLimit)
 
     function Save-WatchState([WatchState]$st, [long[]]$rebs) {
       [IO.File]::WriteAllText($stateFile, [NovaWslWatch]::FormatState($st, $bootId) + "`n", (New-Object System.Text.UTF8Encoding $false))
@@ -1411,12 +1538,15 @@ switch ($Action) {
         Write-WatchLog "RECOVERED misses=$($cur.Misses) rung=$($cur.Rung) busywaits=$($cur.BusyWaits) outage=$($cur.Outage)"
       }
       Remove-Item -LiteralPath $alertFile -Force -ErrorAction SilentlyContinue
+      if (-not $Dry) { Remove-Item -LiteralPath $tailRestartFile -Force -ErrorAction SilentlyContinue }
       Save-WatchState $next $keptRebs
+      if ($null -ne $forced) { Write-WatchLog "OK wsl=$wslOk tail=$tail ($tailWhy) misses=$($next.Misses)" }
       exit 0
     }
 
-    if ($next.Misses -gt $cur.Misses -and $next.Misses -eq [int]$cfg.threshold) {
-      Write-WatchLog "MISS threshold=$($next.Misses) wsl=$wslOk ($wslWhy) tail=$tail ($tailWhy)"
+    $thr = [NovaWslWatch]::Thr($wslOk, [int]$cfg.threshold, $tailGrace)
+    if ($next.Misses -gt $cur.Misses -and ($next.Misses -eq $thr -or $null -ne $forced)) {
+      Write-WatchLog "MISS $($next.Misses)/$thr (threshold $($cfg.threshold)$(if ($wslOk) { " + tail grace $tailGrace" })) wsl=$wslOk ($wslWhy) tail=$tail ($tailWhy)"
     }
 
     if ($next.Rung -eq 1 -and $cur.Rung -eq 0) {
@@ -1445,11 +1575,31 @@ switch ($Action) {
         }
       }
       if ([NovaWslWatch]::Rung1Tail($tail)) {
-        Write-WatchLog "RUNG 1 restart-tailscale ($tailWhy)"
-        if (-not $Dry) {
+        Write-WatchLog "RUNG 1 restart-tailscale tail=$tail ($tailWhy)"
+        if ($Dry) {
+          Write-WatchLog 'TAILSCALE-RESTART dry (would stop, wait STOPPED <=30s, start, wait RUNNING <=30s)'
+        } else {
           [void](Invoke-Bounded 'C:\Windows\System32\ipconfig.exe' '/flushdns' 5000)
-          [void](Invoke-Bounded 'C:\Windows\System32\sc.exe' 'stop Tailscale' 10000)
-          [void](Invoke-Bounded 'C:\Windows\System32\sc.exe' 'start Tailscale' 10000)
+          # Stop, wait for STOPPED, then start and wait for RUNNING (RestartService): a start issued while the stop is
+          # pending is refused and leaves tailscaled down, which rung 2 would then reboot for.
+          $scExe = 'C:\Windows\System32\sc.exe'
+          $qry = [Func[string]] { [NovaWslWatch]::ParseScState((Invoke-Bounded $scExe 'query Tailscale' 10000).Stdout) }
+          $ctl = [Func[string, int]] {
+            param([string]$verb)
+            switch ($verb) {
+              'stop' { return [int](Invoke-Bounded $scExe 'stop Tailscale' 10000).Rc }
+              'start' { return [int](Invoke-Bounded $scExe 'start Tailscale' 10000).Rc }
+              'kill' { return [int](Invoke-Bounded 'C:\Windows\System32\taskkill.exe' '/F /IM tailscaled.exe' 10000).Rc }
+            }
+            return -1
+          }
+          $nap = [Action[int]] { param([int]$ms) Start-Sleep -Milliseconds $ms }
+          $clock = [Diagnostics.Stopwatch]::StartNew()
+          $nowMs = [Func[long]] { $clock.ElapsedMilliseconds }
+          $receipt = ''
+          [void][NovaWslWatch]::RestartService($qry, $ctl, $nap, $nowMs, 30000, 10000, 30000, 500, [ref]$receipt)
+          Write-WatchLog "TAILSCALE-RESTART $receipt"
+          [IO.File]::WriteAllText($tailRestartFile, "$([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')) $receipt`n", (New-Object System.Text.UTF8Encoding $false))
         }
       }
       exit 0
@@ -1465,7 +1615,10 @@ switch ($Action) {
     } elseif ($next.Reboots -gt $cur.Reboots) {
       $newRebs = @($keptRebs) + @([long]$now)
       Save-WatchState $next ([long[]]$newRebs)
-      Write-WatchLog "RUNG 2 reboot ($($next.Reboots)/$($cfg.maxReboots) in window, $($next.Outage)/$($cfg.maxReboots) in outage; wsl=$wslOk tail=$tail)"
+      $after = ''
+      if (Test-Path -LiteralPath $tailRestartFile -PathType Leaf) { $after = "; after restart: $(([IO.File]::ReadAllText($tailRestartFile)).Trim())" }
+      Write-WatchLog "RUNG 2 reboot ($($next.Reboots)/$($cfg.maxReboots) in window, $($next.Outage)/$($cfg.maxReboots) in outage; wsl=$wslOk tail=$tail ($tailWhy)$after)"
+      if (-not $Dry) { Remove-Item -LiteralPath $tailRestartFile -Force -ErrorAction SilentlyContinue }
       if (-not $Dry) {
         [void](Invoke-Bounded 'C:\Windows\System32\shutdown.exe' '/r /t 5 /f /c "nova-fleet wsl-watchdog: rung 2 reboot"' 10000)
       }

@@ -31,7 +31,7 @@ func TestSeatRemoveTakesTheRuleAndFiles(t *testing.T) {
 	require.NoError(t, os.Remove(filepath.Join(f.pins, "bo.ledger")))
 	n := len(f.gitCalls())
 	require.Equal(t, 0, f.main("seat", "remove", "bo", "--store", f.store, "--pins", f.pins), f.stderr.String())
-	assert.Equal(t, "SECRETS SEAT REMOVE OK seat=bo rule=removed files=2 committed; run: git -C "+f.store+" push\n", f.stdout.String())
+	assert.Equal(t, "SECRETS SEAT REMOVE OK seat=bo rule=removed files=2 committed; run: GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git -c credential.helper= -C "+f.store+" push\n", f.stdout.String())
 	assert.NoFileExists(t, filepath.Join(f.store, "bo.yaml"))
 	assert.NoFileExists(t, filepath.Join(f.store, "bo.grants.yaml"))
 	assert.Equal(t, []string{"ada"}, seatsOf(f.rules()), "ada's rule is kept")

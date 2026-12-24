@@ -223,9 +223,11 @@ CREATE INDEX IF NOT EXISTS models_machine ON config.models (machine, name);
 -- spot request; address and user what ssh reaches it at; price US dollars an hour and price_from provider (read
 -- from the provider) or recalled (not read); purpose what it is for, rented_by who rented it, rented_at and return_by
 -- RFC 3339 UTC times; '' is unset. A latitude box that joins the fleet also has a machine row, as owned ones do.
+-- hetzner is Hetzner Cloud, billed by the hour up to a monthly cap (price is still US dollars an hour); a standing
+-- box there may have no return_by.
 CREATE TABLE IF NOT EXISTS config.rented (
     name       text PRIMARY KEY CONSTRAINT rented_name_pattern CHECK (name ~ '^[a-z0-9][a-z0-9-]*$'),
-    provider   text NOT NULL CHECK (provider IN ('latitude', 'aws')),
+    provider   text NOT NULL CONSTRAINT rented_provider_check CHECK (provider IN ('latitude', 'aws', 'hetzner')),
     provider_id text NOT NULL DEFAULT '',
     market     text NOT NULL DEFAULT '' CHECK (market IN ('', 'on-demand', 'spot')),
     spot_request text NOT NULL DEFAULT '',
@@ -237,12 +239,29 @@ CREATE TABLE IF NOT EXISTS config.rented (
     rented_by  text NOT NULL CHECK (rented_by <> ''),
     rented_at  text NOT NULL CHECK (rented_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'),
     return_by  text NOT NULL DEFAULT '' CHECK (return_by ~ '^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)?$'),
+    region     text NOT NULL DEFAULT '' CHECK (region ~ '^([a-z0-9][a-z0-9-]{0,31})?$'),
+    resources  text NOT NULL DEFAULT '' CHECK (resources ~ '^([A-Za-z0-9][A-Za-z0-9_.:-]*(,[A-Za-z0-9][A-Za-z0-9_.:-]*)*)?$'),
+    standing   text NOT NULL DEFAULT '' CHECK (standing !~ '[[:cntrl:]]'),
+    renewal    text NOT NULL DEFAULT '' CHECK (renewal !~ '[[:cntrl:]]'),
+    closed     text NOT NULL DEFAULT '' CHECK (closed !~ '[[:cntrl:]]'),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT rented_market CHECK ((provider = 'aws') = (market <> '')),
     CONSTRAINT rented_spot CHECK (spot_request = '' OR market = 'spot'),
     CONSTRAINT rented_return CHECK (return_by = '' OR return_by >= rented_at)
 );
+-- A rented table made before the provider hetzner checks provider against latitude and aws only (its inline check,
+-- which PostgreSQL named rented_provider_check): its check is replaced by the one above; on one that has it this does
+-- nothing.
+DO $$
+BEGIN
+    IF pg_get_constraintdef((SELECT oid FROM pg_constraint WHERE conrelid = 'config.rented'::regclass AND conname = 'rented_provider_check')) !~ 'hetzner' THEN
+        ALTER TABLE config.rented DROP CONSTRAINT rented_provider_check;
+        ALTER TABLE config.rented ADD CONSTRAINT rented_provider_check
+            CHECK (provider IN ('latitude', 'aws', 'hetzner'));
+    END IF;
+END
+$$;
 
 -- The store holds these whoever writes, a release before config.rented included:
 -- - a rented record that still holds a box id or a spot request id is not deleted (either may still bill; clear it
@@ -252,10 +271,23 @@ CREATE TABLE IF NOT EXISTS config.rented (
 -- - no machine row shares a name with an aws rented box (a machine row is what an inventory, and so a play, reaches).
 --   Both checks take a transaction lock on the name first, so two writers at once, one to each table, are serialized:
 --   the second reads the first's committed row (each statement of a function reads afresh at READ COMMITTED).
+-- A rented table made before these columns gets them here; on one that has them this does nothing. They are: the AWS region (or provider location) of its handles, the other
+-- handles a box holds besides its id and spot request (an Elastic IP, a volume, a snapshot, a primary IP), a standing
+-- box's reason (never returned by the clock), the last renewal, and the close line a return writes before removal.
+ALTER TABLE config.rented ADD COLUMN IF NOT EXISTS region text NOT NULL DEFAULT '' CHECK (region ~ '^([a-z0-9][a-z0-9-]{0,31})?$');
+ALTER TABLE config.rented ADD COLUMN IF NOT EXISTS resources text NOT NULL DEFAULT '' CHECK (resources ~ '^([A-Za-z0-9][A-Za-z0-9_.:-]*(,[A-Za-z0-9][A-Za-z0-9_.:-]*)*)?$');
+ALTER TABLE config.rented ADD COLUMN IF NOT EXISTS standing text NOT NULL DEFAULT '' CHECK (standing !~ '[[:cntrl:]]');
+ALTER TABLE config.rented ADD COLUMN IF NOT EXISTS renewal text NOT NULL DEFAULT '' CHECK (renewal !~ '[[:cntrl:]]');
+ALTER TABLE config.rented ADD COLUMN IF NOT EXISTS closed text NOT NULL DEFAULT '' CHECK (closed !~ '[[:cntrl:]]');
+-- A box is returned by the clock unless it stands on purpose: a record has a return_by or a standing
+-- reason. NOT VALID: a record written before the rule is kept (and named by nova-fleet rented check) until it is set.
+ALTER TABLE config.rented DROP CONSTRAINT IF EXISTS rented_returned;
+ALTER TABLE config.rented ADD CONSTRAINT rented_returned CHECK (return_by <> '' OR standing <> '') NOT VALID;
+
 CREATE OR REPLACE FUNCTION config.rented_keep() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    IF OLD.provider_id <> '' OR OLD.spot_request <> '' THEN
-        RAISE EXCEPTION 'rented % still has a box or spot request at %, which may bill; return it, then clear them; run: nova-fleet rented', OLD.name, OLD.provider;
+    IF OLD.provider_id <> '' OR OLD.spot_request <> '' OR OLD.resources <> '' THEN
+        RAISE EXCEPTION 'rented % still has a box, spot request or resources at %, which may bill; return it, then clear them; run: nova-fleet rented', OLD.name, OLD.provider;
     END IF;
     RETURN OLD;
 END $$;

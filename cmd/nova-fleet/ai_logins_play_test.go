@@ -49,17 +49,30 @@ func TestAILoginsRefusesBeforeItWrites(t *testing.T) {
 
 func TestAILoginsAreTheirOwnAndOnlySudoWhereNamed(t *testing.T) {
 	t.Parallel()
-	all, _ := aiLoginsTasks(t)
+	all, order := aiLoginsTasks(t)
 	user := all["the login (bash, its own group and the AIs', password locked)"]["ansible.builtin.user"].(map[string]any)
 	assert.Equal(t, "{{ nova_ai_logins_group }}", user["groups"], "its own group and the AIs', no other")
 	assert.Equal(t, false, user["append"])
 	assert.Equal(t, true, user["password_lock"])
 	assert.Equal(t, "/bin/bash", user["shell"])
-	assert.Equal(t, "0700", all["its home (0700) and ~/.ssh (0700)"]["ansible.builtin.file"].(map[string]any)["mode"])
-	key := all["its own keys, and no other"]["ansible.builtin.copy"].(map[string]any)
-	assert.Equal(t, "{{ ([item.key] if item.key is string else item.key) | map('trim') | join('\n') }}\n", key["content"],
-		"the whole file: its own keys alone, one line or a list")
-	assert.Equal(t, "0600", key["mode"])
+	home := all["its home (0700)"]["ansible.builtin.file"].(map[string]any)
+	assert.Equal(t, "0700", home["mode"])
+	assert.Equal(t, false, home["follow"], "a linked home is never followed")
+	// the whole file, its own keys alone, written as the AI (home-file.sh keys exact): never as root into its home
+	key := asText(all["its own keys, and no other"]["ansible.builtin.script"].(map[string]any)["cmd"])
+	assert.Contains(t, key, "authorized-keys/files/home-file.sh keys exact {{ item.name | quote }} -")
+	assert.Contains(t, key, "{{ ai_logins_own_key_text | b64encode | quote }}")
+	// a double-quoted var, so join's \n is a newline: in the folded cmd it would stay a backslash and an n
+	assert.Equal(t, "{{ ([item.key] if item.key is string else item.key) | map('trim') | join('\n') }}",
+		all["its own keys, and no other"]["vars"].(map[string]any)["ai_logins_own_key_text"])
+	assert.Equal(t, false, all["its own keys, and no other"]["check_mode"], "check mode is the script's own (would-change)")
+	for _, w := range []string{"its home (0700)", "its own keys, and no other", "its own git identity"} {
+		assert.Less(t, indexOf(t, order, "an AI's home holds no link the plays would write through"), indexOf(t, order, w), "the links are read before %q", w)
+	}
+	links := asText(all["no link in the paths the plays write in an AI's home (lstat, as root)"]["ansible.builtin.script"].(map[string]any)["cmd"])
+	for _, rel := range []string{".ssh ", ".ssh/authorized_keys", ".ssh/config ", ".ssh/config.d ", ".ssh/config.d/nova-fleet", ".ssh/nova-fleet.known_hosts", ".gitconfig"} {
+		assert.Contains(t, links, rel)
+	}
 
 	sudo := all["a sudo login's drop-in, read by visudo before it is installed"]
 	drop := sudo["ansible.builtin.copy"].(map[string]any)
@@ -102,8 +115,10 @@ func TestAILoginsRemoveAnAIKeyFromOtherLogins(t *testing.T) {
 	ai := asText(find["environment"].(map[string]any)["AI"])
 	assert.Contains(t, ai, "if not (e.sudo | default(false))", "a sudo AI may be root")
 	assert.Contains(t, ai, "{% for k in ([e.key] if e.key is string else e.key) %}", "every key an AI holds is looked for")
-	rm := all["that line, removed by its exact key"]["ansible.posix.authorized_key"].(map[string]any)
-	assert.Equal(t, "absent", rm["state"])
+	// by its exact key, written as the login: ansible.posix.authorized_key 2.2.2 refuses ssh-mldsa44-ed25519
+	rm := asText(all["that line, removed by its exact key"]["ansible.builtin.script"].(map[string]any)["cmd"])
+	assert.Contains(t, rm, "home-file.sh keys absent {{ item.split(' ')[1] | quote }} -")
+	assert.Contains(t, rm, "{{ item.split(' ', 3)[3] | b64encode | quote }}")
 	assert.Less(t, indexOf(t, order, "every entry is a name of its own"), indexOf(t, order, "that line, removed by its exact key"))
 }
 
@@ -164,14 +179,99 @@ func TestAILoginsHoldEveryLoginsKeysToTheRecord(t *testing.T) {
 	assert.Contains(t, prunable, "if nova_authorized_keys_exclusive | bool else []")
 	prune := all["an unrecorded key, removed by its exact key (nova_authorized_keys_exclusive)"]
 	assert.Equal(t, "{{ ai_logins_prunable }}", prune["loop"])
-	assert.Equal(t, "absent", prune["ansible.posix.authorized_key"].(map[string]any)["state"])
+	pc := asText(prune["ansible.builtin.script"].(map[string]any)["cmd"])
+	assert.Contains(t, pc, "home-file.sh keys absent {{ item.login | quote }} {{ item.path | quote }}", "from the file it was read in, authorized_keys2 too")
+	assert.Contains(t, pc, "{{ (item.type ~ ' ' ~ item.key) | b64encode | quote }}")
 
 	check := all["every key of every login is on record"]
 	assert.Contains(t, asText(check["ansible.builtin.assert"].(map[string]any)["fail_msg"]), "AI-LOGINS UNRECORDED")
+	// a prune counts only when its own receipt says the key went (third cold review): one that removed nothing stays named
+	left := asText(check["vars"].(map[string]any)["ai_logins_left"])
+	assert.Contains(t, left, "for r in ai_logins_pruned.results | default([]) if r.item is defined")
+	assert.Contains(t, left, "is search('^HOME-FILE [^ ]+ [^ ]+ (changed|would-change) added=0 removed=[1-9]', multiline=true)")
+	assert.Contains(t, left, "(the prune did not remove it: ")
 	d := aiLoginsDefaults(t)
 	assert.Equal(t, map[string]any{}, d["nova_authorized_keys"])
 	assert.Equal(t, false, d["nova_authorized_keys_exclusive"], "nothing is removed unless asked")
 	b, err := os.ReadFile("ai-logins.yml")
 	require.NoError(t, err)
 	assert.Less(t, strings.Index(string(b), "name: controlkey"), strings.Index(string(b), "name: ai-logins }"))
+}
+
+// A machine of nova_ai_logins_never (virtualgo and uptime by default) gets no AI login: nothing is made there (no login, no group,
+// no drop-in, and no drop-in removed), whatever is there of an AI's is read before the first write and fails the run
+// by name, and its keys are still held to the record, with a receipt line of its own.
+func TestAILoginsNeverOnAMachineThatMayHaveNone(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, []any{"virtualgo", "uptime", "crash"}, aiLoginsDefaults(t)["nova_ai_logins_never"])
+	all, order := aiLoginsTasks(t)
+	gets := all["what this machine gets"]["ansible.builtin.set_fact"].(map[string]any)
+	assert.Equal(t, "{{ inventory_hostname in nova_ai_logins_never }}", gets["ai_logins_never"])
+	assert.True(t, strings.HasPrefix(asText(gets["ai_logins_here"]), "{{ [] if inventory_hostname in nova_ai_logins_never else "), "no login is made there")
+
+	read := all["a machine where no AI login may exist, what is there"]
+	assert.Equal(t, "ai_logins_never | bool", read["when"])
+	assert.Equal(t, false, read["check_mode"], "read in --check too")
+	sh := asText(read["ansible.builtin.shell"])
+	for _, want := range []string{`getent passwd "$u"`, `$5 == c { print "PRESENT login " $1 }`, `for f in "$DROPIN"*`} {
+		assert.Contains(t, sh, want)
+	}
+	env := read["environment"].(map[string]any)
+	assert.Equal(t, "{{ nova_ai_logins | map(attribute='name') | join(' ') }}", env["NAMES"])
+	assert.Equal(t, "{{ nova_ai_logins_comment }}", env["COMMENT"])
+	assert.Equal(t, "{{ nova_ai_logins_sudoers }}", env["DROPIN"])
+	check := all["no AI login on a machine where none may exist"]
+	assert.Contains(t, asText(check["ansible.builtin.assert"].(map[string]any)["fail_msg"]), "AI-LOGINS NEVER {{ inventory_hostname }}: present")
+	assert.Contains(t, asText(check["ansible.builtin.assert"].(map[string]any)["fail_msg"]), "nothing was removed")
+
+	never := indexOf(t, order, "no AI login on a machine where none may exist")
+	for _, write := range []string{"the AIs' group", "the login (bash", "a sudo login's drop-in", "the drop-in of a name that has no sudo now, removed", "that line, removed by its exact key", "an unrecorded key, removed"} {
+		assert.Less(t, never, indexOf(t, order, write), "read before %q", write)
+	}
+	for _, w := range []string{"the AIs' group (sshd lets its members forward an agent, and gives it nothing else)", "the drop-in of a name that has no sudo now, removed", "the receipt"} {
+		assert.Equal(t, "not (ai_logins_never | bool)", all[w]["when"], w)
+	}
+	for _, w := range []string{"every key of every other login (authorized_keys and authorized_keys2)", "the keys on record, and those that are not", "every key of every login is on record"} {
+		assert.NotContains(t, asText(all[w]["when"]), "ai_logins_never", "%s runs there too", w)
+	}
+	receipt := all["the receipt of a machine where no AI login may exist"]
+	assert.Equal(t, "ai_logins_never | bool", receipt["when"])
+	msg := asText(receipt["ansible.builtin.debug"].(map[string]any)["msg"])
+	assert.Contains(t, msg, "AI-LOGINS {{ inventory_hostname }} NEVER none present")
+	assert.Contains(t, msg, "unrecorded={{ ai_logins_unrecorded | length }}")
+}
+
+// --check compares an AI login's keys and home where the login is there already, so a key the vars no longer name
+// (a rotation) shows as a diff; a login --check would only make is skipped (nothing to compare, no owner yet).
+func TestAILoginsCheckShowsTheKeysOfALoginThatIsThere(t *testing.T) {
+	t.Parallel()
+	all, order := aiLoginsTasks(t)
+	read := all["the logins there are (a read)"]
+	assert.Equal(t, "passwd", read["ansible.builtin.getent"].(map[string]any)["database"])
+	assert.Equal(t, false, read["check_mode"], "read in --check too")
+	for _, w := range []string{"its home (0700)", "its own keys, and no other"} {
+		assert.Less(t, indexOf(t, order, "the logins there are (a read)"), indexOf(t, order, w))
+		assert.Contains(t, asText(all[w]["when"]), "not ansible_check_mode or item.", w)
+		assert.Contains(t, asText(all[w]["when"]), "in (ansible_facts.getent_passwd | default({}))", w)
+	}
+}
+
+// A login the owner keeps by hand on a machine of nova_ai_logins_never (virtualgo: [stella]) fails nothing, is never
+// made there, and its own keys are its own; every other login there is still named.
+func TestAILoginsNeverKeepsOnlyTheNamedLogins(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, map[string]any{}, aiLoginsDefaults(t)["nova_ai_logins_never_kept"])
+	all, order := aiLoginsTasks(t)
+	gets := all["what this machine gets"]["ansible.builtin.set_fact"].(map[string]any)
+	assert.Contains(t, asText(gets["ai_logins_kept"]), "if inventory_hostname in nova_ai_logins_never else []", "only on a never machine")
+	assert.Less(t, indexOf(t, order, "the logins kept there by hand, as the read names them"), indexOf(t, order, "no AI login on a machine where none may exist"))
+	present := asText(all["no AI login on a machine where none may exist"]["vars"].(map[string]any)["ai_logins_present"])
+	assert.Contains(t, present, "reject('in', ai_logins_kept_here)")
+	audit := asText(all["the keys on record, and those that are not"]["ansible.builtin.set_fact"].(map[string]any)["ai_logins_unrecorded"]) +
+		asText(all["the keys on record, and those that are not"]["vars"].(map[string]any)["ai_logins_audit"])
+	// a login kept by hand is never made or removed, but its keys are still held to the record (nova_authorized_keys):
+	// the play does not write its file, so nothing else would ever read it (cold review, drift 2026-12-17)
+	assert.NotContains(t, audit, "ai_logins_kept", "a kept login's keys stay audited")
+	msg := asText(all["the receipt of a machine where no AI login may exist"]["ansible.builtin.debug"].(map[string]any)["msg"])
+	assert.Contains(t, msg, "kept={{ ai_logins_kept | join(',') or '-' }}")
 }

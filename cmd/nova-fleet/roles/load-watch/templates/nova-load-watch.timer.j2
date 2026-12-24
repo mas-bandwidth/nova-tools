@@ -1,0 +1,11 @@
+# managed by nova-fleet (mail-relay.yml, roles/load-watch)
+[Unit]
+Description=nova load watch every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

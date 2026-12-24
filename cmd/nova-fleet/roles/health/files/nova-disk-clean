@@ -55,10 +55,25 @@ keeps() { # an entry changed within the age, or holding what must never go. ctim
     -o -name '*.pid' -o -name pid -o -name '*.pidfile' -o -name '*.lock' -o -name LOCK -o -name '*.lck' \) \
     -print -quit 2>/dev/null)" ]
 }
+# /opt/nova holds nova-sshd, the machine's sshd (openssh.yml): removing it shut space out of every new login, 2026-12-15.
+# A root, cache root or work home that is /opt/nova, under it, or above it (/opt) is refused whole, whether or not it exists.
+touches_opt_nova() { # $1 is a path, resolved with realpath -m
+  case "$1/" in /opt/nova/*) return 0 ;; esac
+  case /opt/nova/ in "$1"/*) [ "$1" != / ] && return 0 ;; esac
+  return 1
+}
+refused_opt_nova() { # $1 as given: says CLEAN-REFUSED and returns 0 when it touches /opt/nova
+  local r
+  [ -n "$1" ] || return 1
+  r=$(realpath -m "$1" 2>/dev/null) || r=$1
+  touches_opt_nova "$r" || return 1
+  say "CLEAN-REFUSED $1: /opt/nova, under it or above it (nova-sshd runs from there)"
+}
 refused_root() { # $1 is a real path
   local home
   home=$(realpath -m "$HOME")
   [ "$1" = / ] && return 0
+  touches_opt_nova "$1" && return 0
   [ "$home" = "$1" ] || [ "${home#"$1"/}" != "$home" ] && return 0
   case "/$1/" in */_work/* | */actions-runner*) return 0 ;; esac
   return 1
@@ -67,6 +82,7 @@ snapshot
 freed=0
 IFS=: read -r -a dirs <<< "${DISK_CLEAN_DIRS:-}"
 for d in "${dirs[@]}"; do
+  refused_opt_nova "$d" && continue
   [ -d "$d" ] || continue
   d=$(realpath -e "$d") || continue # /proc names real paths
   if refused_root "$d"; then say "CLEAN-REFUSED $d: / , the home or above it, or a runner's work dir"; continue; fi
@@ -97,6 +113,7 @@ for d in "${dirs[@]}"; do
 done
 IFS=: read -r -a caches <<< "${DISK_CLEAN_CACHES:-}"
 for c in "${caches[@]}"; do
+  refused_opt_nova "$c" && continue
   [ -d "$c" ] || continue
   [ "$(basename "$c")" = go-build ] || { say "CLEAN-REFUSED $c: a cache here is Go's build cache, named go-build"; continue; }
   age=$(age_for "$c")
@@ -117,7 +134,9 @@ done
 # cache file stay. Only files the login owns. A cache already named in DISK_CLEAN_CACHES is skipped here.
 IFS=: read -r -a croots <<< "${DISK_CLEAN_CACHE_ROOTS:-}"
 for r in "${croots[@]}"; do
-  [ -n "$r" ] && [ -d "$r" ] || continue
+  [ -n "$r" ] || continue
+  refused_opt_nova "$r" && continue
+  [ -d "$r" ] || continue
   r=$(realpath -e "$r") || continue
   while IFS= read -r -d '' t; do
     c=$(dirname "$t")
@@ -161,6 +180,9 @@ if [ "$cap_kb" -gt 0 ]; then
   [ "$cap_floor" -lt 1440 ] && steps+=(1440)
   steps+=("$cap_floor")
   for c in "${caches[@]}"; do
+    [ -n "$c" ] || continue
+    cr=$(realpath -m "$c" 2>/dev/null) || cr=$c
+    touches_opt_nova "$cr" && continue
     [ -d "$c" ] && [ "$(basename "$c")" = go-build ] || continue
     sz=$(du -sxk "$c" 2>/dev/null | cut -f1)
     [ "${sz:-0}" -gt "$cap_kb" ] || continue
@@ -187,6 +209,7 @@ fi
 # removed itself: each directory inside it is judged the same way. DISK_CLEAN_WORK_NEVER globs (sdk, runners, a friend's work:
 # emma-*, stella-*, ...) are never touched, at either level. Git repositories are NOT kept here: a clone is the point.
 work_home=${DISK_CLEAN_WORK_HOME:-}
+if [ -n "$work_home" ] && refused_opt_nova "$work_home"; then work_home=; fi
 if [ -n "$work_home" ] && [ -d "$work_home" ]; then
   wage=${DISK_CLEAN_WORK_AGE_MIN:-360}
   IFS=: read -r -a wnames <<< "${DISK_CLEAN_WORK_NAMES:-}"

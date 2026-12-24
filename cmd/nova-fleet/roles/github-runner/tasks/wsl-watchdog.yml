@@ -58,7 +58,7 @@
         msg: >-
           {% if github_runner_win_sshd_port | int > 0 %}WINSSH-PLAN {{ inventory_hostname }} port={{ github_runner_win_sshd_port }} auth=key-only
           keys={{ github_runner_win_ssh_keys | length }} firewall=100.64.0.0/10,fd7a:115c:a1e0::/48 (check: nothing changed){% else %}WINSSH-PLAN
-          {{ inventory_hostname }} off service=disabled firewall=closed dsa=deleted-if-present (check: nothing changed){% endif %}
+          {{ inventory_hostname }} off service=disabled firewall=closed dsa=deleted-if-present keys=deleted-if-present (check: nothing changed){% endif %}
       when: ansible_check_mode
 
     - name: the scripts, staged (watchdog)
@@ -72,7 +72,7 @@
         -User {{ ansible_user_id | quote }} -WatchdogDir {{ github_runner_wsl_watchdog_dir | quote }}
         -WinSshPort {{ github_runner_win_sshd_port | int }} -WslSshPort {{ github_runner_wsl_sshd_port | int }}
         -Guests {{ nova_wsl_guests | default([]) | map(attribute='name') | zip(nova_wsl_guests | default([]) | map(attribute='user'), nova_wsl_guests | default([]) | map(attribute='port')) | map('join', ':') | join(';') | quote }}
-        -Threshold {{ github_runner_wsl_watchdog_threshold | int }} -Backoff {{ github_runner_wsl_watchdog_backoff | int }}
+        -Threshold {{ github_runner_wsl_watchdog_threshold | int }} -TailGrace {{ github_runner_wsl_watchdog_tail_grace | int }} -Backoff {{ github_runner_wsl_watchdog_backoff | int }}
         -BusyBackoff {{ github_runner_wsl_watchdog_busy_backoff | int }} -BusyWaitLimit {{ github_runner_wsl_watchdog_busy_wait_limit | int }}
         -MaxReboots {{ github_runner_wsl_watchdog_max_reboots | int }} -WindowSeconds {{ github_runner_wsl_watchdog_window | int }}
       args:

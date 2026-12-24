@@ -1,0 +1,576 @@
+#!/bin/bash
+# nova-security-check: one read-only pass over a Linux machine's ssh keys, sshd, logins, public listeners and
+# firewall, against the expected values in $CONF (written by cmd/nova-fleet/security-check.yml). It changes nothing
+# on the machine but its own status file. Run hourly by nova-security-check.timer, or by hand:
+#   systemctl start nova-security-check.service; cat /var/lib/nova-security/status.json
+#
+# Checks (each finding is RED; any finding makes the machine RED):
+#   keys      every authorized_keys file (each passwd login's ~/.ssh/authorized_keys and authorized_keys2, the main
+#             sshd's AuthorizedKeysFile as it applies to that login, and each key_file) is a regular file holding
+#             only key types named by pq_type; a line with any other type, or with no recognisable type, is named by
+#             file, line, type and comment, never by its key; a symlink or FIFO is red and never opened
+#   sshd      the first active unit of main_sshd: its ExecStart binary and -f config exist and `sshd -t` passes;
+#             `sshd -T -C user=<login>,...` (Match blocks applied) for every login sets no AuthorizedKeysCommand, and
+#             root's lists every sshd_accepts type in pubkeyacceptedalgorithms; and no Match block, in the config or
+#             a file it Includes, sets a keyword that decides which keys log in (AuthorizedKeysFile and -Command,
+#             PubkeyAcceptedAlgorithms, AuthorizedPrincipals*, TrustedUserCAKeys), since -C sees one arrival only
+#   recovery  one of recovery_unit is active, something listens on tcp recovery_port and answers it with an SSH
+#             banner, and the recovery sshd passes `-t -f <config>` with every host key it names present:
+#             recovery_test's binary and config, else the ExecStart of the active unit's service (<name>@.service)
+#   logins    every passwd login with uid >= min_uid (65534 aside) and a shell is a login line; no login but root has
+#             uid 0; /etc/sudoers has the sudoers_main SHA-256 and every file in /etc/sudoers.d (README aside) is a
+#             sudoers line with its SHA-256 (README: comments only, as sudo reads it too); /etc/sudoers and each file
+#             must be a regular file; every member of the groups sudo, admin and wheel is a sudo_member line
+#   public    every tcp or udp socket listening on an address that is not loopback (127/8, ::1, or an address on
+#             the lo interface, such as WSL's DNS tunnel 10.255.255.254), link-local or the tailnet's (100.64.0.0/10,
+#             fd7a:115c:a1e0::/48, or bound to tailscale0) is a public <port>/<proto> line, or its daemon a
+#             public_proc <process>/<proto> <executable> line names (a daemon whose ports are random): every pid
+#             behind the socket runs that root-owned executable, as root. public_judged_by <machine>: not read here;
+#             the machine shares <machine>'s network namespace (WSL2 distros of one Windows run in one VM and one
+#             socket table) and that machine's check judges every socket of both
+#   firewall  firewall ufw: ufw is active and denies (or rejects) incoming by default; firewall nft: an input hook
+#             chain has policy drop; firewall wsl: the table inet nova_wsl_input (tailscale.yml, firewall-wsl.yml) is
+#             loaded with an input hook chain of policy drop; firewall none: not checked
+#   windows   with windows_powershell <path> (a WSL distro with interop): Windows, read through interop's PowerShell
+#             (read only): every firewall profile on with inbound blocked by default; the Hyper-V firewall of WSL's
+#             VM creator (windows_vmcreator) on and blocking inbound by default; its rule nova-wsl-tailnet allowing,
+#             enabled, with exactly windows_tailnet's ranges; the enabled inbound allow rules of the Hyper-V
+#             firewall (what may reach WSL) as a count and SHA-256 equal to windows_hyperv_allow <count> <sha256>;
+#             Windows OpenSSH's sshd stopped and disabled, and no C:\ProgramData\ssh\administrators_authorized_keys
+#             (Win32-OpenSSH takes no post-quantum key)
+#   push      with $ETC/push.conf (url, endpoint) and $ETC/push.header (root 0600, one "Authorization: Bearer
+#             <token>" line), the result is pushed to that Gatus external endpoint first; a push that fails is a
+#             finding, so status.json never says green for a run Gatus did not hear
+#
+# Output: one line per finding (SECURITY-CHECK RED host=<h> check=<c> <detail>), then SECURITY-CHECK GREEN or
+# SECURITY-CHECK RED host=<h> findings=<n>; $STATE/status.json (written whole, then renamed) holds the same.
+# Exit 0 green, 1 red.
+#
+# The environment overrides the paths and the clock for tests: SECCHECK_ROOT (prefix of every file read),
+# SECCHECK_CONF, SECCHECK_ETC, SECCHECK_STATE, SECCHECK_NOW (epoch seconds), SECCHECK_HOST, SECCHECK_OWNER_UID (the uid
+# that stands for root in the ownership checks; 0 unless a test runs unprivileged). Programs (ss, ip, nft, ufw,
+# systemctl, curl, the windows_powershell path) are found as configured, so a test puts stubs in their place.
+set -u
+umask 022
+export LC_ALL=C
+
+ROOT=${SECCHECK_ROOT:-}
+ETC=${SECCHECK_ETC:-$ROOT/etc/nova-security}
+CONF=${SECCHECK_CONF:-$ETC/expected.conf}
+STATE=${SECCHECK_STATE:-$ROOT/var/lib/nova-security}
+NOW=${SECCHECK_NOW:-$(date +%s)}
+HOST=${SECCHECK_HOST:-$(hostname -s 2>/dev/null || hostname)}
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/nova-security-check.XXXXXX") || { echo "SECURITY-CHECK FAILED host=$HOST: no temporary directory" >&2; exit 1; }
+trap 'rm -rf "$WORK"' EXIT
+FINDINGS=$WORK/findings
+: > "$FINDINGS"
+
+# printable, single-line, at most 200 characters
+clean() { printf '%s' "$1" | tr -c '[:print:]' ' ' | cut -c1-200; }
+red() { printf '%s\t%s\n' "$1" "$(clean "$2")" >> "$FINDINGS"; }
+has() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
+# ownproc <name>/<proto> <pid,...>: the listener is a public_proc line's daemon. Its name alone proves nothing (any
+# process can set its own), so every pid must run that line's executable (/proc/<pid>/exe), the executable must be
+# owned by root and writable by no one else, and the process must run as root.
+: > "$WORK/pprocs"
+OWNER=${SECCHECK_OWNER_UID:-0}
+ownproc() {
+	exe=$(awk -F '\t' -v k="$1" '$1 == k { print $2; exit }' "$WORK/pprocs")
+	[ -n "$exe" ] && [ -n "$2" ] || return 1
+	[ -f "$ROOT$exe" ] && [ ! -L "$ROOT$exe" ] || return 1
+	[ "$(stat -c %u "$ROOT$exe" 2>/dev/null || stat -f %u "$ROOT$exe" 2>/dev/null)" = "$OWNER" ] || return 1
+	[ -z "$(find "$ROOT$exe" -maxdepth 0 \( -perm -0020 -o -perm -0002 \) 2>/dev/null)" ] || return 1
+	for p in $(printf '%s' "$2" | tr ',' ' '); do
+		[ "$(readlink "$ROOT/proc/$p/exe" 2>/dev/null)" = "$ROOT$exe" ] || return 1
+		[ "$(awk '$1 == "Uid:" { print $2; exit }' "$ROOT/proc/$p/status" 2>/dev/null)" = "$OWNER" ] || return 1
+	done
+}
+
+# the SHA-256 of a file (sha256sum on Linux, shasum elsewhere); empty when unreadable
+sha() { { sha256sum "$1" 2>/dev/null || shasum -a 256 "$1" 2>/dev/null; } | awk '{ print $1 }'; }
+
+# ---- the expected values ----
+PQ=" " LOGINS=" " SUDOERS=" " PUBLIC=" " MAIN=" " RECOVERY_UNITS=" " ACCEPTS=" " KEYFILES=""
+FIREWALL=none SUDOERS_MAIN="" SUDO_MEMBERS=" " RECOVERY_PORT="" RECOVERY_BIN="" RECOVERY_CFG="" MIN_UID=1000 CONF_OK=0
+PUBLIC_BY="" WINPS="" WINVM="" WINTAILNET="" WINALLOW_N="" WINALLOW_SHA=""
+if [ -r "$CONF" ]; then
+	CONF_OK=1
+	while read -r k a b; do
+		case "$k" in
+		'' | '#'*) ;;
+		host) [ -n "${SECCHECK_HOST:-}" ] || HOST=$a ;;
+		pq_type) PQ="$PQ$a " ;;
+		key_file) KEYFILES="$KEYFILES$a
+" ;;
+		login) LOGINS="$LOGINS$a " ;;
+		sudoers) SUDOERS="$SUDOERS$a=$b " ;;
+		sudoers_main) SUDOERS_MAIN=$a ;;
+		sudo_member) SUDO_MEMBERS="$SUDO_MEMBERS$a " ;;
+		public) PUBLIC="$PUBLIC$a " ;;
+		public_proc) printf '%s\t%s\n' "$a" "$b" >> "$WORK/pprocs" ;;
+		firewall) FIREWALL=$a ;;
+		main_sshd) MAIN="$MAIN$a " ;;
+		sshd_accepts) ACCEPTS="$ACCEPTS$a " ;;
+		recovery_unit) RECOVERY_UNITS="$RECOVERY_UNITS$a " ;;
+		recovery_port) RECOVERY_PORT=$a ;;
+		recovery_test) RECOVERY_BIN=$a RECOVERY_CFG=$b ;;
+		min_uid) MIN_UID=$a ;;
+		public_judged_by) PUBLIC_BY=$a ;;
+		windows_powershell) WINPS=$a ;;
+		windows_vmcreator) WINVM=$a ;;
+		windows_tailnet) WINTAILNET=$a ;;
+		windows_hyperv_allow) WINALLOW_N=$a WINALLOW_SHA=$b ;;
+		*) red config "unknown line '$k' in $CONF" ;;
+		esac
+	done < "$CONF"
+	[ "$PQ" != " " ] || red config "no pq_type line in $CONF: every key would be red"
+	[ -n "$SUDOERS_MAIN" ] || red config "no sudoers_main line in $CONF: /etc/sudoers would go unchecked"
+else
+	red config "nothing was checked: the expected values are missing or unreadable ($CONF)"
+fi
+
+active() { systemctl is-active --quiet "$1" 2>/dev/null; }
+
+# the passwd logins, name:uid:home:shell
+awk -F: 'NF >= 7 { print $1 ":" $3 ":" $6 ":" $7 }' "$ROOT/etc/passwd" > "$WORK/passwd" 2>/dev/null ||
+	red logins "$ROOT/etc/passwd is unreadable"
+
+# matchscan <config> <unit>: red for each Match block line, in <config> or a file it Includes (relative to
+# /etc/ssh, globs expanded, nested to depth 4), that sets a keyword deciding which keys log in. Lines are split as
+# OpenSSH splits them: the keyword ends at whitespace or '=' (one '=' with spaces around it allowed), and a keyword
+# or argument may be in double quotes.
+matchscan() {
+	printf '%s\t0\n' "$1" > "$WORK/cfgs"
+	: > "$WORK/cfgs.seen"
+	depth=0
+	while [ -s "$WORK/cfgs" ] && [ "$depth" -lt 5 ]; do
+		: > "$WORK/cfgs.next"
+		# each line: a file and, when an Include inside a Match block named it, that Match's place (its lines are in
+		# the block). A file is read once per place: the same file can be inert at top level and active in a Match.
+		while IFS="$(printf '\t')" read -r c inm; do
+			grep -Fqx -- "$c	$inm" "$WORK/cfgs.seen" && continue
+			printf '%s\t%s\n' "$c" "$inm" >> "$WORK/cfgs.seen"
+			[ -f "$ROOT$c" ] || continue
+			awk -v file="$c" -v inm="$inm" '
+			function unq(s) { if (s ~ /^".*"$/) s = substr(s, 2, length(s) - 2); return s }
+			BEGIN { m = inm }
+			{
+				line = $0; sub(/\r$/, "", line); sub(/^[ \t]+/, "", line)
+				if (line == "" || line ~ /^#/) next
+				if (substr(line, 1, 1) == "\"") { e = index(substr(line, 2), "\""); kw = substr(line, 2, e - 1); rest = substr(line, e + 2) }
+				else { match(line, /^[^ \t=]+/); kw = substr(line, RSTART, RLENGTH); rest = substr(line, RLENGTH + 1) }
+				sub(/^[ \t]*=?[ \t]*/, "", rest)
+				k = tolower(kw); n = split(rest, a, /[ \t]+/)
+				for (i = 1; i <= n; i++) a[i] = unq(a[i])
+			}
+			k == "match" { m = (tolower(a[1]) == "all") ? 0 : NR; next }
+			k == "include" { for (i = 1; i <= n; i++) if (a[i] != "") print "include\t" a[i] "\t" (m ? (m == inm ? inm : file ":" m) : 0); next }
+			m && (k == "authorizedkeysfile" || k == "authorizedkeyscommand" || k == "pubkeyacceptedalgorithms" ||
+			      k == "pubkeyacceptedkeytypes" || k == "authorizedprincipalsfile" || k == "authorizedprincipalscommand" ||
+			      k == "trustedusercakeys") { print "match\t" file ":" NR " sets " kw " in the Match block at line " m }
+			' "$ROOT$c" > "$WORK/cfg.scan"
+			while IFS="$(printf '\t')" read -r kind what where; do
+				if [ "$kind" = match ]; then
+					red sshd "$2: $what"
+				else
+					case "$what" in /*) ;; *) what=/etc/ssh/$what ;; esac
+					for g in $ROOT$what; do [ -e "$g" ] && printf '%s\t%s\n' "${g#"$ROOT"}" "$where" >> "$WORK/cfgs.next"; done
+				fi
+			done < "$WORK/cfg.scan"
+		done < "$WORK/cfgs"
+		mv "$WORK/cfgs.next" "$WORK/cfgs"
+		depth=$((depth + 1))
+	done
+}
+
+
+# ---- Windows (windows_powershell): one read-only PowerShell pass through interop, KEY value lines, then END ----
+# The script goes as -EncodedCommand (UTF-16LE, base64), so no quoting reaches the Windows command line.
+# shellcheck disable=SC2016 # PowerShell's own $ expressions, expanded by PowerShell
+WINSCRIPT='$ErrorActionPreference = "Stop"
+$id = "@VM@"
+foreach ($p in @(Get-NetFirewallProfile -PolicyStore ActiveStore)) { "PROFILE $($p.Name) $($p.Enabled) $($p.DefaultInboundAction)" }
+$vm = Get-NetFirewallHyperVVMSetting -PolicyStore ActiveStore -Name $id
+"HVVM $($vm.Enabled) $($vm.DefaultInboundAction)"
+$r = Get-NetFirewallHyperVRule -PolicyStore ActiveStore -Name "nova-wsl-tailnet" -ErrorAction SilentlyContinue
+if ($r) { "HVTAILNET $($r.Action) $($r.Enabled) " + ((@($r.RemoteAddresses) | Sort-Object) -join ",") } else { "HVTAILNET none" }
+$al = @(Get-NetFirewallHyperVRule -PolicyStore ActiveStore | Where-Object { "$($_.Direction)" -eq "Inbound" -and "$($_.Action)" -eq "Allow" -and "$($_.Enabled)" -eq "True" } |
+  ForEach-Object { "$($_.Name)|$($_.Protocol)|$(@($_.LocalPorts) -join ",")|$(@($_.RemoteAddresses) -join ",")|$($_.VMCreatorId)" } | Sort-Object)
+$h = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes(($al -join "`n")))
+"HVALLOW $($al.Count) " + (($h | ForEach-Object { $_.ToString("x2") }) -join "")
+$s = Get-Service -Name sshd -ErrorAction SilentlyContinue
+if ($s) { "WINSSHD $($s.Status) $($s.StartType)" } else { "WINSSHD none none" }
+"WINAK " + $(if (Test-Path -LiteralPath "C:\ProgramData\ssh\administrators_authorized_keys") { "present" } else { "absent" })
+"END"'
+# Windows writes masks as 255.192.0.0 and ffff:ffff:ffff:0:0:0:0:0; the ranges are compared as CIDR
+cidrs() { printf '%s' "$1" | tr ',' '\n' | tr '[:upper:]' '[:lower:]' | sed -e 's,^100\.64\.0\.0/255\.192\.0\.0$,100.64.0.0/10,' \
+	-e 's,^fd7a:115c:a1e0::/ffff:ffff:ffff:0:0:0:0:0$,fd7a:115c:a1e0::/48,' -e 's,^fd7a:115c:a1e0::/ffff:ffff:ffff::$,fd7a:115c:a1e0::/48,' |
+	sed '/^$/d' | sort | tr '\n' ',' | sed 's/,$//'; }
+winread() {
+	enc=$(printf '%s' "$WINSCRIPT" | sed "s/@VM@/$WINVM/" | iconv -f UTF-8 -t UTF-16LE 2>/dev/null | base64 | tr -d '\n')
+	if [ -z "$enc" ]; then red windows "Windows not read: the script could not be encoded (iconv, base64)"; return; fi
+	if [ ! -x "$ROOT$WINPS" ]; then red windows "Windows not read: $WINPS is missing (interop off?)"; return; fi
+	tmo=""; command -v timeout > /dev/null 2>&1 && tmo="timeout 120"
+	$tmo "$ROOT$WINPS" -NoProfile -NonInteractive -EncodedCommand "$enc" < /dev/null 2> "$WORK/win.err" | tr -d '\r' > "$WORK/win"
+	if ! grep -qx END "$WORK/win"; then
+		red windows "Windows not read through $WINPS: $(cat "$WORK/win.err" "$WORK/win" 2>/dev/null | head -c 300 | tr '\n' ' ')"
+		return
+	fi
+	np=0
+	while read -r k a b c; do
+		case "$k" in
+		PROFILE)
+			np=$((np + 1))
+			[ "$b" = True ] && [ "$c" = Block ] || red windows "the Windows firewall profile $a is Enabled=$b DefaultInboundAction=$c (want True, Block)" ;;
+		HVVM) [ "$a" = True ] && [ "$b" = Block ] || red windows "WSL's Hyper-V firewall ($WINVM) is Enabled=$a DefaultInboundAction=$b (want True, Block)" ;;
+		HVTAILNET)
+			if [ "$a" = none ]; then
+				red windows "WSL's Hyper-V rule nova-wsl-tailnet is missing"
+			else
+				got=$(cidrs "$c")
+				want=$(cidrs "$WINTAILNET")
+				[ "$a" = Allow ] && [ "$b" = True ] && [ "$got" = "$want" ] ||
+					red windows "WSL's Hyper-V rule nova-wsl-tailnet is Action=$a Enabled=$b RemoteAddresses=$got (want Allow, True, $want)"
+			fi ;;
+		HVALLOW)
+			[ "$a" = "$WINALLOW_N" ] && [ "$b" = "$WINALLOW_SHA" ] ||
+				red windows "WSL's Hyper-V inbound allow rules are $a rules, sha256 $b (want $WINALLOW_N, ${WINALLOW_SHA:-none}): list them with Get-NetFirewallHyperVRule -PolicyStore ActiveStore" ;;
+		WINSSHD) [ "$a" = none ] || { [ "$a" = Stopped ] && [ "$b" = Disabled ]; } || red windows "Windows OpenSSH sshd is $a, start mode $b (want Stopped, Disabled)" ;;
+		WINAK) [ "$a" = absent ] || red keys "C:\\ProgramData\\ssh\\administrators_authorized_keys exists (Windows OpenSSH takes no post-quantum key)" ;;
+		esac
+	done < "$WORK/win"
+	[ "$np" -ge 3 ] || red windows "the Windows firewall reported $np profiles (want Domain, Private, Public)"
+	for k in HVVM HVTAILNET HVALLOW WINSSHD WINAK; do grep -q "^$k " "$WORK/win" || red windows "Windows did not report $k"; done
+}
+
+# ---- sshd (first: its AuthorizedKeysFile feeds the key check) ----
+if [ "$CONF_OK" = 1 ]; then
+	unit=""
+	for u in $MAIN; do
+		if active "$u" || active "${u%.service}.socket"; then unit=$u; break; fi
+	done
+	if [ -z "$unit" ]; then
+		red sshd "no main sshd unit is active (looked for:$MAIN)"
+	else
+		argv=$(systemctl show -p ExecStart --value "$unit" 2>/dev/null | sed -n 's/.*argv\[\]=\([^;]*\);.*/\1/p' | head -n 1)
+		set -f
+		# shellcheck disable=SC2086 # the ExecStart argv, split as systemd split it
+		set -- $argv
+		set +f
+		bin=${1:-} cfg=/etc/ssh/sshd_config
+		[ $# -gt 0 ] && shift
+		while [ $# -gt 0 ]; do
+			case "$1" in
+			-f) [ $# -gt 1 ] && cfg=$2 && shift ;;
+			-f*) cfg=${1#-f} ;;
+			esac
+			shift
+		done
+		if [ -z "$bin" ]; then
+			red sshd "$unit has no ExecStart"
+		elif [ ! -x "$ROOT$bin" ]; then
+			red sshd "$unit's binary $bin is missing or not executable"
+		elif [ ! -f "$ROOT$cfg" ]; then
+			red sshd "$unit's config $cfg is missing"
+		elif ! err=$("$ROOT$bin" -t -f "$ROOT$cfg" 2>&1); then
+			red sshd "$unit: $bin -t -f $cfg fails: $(printf '%s' "$err" | tail -n 1)"
+		elif ! "$ROOT$bin" -T -f "$ROOT$cfg" > "$WORK/sshd-T" 2>/dev/null; then
+			red sshd "$unit: $bin -T -f $cfg fails"
+		else
+			# Each login as sshd sees it (-C applies its Match blocks): the key files it reads and no key command;
+			# root's view also accepts every sshd_accepts type. One line per login in $WORK/akf: <login><TAB><files>.
+			while IFS=: read -r user uid home shell; do
+				if ! "$ROOT$bin" -T -f "$ROOT$cfg" -C "user=$user,host=$HOST,addr=127.0.0.1" > "$WORK/sshd-T" 2>/dev/null; then
+					red sshd "$unit: $bin -T -f $cfg -C user=$user fails"
+					continue
+				fi
+				akc=$(awk 'tolower($1) == "authorizedkeyscommand" { $1 = ""; sub(/^ /, ""); print }' "$WORK/sshd-T")
+				[ -z "$akc" ] || [ "$akc" = none ] || red sshd "$unit runs AuthorizedKeysCommand $akc for $user: keys outside any file"
+				if [ "$user" = root ]; then
+					algs=",$(awk 'tolower($1) == "pubkeyacceptedalgorithms" { print $2 }' "$WORK/sshd-T"),"
+					for t in $ACCEPTS; do
+						case "$algs" in *",$t,"*) ;; *) red sshd "$unit ($bin) does not accept $t user keys (pubkeyacceptedalgorithms)" ;; esac
+					done
+				fi
+				printf '%s\t%s\n' "$user" "$(awk 'tolower($1) == "authorizedkeysfile" { $1 = ""; print }' "$WORK/sshd-T")" >> "$WORK/akf"
+			done < "$WORK/passwd"
+			# -C sees one arrival (loopback); a Match on an address, port or anything else could change the keys
+			# for another. So no Match block, in the config or any file it Includes, may set what decides keys.
+			matchscan "$cfg" "$unit"
+		fi
+	fi
+
+	# ---- the recovery sshd ----
+	if [ "$RECOVERY_UNITS" != " " ]; then
+		up=""
+		for u in $RECOVERY_UNITS; do active "$u" && up=$u && break; done
+		[ -n "$up" ] || red recovery "no recovery sshd unit is active (looked for:$RECOVERY_UNITS)"
+		if [ -n "$RECOVERY_PORT" ]; then
+			ss -H -tln 2>/dev/null | awk -v p="$RECOVERY_PORT" '{ n = split($4, a, ":"); if (a[n] == p) f = 1 } END { exit !f }' ||
+				red recovery "nothing listens on tcp port $RECOVERY_PORT"
+		fi
+		# With socket activation systemd holds the port even when the sshd behind it is broken, so the binary and
+		# config are tested too: recovery_test's, else the ExecStart of the active unit (<socket>@.service for a
+		# socket, its own for a service).
+		if [ -z "$RECOVERY_BIN" ] && [ -n "$up" ]; then
+			case "$up" in *.socket) svc=${up%.socket}@.service ;; *) svc=$up ;; esac
+			set -f
+			# shellcheck disable=SC2046 # the ExecStart line, split as systemd splits it
+			set -- $(systemctl cat "$svc" 2>/dev/null | sed -n 's/^ExecStart=[-@+!:]*//p' | tail -n 1)
+			set +f
+			RECOVERY_BIN=${1:-} RECOVERY_CFG=/etc/ssh/sshd_config
+			[ $# -gt 0 ] && shift
+			while [ $# -gt 0 ]; do
+				case "$1" in -f) [ $# -gt 1 ] && RECOVERY_CFG=$2 && shift ;; -f*) RECOVERY_CFG=${1#-f} ;; esac
+				shift
+			done
+			[ -n "$RECOVERY_BIN" ] || red recovery "$svc has no ExecStart to test"
+		fi
+		if [ -n "$RECOVERY_BIN" ]; then
+			if [ ! -x "$ROOT$RECOVERY_BIN" ]; then
+				red recovery "the recovery binary $RECOVERY_BIN is missing or not executable"
+			elif ! err=$("$ROOT$RECOVERY_BIN" -t -f "$ROOT$RECOVERY_CFG" 2>&1); then
+				red recovery "$RECOVERY_BIN -t -f $RECOVERY_CFG fails: $(printf '%s' "$err" | tail -n 1)"
+			else
+				# its host keys are there (an sshd with none answers nothing)
+				"$ROOT$RECOVERY_BIN" -T -f "$ROOT$RECOVERY_CFG" -C "user=root,host=$HOST,addr=127.0.0.1" 2>/dev/null |
+					awk 'tolower($1) == "hostkey" { print $2 }' > "$WORK/rec-hostkeys"
+				[ -s "$WORK/rec-hostkeys" ] || red recovery "$RECOVERY_BIN -T -f $RECOVERY_CFG names no host key"
+				while read -r k; do
+					[ -f "$ROOT$k" ] && [ ! -L "$ROOT$k" ] || red recovery "the recovery host key $k is missing"
+				done < "$WORK/rec-hostkeys"
+			fi
+		fi
+		# a real connection: the port answers with an SSH banner (socket activation starts one sshd -i for it)
+		if [ -n "$RECOVERY_PORT" ] && [ -n "$up" ]; then
+			a=$(ss -H -tln 2>/dev/null | awk -v p="$RECOVERY_PORT" '{ l = $4; q = l; sub(/.*:/, "", q); if (q != p) next
+				a = substr(l, 1, length(l) - length(q) - 1); gsub(/[\[\]]/, "", a); sub(/%.*/, "", a); print a; exit }')
+			case "$a" in '' | '*' | 0.0.0.0) a=127.0.0.1 ;; '::') a=::1 ;; esac
+			banner=$(bash -c 'exec 3<>"/dev/tcp/$1/$2" && IFS= read -r -t 10 l <&3 && printf "%s" "$l"' _ "$a" "$RECOVERY_PORT" 2>/dev/null | tr -d '\r')
+			case "$banner" in
+			SSH-2.0-*) ;;
+			*) red recovery "no SSH banner from $a port $RECOVERY_PORT (got '${banner:-nothing}')" ;;
+			esac
+		fi
+	fi
+fi
+
+# ---- keys ----
+: > "$WORK/files"
+addfile() { grep -Fqx -- "$1" "$WORK/files" || printf '%s\n' "$1" >> "$WORK/files"; }
+[ -e "$WORK/akf" ] || : > "$WORK/akf"
+while IFS=: read -r user uid home shell; do
+	if [ -n "$home" ]; then
+		addfile "$home/.ssh/authorized_keys"
+		addfile "$home/.ssh/authorized_keys2"
+	fi
+	akf=$(awk -F '\t' -v u="$user" '$1 == u { print $2; exit }' "$WORK/akf")
+	for p in $akf; do
+		[ "$p" = none ] && continue
+		# a login with no home has no home-relative file; any other path is still read
+		if [ -z "$home" ]; then
+			case "$p" in /*) case "$p" in *%h*) continue ;; esac ;; *) continue ;; esac
+		fi
+		# sshd's tokens: %h home, %u login, %U uid, %% a percent sign
+		f=$(awk -v p="$p" -v h="$home" -v u="$user" -v i="$uid" 'BEGIN {
+			for (k = 1; k <= length(p); k++) {
+				c = substr(p, k, 1)
+				if (c == "%" && k < length(p)) {
+					d = substr(p, ++k, 1)
+					c = d == "h" ? h : d == "u" ? u : d == "U" ? i : d == "%" ? "%" : "%" d
+				}
+				o = o c
+			}
+			print o
+		}')
+		case "$f" in /*) ;; *) f="$home/$f" ;; esac
+		addfile "$f"
+	done
+done < "$WORK/passwd"
+printf '%s' "$KEYFILES" | while read -r f; do [ -n "$f" ] && addfile "$f"; done
+if [ "$CONF_OK" = 1 ]; then
+	while read -r f; do
+		[ -e "$ROOT$f" ] || [ -L "$ROOT$f" ] || continue
+		# never opened unless a regular file: a FIFO a login planted would hang the check (sshd refuses both too)
+		if [ -L "$ROOT$f" ] || [ ! -f "$ROOT$f" ]; then red keys "$f is not a regular file (a symlink, FIFO or other)"; continue; fi
+		if [ ! -r "$ROOT$f" ]; then red keys "$f is unreadable"; continue; fi
+		# every type-and-key pair on the line (options may hold quoted text, so all are read; any non-PQ one is red)
+		awk '
+		{ sub(/\r$/, "") }
+		/^[ \t]*(#|$)/ { next }
+		{
+			n = split($0, f, /[ \t]+/); found = 0
+			for (i = 1; i < n; i++)
+				if (f[i] ~ /^(ssh-|ecdsa-|sk-|rsa-|x509v3-|pgp-)[A-Za-z0-9@._+-]*$/ && f[i+1] ~ /^AAAA[A-Za-z0-9+\/=]+$/) {
+					c = ""; for (j = i + 2; j <= n; j++) c = c (c == "" ? "" : " ") f[j]
+					print NR "\t" f[i] "\t" c; found = 1; i++
+				}
+			if (!found) print NR "\tunparsed\t"
+		}' "$ROOT$f" | while IFS="$(printf '\t')" read -r ln type comment; do
+			has "$PQ" "$type" || red keys "$f:$ln type=$type comment=${comment:-none}"
+		done
+	done < "$WORK/files"
+fi
+
+# ---- logins ----
+if [ "$CONF_OK" = 1 ]; then
+	while IFS=: read -r user uid home shell; do
+		case "$shell" in */nologin | */false | */sync | */halt | */shutdown | '') noshell=1 ;; *) noshell=0 ;; esac
+		[ "$uid" = 0 ] && [ "$user" != root ] && red logins "$user has uid 0"
+		case "$uid" in '' | *[!0-9]*) continue ;; esac
+		[ "$uid" -ge "$MIN_UID" ] && [ "$uid" != 65534 ] && [ "$noshell" = 0 ] && ! has "$LOGINS" "$user" &&
+			red logins "unexpected login $user uid=$uid shell=$shell"
+	done < "$WORK/passwd"
+	# sudo's rules by content: /etc/sudoers and each file of /etc/sudoers.d against its expected SHA-256 (a file
+	# named right with other rules in it is as red as an unexpected one)
+	if [ -L "$ROOT/etc/sudoers" ] || [ ! -f "$ROOT/etc/sudoers" ]; then
+		red logins "/etc/sudoers is not a regular file (never read: a FIFO would hang the check)"
+	elif [ -n "$SUDOERS_MAIN" ]; then
+		h=$(sha "$ROOT/etc/sudoers")
+		[ "$h" = "$SUDOERS_MAIN" ] || red logins "/etc/sudoers is not the expected content (sha256 ${h:-unreadable})"
+	fi
+	if [ -d "$ROOT/etc/sudoers.d" ]; then
+		for f in "$ROOT"/etc/sudoers.d/* "$ROOT"/etc/sudoers.d/.[!.]*; do
+			[ -e "$f" ] || [ -L "$f" ] || continue
+			n=${f##*/}
+			# sudo reads README too (@includedir skips only names with a dot or ending in ~): a regular file of
+			# comments alone, no #include or @include
+			if [ "$n" = README ]; then
+				if [ -L "$f" ] || [ ! -f "$f" ]; then
+					red logins "/etc/sudoers.d/README is not a regular file"
+				elif grep -Eq '^[[:space:]]*[#@]include|^[[:space:]]*[^#[:space:]]' "$f"; then
+					red logins "/etc/sudoers.d/README holds more than comments (sudo reads it)"
+				fi
+				continue
+			fi
+			want=$(printf '%s' "$SUDOERS" | tr ' ' '\n' | awk -F= -v n="$n" '$1 == n { print $2; exit }')
+			if ! has "$(printf '%s' "$SUDOERS" | sed 's/=[^ ]*//g')" "$n"; then
+				red logins "unexpected sudoers file /etc/sudoers.d/$n"
+			elif [ -L "$f" ] || [ ! -f "$f" ]; then
+				red logins "/etc/sudoers.d/$n is not a regular file"
+			elif [ "$(sha "$f")" != "$want" ]; then
+				red logins "/etc/sudoers.d/$n is not the expected content (sha256 $(sha "$f"))"
+			fi
+		done
+	fi
+	# the groups sudo grants by the distributions' default rules: each member must be expected
+	for g in sudo admin wheel; do
+		awk -F: -v g="$g" '$1 == g { n = split($4, m, ","); for (i = 1; i <= n; i++) if (m[i] != "") print m[i] }' "$ROOT/etc/group" 2>/dev/null |
+			while read -r u; do has "$SUDO_MEMBERS" "$g:$u" || red logins "unexpected member $u of group $g"; done
+	done
+fi
+
+# ---- public listeners ----
+if [ "$CONF_OK" = 1 ]; then
+	# every address on the lo interface is loopback (WSL puts its DNS tunnel, 10.255.255.254, there)
+	loaddrs=" $(ip -o addr show dev lo 2>/dev/null | awk '{ a = $4; sub(/\/.*/, "", a); printf "%s ", a }')"
+	if [ -n "$PUBLIC_BY" ]; then
+		: # this machine's sockets are $PUBLIC_BY's too (one network namespace): judged there
+	elif ! ss -H -tulnp > "$WORK/ss" 2>/dev/null; then
+		red public "ss failed: listeners not read"
+	else
+		awk -v loaddrs="$loaddrs" '
+		$1 != "tcp" && $1 != "udp" { next }
+		{
+			local = $5; port = local; sub(/.*:/, "", port); addr = substr(local, 1, length(local) - length(port) - 1)
+			gsub(/[\[\]]/, "", addr)   # first: [addr%if] would leave the interface as if]
+			ifc = ""; if (index(addr, "%")) { ifc = addr; sub(/.*%/, "", ifc); sub(/%.*/, "", addr) }
+			if (ifc == "lo" || ifc == "tailscale0") next
+			if (addr ~ /^127\./ || addr == "::1" || addr ~ /^::ffff:127\./) next
+			if (index(loaddrs, " " addr " ")) next
+			if (addr ~ /^fe80:/) next
+			if (addr ~ /^100\./) { split(addr, o, "."); if (o[2] >= 64 && o[2] <= 127) next }
+			if (addr ~ /^fd7a:115c:a1e0:/) next
+			proc = "?"; if (match($0, /users:\(\("[^"]*"/)) proc = substr($0, RSTART + 9, RLENGTH - 10)
+			pids = ""; s = $0
+			while (match(s, /pid=[0-9]+/)) { pids = pids (pids == "" ? "" : ",") substr(s, RSTART + 4, RLENGTH - 4); s = substr(s, RSTART + RLENGTH) }
+			print port "/" $1 "\t" local "\t" proc "\t" pids
+		}' "$WORK/ss" | sort -u | while IFS="$(printf '\t')" read -r pp local proc pids; do
+			has "$PUBLIC" "$pp" || ownproc "$proc/${pp#*/}" "$pids" ||
+				red public "unexpected public listener $pp on $local ($proc pid ${pids:-?})"
+		done
+	fi
+
+	# ---- firewall ----
+	case "$FIREWALL" in
+	ufw)
+		if ! out=$(ufw status verbose 2>&1); then
+			red firewall "ufw status failed: $(printf '%s' "$out" | head -n 1)"
+		else
+			printf '%s\n' "$out" | grep -q '^Status: active' || red firewall "ufw is not active"
+			printf '%s\n' "$out" | grep -Eq '^Default: (deny|reject) \(incoming\)' || red firewall "ufw does not deny incoming by default"
+		fi
+		;;
+	nft)
+		nft list ruleset 2>/dev/null | grep -Eq 'hook input .*policy drop' || red firewall "no nft input chain with policy drop"
+		;;
+	wsl)
+		if ! out=$(nft list table inet nova_wsl_input 2>&1); then
+			red firewall "the table inet nova_wsl_input is not loaded: $(printf '%s' "$out" | head -n 1)"
+		else
+			printf '%s\n' "$out" | grep -Eq 'hook input .*policy drop' || red firewall "the table inet nova_wsl_input has no input chain with policy drop"
+		fi
+		;;
+	none) ;;
+	*) red config "firewall '$FIREWALL' is none of ufw, nft, wsl or none" ;;
+	esac
+
+	# ---- Windows, through interop (read only) ----
+	if [ -n "$WINPS" ]; then
+		winread
+	fi
+fi
+
+# ---- the push to Gatus (an external endpoint: a missed push reads red there after its heartbeat) ----
+# First, so a failed push is itself a finding: status.json never says green for a run Gatus did not hear.
+when=$(date -u -d "@$NOW" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$NOW" +%Y-%m-%dT%H:%M:%SZ)
+if [ -e "$ETC/push.conf" ]; then
+	n=$(wc -l < "$FINDINGS" | tr -d ' ')
+	url=$(awk '$1 == "url" { print $2 }' "$ETC/push.conf" 2>/dev/null)
+	endpoint=$(awk '$1 == "endpoint" { print $2 }' "$ETC/push.conf" 2>/dev/null)
+	ok=true enc=""
+	if [ "$n" -gt 0 ]; then
+		ok=false
+		summary=$(cut -f1 "$FINDINGS" | sort | uniq -c | awk '{ printf "%s%s=%s", (NR > 1 ? " " : ""), $2, $1 }')
+		first=$(head -n 3 "$FINDINGS" | tr '\t' ' ' | tr '\n' ';')
+		enc=$(clean "$n findings: $summary; $first" | awk 'BEGIN { for (i = 32; i < 127; i++) ord[sprintf("%c", i)] = i }
+			{ for (i = 1; i <= length($0); i++) { c = substr($0, i, 1); o = o (c ~ /[A-Za-z0-9._~-]/ ? c : sprintf("%%%02X", ord[c])) } }
+			END { print o }')
+	fi
+	if [ -z "$url" ] || [ -z "$endpoint" ] || [ ! -r "$ETC/push.header" ]; then
+		red push "not pushed: $ETC/push.conf needs url and endpoint lines, and $ETC/push.header must be readable"
+	elif ! out=$(curl -fsS -m 20 -X POST -H "@$ETC/push.header" "${url%/}/api/v1/endpoints/$endpoint/external?success=$ok&error=$enc" 2>&1); then
+		red push "not pushed to $endpoint: $out"
+	fi
+fi
+
+# ---- the result ----
+n=$(wc -l < "$FINDINGS" | tr -d ' ')
+status=green
+[ "$n" -gt 0 ] && status=red
+json() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+{
+	printf '{"host":"%s","checked_at":"%s","epoch":%s,"status":"%s","findings":[' "$(json "$HOST")" "$when" "$NOW" "$status"
+	sep=""
+	while IFS="$(printf '\t')" read -r c d; do
+		printf '%s{"check":"%s","detail":"%s"}' "$sep" "$(json "$c")" "$(json "$d")"
+		sep=,
+	done < "$FINDINGS"
+	printf ']}\n'
+} > "$WORK/status.json"
+
+rc=0
+if mkdir -p "$STATE" && cp "$WORK/status.json" "$STATE/.status.json.new" && mv -f "$STATE/.status.json.new" "$STATE/status.json"; then :; else
+	echo "SECURITY-CHECK FAILED host=$HOST: $STATE/status.json not written" >&2
+	rc=1
+fi
+
+while IFS="$(printf '\t')" read -r c d; do echo "SECURITY-CHECK RED host=$HOST check=$c $d"; done < "$FINDINGS"
+if [ "$status" = green ]; then
+	echo "SECURITY-CHECK GREEN host=$HOST at=$when"
+else
+	echo "SECURITY-CHECK RED host=$HOST findings=$n at=$when"
+	rc=1
+fi
+exit $rc

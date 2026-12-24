@@ -1,0 +1,16 @@
+#!/bin/sh
+# gate-sync heal (root; ExecStartPre=+ of gate-sync-reconcile.service, every 5 minutes): managed by nova-fleet
+# (gate-sync.yml, roles/gate-sync). gate-sync.path is what turns a push into a drain; a path unit that failed
+# (2026-12-19 19:12Z: its service hit systemd's start limit) stays failed until someone resets it, and pushes then
+# wait for the reconcile. So: if gate-sync.path is not active, clear the failed state of it and its service and
+# start it again, with a line in the journal. Never fails the reconcile.
+st=$(systemctl is-active gate-sync.path 2>/dev/null)
+if [ "$st" != active ]; then
+  systemctl reset-failed gate-sync.path gate-sync.service 2>/dev/null
+  if systemctl start gate-sync.path; then
+    echo "heal: gate-sync.path was ${st:-unknown}; reset and started"
+  else
+    echo "heal: ERROR gate-sync.path was ${st:-unknown} and did not start"
+  fi
+fi
+exit 0

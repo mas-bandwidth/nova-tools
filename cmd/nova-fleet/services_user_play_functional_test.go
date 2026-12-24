@@ -234,3 +234,22 @@ func TestFunctionalServiceUnitWithAUserNeverAppendsToAFile(t *testing.T) {
 	assert.Contains(t, string(b), "\nStandardOutput=journal\nStandardError=journal\n")
 	assert.NotContains(t, string(b), "append:")
 }
+
+// A multi-line argv word (an sh -c script) is one line of ExecStart: each line break the C escape systemd unquotes, never
+// a raw one, which ends the setting and leaves the unit unloadable ("Unbalanced quoting").
+func TestFunctionalServiceUnitMultiLineArgv(t *testing.T) {
+	t.Parallel()
+	src, err := filepath.Abs(filepath.Join("templates", "nova-service.service.j2"))
+	require.NoError(t, err)
+	dest := filepath.Join(t.TempDir(), "unit.service")
+	out, err := runOwnPlay(t, []map[string]any{{"ansible.builtin.template": map[string]any{"src": src, "dest": dest}}}, map[string]any{
+		"l": map[string]any{"name": "job", "every": 3600, "keepalive": false}, "service_user": "", "service_home": "/home/nova", "service_log": "/home/nova/job.log",
+		"service_system": false, "service_system_dir": "/etc/systemd/system", "service_dir": "/x", "nova_home": "/home/nova", "nova_service_memlock": "1G",
+		"service_env": map[string]string{"NOTE": "a\nb"}, "service_exec": []string{"/bin/sh", "-c", "set -u\necho \"$HOME\"\nexit 0\n"},
+	})
+	require.NoError(t, err, out)
+	b, err := os.ReadFile(dest)
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `ExecStart="/bin/sh" "-c" "set -u\necho \"$$HOME\"\nexit 0\n"`+"\n")
+	assert.Contains(t, string(b), `Environment="NOTE=a\nb"`+"\n")
+}

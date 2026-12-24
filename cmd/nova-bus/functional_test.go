@@ -487,3 +487,75 @@ func TestFunctionalNexusNames(t *testing.T) {
 	require.NoError(t, cmd.Wait())
 	assert.Equal(t, int64(0), c.Exists(ctx, "bus:presence:nexus/alice").Val(), "released on a clean exit")
 }
+
+// TestFunctionalPoisonedEntryIsDropped plants, as the fleet's bus login can,
+// an entry whose re the Nexus server refuses, ahead of an honest message, and
+// runs a hook whose --exec stands in for the server's bus-deliver (exit 1 on
+// an re that is not - or a stream id). The poisoned entry is dropped as HOOK
+// BAD, recorded and deleted; the honest one is delivered; a restarted hook
+// replays nothing and delivers the next; nova-bus dropped lists the record.
+// Before the fix the hook ended on the entry and every restart read it first.
+func TestFunctionalPoisonedEntryIsDropped(t *testing.T) {
+	t.Parallel()
+	addr := startRedis(t, "--user", "bus", "on", ">secret", "~bus:*", "+@stream", "+@string", "+@keyspace", "+@transaction", "+eval", "+evalsha", "+@connection", "-@dangerous", "--user", "default", "off")
+	bin := buildBus(t)
+	got := filepath.Join(t.TempDir(), "delivered")
+	ctx := context.Background()
+	c := redis.NewClient(&redis.Options{Addr: addr, Username: "bus", Password: "secret"})
+	t.Cleanup(func() { _ = c.Close() }) // ignored: closing a test client
+	env := append(os.Environ(), "NOVA_BUS_REDIS="+addr, "NOVA_BUS_USER=bus", "NOVA_BUS_PASSWORD=secret")
+	// named as the server's, so the hook applies the delivery rule too
+	deliver := `awk -F '\t' '$3 != "-" && $3 !~ /^[0-9]+-[0-9]+$/ { bad = 1 } { print >> "` + got + `" } END { exit bad }' # stands in for the server's bus-deliver here`
+	start := func() *hookProc {
+		t.Helper()
+		cmd := exec.Command(bin, "hook", "--as", "beta", "--exec", deliver)
+		cmd.Env = env
+		out, err := cmd.StdoutPipe()
+		require.NoError(t, err)
+		require.NoError(t, cmd.Start())
+		h := &hookProc{cmd: cmd, lines: make(chan string, 16)}
+		go func() {
+			sc := bufio.NewScanner(out)
+			for sc.Scan() {
+				h.lines <- sc.Text()
+			}
+			close(h.lines)
+		}()
+		t.Cleanup(h.kill)
+		return h
+	}
+	send := func(subject string) string {
+		t.Helper()
+		cmd := exec.Command(bin, "send", "--as", "alpha", "--to", "beta", "--new", subject, "body")
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		return strings.Fields(string(out))[1]
+	}
+
+	hookIn(t, c, "alpha")
+	poison, err := c.XAdd(ctx, &redis.XAddArgs{Stream: "bus:beta", Values: []string{"from", "rowan", "to", "beta", "subject", "hi", "body", "x", "re", "not-an-id"}}).Result()
+	require.NoError(t, err)
+	latin1, err := c.XAdd(ctx, &redis.XAddArgs{Stream: "bus:beta", Values: []string{"from", "rowan", "to", "beta", "subject", "caf\xe9", "body", "x", "re", ""}}).Result()
+	require.NoError(t, err)
+	deal := send("DEAL")
+	first := start()
+	assert.Equal(t, "HOOK BAD id="+poison+" invalid=re", first.next(t))
+	assert.Equal(t, "HOOK BAD id="+latin1+" invalid=subject", first.next(t), "the server's delivery rule: not UTF-8")
+	assert.Equal(t, "HOOK EXEC OK id="+deal, first.next(t), "the honest message behind it is delivered")
+	require.Eventually(t, func() bool { n, err := c.XLen(ctx, "bus:beta").Result(); return err == nil && n == 0 }, wait, 20*time.Millisecond, "both acked and deleted")
+	first.kill()
+
+	second := start()
+	next := send("next")
+	assert.Equal(t, "HOOK EXEC OK id="+next, second.next(t), "a restart replays nothing")
+	b, err := os.ReadFile(got)
+	require.NoError(t, err)
+	assert.Equal(t, deal+"\talpha\t-\tDEAL\tbody\n"+next+"\talpha\t-\tnext\tbody\n", string(b), "the poisoned line never reached the command")
+
+	cmd := exec.Command(bin, "dropped")
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	assert.Regexp(t, `^DROPPED OK count=2 since=\S+\n\d+-\d+\tbeta\t`+poison+`\tinvalid=re\t[^\t]*\tre is not a message id of at most 64 bytes\trowan\n\d+-\d+\tbeta\t`+latin1+`\tinvalid=subject\t[^\t]*\tthe subject is not UTF-8 text\trowan\n$`, string(out))
+}

@@ -56,6 +56,77 @@ nova_health_disk_clean_pressed_min: 360
 nova_health_disk_clean_test_age_min: 20
 nova_health_disk_clean_on_calendar: hourly
 
+# /tmp's age rule (files/tmp.conf, installed as /etc/tmpfiles.d/tmp.conf over systemd's own of that name): /tmp and
+# /var/tmp are made with their modes and aged by nothing there. The ager is the disk guard below, which takes a top-level
+# entry whole or not at all, and keeps one with a .keep or an open file: systemd-tmpfiles ages file by file, cutting
+# into a live tree (2026-12-21: the 2-day line reached the .git objects of repos kept on purpose), and never looks at
+# either. false: the file is removed and the stock rule (/tmp 10d, /var/tmp 30d, file by file) applies again.
+nova_health_tmp_age: true
+
+# The disk guard (files/nova-disk-guard), hourly as root, over every login (the clean above is each login's own):
+#   - every login's /tmp and /var/tmp: a top-level entry unchanged (ctime, the whole tree) for the age goes whole, unless
+#     it holds a .keep at its top, a socket or FIFO, or a process works in it, runs from it, maps it or holds a file of it
+#     open, or its name is a fence (nova_health_disk_guard_never). The 2-day /tmp line is held on the machines named in
+#     nova_health_tmp_hold_hosts: tmp.conf keeps the stock 10-day /tmp line there (file by file) and the guard leaves
+#     their /tmp alone until the hold is lifted there (2026-12-21: amd-3's /tmp/stella-top.*, intel's tmp.* waiting on their owner).
+#   - each ccache in a home cleaned to its own max_size, as its owner (`ccache -c`, nothing of the caller's CCACHE_*).
+#   - each GitHub runner with no job: finished workspaces, nexus's build trees, tool caches, old logs; a runner login's
+#     own .cache and stale rust homes (README, "health").
+#   - DISK-TOP at nova_health_disk_guard_warn_pct of / or /tmp: the largest directories and their owners, in the journal
+#     and in the run's receipt; at nova_health_disk_guard_hold_pct the machine's runners lose nova_health_disk_hold_labels
+#     on GitHub (tasks/disk_hold.yml, on a health run with GH_TOKEN) until it is under the warn line again.
+# And weekly: each runner login's and nova_health_disk_guard_image_logins' podman images no container uses and made over
+# nova_health_disk_guard_image_age_h ago (docker's too, where its daemon runs). false turns all of it off.
+nova_health_disk_guard: true
+nova_health_disk_guard_on_calendar: hourly
+nova_health_disk_guard_tmp_age_min: 2880        # /tmp: 2 days
+nova_health_disk_guard_var_tmp_age_min: 20160   # /var/tmp: 14 days (nova-tools #6811)
+nova_health_tmp_hold_hosts: [amd-1, amd-2, amd-3, intel]
+# never aged by name, at the top of /tmp or /var/tmp: what tmp.conf's x lines name, and the work clean's fences
+nova_health_disk_guard_never: >-
+  {{ ['systemd-private-*', 'snap-private-tmp', 'storage-run-*', 'podman-run-*', 'containers-user-*', 'tmux-*', 'ssh-*',
+      '.X11-unix', '.ICE-unix', '.XIM-unix', '.font-unix', 'lost+found', '*.lock', '*.lck', '*-runtime.*', 'nova-reserve']
+     + nova_health_disk_clean_work_never }}
+# logins whose files the guard never removes or cleans, whatever their age (the person's own: hulk's and vision's /var/tmp
+# hold his buildah and nwd* dirs from September, never touched by hand either)
+nova_health_disk_guard_never_owners: [glenn]
+nova_health_disk_guard_ccache: true
+nova_health_disk_guard_runners: true
+nova_health_disk_guard_work_age_min: 2880       # a runner's finished workspace (_work/<repo>)
+nova_health_disk_guard_build_age_min: 10080     # a child of _work/<repo>/{v1-build,v2-build,fleet-build}
+nova_health_disk_guard_build_dirs: [v1-build, v2-build, fleet-build]
+nova_health_disk_guard_cache_age_min: 20160     # _tool, _actions, a runner login's .cache/* and stale .rust-homes/*
+nova_health_disk_guard_diag_age_min: 10080      # a runner's _diag logs
+nova_health_disk_guard_warn_pct: 85
+nova_health_disk_guard_hold_pct: 90
+nova_health_disk_guard_top: 5
+nova_health_disk_guard_mounts: [/, /tmp]
+nova_health_disk_guard_images: true
+nova_health_disk_guard_images_on_calendar: weekly
+nova_health_disk_guard_image_age_h: 168
+nova_health_disk_guard_image_logins: [nova]
+# the labels a machine's GitHub runners lose while its disk is over the hold line (custom labels its record's
+# runner_scopes give it); kept in github_runner_state_dir's disk-off/<runner> on the machine and put back under the warn
+# line. Without GH_TOKEN in the control node's environment the run says what it would do and changes nothing on GitHub.
+nova_health_disk_hold_labels: [nexus-pr, nexus-pr-large]
+# The hourly health-watch runs --check: true lets such a run (with GH_TOKEN) hold and release the labels.
+nova_health_disk_hold_in_check: false
+nova_health_disk_hold_state_dir: /var/lib/nova-fleet/runner/disk-off
+
+# /dev/null checked and put back every minute (files/nova-devnull-guard, tasks/devnull.yml) on every Linux machine, the
+# managed group too; anything but the null device, root:root 0666, fails the run by name. false: not installed or read.
+nova_health_devnull_guard: true
+nova_health_devnull_window_min: 120   # a heal this recent fails the run (health-watch runs hourly)
+
+# The journal's cap on the machines named here, over nova_health_journal_max_use (2026-12-22: hetzner-2 and -3 had none),
+# and on the managed group (health.yml's second play: the journal, the /dev/null guard and the site builds' proposal).
+nova_health_journal_max_use_hosts: {hetzner-2: 2G, hetzner-3: 2G}
+nova_health_managed_journal_max_use: 2G
+# The Virtual Go site builds on the web box (files/nova-sites-keep): a proposal only, WOULD lines in the receipt.
+nova_health_sites_dir: /var/www/virtualgo-sites
+nova_health_sites_links: /var/www
+nova_health_sites_keep_newest: 2
+
 # Old work clones in the login's home (files/nova-disk-clean, 2026-11-22, a bench filled to 99%): a top-level directory
 # matching a name here, unchanged (ctime, whole tree) for the age and held by no process, is removed whole each run; a
 # container's children are judged one by one and the container stays. The NEVER globs are never touched: toolchains, runners,
@@ -110,3 +181,10 @@ nova_health_reboot_busy_patterns: ['nova-reserve(( --dir [^ ]+)? run | .* -- )']
 # nova-fleet health -- --check -e nova_health_summary_host=hetzner2 -e nova_health_summary_path=/home/nova/.local/state/nova/health-summary.txt
 nova_health_summary_host: ""
 nova_health_summary_path: ""
+
+# The bus (nova-bus dropped, run on the control node when NOVA_BUS_REDIS is in its environment): an entry a hook
+# dropped unread in the last window (it would have deafened the inbox; cmd/nova-bus/README.md, "Delivery") fails the run
+# with HEALTH FAIL on the machine named here, the bus's Redis (the services group's first) by default. The hourly
+# health-watch reads every drop within two runs. The window is a Go duration (2h, 90m; not 1d).
+nova_health_bus_dropped_window: 2h
+nova_health_bus_host: "{{ (groups['services'] | default([]) + ['localhost']) | first }}"

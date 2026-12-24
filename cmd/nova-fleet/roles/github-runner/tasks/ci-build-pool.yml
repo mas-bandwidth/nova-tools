@@ -1,0 +1,36 @@
+---
+# The CI rules' build slots (README "CI rules", build_slot): the record's values checked, and the machine's one pool,
+# root's, mode 1777, before any runner unit that opens it starts (a sandboxed unit names it in ReadWritePaths).
+# ci_build_pool_become: whether this play may become root here (the github-runners play always; the ci-rules play as
+# ci_rules_become). Without it, a pool that is wanted is said, not made; check mode makes nothing.
+
+- name: the build-slot settings are sound
+  ansible.builtin.assert:
+    that:
+      - github_runner_env['NOVA_CI_BUILD_SLOTS'] | default('0') | string is match('^[0-9]{1,4}$')
+      - github_runner_ci_build_slots | int <= 1024
+      - github_runner_ci_build_repos | select('match', '^[A-Za-z0-9_.*?-]+/[A-Za-z0-9_.*?-]+$') | list | length == github_runner_ci_build_repos | length
+      - github_runner_ci_build_dir is match('^/[A-Za-z0-9_./-]+$')
+      - not (github_runner_ci_build_dir is search('(^|/)\.\.(/|$)'))
+      - not (github_runner_ci_build_dir is match('^/(private/)?(var/)?tmp(/|$)'))
+    fail_msg: >-
+      runner_env NOVA_CI_BUILD_SLOTS is a whole number 0..1024 (got {{ github_runner_env['NOVA_CI_BUILD_SLOTS'] | default('0') }}),
+      NOVA_CI_BUILD_REPOS is owner/repo globs blank separated (got {{ github_runner_ci_build_repos | join(' ') }}), and
+      github_runner_ci_build_dir is an absolute path outside /tmp and /var/tmp with no .. (got {{ github_runner_ci_build_dir }})
+    quiet: true
+
+- name: the build slots' pool (root's, every login may take a slot)
+  ansible.builtin.file:
+    path: "{{ github_runner_ci_build_dir }}"
+    state: directory
+    owner: root
+    mode: "01777"
+  become: true
+  when: github_runner_ci_build_slots | int > 0 and not ansible_check_mode and ci_build_pool_become | bool
+
+- name: the build slots' pool is not made without root
+  ansible.builtin.debug:
+    msg: >-
+      CI-RULES {{ inventory_hostname }} WARNING: build slots are on but this run may not become root, so
+      {{ github_runner_ci_build_dir }} is not made; jobs run without a slot until it is (run with -e ci_rules_become=true)
+  when: github_runner_ci_build_slots | int > 0 and not ansible_check_mode and not (ci_build_pool_become | bool)

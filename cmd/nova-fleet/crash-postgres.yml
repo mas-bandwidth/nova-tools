@@ -1,0 +1,79 @@
+# purpose: the crash backend's own PostgreSQL on the machines nova_crash_db_hosts names (tailnet only, TLS 1.3, a role per binary, pgBackRest to an encrypted repository off the machine), and the nightly restore test on nova_crash_restore_hosts
+#
+# crash-postgres.yml (cmd/nova-fleet/README.md, "crash-postgres"): the production database of foundation's crash
+# backend (foundation docs/design/crash-storage.md, sections 2.1 and 7.1), in the shape of postgres.yml. Idempotent,
+# with a --check mode. Three plays:
+#
+#   1. the database machines (-e nova_crash_db_hosts=<machines>; none unless named), roles/crash-postgres/tasks/db.yml:
+#      postgresql-<nova_crash_pg_version> and pgBackRest from the declared source; conf.d/nova-crash.conf (the tailnet
+#      addresses only, TLS 1.3 with the machine's own CA and an ML-KEM hybrid key exchange first, wal_level replica,
+#      archive_mode on with pgBackRest's archive_command, memory sized from the machine's RAM); pg_hba.conf (local peer
+#      for postgres, every connection without TLS rejected, hostssl from the tailnet per login role into the one
+#      database by scram-sha-256, everything else rejected); the CA and the server certificate made on the machine (its
+#      tailnet name and addresses; the keys never leave it); the roles of nova_crash_pg_roles with a password each made
+#      once on the machine, the database owned by crash_owner, CONNECT for the login roles only (the table grants are
+#      the schema's migration, never this play's); pgBackRest's config, the cipher's passphrase made once, the
+#      repository's given host keys and the database's own key; the stanza; pgBackRest's check; the nightly full
+#      backup's timer (and a first backup where the repository has none). With nova_seal_store, nova_seal_seat and
+#      nova_seal_key, each login role's password, the CA certificate and the cipher's passphrase are sealed into that
+#      seat (the seal role), never shown.
+#   2. the restore-test machines (-e nova_crash_restore_hosts=<machines>; none unless named), tasks/restore.yml: the
+#      server binaries of the same major and pgBackRest, a login of its own, its key for the repository's read-only
+#      login, the nightly restore test and its timer; the test is run once and its outcome printed.
+#   3. the proof from the control node: each login role connects over the tailnet with sslmode=verify-full against the
+#      CA and its password; a connection without TLS is refused; nothing answers on the public address.
+#
+# A repository login that does not take the machine's key yet stops play 1 by name (CRASH-PG FAIL ... the repository
+# does not answer) and prints the public key to authorize; authorize it and run the same command again.
+#
+#   nova-fleet crash-postgres --check -- -e @<vars file> -e nova_crash_db_hosts=<db> -e nova_crash_restore_hosts=<host>
+#   nova-fleet crash-postgres -- -e @<vars file> -e nova_crash_db_hosts=<db> -e nova_crash_restore_hosts=<host> \
+#     -e nova_seal_store=S -e nova_seal_seat=SEAT -e nova_seal_key=K
+- name: the crash database
+  hosts: "{{ nova_crash_db_hosts | default('!all') }}"
+  become: true
+  gather_facts: true
+  gather_subset: [min, hardware]
+  pre_tasks:
+    - name: the seal's refusals, before anything changes
+      ansible.builtin.include_role: { name: seal, tasks_from: check }
+  tasks:
+    - name: the database machine
+      ansible.builtin.include_role: { name: crash-postgres, tasks_from: db.yml, public: true }
+
+    - name: the seals (each login role's password, the CA certificate, the cipher's passphrase)
+      ansible.builtin.include_role:
+        name: seal
+      vars:
+        seal_file: "{{ crash_seal_pair[0] }}"
+        seal_name: "{{ crash_seal_pair[1] }}"
+      loop: >-
+        {{ (crash_roles | selectattr('login') | map(attribute='name') | map('regex_replace', '^', nova_crash_pg_dir ~ '/') | map('regex_replace', '$', '.pass')
+             | zip(crash_roles | selectattr('login') | map(attribute='secret')) | list)
+           + ([[nova_crash_pg_dir ~ '/tls/ca.crt.b64', nova_crash_pg_ca_secret]] if nova_crash_pg_ca_secret else [])
+           + ([[nova_crash_pg_dir ~ '/backup-cipher.pass', nova_crash_pg_cipher_secret]] if nova_crash_pg_cipher_secret else []) }}
+      loop_control: { loop_var: crash_seal_pair, label: "{{ crash_seal_pair[1] }}" }
+
+- name: the restore test
+  hosts: "{{ nova_crash_restore_hosts | default('!all') }}"
+  become: true
+  gather_facts: true
+  gather_subset: [min]
+  vars:
+    crash_db_source: "{{ (nova_crash_db_hosts | default('')).split(',') | map('trim') | select | first | default('') }}"
+  tasks:
+    - name: the restore-test machine
+      ansible.builtin.include_role: { name: crash-postgres, tasks_from: restore.yml }
+
+- name: the proof from the control node
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    crash_db_list: "{{ query('inventory_hostnames', nova_crash_db_hosts | default('!all')) }}"
+  tasks:
+    - name: each database machine, proven
+      ansible.builtin.include_role: { name: crash-postgres, tasks_from: proof.yml }
+      loop: "{{ crash_db_list }}"
+      loop_control: { loop_var: crash_proof_host }
+      when: not ansible_check_mode

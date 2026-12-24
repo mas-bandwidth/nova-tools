@@ -1,0 +1,199 @@
+---
+# The security-check role (cmd/nova-fleet/security-check.yml): the hourly read-only check and its status file. The
+# role writes only its own files: the script, /etc/nova-security, /var/lib/nova-security and its two units. It never
+# touches an authorized_keys file, an sshd config, a login or a firewall rule.
+- name: a machine that is not Linux
+  ansible.builtin.debug:
+    msg: "SECURITY-CHECK SKIPPED host={{ inventory_hostname }} os={{ ansible_facts['system'] }} (the check covers Linux)"
+  when: ansible_facts['system'] != 'Linux'
+
+- name: only Linux is checked
+  ansible.builtin.meta: end_host
+  when: ansible_facts['system'] != 'Linux'
+
+- name: the machine's expected values
+  ansible.builtin.set_fact:
+    security_check_entry: "{{ nova_security_check_expect[inventory_hostname] | default(none) }}"
+
+- name: the machine has an entry, its firewall is ufw, nft or none and each public line is <port>/<tcp|udp>
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - security_check_entry is mapping
+      - security_check_entry.firewall | default('') in ['ufw', 'nft', 'wsl', 'none']
+      - security_check_entry.public_judged_by | default('x') | string is match('^[A-Za-z0-9][A-Za-z0-9_.-]*$')
+      # the judge is a machine of this vars file that reads listeners itself (no chain of judges, never itself)
+      - security_check_entry.public_judged_by is not defined or (nova_security_check_expect[security_check_entry.public_judged_by] | default(none) is mapping
+        and nova_security_check_expect[security_check_entry.public_judged_by].public_judged_by is not defined)
+      - security_check_entry.windows is not defined or (security_check_entry.windows is mapping
+        and security_check_entry.windows.hyperv_allow_sha256 | default('') | string is match('^[0-9a-f]{64}$')
+        and security_check_entry.windows.hyperv_allow_count | default('') | string is match('^[0-9]+$'))
+      - (security_check_entry.public | default([]) | reject('match', '^[0-9]{1,5}/(tcp|udp)$') | list | length) == 0
+      - (security_check_entry.logins | default([]) | reject('match', '^[a-z_][a-z0-9_.-]*[$]?$') | list | length) == 0
+      - (security_check_entry.public_procs | default([]) | map(attribute='name', default='') | reject('match', '^[A-Za-z0-9_.-]+/(tcp|udp)$') | list | length) == 0
+      - (security_check_entry.public_procs | default([]) | map(attribute='exe', default='') | reject('match', '^/[A-Za-z0-9_./-]+$') | list | length) == 0
+      - security_check_entry.sudoers | default({}) is mapping
+      - (security_check_entry.sudoers | default({}) | reject('match', '^[A-Za-z0-9_.~-]+$') | list | length) == 0
+      - (security_check_entry.sudoers | default({}) | dict2items | map(attribute='value') | map('string') | reject('match', '^[0-9a-f]{64}$') | list | length) == 0
+      - security_check_entry.sudoers_main | default('') | string is match('^[0-9a-f]{64}$')
+      - (security_check_entry.sudo_members | default([]) | reject('match', '^[a-z]+:[a-z_][a-z0-9_.-]*$') | list | length) == 0
+    fail_msg: >-
+      SECURITY-CHECK STOP {{ inventory_hostname }}: nova_security_check_expect has no valid entry for it (logins,
+      sudoers {name: sha256}, sudoers_main sha256, sudo_members [group:login], public <port>/<tcp|udp>, firewall ufw|nft|wsl|none, public_judged_by <machine>,
+      windows {hyperv_allow_count, hyperv_allow_sha256}); run: nova-fleet security-check -- -e @<vars file> -l {{ inventory_hostname }}
+
+- name: the push key is in the control node's environment (read, never shown)
+  ansible.builtin.set_fact:
+    security_check_key_state: "{{ 'missing' if lookup('env', nova_security_check_push_key_env) | length == 0 else 'ok' }}"
+  no_log: true
+  when: nova_security_check_push_url | length > 0
+
+- name: the push key was found
+  ansible.builtin.assert:
+    quiet: true
+    that: security_check_key_state == 'ok'
+    fail_msg: >-
+      SECURITY-CHECK STOP {{ inventory_hostname }}: {{ nova_security_check_push_key_env }} is missing from the environment;
+      run: nova-secrets exec --only {{ nova_security_check_push_key_env }} -- nova-fleet security-check -- -e @<vars file> -l {{ inventory_hostname }}
+  when: nova_security_check_push_url | length > 0
+
+- name: the configuration and state directories
+  ansible.builtin.file: { path: "{{ item }}", state: directory, owner: root, group: root, mode: "0755" }
+  loop: [/etc/nova-security, /var/lib/nova-security]
+  become: true
+
+- name: the check
+  ansible.builtin.copy: { src: nova-security-check, dest: /usr/local/sbin/nova-security-check, owner: root, group: root, mode: "0755" }
+  become: true
+
+- name: the expected values
+  ansible.builtin.template: { src: expected.conf.j2, dest: /etc/nova-security/expected.conf, owner: root, group: root, mode: "0644" }
+  become: true
+
+- name: where the result is pushed
+  ansible.builtin.copy:
+    dest: /etc/nova-security/push.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # managed by Ansible (fleet/security-check.yml)
+      url {{ nova_security_check_push_url }}
+      endpoint {{ nova_security_check_push_endpoint }}
+  become: true
+  when: nova_security_check_push_url | length > 0
+
+- name: the push token, this machine's own (root 0600; never in a diff or log)
+  ansible.builtin.copy:
+    dest: /etc/nova-security/push.header
+    owner: root
+    group: root
+    mode: "0600"
+    content: "Authorization: Bearer {{ (lookup('env', nova_security_check_push_key_env) ~ ':' ~ inventory_hostname) | hash('sha256') }}\n"
+  become: true
+  no_log: true
+  diff: false
+  register: security_check_header
+  failed_when: false
+  when: nova_security_check_push_url | length > 0
+
+- name: the push token was written (its error, never its content)
+  ansible.builtin.assert:
+    quiet: true
+    that: not (security_check_header.failed | default(false))
+    fail_msg: "SECURITY-CHECK STOP {{ inventory_hostname }}: /etc/nova-security/push.header not written: {{ security_check_header.msg | default('?') | regex_replace(':[^ ]*$', '') }}"
+  when: nova_security_check_push_url | length > 0
+
+# No push URL leaves the push files as they are: a run that cannot hand over the key (nexus_fleet, a run without
+# nova-secrets exec) must never cut a machine off from Gatus. Removal is the explicit opt-out alone.
+- name: push turned off on purpose (nova_security_check_push_remove), none left from an earlier run
+  ansible.builtin.file: { path: "{{ item }}", state: absent }
+  loop: [/etc/nova-security/push.conf, /etc/nova-security/push.header]
+  become: true
+  when: nova_security_check_push_url | length == 0 and nova_security_check_push_remove | bool
+
+- name: the oneshot unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/nova-security-check.service
+    mode: "0644"
+    content: |
+      # managed by Ansible (fleet/security-check.yml): read-only; fails (exit 1) when the machine is red
+      [Unit]
+      Description=nova security check: keys, sshd, logins, public listeners, firewall
+      After=network-online.target
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/sbin/nova-security-check
+      TimeoutStartSec=300
+      Nice=10
+      NoNewPrivileges=yes
+      PrivateTmp=yes
+  become: true
+  register: security_check_service
+
+- name: the hourly timer
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/nova-security-check.timer
+    mode: "0644"
+    content: |
+      # managed by Ansible (fleet/security-check.yml)
+      [Unit]
+      Description=nova security check every hour
+      [Timer]
+      OnCalendar=hourly
+      RandomizedDelaySec={{ nova_security_check_delay }}
+      Persistent=true
+      [Install]
+      WantedBy=timers.target
+  become: true
+  register: security_check_timer
+
+- name: reload the system manager
+  ansible.builtin.systemd_service: { daemon_reload: true }
+  become: true
+  when: not ansible_check_mode and (security_check_service is changed or security_check_timer is changed)
+
+- name: the timer, enabled and started
+  ansible.builtin.systemd_service: { name: nova-security-check.timer, enabled: true, state: started }
+  become: true
+  when: not (ansible_check_mode and security_check_timer is changed)
+
+- name: one check now, through the unit (red fails the unit; read below)
+  ansible.builtin.command: systemctl start nova-security-check.service
+  become: true
+  register: security_check_run
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: the result
+  ansible.builtin.command: cat /var/lib/nova-security/status.json
+  become: true
+  register: security_check_status
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: the receipt
+  ansible.builtin.debug:
+    msg: >-
+      SECURITY-CHECK {{ inventory_hostname }} status={{ security_check_result.status | default('none') }}
+      findings={{ security_check_result.findings | default([]) | length }} at={{ security_check_result.checked_at | default('never') }}
+      push={{ 'on' if nova_security_check_push_url | length > 0 else ('removed' if nova_security_check_push_remove | bool else 'unchanged') }}
+      {{- ' (check: nothing changed)' if ansible_check_mode else '' }}
+  vars:
+    security_check_result: "{{ security_check_status.stdout | default('{}', true) | from_json if security_check_status.rc == 0 else {} }}"
+
+- name: a red machine fails, naming each finding
+  ansible.builtin.fail:
+    msg: "SECURITY-CHECK RED host={{ inventory_hostname }}: {{ security_check_result.findings | map(attribute='check') | zip(security_check_result.findings | map(attribute='detail')) | map('join', ': ') | join(' | ') }}"
+  vars:
+    security_check_result: "{{ security_check_status.stdout | default('{}', true) | from_json if security_check_status.rc == 0 else {} }}"
+  when: not ansible_check_mode and (security_check_result.status | default('none')) != 'green'
+
+# The unit's own status decides too: a run that exited non-zero (its status file not written) never passes on a
+# status file an earlier run left green.
+- name: a run that failed fails, whatever the status file says
+  ansible.builtin.fail:
+    msg: "SECURITY-CHECK FAILED host={{ inventory_hostname }}: nova-security-check.service exited {{ security_check_run.rc }}: {{ security_check_run.stderr | default('') | trim }}; run: journalctl -u nova-security-check.service -n 50"
+  when: not ansible_check_mode and (security_check_run.rc | default(0)) != 0

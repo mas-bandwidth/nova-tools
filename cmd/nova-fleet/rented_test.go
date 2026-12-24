@@ -94,6 +94,28 @@ func TestRecordReadsNovaConfig(t *testing.T) {
 	assert.EqualError(t, err, "nova-config rented list --json exit 2: (nothing on stderr)")
 }
 
+// A record with its closed line written is a returned box: it is not listed, not counted in the total and never PAST,
+// though its return_by has gone by.
+func TestRentedClosedRecordIsNotListed(t *testing.T) {
+	t.Parallel()
+	run := func(string, []string, []string) (string, string, int) {
+		return `{"items":[` +
+			`{"fields":{"name":"spill-1","provider":"aws","price":"0.60","rented_at":"` + stamp(-2*time.Hour) + `","return_by":"` + stamp(-time.Hour) + `"}},` +
+			`{"fields":{"name":"spill-2","provider":"aws","price":"0.50","rented_at":"` + stamp(-2*time.Hour) + `","return_by":"` + stamp(-time.Hour) + `","closed":"returned by hand"}}` +
+			`]}`, "", 0
+	}
+	rows, err := record("/bin/nova-config", run)
+	require.NoError(t, err)
+	var out bytes.Buffer
+	require.NoError(t, listRented(rows, at, false, &out))
+	assert.NotContains(t, out.String(), "spill-2")
+	assert.Contains(t, out.String(), "RENTED spill-1 ")
+	assert.Contains(t, out.String(), "RENTED TOTAL machines=1 rate=0.6 cost=1.20 unknown=0 past=1\n")
+	if d := due(rows, at); assert.Len(t, d, 1, "reap returns only the open record") {
+		assert.Equal(t, "spill-1", d[0].Name)
+	}
+}
+
 // An argument rented does not take is refused, naming it; -h prints the help.
 func TestRentedArguments(t *testing.T) {
 	t.Parallel()
@@ -103,4 +125,19 @@ func TestRentedArguments(t *testing.T) {
 	o.Reset()
 	assert.Equal(t, 0, runRented([]string{"-h"}, &o, &e))
 	assert.Equal(t, rentedHelp, o.String())
+}
+
+// A hetzner box kept standing has no return_by: it is listed with its cost like any box, and is never PAST.
+func TestRentedHetznerWithoutReturnBy(t *testing.T) {
+	t.Parallel()
+	rows := []rentedRow{{Name: "virtualgo", Provider: "hetzner", ProviderID: "12345678", Price: "0.016", PriceFrom: "recalled",
+		Purpose: "Virtual Go game backend", RentedBy: "alice", RentedAt: stamp(-2 * time.Hour)}}
+	var out bytes.Buffer
+	require.NoError(t, listRented(rows, at, false, &out))
+	assert.Equal(t, `RENTED virtualgo provider=hetzner id=12345678 market=- age=2h00m rate=0.016 price_from=recalled cost=0.03 return_by=- purpose="Virtual Go game backend"
+RENTED TOTAL machines=1 rate=0.016 cost=0.03 unknown=0 past=0
+`, out.String())
+	b := billOf(rows[0], at.Add(24*365*time.Hour))
+	assert.False(t, b.Past, "a year on, still not past")
+	assert.True(t, b.Known)
 }

@@ -1,0 +1,28 @@
+# {{ fj_fence }}: what the {{ fj_login }} login may reach (the layer-2b kit's fence, loaded at boot by {{ fj_unit }}-net).
+# Written by nova-fleet forgejo-runners (roles/forgejo-runner, tasks/kit.yml): change the runner's record and run the
+# play, never this file. Every accept comes before every reject: the tailnet's IPv6 addresses are inside fc00::/7.
+table inet {{ fj_fence_table }}
+delete table inet {{ fj_fence_table }}
+table inet {{ fj_fence_table }} {
+  chain output {
+    type filter hook output priority 0; policy accept;
+    # robothub: the runner's own connection and its jobs' checkouts
+    meta skuid "{{ fj_login }}" ip  daddr {{ forgejo_runner_kit_robothub_ipv4 }} tcp dport 443 accept
+    meta skuid "{{ fj_login }}" ip6 daddr {{ forgejo_runner_kit_robothub_ipv6 }} tcp dport 443 accept
+{% if forgejo_runner_shared_ccache %}
+    # the fleet's shared ccache store (forgejo_runner_shared_ccache; {{ forgejo_runner_ccache_guard_file }} refuses it to every other login)
+    meta skuid "{{ fj_login }}" ip  daddr {{ forgejo_runner_ccache_store_ipv4 }} tcp dport {{ forgejo_runner_ccache_store_port }} accept
+    meta skuid "{{ fj_login }}" ip6 daddr {{ forgejo_runner_ccache_store_ipv6 }} tcp dport {{ forgejo_runner_ccache_store_port }} accept
+{% endif %}
+    # MagicDNS
+    meta skuid "{{ fj_login }}" ip  daddr 100.100.100.100 meta l4proto { tcp, udp } th dport 53 accept
+    meta skuid "{{ fj_login }}" ip6 daddr fd7a:115c:a1e0::53 meta l4proto { tcp, udp } th dport 53 accept
+    # owned machines sit on the Studio LAN (192.168.1.0/24: the Studio, Glenn's Macs): no private range
+    meta skuid "{{ fj_login }}" ip  daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } reject
+    meta skuid "{{ fj_login }}" ip6 daddr fc00::/7 reject
+    # nothing else on the tailnet, and no cloud metadata
+    meta skuid "{{ fj_login }}" ip  daddr 100.64.0.0/10 reject
+    meta skuid "{{ fj_login }}" ip6 daddr fd7a:115c:a1e0::/48 reject
+    meta skuid "{{ fj_login }}" ip  daddr 169.254.169.254 reject
+  }
+}

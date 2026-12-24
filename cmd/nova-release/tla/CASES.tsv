@@ -1,0 +1,14 @@
+config	module	expected	property	deadlock
+Publish.cfg	Publish.tla	pass	-	ignore-terminal
+PublishLarge.cfg	Publish.tla	pass	-	ignore-terminal
+PublishBrokenLedgerAfterPush.cfg	Publish.tla	invariant	NoUnledgeredRef	ignore-terminal
+PublishBrokenNoReadCheck.cfg	Publish.tla	invariant	NoDoublePush	ignore-terminal
+PublishTrace.cfg	PublishTrace.tla	pass	-	check
+PublishTraceBrokenLedgerAfterPush.cfg	PublishTrace.tla	invariant	TraceMatches	check
+PublishTraceBrokenNoReadCheck.cfg	PublishTrace.tla	invariant	TraceMatches	check
+Watch.cfg	Watch.tla	pass	-	check
+WatchLarge.cfg	Watch.tla	pass	-	check
+WatchBrokenNoReset.cfg	Watch.tla	invariant	MailOncePerIncident	check
+WatchBrokenFirstSight.cfg	Watch.tla	invariant	StuckNeedsTwoRuns	check
+WatchTrace.cfg	WatchTrace.tla	pass	-	check
+WatchTraceBrokenNoReset.cfg	WatchTrace.tla	invariant	TraceMatches	check

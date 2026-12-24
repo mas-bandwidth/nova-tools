@@ -9,7 +9,9 @@
 #                      README "The admin login"), and both with KEYS in their ~/.ssh/authorized_keys (added where
 #                      missing, none taken away)
 #   sshd               openssh-server, listening on PORT (/etc/ssh/sshd_config.d/10-nova-wsl-guest.conf), started by
-#                      ssh.service at boot (ssh.socket off): WSL2 distros share one network, and 22 is the host's
+#                      ssh.service at boot (ssh.socket off): WSL2 distros share one network, and 22 is the host's.
+#                      Once openssh.yml has switched the guest to nova-sshd (enabled, /etc/ssh/sshd_not_to_be_run),
+#                      the distro's units are left as that switch set them
 #
 #   packages           apt-get full-upgrade on every run, and unattended-upgrades installed and on (daily)
 #
@@ -101,7 +103,11 @@ if [ "$(cat "$conf" 2>/dev/null)" != "$wantconf" ]; then
 	sshd=set restart=owed
 fi
 /usr/sbin/sshd -t
-if systemctl is-enabled ssh.socket >/dev/null 2>&1 || ! systemctl is-enabled ssh.service >/dev/null 2>&1; then
+# switched by openssh.yml: nova-sshd serves the port, the distro units are off and its sshd_not_to_be_run holds them
+# so (its revert puts them back); left as they are
+if [ -e /etc/ssh/sshd_not_to_be_run ] && systemctl is-enabled nova-sshd.service >/dev/null 2>&1; then
+	:
+elif systemctl is-enabled ssh.socket >/dev/null 2>&1 || ! systemctl is-enabled ssh.service >/dev/null 2>&1; then
 	systemctl disable ssh.socket >/dev/null 2>&1 || true
 	systemctl enable ssh.service >/dev/null 2>&1
 	sshd=set restart=owed

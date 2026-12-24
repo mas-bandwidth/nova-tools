@@ -1,0 +1,90 @@
+---
+# /dev/null is the character device 1,3, root:root 0666 (files/nova-devnull-guard): checked and put back every minute by
+# nova-devnull-guard.timer, as root, on every Linux machine of the fleet (main.yml; the managed group through
+# managed.yml). git-robot, 2026-12-22 17:09:07Z: a root `cp -p <file> /dev/null` gave it the file's forgejo:forgejo
+# 0644 and every git-over-ssh failed until it was put back by hand. The run reads it as well (the play's own copy,
+# DEVNULL_DRY=1, under --check too): anything but `DEVNULL ok` is a reason the machine is not healthy.
+- name: the /dev/null guard script
+  ansible.builtin.copy: { src: nova-devnull-guard, dest: /usr/local/sbin/nova-devnull-guard, mode: "0755", owner: root, group: root }
+  become: true
+  when: nova_health_devnull_guard | bool
+
+- name: the /dev/null guard's unit and timer (every minute)
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/nova-devnull-guard.{{ item.ext }}"
+    mode: "0644"
+    content: "{{ item.content }}"
+  loop:
+    - ext: service
+      content: |
+        # managed by Ansible (fleet/health.yml, roles/health/tasks/devnull.yml)
+        [Unit]
+        Description=/dev/null is the character device 1,3, root:root 0666 (put back when it is not)
+        [Service]
+        Type=oneshot
+        # stdin from memory, not /dev/null: a unit whose /dev/null is gone would fail before the guard ran
+        StandardInput=data
+        StandardInputText=nova-devnull-guard
+        # the ok line each minute stays out of the journal; DEVNULL-HEALED and DEVNULL-FAIL go in (logger, warning and err)
+        LogLevelMax=notice
+        ExecStart=/usr/local/sbin/nova-devnull-guard /dev/null
+    - ext: timer
+      content: |
+        # managed by Ansible (fleet/health.yml, roles/health/tasks/devnull.yml)
+        [Unit]
+        Description=the /dev/null guard (every minute)
+        [Timer]
+        OnBootSec=30s
+        OnUnitActiveSec=60s
+        AccuracySec=5s
+        [Install]
+        WantedBy=timers.target
+  loop_control: { label: "nova-devnull-guard.{{ item.ext }}" }
+  become: true
+  register: health_devnull_units
+  when: nova_health_devnull_guard | bool
+
+- name: the system manager reads them
+  ansible.builtin.systemd_service: { daemon_reload: true }
+  become: true
+  when: nova_health_devnull_guard | bool and health_devnull_units is changed and not ansible_check_mode
+
+- name: the /dev/null guard's timer, enabled and started
+  ansible.builtin.systemd_service: { name: nova-devnull-guard.timer, enabled: true, state: started }
+  become: true
+  when: nova_health_devnull_guard | bool and not (ansible_check_mode and health_devnull_units is changed)
+
+- name: what /dev/null is now (the play's own copy, changing nothing)
+  ansible.builtin.script:
+    cmd: nova-devnull-guard /dev/null
+    executable: /bin/bash
+  environment: { DEVNULL_DRY: "1", DISK_NO_LOG: "1" }
+  register: health_devnull
+  become: true
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  when: nova_health_devnull_guard | bool
+
+# A heal is an incident even though it is already repaired: one in the last nova_health_devnull_window_min minutes (the
+# guard's last-heal file) is a reason the machine is not healthy, so the hourly health-watch reports it.
+- name: a /dev/null put back lately (the guard's last heal)
+  ansible.builtin.shell: |
+    f=/var/lib/nova-devnull-guard/last-heal
+    [ -f "$f" ] && [ -n "$(find "$f" -mmin -{{ nova_health_devnull_window_min | int }} 2>&-)" ] && head -n 1 "$f"
+    exit 0
+  register: health_devnull_heal
+  become: true
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  when: nova_health_devnull_guard | bool
+
+- name: what /dev/null says, for the receipt
+  ansible.builtin.set_fact:
+    health_devnull_wrong: >-
+      {{ ([] if (health_devnull.stdout | default('DEVNULL ok') | trim) is match('^DEVNULL (ok|skipped)')
+          else ['/dev/null is not the null device: ' ~ ((health_devnull.stdout | default('') | trim)
+                or ('the check did not run: ' ~ (health_devnull.stderr | default(health_devnull.msg | default('')) | trim | truncate(200))))
+                ~ ((' (left for a person)') if (health_devnull.stdout | default('')) is search('WOULD-FAIL') else ' (nova-devnull-guard puts it back within a minute)')])
+       + (['/dev/null was put back: ' ~ (health_devnull_heal.stdout | trim) ~ ' (fails the run for ' ~ nova_health_devnull_window_min ~ ' min; rm /var/lib/nova-devnull-guard/last-heal acknowledges it)'] if health_devnull_heal.stdout | default('') | trim else []) }}

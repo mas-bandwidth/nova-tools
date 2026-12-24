@@ -30,6 +30,7 @@
      ("retire-admin-runner" "nova-fleet windows-runners retires an admin runner whose entry left windows_admin_runners: its GitHub registration (removal token), service, directory and marked local account")
      ("bus-hook-service-record" "nova-bus hook --service writes a nova-config service record (seat, keys NOVA_BUS_PASSWORD, env) instead of a launchd or systemd unit holding the bus password in plain text; the services play then owns the unit")
      ("bus-hook-absent-wake-backoff" "nova-bus hook backs off while its wake target is absent (no Monitor on the wake file, no harness server) instead of exiting 1 and being restarted every 10 s by its supervisor (16,953 restarts in one log, 2026-11-12)")
+     ("reserve-follow" "nova-reserve follow: a long-running server holds its machine's exclusive reservation only while its loopback health probe reports load (plus an idle grace), so others read the machine as free in one status call whenever the server is idle; Follow.tla is checked, the trace check binding follower.tick to it is owed, and the push form (the server taking and letting go of the hold itself, with no probe) replaces the poll once a server does it")
      ("reserve-first-come" "nova-reserve hands freed slots to waiters in arrival order, so a long waiter is not passed by later ones (captain 2026-11-12: a waiter since 17:13Z was passed by three later arrivals)")
      ("tailscale-ssh-boot-revert" "nova-fleet tailscale: the Tailscale SSH switch's revert survives a reboot or a killed job inside its window (a boot-time check of a pending switch), so a power loss there cannot leave Tailscale SSH off without a proven key login")
      ("sshoff-trace" "nova-fleet: the Tailscale SSH switch's functional test writes its runs as traces that a SSHOffTrace.tla checks are behaviours of SSHOff.tla, binding the model to the code")
@@ -51,6 +52,8 @@
      ("casefold-scratch-cleanup" "nova-fleet: a cleanup rule for the case-folding scratch (/srv/casefold/scratch): directories a job left behind (a killed test skips its own cleanup) are removed by age, as the health play's disk clean does for a runner's TMPDIR, so the 1G image cannot fill")
      ("fleet-hostnames-prompt" "nova-fleet tailscale: every Linux machine's hostname, /etc/hosts and cloud-init match its record name, and every machine gets the fleet's shell prompt (closed PR #6365, branch feature/hostnames)")
      ("runner-git-probe" "nova-fleet github-runners: an opt-in probe finds runner workspace clones (shallow, promisor tree:0) that make git abort in actions/checkout's fetch (closed draft PR #6421, branch fleet/runner-workspace-git-probe)")
+     ("runner-login-unix-sockets" "Known gap (C1, PR #6700): a macOS runner login's wall is pf, so it covers TCP and UDP only; Unix-domain sockets of other logins that any login may connect to (a Homebrew Postgres's /tmp/.s.PGSQL.<port>, a shared /tmp or /private/var/run socket) are reachable by its jobs. The proof should list every socket file another login owns that the runner login may connect to (connect(2) as the login), and each be closed (0700 directory or 0600 socket) or proven to authenticate")
+     ("runner-login-wall-squat-udp" "Known residual (C1, PR #6700): the runner login is kept from posing as another login's TCP server only for ports that login has listened on since boot; a UDP port, or a TCP port first used after the login bound it, is not covered, and a connection the login opened before the guard's next run (60 s) is kept by pf's state until it closes")
      ("runner-memory-max" "nova-fleet github-runner: each Linux runner unit gets a MemoryMax bound, so a runaway job is killed inside its own runner (closed draft PR #6407, branch fleet/runner-memory-max)")
      ("functional-tier-same-everywhere" "nova-tools CI: the functional tier runs the same tests on every runner; nova-fleet's play tests that skip without ansible-playbook move to the fleet job (tag fleetplay), where a missing tool fails them")
      ("fleet-intel-runner-units" "github-runners play on intel: its runner units predate the play making the tool caches, so ~/.cache/staticcheck is missing and read-only and nova-tools lint fails on intel-1/intel-2 (2026-12-04); run after intel's planted-violations nightly and the rocketnet session's plays there")
@@ -66,6 +69,7 @@
      ("fleet-amd1-root" "amd-1 root at 84% (~/johnny-reimplc-batch 121 GB, /home/ghrunner 165 GB) and /tmp tmpfs work dirs (/tmp/core-l1-rowan 5.7 GB) driving swap, 2026-12-04; left as the owners' work: their owners clear them, or the health clean ages them out")
      ("fleet-hulk-cups-writable" "github-runners on hulk stops at its lockdown guard: RUNNER-LOGIN-WRITABLE hulk ghrunner: /var/snap/cups/1277/tmp /var/snap/cups/common/run/cups.sock (2026-12-10); decide whether the cups snap goes or joins the snaps the runner login must not reach (hwctl), then run github-runners on hulk, whose units still lack ~/go/pkg/sumdb")
      ("fleet-space-runner-python" "github-runners on space fails at \"the runner login's ~/sdk names it\": ansible runs it as the runner login with the discovered interpreter /home/nova/sdk/bin/python3.15, which that login cannot execute (Permission denied, rc 126; 2026-12-10); bound up with fleet-space-home-sdk; then run github-runners on space, whose unit still lacks ~/go/pkg/sumdb")
+     ("fleet-mini-m5-ci-watchdog" "Owed: the CI-rules watchdog never armed on mini-m5; fix its nohup detach, and arm it only after the nexus jobs that run 120-123 s are trimmed")
      )
    :columns (("done" "done"))
    :cells (
@@ -93,6 +97,7 @@
      ("retire-admin-runner" "done" "t-retire-admin-runner")
      ("bus-hook-service-record" "done" "t-bus-hook-service-record")
      ("bus-hook-absent-wake-backoff" "done" "t-bus-hook-absent-wake-backoff")
+     ("reserve-follow" "done" "t-reserve-follow")
      ("reserve-first-come" "done" "t-reserve-first-come")
      ("tailscale-ssh-boot-revert" "done" "t-tailscale-ssh-boot-revert")
      ("sshoff-trace" "done" "t-sshoff-trace")
@@ -114,6 +119,8 @@
      ("casefold-scratch-cleanup" "done" "t-casefold-scratch-cleanup")
      ("fleet-hostnames-prompt" "done" "t-fleet-hostnames-prompt")
      ("runner-git-probe" "done" "t-runner-git-probe")
+     ("runner-login-unix-sockets" "done" "t-runner-login-unix-sockets")
+     ("runner-login-wall-squat-udp" "done" "t-runner-login-wall-squat-udp")
      ("runner-memory-max" "done" "t-runner-memory-max")
      ("functional-tier-same-everywhere" "done" "t-functional-tier-same-everywhere")
      ("fleet-intel-runner-units" "done" "t-fleet-intel-runner-units")
@@ -129,6 +136,7 @@
      ("fleet-amd1-root" "done" "t-fleet-amd1-root")
      ("fleet-hulk-cups-writable" "done" "t-fleet-hulk-cups-writable")
      ("fleet-space-runner-python" "done" "t-fleet-space-runner-python")
+     ("fleet-mini-m5-ci-watchdog" "done" "t-fleet-mini-m5-ci-watchdog")
      ))
   (:id "t-admin-login-msan-build" :type :task :title "Known gap: the MemorySanitizer libc++ installed as root from a login-owned build directory" :state :todo)
   (:id "t-admin-login-openssh-build" :type :task :title "Known gap: sshd built as the fleet login, installed and run as root" :state :todo)
@@ -154,6 +162,7 @@
   (:id "t-retire-admin-runner" :type :task :title "nova-fleet windows-runners retires an admin runner whose entry left windows_admin_runners: its GitHub registration (removal token), service, directory and marked local account" :state :todo)
   (:id "t-bus-hook-service-record" :type :task :title "nova-bus hook --service writes a nova-config service record (seat, keys NOVA_BUS_PASSWORD, env) instead of a launchd or systemd unit holding the bus password in plain text; the services play then owns the unit" :state :todo)
   (:id "t-bus-hook-absent-wake-backoff" :type :task :title "nova-bus hook backs off while its wake target is absent (no Monitor on the wake file, no harness server) instead of exiting 1 and being restarted every 10 s by its supervisor (16,953 restarts in one log, 2026-11-12)" :state :todo)
+  (:id "t-reserve-follow" :type :task :title "nova-reserve follow: a long-running server holds its machine's exclusive reservation only while its loopback health probe reports load; trace check binding follower.tick to Follow.tla owed; push form replaces the poll once a server does it" :state :todo)
   (:id "t-reserve-first-come" :type :task :title "nova-reserve hands freed slots to waiters in arrival order, so a long waiter is not passed by later ones (captain 2026-11-12: a waiter since 17:13Z was passed by three later arrivals)" :state :todo)
   (:id "t-tailscale-ssh-boot-revert" :type :task :title "nova-fleet tailscale: the Tailscale SSH switch's revert survives a reboot or a killed job inside its window (a boot-time check of a pending switch), so a power loss there cannot leave Tailscale SSH off without a proven key login" :state :todo)
   (:id "t-sshoff-trace" :type :task :title "nova-fleet: the Tailscale SSH switch's functional test writes its runs as traces that a SSHOffTrace.tla checks are behaviours of SSHOff.tla, binding the model to the code" :state :todo)
@@ -179,6 +188,8 @@
   (:id "t-reboot-window-idle-only" :type :task :title "The automatic-reboot window fires only when the host is idle (no nova-reserve holder, no runner job), and the temporary hold files are removed when it lands as a play" :state :todo
    :note "Hand-set 2026-11-05 in /etc/apt/apt.conf.d/52nova-reboot-window (one host per 15 minutes, in no play). Hold files /etc/apt/apt.conf.d/53nova-no-auto-reboot-hold were put on 2026-11-13 on amd-1, amd-2, amd-3, hulk, hetzner1, hetzner2, intel and space after hulk rebooted itself mid-work at 09:00 UTC.")
   (:id "t-rented-return-by-enforced" :type :task :state :todo :title "A rented machine past its return_by is returned automatically or raises an alarm nobody has to look for (the owner, 2026-11-22)")
+  (:id "t-runner-login-unix-sockets" :type :task :title "A macOS runner login's proof lists other logins' Unix-domain sockets it may connect to (a Homebrew Postgres's /tmp/.s.PGSQL.<port> among them); each is closed or proven to authenticate" :state :todo)
+  (:id "t-runner-login-wall-squat-udp" :type :task :title "A macOS runner login cannot take a UDP port, or a TCP port first used after it bound it, posing as another login's server; connections opened inside the guard's interval are cut when the guard blocks their port" :state :todo)
   (:id "t-casefold-teardown" :type :task :title "nova-fleet github-runners: a host whose github_runner_casefold_dir is turned off ('' in host_vars) has its case-folding scratch taken down: the fstab line removed, the loop mount unmounted once no job holds it, and the image deleted; today turning it off leaves all three in place" :state :todo)
   (:id "t-casefold-scratch-cleanup" :type :task :title "nova-fleet: a cleanup rule for the case-folding scratch (/srv/casefold/scratch): directories a job left behind (a killed test skips its own cleanup) are removed by age, as the health play's disk clean does for a runner's TMPDIR, so the 1G image cannot fill" :state :todo)
   (:id "t-fleet-hostnames-prompt" :type :task :title "nova-fleet tailscale sets hostname, /etc/hosts, cloud-init preserve_hostname, WSL hostname and a fleet shell prompt to match the machine name" :state :todo
@@ -202,6 +213,9 @@
   (:id "t-fleet-amd1-root" :type :task :title "amd-1 root at 84% (~/johnny-reimplc-batch 121 GB, /home/ghrunner 165 GB) and /tmp tmpfs work dirs (/tmp/core-l1-rowan 5.7 GB) driving swap, 2026-12-04; left as the owners' work: their owners clear them, or the health clean ages them out" :state :todo)
   (:id "t-fleet-hulk-cups-writable" :type :task :title "github-runners on hulk stops at its lockdown guard: RUNNER-LOGIN-WRITABLE hulk ghrunner: /var/snap/cups/1277/tmp /var/snap/cups/common/run/cups.sock (2026-12-10); decide whether the cups snap goes or joins the snaps the runner login must not reach (hwctl), then run github-runners on hulk, whose units still lack ~/go/pkg/sumdb" :state :todo)
   (:id "t-fleet-space-runner-python" :type :task :title "github-runners on space fails at \"the runner login's ~/sdk names it\": ansible runs it as the runner login with the discovered interpreter /home/nova/sdk/bin/python3.15, which that login cannot execute (Permission denied, rc 126; 2026-12-10); bound up with fleet-space-home-sdk; then run github-runners on space, whose unit still lacks ~/go/pkg/sumdb" :state :todo)
+  (:id "t-fleet-mini-m5-ci-watchdog" :type :task :title "Owed: the CI-rules watchdog never armed on mini-m5; fix its nohup detach, and arm it only after the nexus jobs that run 120-123 s are trimmed" :state :todo
+   :depends-on "the nexus jobs that run 120-123 s on mini-m5 trimmed below the 120 s per-commit limit (github_runner_ci_limit_seconds)"
+   :note "Owed (tab 147, 2026-12-12). The per-commit watchdog (roles/github-runner/files/ci-rules/nova-ci-rules.sh, the nohup sh ... watchdog line in the started hook) never armed on mini-m5: its nohup detach does not survive there. Step 1, now: fix the detach so the watchdog runs and writes watchdog.pid. Step 2, only after the dependency: arm it on mini-m5. Arming before the nexus jobs that run 120-123 s are trimmed would kill them at the limit.")
   ; The end state (Glenn, 2026-11-29): every nova-tools piece becomes a nexus verb, then nova-tools is frozen and archived.
   (:id "inside-nexus" :type :roadmap :title "End state: nova-tools moves into Nexus"
    :rows (

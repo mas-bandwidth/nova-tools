@@ -1,0 +1,5 @@
+# managed by nova-fleet (mail-relay.yml): the recipient domains this relay sends to; anything else takes
+# default_transport, an error
+{% for d in mail_relay.domains %}
+/@{{ d | regex_escape }}$/	smtp:[{{ mail_relay.relay_host }}]:{{ mail_relay.relay_port | default(587) }}
+{% endfor %}

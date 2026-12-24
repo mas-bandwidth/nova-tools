@@ -144,7 +144,7 @@ func TestRekeyMovesAStoreToPostQuantumKeys(t *testing.T) {
 	t.Parallel()
 	r := newRekey(t)
 	require.Equal(t, 0, r.run(), r.stderr.String())
-	assert.Equal(t, "SECRETS REKEY OK seats=2 files=3 resealed=3 pins=2 committed; run: git -C "+r.store+" push\n", r.stdout.String())
+	assert.Equal(t, "SECRETS REKEY OK seats=2 files=3 resealed=3 pins=2 committed; run: GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git -c credential.helper= -C "+r.store+" push\n", r.stdout.String())
 	newOf := map[string]string{"ada.yaml": pqA, "bo.yaml": pqB, "bo.grants.yaml": pqB}
 	for f, v := range r.values {
 		data := []byte(r.read(f))

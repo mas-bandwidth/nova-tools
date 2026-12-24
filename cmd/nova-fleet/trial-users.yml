@@ -17,6 +17,9 @@
 #   nova-fleet trial-users -- -e trial_users_hosts=<machine> -e trial_users_remove=true -l <machine>
 - name: one trial user per nova-reserve slot (the Linux benches trial_users_hosts names)
   hosts: bench
+  pre_tasks:
+    - name: a service-only machine is refused before anything (roles/service-only)
+      ansible.builtin.include_role: { name: service-only }
   gather_facts: false
   any_errors_fatal: true   # a refusal for one machine stops the run for all
   tasks:

@@ -1,0 +1,74 @@
+---
+# A Mac: pinned toolchains the jobs expect under the runner login's own home (forgejo_runner_toolchains), such as
+# virtualgo's Slang at ~/slang/2026.20. Nothing system-wide: each is a release archive, downloaded and unpacked by the
+# login itself (sudo -u, never root writing in a home the jobs can write), checked against its SHA-256 before it is
+# unpacked, unpacked into a fresh directory beside the destination and moved into place only whole. A destination whose
+# marker (.nova-toolchain-sha256) names the pinned digest is left as it is. Check mode (DRY=1) says what it would install
+# and changes nothing. Its line: FORGEJO-TOOLCHAIN <machine> <unit> <dest> ok|installed|would install.
+- name: Install the pinned toolchains in the runner login's home
+  become: true
+  ansible.builtin.shell: |
+    set -eu
+    inner='
+    set -eu
+    umask 022
+    dest=$HOME/$FJ_DEST
+    marker=$dest/.nova-toolchain-sha256
+    if [ -f "$marker" ] && [ "$(cat "$marker")" = "$FJ_SHA" ]; then echo "OK $FJ_DEST"; echo DONE; exit 0; fi
+    echo "CHANGED $FJ_DEST from $FJ_URL"
+    if [ "$DRY" = 1 ]; then echo DONE; exit 0; fi
+    dl=$HOME/.cache/nova-toolchains
+    mkdir -p "$dl"
+    f=$dl/$FJ_SHA.archive
+    rm -f "$f.part"
+    curl -sSfL --proto "=$FJ_PROTO" --retry 3 -o "$f.part" "$FJ_URL"
+    got=$(shasum -a 256 "$f.part" | awk "{ print \$1 }")
+    if [ "$got" != "$FJ_SHA" ]; then rm -f "$f.part"; echo "MISMATCH $FJ_DEST got $got want $FJ_SHA"; exit 5; fi
+    mv "$f.part" "$f"
+    parent=$(dirname "$dest")
+    mkdir -p "$parent"
+    stage=$(mktemp -d "$parent/.stage.XXXXXX")
+    tar -xf "$f" -C "$stage"
+    chmod 0755 "$stage"
+    printf "%s\n" "$FJ_SHA" > "$stage/.nova-toolchain-sha256"
+    rm -f "$f"
+    if [ -e "$dest" ] || [ -L "$dest" ]; then rm -rf "$dest.old"; mv "$dest" "$dest.old"; fi
+    mv "$stage" "$dest"
+    rm -rf "$dest.old"
+    if [ -n "$FJ_CHECK" ]; then
+      out=$(cd "$dest" && eval "$FJ_CHECK" 2>&1) || { echo "CHECKFAIL $FJ_DEST: $out"; exit 6; }
+      echo "CHECK $FJ_DEST: $(printf "%s" "$out" | head -1)"
+    fi
+    echo DONE
+    '
+    if [ "$(id -u)" = 0 ]; then
+      exec sudo -n -u "$FJ_LOGIN" -H /usr/bin/env FJ_DEST="$FJ_DEST" FJ_URL="$FJ_URL" FJ_SHA="$FJ_SHA" \
+        FJ_CHECK="$FJ_CHECK" FJ_PROTO="$FJ_PROTO" DRY="$DRY" PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -c "$inner"
+    fi
+    exec /bin/sh -c "$inner"
+  args: { executable: /bin/sh, chdir: / }
+  environment:
+    FJ_LOGIN: "{{ fj_unit }}"
+    FJ_DEST: "{{ item.dest }}"
+    FJ_URL: "{{ item.url }}"
+    FJ_SHA: "{{ item.sha256 }}"
+    FJ_CHECK: "{{ item.check | default('') }}"
+    FJ_PROTO: https
+    DRY: "{{ '1' if ansible_check_mode else '0' }}"
+  check_mode: false
+  loop: "{{ forgejo_runner_toolchains }}"
+  loop_control:
+    label: "{{ item.dest }}"
+  register: fj_toolchains
+  changed_when: "'CHANGED' in fj_toolchains.stdout"
+  failed_when: fj_toolchains.rc != 0 or not fj_toolchains.stdout.endswith('DONE')
+
+- name: Report the toolchains
+  ansible.builtin.debug:
+    msg: >-
+      FORGEJO-TOOLCHAIN {{ inventory_hostname }} {{ fj_unit }} {{ item.item.dest }}
+      {{ ('would install' if ansible_check_mode else 'installed') if item is changed else 'ok' }}
+      {{ item.stdout_lines | select('match', '^CHECK ') | map('regex_replace', '^CHECK [^:]*: ', '') | join(' ') }}
+  loop: "{{ fj_toolchains.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item.dest }}"

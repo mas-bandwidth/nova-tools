@@ -1,0 +1,18 @@
+# purpose: an hourly read-only security check on every Linux machine (post-quantum keys only, sshd and the recovery sshd, logins, public listeners, firewall), its status file and an optional push to Gatus; a red machine fails by name
+#
+# security-check.yml (cmd/nova-fleet/README.md, "security-check"): installs /usr/local/sbin/nova-security-check, its
+# expected values (/etc/nova-security/expected.conf, from nova_security_check_expect) and nova-security-check.timer
+# (hourly, a random delay of nova_security_check_delay), then runs the check once and prints
+#   SECURITY-CHECK <machine> status=<green|red> findings=<n> at=<time> push=<on|unchanged|removed>
+# A red machine fails the play with each finding (SECURITY-CHECK RED host=<machine>: <check>: <detail> | ...). The
+# check changes nothing on the machine but /var/lib/nova-security/status.json; the play writes only its own files.
+# A machine that is not Linux prints SECURITY-CHECK SKIPPED.
+#
+#   nova-fleet security-check --check -- -e @<vars file> -l bench-1
+#   nova-secrets exec --only NOVA_SECURITY_CHECK_PUSH_KEY -- nova-fleet security-check -- -e @<vars file>
+- name: the hourly security check (Linux)
+  hosts: all:!windows
+  gather_facts: true
+  gather_subset: [min]
+  roles:
+    - security-check

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key><string>com.nova.postgres-guard</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>{{ pgg_dir }}/postgres-guard.sh</string>
+		<string>{{ pgd_data }}</string>
+		<string>/bin/launchctl</string>
+		<string>kickstart</string>
+		<string>gui/{{ pgg_hba.stat.uid }}/{{ nova_pg_brew_label }}</string>
+	</array>
+	<key>RunAtLoad</key><true/>
+	<key>StartInterval</key><integer>{{ nova_pg_guard_every }}</integer>
+	<key>StandardOutPath</key><string>{{ pgg_home }}/.local/state/nova/services/postgres-guard.log</string>
+	<key>StandardErrorPath</key><string>{{ pgg_home }}/.local/state/nova/services/postgres-guard.log</string>
+</dict>
+</plist>

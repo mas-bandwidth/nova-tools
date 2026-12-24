@@ -330,6 +330,34 @@ static class Program {
     t.Facts["C:\\actions-runner\\Directory.Build.targets"] = FileFacts(AU);
     Want("Walk the base finds a planted file", NovaTree.Walk(t, "C:\\actions-runner", new string[] { Sys, Adm }, new string[] { "o-r-1" }, false), "Directory.Build.targets owner=" + AU);
     Want("Walk the base with its runner folders left to their own walk", NovaTree.Walk(Ordinary(), "C:\\actions-runner", new string[] { Sys, Adm }, new string[] { "o-r-1" }, false), null);
+    // the base: each runner's account may list it and pass through it (this folder only), nothing more
+    string[] baseSeal = { Sys, Adm };
+    string[] listers = { NS };
+    string[] runnerDirs = { "o-r-1" };
+    NovaAce list = Ace(NS, 0x1200a9, false, false, false);
+    Want("Lists a ReadAndExecute entry for the folder only", NovaTree.Lists(list) ? null : "not", null);
+    t = Ordinary();
+    t.Facts["C:\\actions-runner"].Aces = new NovaAce[] { t.Facts["C:\\actions-runner"].Aces[0], t.Facts["C:\\actions-runner"].Aces[1], list };
+    Want("Walk the base: a runner's list-only entry", NovaTree.Walk(t, "C:\\actions-runner", baseSeal, runnerDirs, false, listers), null);
+    Want("Walk the base: a list-only entry of no runner's", NovaTree.Walk(t, "C:\\actions-runner", baseSeal, runnerDirs, false, new string[0]), "C:\\actions-runner ace=" + NS);
+    Want("Walk the base: without listers as before", NovaTree.Walk(t, "C:\\actions-runner", baseSeal, runnerDirs, false), "C:\\actions-runner ace=" + NS);
+    t.Facts["C:\\actions-runner"].Aces[2] = Ace(NS, 0x1200a9 | 0x2, false, false, false);
+    Want("Walk the base: a lister that may add a file", NovaTree.Walk(t, "C:\\actions-runner", baseSeal, runnerDirs, false, listers), "C:\\actions-runner ace=" + NS);
+    t.Facts["C:\\actions-runner"].Aces[2] = Ace(NS, 0x1200a9 | 0x4, false, false, false);
+    Want("Walk the base: a lister that may add a folder", NovaTree.Walk(t, "C:\\actions-runner", baseSeal, runnerDirs, false, listers), "C:\\actions-runner ace=" + NS);
+    t.Facts["C:\\actions-runner"].Aces[2] = Ace(NS, 0x1200a9, false, false, true);
+    Want("Walk the base: a list entry files inherit", NovaTree.Walk(t, "C:\\actions-runner", baseSeal, runnerDirs, false, listers), "C:\\actions-runner ace=" + NS);
+    NovaAce toFolders = Ace(NS, 0x1200a9, false, false, false);
+    toFolders.ToFolders = true;
+    t.Facts["C:\\actions-runner"].Aces[2] = toFolders;
+    Want("Walk the base: a list entry folders inherit", NovaTree.Walk(t, "C:\\actions-runner", baseSeal, runnerDirs, false, listers), "C:\\actions-runner ace=" + NS);
+    t.Facts["C:\\actions-runner"].Aces[2] = Ace(NS, 0x1200a9, false, true, false);
+    Want("Walk the base: an inherit-only list entry", NovaTree.Walk(t, "C:\\actions-runner", baseSeal, runnerDirs, false, listers), "C:\\actions-runner ace=" + NS);
+    t.Facts["C:\\actions-runner"].Aces[2] = Ace(AU, 0x1200a9, false, false, false);
+    Want("Walk the base: Authenticated Users may not list it", NovaTree.Walk(t, "C:\\actions-runner", baseSeal, runnerDirs, false, listers), "C:\\actions-runner ace=" + AU);
+    t = Ordinary();
+    t.Facts["C:\\actions-runner\\.nova-sealed"].Aces = new NovaAce[] { Ace(Sys, 0x1f01ff, false, false, false), Ace(Adm, 0x1f01ff, false, false, false), list };
+    Want("Walk the base: listers only on the base itself", NovaTree.Walk(t, "C:\\actions-runner", baseSeal, runnerDirs, false, listers), ".nova-sealed ace=" + NS);
 
     // the marker: only one an administrator made counts
     Want("Trusted marker", NovaTree.Trusted(Ordinary().Read("C:\\actions-runner\\.nova-sealed"), new string[] { Sys, Adm }) ? null : "untrusted", null);

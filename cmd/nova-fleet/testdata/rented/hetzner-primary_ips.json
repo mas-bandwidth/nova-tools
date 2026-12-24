@@ -1,0 +1,4 @@
+{"primary_ips":[
+{"id":201,"name":"spill-h-ip","ip":"203.0.113.1","type":"ipv4","assignee_id":101,"assignee_type":"server","created":"1969-12-31T23:16:40+00:00","location":{"name":"fsn1"}},
+{"id":202,"name":"left-ip","ip":"203.0.113.9","type":"ipv4","assignee_id":null,"assignee_type":"server","created":"1969-12-31T00:00:40+00:00","location":{"name":"fsn1"}}
+],"meta":{"pagination":{"page":1,"per_page":50,"next_page":null}}}

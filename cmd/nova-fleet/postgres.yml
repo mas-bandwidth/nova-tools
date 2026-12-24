@@ -11,7 +11,8 @@
 # (nova-secrets grant). The tables of `nova-config schema` are loaded on the machine (again when the SQL changes). Then
 # the control node proves the port.
 #
-# On macOS the role manages a Homebrew cluster's pg_hba.conf and pg_ident.conf and nothing else: peer over the socket,
+# On macOS the role manages a Homebrew cluster's pg_hba.conf and pg_ident.conf, and a guard that starts it again after a
+# power cut left its lock file (postmaster.pid) behind, and nothing else. The access files: peer over the socket,
 # a password on loopback (but for nova_pg_loopback_trust's roles) and from nova_pg_allow_cidr, everything else rejected,
 # parsed by the server before the reload and proven after it, or put back.
 #
