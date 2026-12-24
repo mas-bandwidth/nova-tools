@@ -39,6 +39,12 @@ nova_health_disk_warn_pct: 85   # DISK-WARN when under 15% is free
 nova_health_disk_on_calendar: hourly   # was every 6 hours: space went 71% to 100% between two reports (2026-12-03)
 nova_health_disk_crit_pct: 95   # DISK-CRIT (journal priority crit) at or over this percent
 
+# The nexus jobs' report (files/nova-jobs-report): a JOBS line with the job directories' count and size, the largest
+# nova_health_jobs_top, and JOBS-WARN naming each out file over nova_health_jobs_out_cap bytes (nexus's own cap, 1 GiB).
+nova_health_jobs_report: true
+nova_health_jobs_out_cap: 1073741824
+nova_health_jobs_top: 5
+
 # The disk clean: every hour, as the login, what jobs leave and nothing else removes (files/nova-disk-clean): a
 # top-level entry of /tmp, of these dirs and of each runner's TMPDIR unchanged for the age and held by no process, and
 # a Go build cache file unchanged for the age. The age is the pressed one on a filesystem over nova_health_disk_warn_pct.
