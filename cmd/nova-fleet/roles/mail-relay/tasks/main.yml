@@ -8,6 +8,7 @@
       - (mail_relay.domains | default([])) | length > 0
       - (mail_relay.domains | select('match', '^[A-Za-z0-9.-]+$') | list | length) == (mail_relay.domains | length)
       - (mail_relay.alert_to | default([]) | reject('match', '^[^@\s]+@(' ~ (mail_relay.domains | map('regex_escape') | join('|')) ~ ')$') | list | length) == 0
+      - mail_relay.loopback_smtp | default(false) is boolean
     fail_msg: "MAIL-RELAY STOP {{ inventory_hostname }}: the nova_mail_relay entry needs sender, secret (a variable name), relay_host and domains, and alert_to only within domains"
     quiet: true
 
@@ -64,11 +65,19 @@
   loop: [nova-relay-transport, nova-relay-sender, nova-relay-headers]
   notify: postfix restarted
 
-- name: no smtpd in master.cf (nothing listens; sendmail's local submission is the only way in)
+- name: no smtpd in master.cf (nothing listens; sendmail's local submission is the only way in), but loopback smtp with loopback_smtp
   ansible.builtin.replace:
     path: "{{ nova_mail_relay_dir }}/master.cf"
-    regexp: '^(smtp|submission|smtps|submissions)(\s+inet\s.*)$'
+    regexp: "^({{ 'submission|smtps|submissions' if mail_relay.loopback_smtp | default(false) else 'smtp|submission|smtps|submissions' }})(\\s+inet\\s.*)$"
     replace: '#\1\2  # nova-fleet mail-relay: no listener'
+  notify: postfix restarted
+
+- name: loopback_smtp keeps the smtp line (on loopback only, inet_interfaces), one an earlier run commented out back
+  ansible.builtin.replace:
+    path: "{{ nova_mail_relay_dir }}/master.cf"
+    regexp: '^#(smtp\s+inet\s.*)  # nova-fleet mail-relay: no listener$'
+    replace: '\1'
+  when: mail_relay.loopback_smtp | default(false)
   notify: postfix restarted
 
 - name: the SASL login (root 0600; the password never in a variable, diff or log)
@@ -127,6 +136,7 @@
     set -u
     postfix check 2>&1 && echo check=ok || echo check=FAILED
     n=$(ss -Hltnp 2>/dev/null | grep -c '"master"' || true); echo listeners=$n
+    o=$(ss -Hltnp 2>/dev/null | grep '"master"' | awk '{print $4}' | grep -cvE '^(127\.0\.0\.1|\[::1\]):25$' || true); echo off-loopback=$o
     stat -c 'sasl=%U:%G:%a' {{ nova_mail_relay_dir }}/nova-relay-sasl {{ nova_mail_relay_dir }}/nova-relay-sasl.db 2>/dev/null | paste -sd' ' -
     postconf -h smtp_destination_recipient_limit | sed 's/^/per-message=/'
   register: mail_relay_state
@@ -141,7 +151,7 @@
   ansible.builtin.assert:
     that:
       - "'check=ok' in mail_relay_state.stdout"
-      - "'listeners=0' in mail_relay_state.stdout"
+      - "('listeners=0' in mail_relay_state.stdout) if not (mail_relay.loopback_smtp | default(false)) else ('off-loopback=0' in mail_relay_state.stdout)"
       - mail_relay_state.stdout is not search('sasl=(?!root:root:600)')
     fail_msg: "MAIL-RELAY FAIL {{ inventory_hostname }}: {{ mail_relay_state.stdout_lines | join('; ') }}"
     quiet: true

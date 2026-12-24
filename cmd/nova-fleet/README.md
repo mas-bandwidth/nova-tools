@@ -2020,9 +2020,10 @@ file. Its entry in `nova_mail_relay` (`group_vars/all.yml`, by machine name) say
 | `relay_host`, `relay_port` | where every message goes, STARTTLS required and the certificate checked against `relay_host` (`smtp_tls_security_level = secure`, `nexthop`) |
 | `domains` | the recipient domains: a regexp transport sends those to the relay host; every other recipient takes `default_transport`, an error (`5.7.1 this relay sends only to ...`) |
 | `alert_to` | the load watch's recipients (within `domains`); none: no load watch |
+| `loopback_smtp` | `true`: postfix's `smtp` service stays on, listening on loopback only (`inet_interfaces = loopback-only`) and taking mail from loopback clients only (`smtpd_*_restrictions = permit_mynetworks, reject`), for a program that submits by SMTP and cannot call `sendmail` (Gatus on `uptime`); default `false` |
 
 Nothing listens: `inet_interfaces = loopback-only` and the `smtp`, `submission`, `smtps` and `submissions` lines of
-`master.cf` are commented out, so mail enters only through `sendmail`'s local `postdrop`. Local delivery is off.
+`master.cf` are commented out, so mail enters only through `sendmail`'s local `postdrop`. With `loopback_smtp` the `smtp` line stays, on 127.0.0.1 and ::1 port 25 only, and the run checks that no socket of `master` is anywhere else (`off-loopback=0`). Local delivery is off.
 `smtp_destination_recipient_limit = 1`: one recipient per submission, because Mox holds each recipient about 15 s for
 a sender without reputation and a three-recipient submission passes the client's 30 s timeout, so the message is
 retried and arrives twice. The run ends with postfix's own check, `ss` (no socket of `master`), and the map's owner
