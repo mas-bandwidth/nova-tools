@@ -626,11 +626,11 @@
 - name: the guard's timers, enabled and started (the images' as nova_health_disk_guard_images says)
   ansible.builtin.systemd_service:
     name: "{{ item.name }}"
-    enabled: "{{ item.on }}"
-    state: "{{ 'started' if item.on else 'stopped' }}"
-  loop:
-    - { name: nova-disk-guard.timer, on: true }
-    - { name: nova-disk-guard-images.timer, on: "{{ nova_health_disk_guard_images | bool }}" }
+    enabled: "{{ item.wanted | bool }}"
+    state: "{{ 'started' if item.wanted | bool else 'stopped' }}"
+  loop:   # the key is not `on`: YAML 1.1 (ansible's) reads on, off, yes and no as booleans, keys too (hetzner-3, 2026-12-22)
+    - { name: nova-disk-guard.timer, wanted: true }
+    - { name: nova-disk-guard-images.timer, wanted: "{{ nova_health_disk_guard_images | bool }}" }
   loop_control: { label: "{{ item.name }}" }
   become: true
   when: nova_health_disk_guard | bool and not (ansible_check_mode and health_guard_units is changed)
