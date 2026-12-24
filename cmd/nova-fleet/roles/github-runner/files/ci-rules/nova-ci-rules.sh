@@ -211,20 +211,64 @@ my_worker() {
 		echo "$NOVA_CI_WORKER_PID"
 		return 0
 	fi
-	[ "$(basename "$here")" = .nova-ci-rules ] && [ -e "$(dirname "$here")/bin/Runner.Worker" ] || return 1
+	in_runner || return 1
 	procs comm 2>/dev/null | ancestor $$ Runner.Worker
+}
+
+# in_runner: this hook sits in a real runner's .nova-ci-rules (a Runner.Worker beside it), not in a test's copy.
+in_runner() { [ "$(basename "$here")" = .nova-ci-rules ] && [ -e "$(dirname "$here")/bin/Runner.Worker" ]; }
+
+# refused WHY: say a refusal where it can still be read after the kill below, which takes the step's log with it (GitHub
+# then shows "Set up runner" with no log and no annotation: main's nexus nightly, 12-18 to 12-22, refused every night
+# for four nights before anyone saw why). One line, UTC time, the repository, run, job, event, refs and WHY, appended to
+# state/refused.log beside the hooks, and in a real runner the same line to the system log (logger -t nova-ci-rules:
+# the journal on Linux, the unified log on macOS). Neither can fail or change the refusal.
+refused() {
+	line="$(date -u +%Y-%m-%dT%H:%M:%SZ) refused repo=${GITHUB_REPOSITORY:-?} run=${GITHUB_RUN_ID:-?}/${GITHUB_RUN_ATTEMPT:-?} job=${GITHUB_JOB:-?} event=${GITHUB_EVENT_NAME:-?} ref=${GITHUB_REF:-?} workflow=${GITHUB_WORKFLOW_REF:-?}: $1"
+	# one line of printable text: a ref or a workflow path can carry a newline or an escape
+	line=$(printf '%s' "$line" | tr -c '[:print:]' '?')
+	{
+		mkdir -p "$state" && printf '%s\n' "$line" >>"$state/refused.log" &&
+			# the last 1000 refusals are kept
+			if [ "$(wc -l <"$state/refused.log")" -gt 1000 ]; then
+				tail -n 1000 "$state/refused.log" >"$state/refused.log.tmp" && mv -f "$state/refused.log.tmp" "$state/refused.log"
+			fi
+	} 2>/dev/null || true
+	if in_runner && command -v logger >/dev/null 2>&1; then
+		logger -t nova-ci-rules -- "$(basename "$(dirname "$here")") $line" 2>/dev/null || true
+	fi
+}
+
+# refuse_pause: before Runner.Worker ($worker) is killed, give the runner time to send the ::error:: annotation just
+# printed (it posts the step's timeline record, issues included, about every half second; the step's log goes only at its
+# end, which a killed worker never reaches). NOVA_CI_REFUSE_PAUSE seconds, 3 in a real runner and 0 elsewhere by default,
+# 30 at most. A signal that ends the hook during the pause kills the worker first, so the refused job's always() steps
+# still cannot run; the sleep runs in the background and is waited for, so the signal is taken at once.
+refuse_pause() {
+	p=${NOVA_CI_REFUSE_PAUSE:-}
+	[ -n "$p" ] || { if in_runner; then p=3; else p=0; fi; }
+	case $p in '' | *[!0-9]*) p=3 ;; ???*) p=30 ;; esac
+	[ "$p" -gt 30 ] && p=30
+	[ "$p" -gt 0 ] || return 0
+	trap 'kill -9 "$worker" 2>/dev/null; exit 1' INT TERM HUP
+	sleep "$p" &
+	wait $!
+	trap - INT TERM HUP
+	return 0
 }
 
 fail_started() {
 	why=$1
 	echo "::error::CI rule: $why"
-	if [ -n "${NOVA_CI_WORKER_PID:-}" ] || { [ "$(basename "$here")" = .nova-ci-rules ] && [ -e "$(dirname "$here")/bin/Runner.Worker" ]; }; then
+	refused "$why"
+	if [ -n "${NOVA_CI_WORKER_PID:-}" ] || in_runner; then
 		worker=
 		for i in 1 2 3; do
 			worker=$(my_worker) && [ -n "$worker" ] && break
 			worker=
 		done
 		if [ -n "$worker" ]; then
+			refuse_pause
 			kill -9 "$worker" 2>/dev/null || true
 		else
 			echo "::error::CI rule: no Runner.Worker above this hook was found to end, so the job's always() steps may still run; the fleet admin looks"
@@ -588,8 +632,10 @@ started() {
 	rc=0
 	chain "${NOVA_CI_CHAIN_JOB_STARTED:-}" || rc=$?
 	if [ "$rc" -ne 0 ]; then
+		echo "::error::CI rule: the chained job-started hook ${NOVA_CI_CHAIN_JOB_STARTED:-} exited $rc"
+		refused "the chained job-started hook ${NOVA_CI_CHAIN_JOB_STARTED:-} exited $rc"
 		worker=$(my_worker) || worker=
-		[ -n "$worker" ] && kill -9 "$worker" 2>/dev/null || true
+		[ -n "$worker" ] && { refuse_pause; kill -9 "$worker" 2>/dev/null; } || true
 		exit "$rc"
 	fi
 	# Waiting for a build slot does not spend a per-commit budget. The nightly cutoff stays fixed.
