@@ -238,6 +238,17 @@ refused as `not-regular`, so no edit to the store can make a grant rewrite
 another seat's file. Pushing the store, or copying it to each machine, is yours;
 the tool needs no remote.
 
+### revoke
+
+`nova-secrets revoke NAME[,NAME] --to <seat> ...` takes names this node granted
+out of a seat: it rewrites `<seat>.grants.yaml` whole from the granting seat's
+values with the ledger's names less these, seals it as `grant` does, and
+records the shorter ledger, so a later `grant` keeps the revoked name out. A
+name the ledger does not hold is refused (`no-name`), as is revoking every name
+a seat holds (that is `seat remove`). It prints
+`SECRETS REVOKE OK from=<as> to=<seat> revoked=<names> names=<n> changed=1 committed`.
+The machine held the value until it pulled the new file, so rotate it.
+
 ### seat remove
 ```sh
 nova-secrets seat remove db --store "$secrets_dir" --pins "$work/pins" || echo "exit $?"
