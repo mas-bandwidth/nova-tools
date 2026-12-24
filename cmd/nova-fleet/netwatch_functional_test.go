@@ -17,8 +17,9 @@ import (
 // server, and checks the branch the model names: misses to the threshold, then restart tailscaled; a LAN miss then
 // renegotiates, bounces the link, reloads the driver and reboots; a tailnet miss with the LAN working never touches
 // the card: local, it reboots after the restart, remote, it raises the alert and does nothing; recovery resets the
-// ladder; a router outage (no ping, packets still arriving) is no miss; a protected job or a hold.d file defers the
-// reboot and, past the limit, raises the alert; the reboot budget halts the watch until a healthy tick or a person.
+// ladder; a router outage (no ping, packets still arriving) is no miss; a protected job or a hold.d file defers
+// every rung that drops a connection, and past the limit raises the alert; releasing the hold runs the rung that
+// was owed; the reboot budget halts the watch until a healthy tick or a person.
 //
 // Hermetic: the roots (/run, /var/lib, /etc, /sys/class/net) are under the test's directory, the clock is
 // NETWATCH_NOW, and ping, ip, ethtool, modprobe, systemctl, logger, pgrep, sleep, timeout, curl and tailscale are
@@ -307,14 +308,14 @@ var nwCases = []struct {
 		}
 	}},
 	{"a protected job defers the reboot, then the alert, then the reboot once it ends", func(t *testing.T, n *nw) {
-		n.write("procs", "/home/bench/actions-runner/repo-1/bin/Runner.Worker spawnclient 107 110\n")
 		n.climbToReboot()
+		n.write("procs", "/home/bench/actions-runner/repo-1/bin/Runner.Worker spawnclient 107 110\n")
 		n.tick()
 		if !n.logHas("warning NETWATCH eno1 DEFER reboot for a protected job (1/2)") || n.last() == "systemctl reboot" {
 			t.Fatalf("deferral 1: log %q calls %q", n.read("log"), n.calls())
 		}
 		n.ticks(2)
-		if !n.logHas("crit NETWATCH eno1 ALERT reboot deferred 2 times for a protected job") || n.alertKind() != "busy" || n.last() == "systemctl reboot" {
+		if !n.logHas("crit NETWATCH eno1 ALERT deferred 2 times for a protected job") || n.alertKind() != "busy" || n.last() == "systemctl reboot" {
 			t.Fatalf("deferral 2: log %q calls %q", n.read("log"), n.calls())
 		}
 		n.ticks(2)
@@ -322,24 +323,22 @@ var nwCases = []struct {
 			t.Fatalf("the alert is raised once, got %d", c)
 		}
 		n.write("procs", "")
-		n.ticks(2)
-		if n.last() != "systemctl reboot" {
+		n.tick()
+		if n.last() != "systemctl reboot" || len(n.calls()) != 7 {
 			t.Fatalf("the job ended: calls %q", n.calls())
 		}
 	}},
 	{"a held reservation counts as a protected job", func(t *testing.T, n *nw) {
 		n.write("procs", "nice -n 15 nova-reserve run --dir /var/tmp/nova-reserve --wait 5s --why card-12 -- nova-sandbox -- opencode run\n")
-		n.climbToReboot()
-		n.tick()
-		if !n.logHas("DEFER reboot") || n.last() == "systemctl reboot" {
+		n.ticks(3)
+		if !n.logHas("DEFER rung 1 for a protected job") || len(n.calls()) != 0 {
 			t.Fatalf("log %q calls %q", n.read("log"), n.calls())
 		}
 	}},
-	{"an implicit-run or exclusive reservation also defers the reboot", func(t *testing.T, n *nw) {
+	{"an implicit-run or exclusive reservation also defers the rung", func(t *testing.T, n *nw) {
 		n.write("procs", "nova-reserve --exclusive --why bench-cal -- make check\n")
-		n.climbToReboot()
-		n.tick()
-		if !n.logHas("DEFER reboot") || n.last() == "systemctl reboot" {
+		n.ticks(3)
+		if !n.logHas("DEFER rung 1") || len(n.calls()) != 0 {
 			t.Fatalf("log %q calls %q", n.read("log"), n.calls())
 		}
 	}},
@@ -351,18 +350,42 @@ var nwCases = []struct {
 			t.Fatalf("calls %q", n.calls())
 		}
 	}},
-	{"a hold.d file is the manual hold", func(t *testing.T, n *nw) {
+	{"a hold.d file defers rung 1, and releasing it runs that rung on the next tick", func(t *testing.T, n *nw) {
 		n.mkdir("run/hold.d")
 		n.write("run/hold.d/operator", "")
-		n.climbToReboot()
+		n.ticks(2)
+		if len(n.calls()) != 0 {
+			t.Fatalf("before the threshold: %q", n.calls())
+		}
 		n.tick()
-		if !n.logHas("DEFER reboot") || n.last() == "systemctl reboot" {
-			t.Fatalf("log %q calls %q", n.read("log"), n.calls())
+		if len(n.calls()) != 0 || !n.logHas("warning NETWATCH eno1 DEFER rung 1 for a protected job (1/2)") || n.state() != "2 0 1 1 1000" {
+			t.Fatalf("deferred: log %q calls %q state %q", n.read("log"), n.calls(), n.state())
 		}
 		n.remove("run/hold.d/operator")
-		n.ticks(2)
-		if n.last() != "systemctl reboot" {
-			t.Fatalf("released: calls %q", n.calls())
+		n.tick()
+		if len(n.calls()) != 1 || n.calls()[0] != "systemctl restart tailscaled" || n.state() != "2 1 1 0 1000" {
+			t.Fatalf("released: calls %q state %q", n.calls(), n.state())
+		}
+	}},
+	{"a hold that starts after rung 1 lets that backoff finish, then defers the renegotiation", func(t *testing.T, n *nw) {
+		n.ticks(3)
+		if len(n.calls()) != 1 || n.calls()[0] != "systemctl restart tailscaled" {
+			t.Fatalf("rung 1: %q", n.calls())
+		}
+		n.mkdir("run/hold.d")
+		n.write("run/hold.d/operator", "")
+		n.tick()
+		if len(n.calls()) != 1 {
+			t.Fatalf("the backoff was frozen or skipped: %q", n.calls())
+		}
+		n.tick()
+		if len(n.calls()) != 1 || !n.logHas("DEFER rung 2 for a protected job (1/2)") {
+			t.Fatalf("defer renegotiate: log %q calls %q", n.read("log"), n.calls())
+		}
+		n.remove("run/hold.d/operator")
+		n.tick()
+		if len(n.calls()) != 2 || n.last() != "ethtool -r eno1" {
+			t.Fatalf("released: %q", n.calls())
 		}
 	}},
 	{"a spent window budget halts the watch; removing the alert by hand resumes it", func(t *testing.T, n *nw) {

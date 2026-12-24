@@ -15,7 +15,7 @@ nova_netwatch_tailnet_tries: 3
 nova_netwatch_tick_seconds: 30
 nova_netwatch_threshold: 4            # misses before rung 1: 2 minutes; link drops that recover took 4 to 21 s
 nova_netwatch_backoff: 2              # ticks after rung r: 2r (1, 2, 3 and 4 minutes after rungs 1 to 4)
-nova_netwatch_busy_backoff: 4         # ticks between checks while a protected job defers the reboot
+nova_netwatch_busy_backoff: 4         # ticks between checks while a protected job defers a rung
 nova_netwatch_busy_wait_limit: 10     # deferrals (20 minutes) before the alert; the deferral goes on
 nova_netwatch_max_reboots: 2
 nova_netwatch_window: 21600           # seconds (6 hours) the reboot budget counts over
@@ -27,10 +27,11 @@ nova_netwatch_dry: false
 # at once). Empty is the ControlURL `tailscale debug prefs` names.
 nova_netwatch_control_url: ""
 
-# Process patterns (pgrep -f, extended regular expressions) of a protected job: a match defers the reboot (never
-# rungs 2 to 4, which run only while the LAN is down). Any file in /run/nova-netwatch/hold.d defers it too (the
-# manual hold). The default is by group: on a runner, a GitHub Actions job (its Runner.Worker process; the idle
-# Runner.Listener is no job); on a bench, a held reservation (nova-reserve run, which wraps sprint card work).
+# Process patterns (pgrep -f, extended regular expressions) of a protected job: a match defers every rung that
+# drops a live connection (the tailscaled restart, the card's rungs and the reboot). Any file in
+# /run/nova-netwatch/hold.d defers them too (the manual hold). The default is by group: on a runner, a GitHub
+# Actions job (its Runner.Worker process; the idle Runner.Listener is no job); on a bench, a held reservation
+# (nova-reserve run, which wraps sprint card work).
 nova_netwatch_busy_patterns_by_group:
   runner: ['Runner\.Worker']
   bench: ['nova-reserve(( --dir [^ ]+)? run | .* -- )']
