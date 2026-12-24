@@ -1,0 +1,83 @@
+---
+# Debian, Ubuntu x86_64 with arm64 among nova_runner_foreign_architectures: the machine builds Linux arm64 programs and
+# runs them. The packages come from the debian list (the cross compilers, qemu-user-binfmt, and libc6:arm64 whose loader
+# lets a dynamic arm64 program run); here the kernel's binfmt handler for aarch64 is registered from the file
+# qemu-user-binfmt ships when it is missing (that file alone: systemd-binfmt.service's stop unregisters every handler,
+# WSL's interop among them), then files/arm64-check.sh builds and runs C, C++, an io_uring link and Go for arm64 as the
+# login, and nova_runner_arm64_recipe, when set, builds a source tree of the caller's for arm64 the same way.
+- name: the aarch64 binfmt handler
+  ansible.builtin.slurp: { src: /proc/sys/fs/binfmt_misc/qemu-aarch64 }
+  register: rp_arm64_handler
+  failed_when: false
+  check_mode: false
+
+- name: the handler is registered and enabled
+  ansible.builtin.set_fact:
+    rp_arm64_handler_ok: "{{ (rp_arm64_handler.content | default('') | b64decode).split('\n') | first == 'enabled' }}"
+
+- name: would register the aarch64 binfmt handler
+  ansible.builtin.debug: { msg: "ARM64-BINFMT WOULD-REGISTER host={{ inventory_hostname }} {{ nova_runner_arm64_binfmt }}" }
+  changed_when: true
+  when: ansible_check_mode and not rp_arm64_handler_ok
+
+- name: register the aarch64 binfmt handler from its file alone
+  ansible.builtin.command:
+    argv: [/usr/lib/systemd/systemd-binfmt, "{{ nova_runner_arm64_binfmt }}"]
+  become: true
+  changed_when: true
+  when: not ansible_check_mode and not rp_arm64_handler_ok
+
+- name: the arm64 build and run, as the login
+  ansible.builtin.script:
+    cmd: arm64-check.sh
+  register: rp_arm64_check
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: a machine whose arm64 check failed is refused, named
+  ansible.builtin.fail:
+    msg: >-
+      ARM64-CHECK FAIL host={{ inventory_hostname }}: {{ rp_arm64_check.stdout_lines | select('search', 'FAIL') | first | default(rp_arm64_check.stderr | default('') | trim) }};
+      the debian list brings the cross compilers, qemu-user-binfmt and libc6:arm64 (nova_runner_foreign_architectures has arm64),
+      run: nova-fleet runner-packages -- -l {{ inventory_hostname }}
+  when: not ansible_check_mode and (rp_arm64_check.rc != 0 or not (rp_arm64_check.stdout_lines | default([]) | last | default('')).startswith('ARM64-CHECK ok'))
+
+- name: the caller's arm64 build
+  when: not ansible_check_mode and nova_runner_arm64_recipe.archive | default('') | length > 0
+  vars:
+    rp_arm64_expect: "{{ nova_runner_arm64_recipe.expect | default('ARM aarch64') }}"
+  block:
+    - name: a temporary directory for the build, the login's
+      ansible.builtin.tempfile: { state: directory, prefix: nova-arm64-recipe. }
+      register: rp_arm64_tmp
+      changed_when: false
+
+    - name: the source tree, unpacked from the control node's archive
+      ansible.builtin.unarchive:
+        src: "{{ nova_runner_arm64_recipe.archive }}"
+        dest: "{{ rp_arm64_tmp.path }}"
+      changed_when: false
+
+    - name: the build, at low priority
+      ansible.builtin.shell: "nice -n 10 sh -c {{ nova_runner_arm64_recipe.command | quote }}"
+      args: { chdir: "{{ rp_arm64_tmp.path }}" }
+      environment:
+        OUT: "{{ rp_arm64_tmp.path }}/out"
+      register: rp_arm64_recipe
+      changed_when: false
+      failed_when: rp_arm64_recipe.rc != 0 or rp_arm64_recipe.stdout_lines | select('search', rp_arm64_expect) | list | length == 0
+  always:
+    - name: the build's directory removed
+      ansible.builtin.file: { path: "{{ rp_arm64_tmp.path }}", state: absent }
+      changed_when: false
+      when: rp_arm64_tmp.path is defined
+
+- name: the arm64 receipt
+  ansible.builtin.debug:
+    msg: >-
+      ARM64 host={{ inventory_hostname }}
+      binfmt={{ 'registered' if rp_arm64_handler_ok else ('WOULD-REGISTER' if ansible_check_mode else 'registered-now') }}
+      check={{ 'unchecked' if ansible_check_mode else (rp_arm64_check.stdout_lines | last) }}
+      recipe={{ 'none' if nova_runner_arm64_recipe.archive | default('') | length == 0 else ('unchecked' if ansible_check_mode else (rp_arm64_recipe.stdout_lines | select('search', nova_runner_arm64_recipe.expect | default('ARM aarch64')) | last | trim)) }}
+  changed_when: false

@@ -167,6 +167,11 @@ nova_runner_packages:
     - "libbpf-dev:s390x"
     - "libxdp-dev:s390x"
     - "libstdc++6:s390x"
+    # Linux arm64 (Graviton, a Raspberry Pi): the arm64 loader and C++ runtime, so a dynamic arm64 program runs through
+    # binfmt, and liburing for an io_uring cross build (nova_runner_foreign_architectures, runner-packages "Linux arm64")
+    - "libc6:arm64"
+    - "libstdc++6:arm64"
+    - "liburing-dev:arm64"
     # languages and runtimes
     - golang-go
     - dotnet-sdk-10.0
@@ -203,6 +208,10 @@ nova_runner_packages:
     - qemu-system-s390x
     - gcc-s390x-linux-gnu
     - g++-s390x-linux-gnu
+    # the arm64 cross compilers, and the kernel's binfmt handlers that run another architecture's programs by their path
+    - gcc-aarch64-linux-gnu
+    - g++-aarch64-linux-gnu
+    - qemu-user-binfmt
     # shells, archives and packet capture
     - bats
     - bzip2
@@ -218,9 +227,17 @@ nova_runner_packages:
     - cloud-image-utils
     - tcpdump
 # Foreign dpkg architectures the debian list may name packages of (`libfoo-dev:s390x`), Ubuntu only: each is enabled in
-# dpkg and fetched from nova_runner_ports_uri, and the native sources are restricted to the native architecture.
-nova_runner_foreign_architectures: [s390x]
+# dpkg and fetched from nova_runner_ports_uri, and the native sources are restricted to the native architecture. With
+# arm64 among them an x86_64 machine is also checked to build and run Linux arm64 programs (debian-arm64.yml).
+nova_runner_foreign_architectures: [s390x, arm64]
 nova_runner_ports_uri: "http://ports.ubuntu.com/ubuntu-ports/"
+# The aarch64 binfmt handler's file (qemu-user-binfmt's), registered alone where the kernel lacks the handler.
+nova_runner_arm64_binfmt: /usr/lib/binfmt.d/qemu-aarch64.conf
+# A build of the caller's for arm64, run after the check on each x86_64 machine: archive, a .tar.gz on the control node,
+# unpacked into a temporary directory of the login's; command, a shell command run there at nice 10 with OUT, a
+# directory for its output, in the environment; expect, a regular expression a line of its output must match (default
+# `ARM aarch64`, as `file` names an arm64 ELF). The directory is removed after. Empty: none.
+nova_runner_arm64_recipe: {}
 # Debian/Ubuntu: keep a copy of each kernel image the host installs in nova_runner_vm_kernel_dir, readable by the
 # login, and the login in kvm, for a CI job that boots a VM of the host's own kernel. On for every bench and runner
 # (the plays that read it run on no other); a runner login of its own gets root's copies (github-runners, vm-tier.yml)
@@ -415,6 +432,7 @@ nova_ai_git_domain: robotgamedevelopers.ai
 #   relay_port  587
 #   domains     the recipient domains the relay sends to; every other recipient is refused (error transport)
 #   alert_to    the load watch's recipients (roles/load-watch); none: no load watch
+#   loopback_smtp  true: smtpd on loopback only, for a program that submits by SMTP (default false: nothing listens)
 # The service-only machines (roles/service-only): each serves one thing and is never a CI runner, a sprint worker, a
 # bench, a seat or a home for AI logins; the plays that make those refuse them by name. virtualgo: the Virtual Go game
 # backend; uptime: the uptime monitor; crash: the crash backend's PostgreSQL (crash-postgres.yml; the owner, 2026-12-19).
@@ -442,3 +460,12 @@ nova_mail_relay:
     relay_port: 587
     domains: [virtualgo.net, robotgamedevelopers.ai]
     alert_to: [glenn@virtualgo.net, rowan@virtualgo.net, stella@virtualgo.net]
+  # The uptime monitor: Gatus submits its alert mail by SMTP (it cannot call sendmail), so loopback smtp is on.
+  uptime:
+    sender: alerts@virtualgo.net
+    secret: MOX_ALERTS_PASSWORD
+    relay_host: mail.robotgamedevelopers.ai
+    relay_port: 587
+    domains: [virtualgo.net, robotgamedevelopers.ai]
+    loopback_smtp: true
+    alert_to: [rowan@virtualgo.net]

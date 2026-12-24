@@ -1107,7 +1107,9 @@ casefold feature (`github_runner_casefold_image`, `/opt/nova/casefold.img`, at m
 so a missing image never stops a boot), and makes `scratch` in it root's, 1777 like `/tmp`, with the casefold
 attribute (`chattr +F`), which every directory made in it inherits. The scan of what the runner login can write
 leaves out `<dir>/scratch`, and only while `<dir>` is the image's own loop mount. A kernel without ext4 casefold
-(`/sys/fs/ext4/features/casefold`, read under `--check` too) fails the run with `CASEFOLD-KERNEL`, an image without
+(`/sys/fs/ext4/features/casefold`, read under `--check` too) gives the host no case-folding scratch, as an empty
+`github_runner_casefold_dir` would, unless `github_runner_casefold_required` holds (by default, when a runner of the host
+carries the `casefold` label): then it fails the run with `CASEFOLD-KERNEL`. An image without
 the feature fails it, and the run fails with `CASEFOLD-MISSING` unless a directory the runner login makes there folds
 `Probe` and `probe` to one entry. A host with no case-folding scratch sets `github_runner_casefold_dir: ''` in its
 `host_vars` file.
@@ -2018,9 +2020,10 @@ file. Its entry in `nova_mail_relay` (`group_vars/all.yml`, by machine name) say
 | `relay_host`, `relay_port` | where every message goes, STARTTLS required and the certificate checked against `relay_host` (`smtp_tls_security_level = secure`, `nexthop`) |
 | `domains` | the recipient domains: a regexp transport sends those to the relay host; every other recipient takes `default_transport`, an error (`5.7.1 this relay sends only to ...`) |
 | `alert_to` | the load watch's recipients (within `domains`); none: no load watch |
+| `loopback_smtp` | `true`: postfix's `smtp` service stays on, listening on loopback only (`inet_interfaces = loopback-only`) and taking mail from loopback clients only (`smtpd_*_restrictions = permit_mynetworks, reject`), for a program that submits by SMTP and cannot call `sendmail` (Gatus on `uptime`); default `false` |
 
 Nothing listens: `inet_interfaces = loopback-only` and the `smtp`, `submission`, `smtps` and `submissions` lines of
-`master.cf` are commented out, so mail enters only through `sendmail`'s local `postdrop`. Local delivery is off.
+`master.cf` are commented out, so mail enters only through `sendmail`'s local `postdrop`. With `loopback_smtp` the `smtp` line stays, on 127.0.0.1 and ::1 port 25 only, and the run checks that no socket of `master` is anywhere else (`off-loopback=0`). Local delivery is off.
 `smtp_destination_recipient_limit = 1`: one recipient per submission, because Mox holds each recipient about 15 s for
 a sender without reputation and a three-recipient submission passes the client's 30 s timeout, so the message is
 retried and arrives twice. The run ends with postfix's own check, `ss` (no socket of `master`), and the map's owner
@@ -3276,7 +3279,13 @@ Each machine's last housekeeping run, on Linux and macOS, read only: the first l
 `nova_health_housekeeping_status` (`~/.nexus/server/housekeeping.status`, which a nexus on the machine writes after each
 run, its server's own timer or a services row running `nexus-server housekeep-run`) is the machine's
 `HOUSEKEEPING <machine> last run at <time> (<reason>): removed <n> (<size>), ... ended <time>` line, or
-`HOUSEKEEPING <machine> none: no <file>`. Then, once on the control node, what bills with nothing using it, read only:
+`HOUSEKEEPING <machine> none: no <file>`. The nexus jobs, on Linux and macOS, read only, as root
+(`roles/health/files/nova-jobs-report`): the `~/.nexus-jobs/<job>` directories of every home under `/home` and
+`/Users`, and `/root`, as `JOBS <machine> dirs=<n> total=<size> largest=<login>/<job>:<size>,...` (the
+`nova_health_jobs_top` largest), or `JOBS <machine> none`; any job's `out` file over `nova_health_jobs_out_cap` (nexus's
+own cap, 1 GiB) makes it `JOBS-WARN ... over-cap=<login>/<job>:<size>,...`. Names and sizes only: nothing a job printed
+is read (2026-12-12: three jobs on amd-2 read their own output back, their out files reached 162 GB, 18 GB and 7.5 GB,
+and the disk filled). Then, once on the control node, what bills with nothing using it, read only:
 a `RENTED-PAST` line for each `nova-fleet rented` box past its `return_by`, a `VOLUME-UNATTACHED provider=aws
 region=<r> id=<vol> size=<n>GiB created=<time>` line for each AWS volume in the `available` state in every region the
 account has (a region that does not answer is a `VOLUME-UNREAD` line), and `COST past=<n> unattached=<n>`. A read that
@@ -3356,6 +3365,7 @@ tail /Library/Logs/nova-files-watch.log            # a Mac: who held the files
 | `nova_health_journal_max_use_hosts`, `nova_health_managed_journal_max_use` | `{hetzner-2: 2G, hetzner-3: 2G}`, `2G` | the journal cap per machine over `nova_health_journal_max_use`, and on the managed group |
 | `nova_health_sites_dir`, `nova_health_sites_links`, `nova_health_sites_keep_newest` | `/var/www/virtualgo-sites`, `/var/www`, `2` | the site builds' proposal on a managed box |
 | `nova_health_files_watch`, `nova_health_files_watch_interval`, `nova_health_files_watch_max`, `nova_health_files_watch_top` | `true`, `10`, `50000`, `10` | a Mac; seconds, open files, processes |
+| `nova_health_jobs_report`, `nova_health_jobs_out_cap`, `nova_health_jobs_top` | `true`, `1073741824`, `5` | bytes; the JOBS line |
 | `nova_health_housekeeping_status` | `~/.nexus/server/housekeeping.status` | the HOUSEKEEPING line's file; empty: not read |
 | `nova_health_summary_host`, `nova_health_summary_path` | empty, empty | where a whole run writes its per-machine summary for `nova-config dash --health`; either empty: none is written |
 
@@ -3629,7 +3639,8 @@ the analysers and provers (`cppcheck`, `valgrind`, `cbmc`, `cadical`, `gappa`, `
 (`postgresql-client-18`, `redis-tools`, `redis-server`, `sqlite3`), containers, VMs and emulation (`podman`, `bubblewrap`, `virtme-ng`,
 `qemu-system-x86`, `qemu-user`, `qemu-system-s390x` with the s390x cross compilers, and the s390x libraries a
 big-endian build links, `libsodium-dev:s390x`, `libbpf-dev:s390x`, `libxdp-dev:s390x` and `libstdc++6:s390x`, from the
-foreign architecture `s390x`), `bats`, `tcpdump`, GNU `time`, the archivers, the base tools CI steps call (`curl`, `git`,
+foreign architecture `s390x`; the arm64 cross compilers, `qemu-user-binfmt`, and `libc6:arm64`, `libstdc++6:arm64` and
+`liburing-dev:arm64` from the foreign architecture `arm64`, for **Linux arm64** below), `bats`, `tcpdump`, GNU `time`, the archivers, the base tools CI steps call (`curl`, `git`,
 `gnupg`, `iproute2`, `openssh-client`, `python3`) and `cloud-image-utils`; the list in `group_vars/all.yml` is
 grouped that way. Every name resolves on Ubuntu 26.04; a Debian release or an older Ubuntu lacks some of the versioned
 ones (`clang-18`, `postgresql-client-18`, `dotnet-sdk-10.0`), and there apt fails the task naming the package, and the
@@ -3652,7 +3663,9 @@ one). A list without the `:s390x` packages goes with the architecture off, `-e '
 |---|---|---|
 | `nova_runner_packages` | `darwin`: `postgresql@18`, `cmake`, `libsodium`, `pkgconf`, `ccache`, `gh`, `git` (Homebrew's git, ahead of the Xcode shim on a runner's PATH); `debian`: the toolchain above (`group_vars/all.yml`) | another OS with a non-empty list is refused |
 | `nova_runner_windows_ccache`, `nova_runner_windows_ccache_dir` | `4.14.3` and its zip's sha256; `C:\ProgramData\nova\ccache` | **Windows ccache.** On a WSL machine whose record names `windows_runners` or `windows_admin_runners`, ccache's own Windows release, checked and unpacked on the WSL side, then copied through `/mnt/c` into that directory, sealed before and after (owned by `Administrators`, nothing inherited, read and run for Authenticated Users and Users, so no job can change what every job runs; an admin runner's install refuses it otherwise), as `ccache.exe` and `msvc\cl.exe` (the same binary under the compiler's name: MSBuild runs it in place of cl.exe when a build sets `CLToolExe=cl.exe;CLToolPath=<dir>\msvc` in `CMAKE_VS_GLOBALS`, since the Visual Studio generator honours no compiler launcher; ccache then runs the real cl.exe from the PATH MSBuild sets). The version in `VERSION` beside it. Every run compares the directory with the release (the zip kept on the WSL side): anything else in it, a binary that differs or a link, and the directory is removed and made again, sealed in the one call that creates it (`files/ccache-dir.ps1`, which refuses `CCACHE-DIR-PLANTED` a folder a job made in the gap), so a file or a handle a job put there while it was open is never sealed in; one still there after the seal fails the run. An empty version skips it |
-| `nova_runner_foreign_architectures` | `[s390x]` | Ubuntu: dpkg architectures the debian list may name packages of, as `<name>:<arch>` |
+| `nova_runner_foreign_architectures` | `[s390x, arm64]` | Ubuntu: dpkg architectures the debian list may name packages of, as `<name>:<arch>`; with `arm64` an x86_64 machine is checked to build and run Linux arm64 programs |
+| `nova_runner_arm64_binfmt` | `/usr/lib/binfmt.d/qemu-aarch64.conf` | the aarch64 binfmt handler's file (`qemu-user-binfmt`'s), registered alone where the kernel lacks the handler |
+| `nova_runner_arm64_recipe` | `{}` | a build of your own for arm64 after the check: `archive` (a `.tar.gz` on the control node), `command` (run in it at nice 10, `OUT` an output directory), `expect` (a regular expression a line of its output must match; default `ARM aarch64`) |
 | `nova_runner_ports_uri` | `http://ports.ubuntu.com/ubuntu-ports/` | the archive a foreign architecture comes from |
 | `nova_runner_vm_kernel` | `true` | Debian/Ubuntu (not WSL): keep each kernel image readable by the login, for a VM of the host's own kernel; a runner login of its own gets root's copies in `/opt/nova/vm-kernels` (its `~/vm-kernels`, a kernel hook for each new image) from `github-runners`, which fails with `VM-TIER-MISSING` naming what the tier lacks (vng, qemu, a writable `/dev/kvm`, the image, the modules) |
 | `nova_runner_vm_kernel_dir` | `<home>/vm-kernels` | where the copies go, as `vmlinuz-<version>` |
@@ -3677,6 +3690,20 @@ line there with no `[arch=...]` is refused, naming the line; restrict it by hand
 again. Other files in `sources.list.d` are left as they are. apt reads its sources again after any of these changes. The
 presence check matches `<name>:<arch>` as package_facts names a foreign architecture's package, so an installed one is
 adopted like any other. `--check` prints `WOULD-ADD-ARCHITECTURE dpkg --add-architecture <arch>` and diffs the sources.
+
+**Linux arm64.** With `arm64` in `nova_runner_foreign_architectures`, an x86_64 Debian or Ubuntu machine builds Linux
+arm64 programs and runs them, after the packages above. Where `/proc/sys/fs/binfmt_misc/qemu-aarch64` is missing or
+not enabled, the play registers that handler alone from `nova_runner_arm64_binfmt` (`systemd-binfmt <file>`; never a
+restart of `systemd-binfmt.service`, whose stop unregisters every handler, WSL's interop among them; `--check` prints
+`ARM64-BINFMT WOULD-REGISTER`). Then `files/arm64-check.sh` runs as the login in a temporary directory it removes:
+C and C++ by `clang --target=aarch64-linux-gnu` with lld and by `aarch64-linux-gnu-gcc`/`g++`, a C program linking the
+arm64 liburing, and Go with `CGO_ENABLED=0 GOOS=linux GOARCH=arm64`; `file` must name each an `ARM aarch64` ELF, and
+each is run by its own path, through the binfmt handler and `libc6:arm64`'s loader, and must print its line. A case
+that fails ends the check (`ARM64-CHECK <case> FAIL <why>`), and the machine fails `ARM64-CHECK FAIL host=<machine>`.
+With `nova_runner_arm64_recipe` set, the archive is unpacked into a temporary directory of the login's, the command runs
+there at nice 10 with `OUT` set, and the machine fails unless it exits 0 and a line of its output matches `expect`; the
+directory is removed after. Each machine gets `ARM64 host=<machine> binfmt=registered|registered-now|WOULD-REGISTER
+check=<the check's last line> recipe=none|<the line that matched>`; under `--check` the check and the build are not run.
 
 **The VM tier's kernel.** A CI job that boots a VM of the host's own kernel (virtme-ng: `vng --run
 <dir>/vmlinuz-$(uname -r)`) needs that kernel's image readable by the runner's login, and Ubuntu installs
@@ -3723,7 +3750,7 @@ slot's share builds it in about ten minutes. `--check` prints `MSAN-LIBCXX WOULD
 
 **Check.** `RUNNER-PACKAGES host=<machine> wanted=<n> present=<n> installed=<n>`, one line per machine.
 **Rollback.** The play never removes a package: one taken out of the list stays installed until a play removes it. Nor
-does it remove a foreign architecture, a ports source, the `Architectures` lines, the kernel hook, the copies, TLC's jar or the MemorySanitizer libc++.
+does it remove a foreign architecture, a ports source, the `Architectures` lines, a binfmt handler it registered, the kernel hook, the copies, TLC's jar or the MemorySanitizer libc++.
 
 ## sdk-toolchain
 
