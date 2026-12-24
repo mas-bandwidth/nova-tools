@@ -11,20 +11,21 @@ import (
 )
 
 // postgres_darwin_access_play_test.go is the structural half of the postgres role on macOS (roles/postgres/tasks/darwin.yml):
-// it owns a Homebrew cluster's pg_hba.conf and pg_ident.conf only and ends there; no local connection is trusted, loopback
+// it owns a Homebrew cluster's pg_hba.conf, pg_ident.conf and stale-lock guard only and ends there; no local connection is trusted, loopback
 // takes a password but for nova_pg_loopback_trust's roles on the one database, the files are parsed by the server
 // before the reload and proven after it, and a failure puts them back.
 
 const pgDarwinFile = "roles/postgres/tasks/darwin.yml"
 
-func TestPostgresOnMacOSManagesOnlyTheAccessFiles(t *testing.T) {
+func TestPostgresOnMacOSManagesOnlyTheAccessFilesAndTheGuard(t *testing.T) {
 	t.Parallel()
 	tasks := roleFileTasks(t, "roles/postgres/tasks/main.yml")
 	inc := taskIndex(tasks, "a Homebrew cluster on macOS, its access files only")
 	end := taskIndex(tasks, "nothing else of the role applies on macOS")
 	deb := taskIndex(tasks, "a Debian-family machine")
 	require.GreaterOrEqual(t, inc, 0)
-	assert.Equal(t, inc+1, end)
+	assert.Equal(t, inc+1, taskIndex(tasks, "the guard against a lock file left by a power cut, on macOS"))
+	assert.Equal(t, inc+2, end)
 	assert.Less(t, end, deb)
 	assert.Equal(t, "end_host", tasks[end]["ansible.builtin.meta"])
 	assert.Equal(t, "ansible_facts['system'] == 'Darwin'", asText(tasks[end]["when"]))

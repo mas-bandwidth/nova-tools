@@ -3016,13 +3016,14 @@ database nova` and rolls back. Upgrading a store made by v1 to the v2 tables is 
 | `nova_pg_allow_cidr` | `100.64.0.0/10` | the range tailscale assigns |
 | `nova_pg_dir` | `/var/lib/nova-pg` | passwords and dumps |
 | `nova_pg_brew_data`, `nova_pg_brew_bin`, `nova_pg_brew_socket` | `/opt/homebrew/var/postgresql@<version>`, its `bin`, `/tmp` | macOS: the Homebrew cluster, its tools and its socket directory |
+| `nova_pg_brew_label`, `nova_pg_guard_every` | `sh.brew.postgresql@<version>`, `10` | macOS: Homebrew's launchd job for the cluster, and the seconds between the stale-lock guard's looks |
 | `nova_pg_loopback_trust` | `[nova_read]` | macOS: roles let in on loopback to `nova_pg_db` with no password |
 | `nova_pg_loopback_proof` | `{nova_config: NOVA_PG_PASSWORD, nova_sprint: NOVA_SPRINT_PG_PASSWORD}` | macOS: roles proven on loopback after the reload, each with the environment variable holding its password |
 | `nova_pg_dump_on_calendar`, `nova_pg_dump_keep_days` | `*-*-* 03:15:00 UTC`, `14` | |
 | `nova_pg_roles` | nova-config's three | each `{role, schema, secret, seats}`: the role, the schema it owns (`""` none), the nova-secrets name its password is sealed as (`""` none), the seats that name is granted to; optional `flags`, `want` (default `LOGIN NOCREATEDB NOCREATEROLE`, `t\|f\|f`). A name that is not a plain identifier, or one given twice, stops the run first |
 
-**On macOS** the role manages a Homebrew cluster's `pg_hba.conf` and `pg_ident.conf` and nothing else
-(`roles/postgres/tasks/darwin.yml`; the data directory `nova_pg_brew_data`, by default
+**On macOS** the role manages a Homebrew cluster's `pg_hba.conf` and `pg_ident.conf`, and the stale-lock guard below,
+and nothing else (`roles/postgres/tasks/darwin.yml`, `darwin-guard.yml`; the data directory `nova_pg_brew_data`, by default
 `/opt/homebrew/var/postgresql@<version>`). Over the socket every connection is `peer` through the map `nova`: an OS
 login is the role of its own name, and the cluster's owner (a superuser already) may be any role. On loopback a password
 (`scram-sha-256`), but for the roles `nova_pg_loopback_trust` names (default `nova_read`, the read role, which has no
@@ -3042,6 +3043,17 @@ local=peer loopback=scram-sha-256 loopback-trust=<roles> tailnet=<cidrs>`.
 nova-secrets exec --only NOVA_PG_PASSWORD,NOVA_SPRINT_PG_PASSWORD -- nova-fleet postgres --check --diff -- -l <mac>
 nova-secrets exec --only NOVA_PG_PASSWORD,NOVA_SPRINT_PG_PASSWORD -- nova-fleet postgres -- -l <mac>
 ```
+
+A power cut leaves the cluster's lock file, `postmaster.pid`. When macOS gives the pid in it to another program after
+the reboot, PostgreSQL exits 1 (`lock file "postmaster.pid" already exists`), and Homebrew's launchd job restarts it
+only after a crash. The guard `com.nova.postgres-guard`, a LaunchAgent of the cluster's owner, looks at login and every
+`nova_pg_guard_every` seconds. It acts only when the lock was written before this boot and no postgres runs on the data
+directory: it renames the lock to `postmaster.pid.stale-<time>-<pid>`, never deletes it, and starts the job
+`nova_pg_brew_label` with `launchctl kickstart`. A clean stop leaves no lock, so a database stopped on purpose stays
+stopped. Homebrew's own plist is never written. What it did is in `~/.local/state/nova/services/postgres-guard.log`. A
+cluster `brew services` does not run as its owner gets no guard, and the run says so. One line: `PG <machine> stale-lock
+guard set|WOULD-SET|as declared starts=<job> every=<n>s`. To remove it: `launchctl bootout
+gui/<uid>/com.nova.postgres-guard`, then delete its plist from `~/Library/LaunchAgents`.
 
 **Check.** `PG OK <machine> version=18 db=nova listen=<100.x>:5432 roles=3 timer=enabled changed=nothing` and `PG
 REACH from=control`; a run with a gap ends `PG FAIL` with what is wrong. **Rollback.** `systemctl disable --now

@@ -1,0 +1,66 @@
+---
+# The stale-lock guard of a Homebrew cluster on macOS (cmd/nova-fleet/README.md, "postgres"): files/postgres-guard.sh as
+# a LaunchAgent of the cluster's owner, com.nova.postgres-guard, at login and every nova_pg_guard_every seconds. It
+# starts the server through Homebrew's own launchd job (nova_pg_brew_label), whose plist is never written here: `brew
+# services` rewrites it. A cluster that job does not run (no such plist in the owner's LaunchAgents) gets no guard.
+- name: the cluster's owner
+  ansible.builtin.stat: { path: "{{ pgd_data }}/pg_hba.conf" }
+  register: pgg_hba
+
+- name: the stale-lock guard, as the cluster's owner
+  become: "{{ pgg_hba.stat.pw_name != ansible_facts['user_id'] | default('') }}"
+  become_user: "{{ pgg_hba.stat.pw_name }}"
+  block:
+    - name: the owner's home
+      ansible.builtin.shell: eval echo "~$(id -un)"
+      register: pgg_home_out
+      changed_when: false
+      check_mode: false
+
+    - name: the guard's paths
+      ansible.builtin.set_fact:
+        pgg_home: "{{ pgg_home_out.stdout | trim }}"
+        pgg_dir: "{{ pgg_home_out.stdout | trim }}/.local/share/nova/postgres-guard"
+
+    - name: Homebrew's launchd job for the cluster
+      ansible.builtin.stat: { path: "{{ pgg_home }}/Library/LaunchAgents/{{ nova_pg_brew_label }}.plist" }
+      register: pgg_brew
+
+    - name: the guard's directories
+      ansible.builtin.file: { path: "{{ item }}", state: directory }
+      loop: [ "{{ pgg_dir }}", "{{ pgg_home }}/.local/state/nova/services" ]
+      when: pgg_brew.stat.exists
+
+    - name: the guard
+      ansible.builtin.copy: { src: postgres-guard.sh, dest: "{{ pgg_dir }}/postgres-guard.sh", mode: "0755" }
+      register: pgg_script
+      when: pgg_brew.stat.exists
+
+    - name: the guard's LaunchAgent
+      ansible.builtin.template: { src: com.nova.postgres-guard.plist.j2, dest: "{{ pgg_home }}/Library/LaunchAgents/com.nova.postgres-guard.plist", mode: "0644" }
+      register: pgg_plist
+      when: pgg_brew.stat.exists
+
+    # A LaunchAgent lives in the owner's login session: with none, the files are there and the next login loads them.
+    - name: the guard's LaunchAgent, loaded (again when its file changed)
+      ansible.builtin.shell: |
+        d=gui/{{ pgg_hba.stat.uid }}; l=$d/com.nova.postgres-guard
+        launchctl print "$d" >/dev/null 2>&1 || { echo NO-SESSION; exit 0; }
+        if launchctl print "$l" >/dev/null 2>&1; then
+          [ "{{ pgg_plist is changed }}" = True ] || { echo LOADED; exit 0; }
+          launchctl bootout "$l"
+          for n in $(seq 1 50); do launchctl print "$l" >/dev/null 2>&1 || break; sleep 0.2; done
+        fi
+        launchctl bootstrap "$d" {{ (pgg_home ~ '/Library/LaunchAgents/com.nova.postgres-guard.plist') | quote }} && echo BOOTSTRAPPED
+      register: pgg_load
+      changed_when: "'BOOTSTRAPPED' in pgg_load.stdout"
+      when: pgg_brew.stat.exists and not ansible_check_mode
+
+- name: the guard's receipt (macOS)
+  ansible.builtin.debug:
+    msg: >-
+      PG {{ inventory_hostname }} stale-lock guard
+      {% if not pgg_brew.stat.exists %}none: {{ pgg_brew.invocation.module_args.path | default(nova_pg_brew_label ~ '.plist') }} is not there, so brew services does not run this cluster
+      {%- else %}{{ (('WOULD-SET' if ansible_check_mode else 'set') ~ ':' ~ (' postgres-guard.sh' if pgg_script is changed else '') ~ (' com.nova.postgres-guard.plist' if pgg_plist is changed else ''))
+        if (pgg_script is changed or pgg_plist is changed) else 'as declared' }} starts={{ nova_pg_brew_label }} every={{ nova_pg_guard_every }}s
+      {%- if ansible_check_mode %} (check: nothing changed){% elif 'NO-SESSION' in pgg_load.stdout %} loads at the owner's next login{% endif %}{% endif %}

@@ -2,9 +2,15 @@
 # The postgres role (cmd/nova-fleet/postgres.yml): nova-config's PostgreSQL. The Debian cluster <version>/<cluster> is adopted
 # as it is: this role owns its conf.d/nova.conf, its pg_hba.conf, the database, the roles of nova_pg_roles and the
 # schemas they own, nova-config's grants, and the nightly dump, and nothing else under /etc/postgresql. It never drops
-# a role, a schema or a database. On macOS only a Homebrew cluster's pg_hba.conf and pg_ident.conf (darwin.yml).
+# a role, a schema or a database. On macOS only a Homebrew cluster's pg_hba.conf and pg_ident.conf (darwin.yml) and the
+# guard that starts it again after a power cut (darwin-guard.yml).
 - name: a Homebrew cluster on macOS, its access files only
   ansible.builtin.include_tasks: darwin.yml
+  vars: { pgd_data: "{{ nova_pg_brew_data }}" }
+  when: ansible_facts['system'] == 'Darwin'
+
+- name: the guard against a lock file left by a power cut, on macOS
+  ansible.builtin.include_tasks: darwin-guard.yml
   vars: { pgd_data: "{{ nova_pg_brew_data }}" }
   when: ansible_facts['system'] == 'Darwin'
 
