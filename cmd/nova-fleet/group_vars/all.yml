@@ -440,6 +440,7 @@ nova_service_only_hosts: [virtualgo, uptime, crash]
 
 # The git hosts whose gate is copied to their Forgejo (gate-sync.yml): the org, the Forgejo's public name (reached on
 # loopback at port), and the public repos that keep GitHub Actions (Forgejo Actions off for them).
+# pr_main (default none): the repos whose main is changed by pull requests in Forgejo, as pr_main: [example].
 nova_gate_sync:
   git-robot:
     org: robotgamedevelopers

@@ -10,6 +10,49 @@
       - gate_sync.domain is defined and gate_sync.domain is match('^[a-z0-9.-]+$')
     fail_msg: "GATE-SYNC STOP {{ inventory_hostname }}: nova_gate_sync.{{ inventory_hostname }} needs org and domain"
 
+- name: the repos whose main is changed by pull requests in Forgejo (the entry's pr_main; none without it)
+  ansible.builtin.set_fact:
+    gate_sync_pr_main: "{{ gate_sync.pr_main | default([]) }}"
+
+- name: pr_main is a list of repo names (no .git)
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - gate_sync_pr_main is sequence and gate_sync_pr_main is not string and gate_sync_pr_main is not mapping
+      - gate_sync_pr_main | reject('match', '^[A-Za-z0-9][A-Za-z0-9._-]*$') | list | length == 0
+      - gate_sync_pr_main | select('search', '[.]git$') | list | length == 0
+    fail_msg: "GATE-SYNC STOP {{ inventory_hostname }}: nova_gate_sync.{{ inventory_hostname }}.pr_main is a list of repo names without .git, such as [example]"
+
+- name: the pull request repos the machine has
+  ansible.builtin.command: sed -n 's/^FORGE_MAIN="\(.*\)"$/\1/p' /etc/gate-sync.conf
+  register: gate_sync_had_pr_main
+  changed_when: false
+  failed_when: false   # no site file yet: none
+  check_mode: false
+
+# A run whose vars leave pr_main out would put main of those repos back under the gate, over what Forgejo merged.
+- name: a machine with pull request repos needs pr_main said
+  ansible.builtin.assert:
+    quiet: true
+    that: gate_sync.pr_main is defined or (gate_sync_had_pr_main.stdout | default('')).split() | length == 0
+    fail_msg: >-
+      GATE-SYNC STOP {{ inventory_hostname }}: main of {{ (gate_sync_had_pr_main.stdout | default('')).split() | join(', ') }} is changed by pull requests in
+      Forgejo, and nova_gate_sync.{{ inventory_hostname }} has no pr_main: give the vars file that has it
+      (-e @<vars file>), or pr_main: [] to hand main back to the gate
+
+- name: the update hooks of the repos pr_main names
+  ansible.builtin.stat: { path: "{{ gate_sync.src_root | default('/srv/git') }}/{{ gate_sync.org }}/{{ item }}.git/hooks/update", get_checksum: false, get_mime: false }
+  loop: "{{ gate_sync_pr_main }}"
+  register: gate_sync_update_hooks
+
+- name: no pull request repo has an update hook of its own
+  ansible.builtin.assert:
+    quiet: true
+    that: not item.stat.exists or item.stat.lnk_target | default('') == '/usr/local/lib/gate-sync/update-main-by-pr'
+    fail_msg: "GATE-SYNC STOP {{ inventory_hostname }}: {{ item.item }} has its own update hook, which update-main-by-pr would replace; move it away first"
+  loop: "{{ gate_sync_update_hooks.results }}"
+  loop_control: { label: "{{ item.item }}" }
+
 - name: the gate's git login is here (the gate is the sovereign git play's)
   ansible.builtin.getent: { database: group, key: git }
 
@@ -56,6 +99,22 @@
 - name: the root steps of the reconcile (root 0700)
   ansible.builtin.copy: { src: "{{ item }}", dest: "/usr/local/lib/gate-sync/{{ item }}", owner: root, group: root, mode: "0700" }
   loop: [heal, prep, protect]
+
+- name: where forge-main says how it went (root 0755)
+  ansible.builtin.file: { path: /var/lib/forge-main, state: directory, owner: root, group: root, mode: "0755" }
+  when: gate_sync_pr_main | length > 0
+
+- name: the pull request repos' copy of main to the gate, and their update hook (root 0755)
+  ansible.builtin.copy: { src: "{{ item }}", dest: "/usr/local/lib/gate-sync/{{ item }}", owner: root, group: root, mode: "0755" }
+  loop: [forge-main, update-main-by-pr]
+  when: gate_sync_pr_main | length > 0
+
+# The sync force-pushes the gate's main of a repo that leaves pr_main, so the gate must have all of Forgejo's first.
+- name: a repo that leaves pr_main brings its last merges to the gate first (stops the run when it cannot)
+  ansible.builtin.command: /usr/local/lib/gate-sync/forge-main
+  register: gate_sync_last_copy
+  changed_when: "' -> ' in gate_sync_last_copy.stdout"
+  when: (gate_sync_had_pr_main.stdout | default('')).split() | difference(gate_sync_pr_main) | length > 0 and not ansible_check_mode
 
 - name: the site file (/etc/gate-sync.conf, names only)
   ansible.builtin.template: { src: gate-sync.conf.j2, dest: /etc/gate-sync.conf, owner: root, group: root, mode: "0644" }
@@ -128,6 +187,50 @@
     - gate-sync-watch.timer
   notify: gate-sync units reloaded
 
+- name: forge-main's units, and forge-main before each drain and reconcile
+  when: gate_sync_pr_main | length > 0
+  block:
+    - name: the drop-ins' directories
+      ansible.builtin.file: { path: "/etc/systemd/system/{{ item }}.service.d", state: directory, owner: root, group: root, mode: "0755" }
+      loop: [gate-sync, gate-sync-reconcile]
+
+    - name: the units and the drop-ins
+      ansible.builtin.template: { src: "{{ item.src }}.j2", dest: "/etc/systemd/system/{{ item.dest }}", owner: root, group: root, mode: "0644" }
+      loop:
+        - { src: forge-main.service, dest: forge-main.service }
+        - { src: forge-main.timer, dest: forge-main.timer }
+        - { src: forge-main.conf, dest: gate-sync.service.d/forge-main.conf }
+        - { src: forge-main.conf, dest: gate-sync-reconcile.service.d/forge-main.conf }
+      loop_control: { label: "{{ item.dest }}" }
+      notify: gate-sync units reloaded
+
+- name: no pull request repo, no forge-main (its timer stopped, its files gone; prep takes the update hooks away)
+  when: gate_sync_pr_main | length == 0
+  block:
+    - name: is its timer here
+      ansible.builtin.stat: { path: /etc/systemd/system/forge-main.timer }
+      register: gate_sync_forge_timer
+
+    - name: its timer stopped and disabled
+      ansible.builtin.systemd_service: { name: forge-main.timer, enabled: false, state: stopped }
+      when: gate_sync_forge_timer.stat.exists
+
+    - name: its files gone
+      ansible.builtin.file: { path: "{{ item }}", state: absent }
+      loop:
+        - /etc/systemd/system/gate-sync.service.d/forge-main.conf
+        - /etc/systemd/system/gate-sync-reconcile.service.d/forge-main.conf
+        - /etc/systemd/system/forge-main.timer
+        - /etc/systemd/system/forge-main.service
+        - /usr/local/lib/gate-sync/forge-main
+        - /usr/local/lib/gate-sync/update-main-by-pr
+        - /var/lib/forge-main
+      notify: gate-sync units reloaded
+
+# Forgejo's rule for main refuses merge commits; nothing links to this hook.
+- name: update-linear-main, which update-main-by-pr replaces, is gone
+  ansible.builtin.file: { path: /usr/local/lib/gate-sync/update-linear-main, state: absent }
+
 - name: systemd reads them now
   ansible.builtin.meta: flush_handlers
 
@@ -143,6 +246,11 @@
   ansible.builtin.systemd_service: { name: "{{ item }}", enabled: true, state: started }
   loop: [gate-sync.path, gate-sync-reconcile.timer, gate-sync-watch.timer]
   ignore_errors: "{{ ansible_check_mode }}"   # a check run before the watch's units exist cannot find them
+
+- name: forge-main's timer enabled and running
+  ansible.builtin.systemd_service: { name: forge-main.timer, enabled: true, state: started }
+  ignore_errors: "{{ ansible_check_mode }}"
+  when: gate_sync_pr_main | length > 0
 
 - name: one reconcile now, so the watch has this version's status to read
   ansible.builtin.systemd_service: { name: gate-sync-reconcile.service, state: started }

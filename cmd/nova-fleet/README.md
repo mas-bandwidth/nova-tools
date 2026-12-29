@@ -2068,15 +2068,16 @@ Forgejo (robothub on git-robot, mashub on git-mas) holds a copy, so Forgejo's pu
 keeps the copy: made by hand on 2026-12-12 (the forgejo-l4 kit), kept by this play since 2026-12-19. The machines are
 `nova_gate_sync` (`group_vars/all.yml`): `org`, `domain` (the Forgejo's public name, reached on loopback at `port`,
 default 3443, with the TLS name check on), `bot` (default `gate-sync`), `no_actions` (public repos that keep GitHub
-Actions). The play writes:
+Actions), `pr_main` (default none: the repos whose main is changed by pull requests in Forgejo, below). The play writes:
 
 | Path | |
 |---|---|
 | `/usr/local/lib/gate-sync/gate_sync.py` | `drain` (the repos the spool names), `reconcile` (every repo), `repo NAME`: per repo the gate's heads and tags force-pushed where Forgejo differs, refs it synced and the gate deleted removed with a lease, refs only Forgejo has never touched; a repo that fails for a reason that may pass (ls-remote or push exits non-zero, an LFS call fails) tried again after each of `RETRY_DELAYS` (`nova_gate_sync_retry_delays`, 5 and 30 s) in the same run; a ref Forgejo refused is left to the reconcile's `protect lift`. Each drain and reconcile writes `/var/lib/gate-sync/status-<cmd>.json` (when it ran, what it left unsynced, `last_ok`) |
 | `post-receive` | each gate repo's `hooks/post-receive` links here: it adds `/var/spool/gate-sync/<org>+<repo>.git` and nothing else |
 | `cred` | git's credential helper: the token from `/var/lib/gate-sync/token` (fjsync 0400), never on a command line |
-| `heal`, `prep`, `protect` | the reconcile's root steps: `heal` starts `gate-sync.path` again (reset first) if it is not active; `prep` puts the hook in new gate repos and makes a missing Forgejo repo; `protect` lifts a branch rule for one verified gate force push and restores it |
+| `heal`, `prep`, `protect` | the reconcile's root steps: `heal` starts `gate-sync.path` again (reset first) if it is not active; `prep` puts the hook in new gate repos (and `update-main-by-pr` in those `pr_main` names) and makes a missing Forgejo repo; `protect` lifts a branch rule for one verified gate force push and restores it |
 | `gate-sync-watch` | the watch (below) |
+| `forge-main`, `update-main-by-pr` | with `pr_main` only: Forgejo's main copied to the gate, and the update hook that refuses a push to it (below) |
 | `/etc/gate-sync.conf` | the site file (names only) |
 | units | `gate-sync.path` (the spool not empty) starts `gate-sync.service` (waits `nova_gate_sync_coalesce_sec`, 2 s, so a burst is one drain, then drains as `fjsync`: loopback only, `/srv/git` read-only); `gate-sync-reconcile.timer` (5 minutes after each run); both services `StartLimitIntervalSec=0`; `gate-sync-watch.timer` (every minute) |
 
@@ -2089,7 +2090,8 @@ one drain, the reconcile heals the path unit, and the watch says so if all of th
 
 **The watch.** `gate-sync-watch` (root, writes nothing) is red when, for over `nova_gate_sync_watch_lag_min` (15:
 three missed reconciles) minutes, the newest reconcile that synced every repo is that old (or none has), a push has
-waited in the spool, or `gate-sync.path` has not been active. It prints `GATE-SYNC-WATCH green|red <why> push=<ok|failed|off>`
+waited in the spool, `gate-sync.path` has not been active, or `forge-main` has not brought main of a `pr_main` repo to
+the gate; and at once when the two mains of such a repo have parted, naming both commits. It prints `GATE-SYNC-WATCH green|red <why> push=<ok|failed|off>`
 (`journalctl -u gate-sync-watch`) and, with `nova_gate_sync_push_url` (a Gatus base URL), pushes the result to the
 Gatus external endpoint `nova_gate_sync_push_endpoint` (default `gate-sync_<machine>`: group `Gate sync`) as
 `security-check` pushes its own: `success=true`, or `success=false` with the cause. Each machine's token is
@@ -2100,13 +2102,39 @@ too. No URL leaves the push files as they are (`push=unchanged`); `-e nova_gate_
 `gate-sync-watch --no-push` checks and prints only; `--status-dir D --spool-dir S` reads another state (the alarm's
 test: a copy of the status with an old `last_ok`, pushed for real, turns the endpoint red without touching the sync).
 
+**Main by pull request.** The gate is canonical, except main of the repos the machine's `pr_main` names: that is
+changed by pull requests in Forgejo and copied to the gate. For those repos `gate_sync.py` never pushes, deletes or
+records main (other branches and tags go the usual way); `forge-main` (root) copies Forgejo's main to the gate, forward
+only, before each drain and reconcile (a drop-in of each service) and every minute (`forge-main.timer`), and writes
+`/var/lib/forge-main/status`; and the gate repo's `hooks/update` links to `update-main-by-pr`, which refuses a push to
+main and names the Forgejo. A gate main ahead of Forgejo's waits for a pull request; two mains that have parted are
+both left alone, and the watch is red until one contains the other. A repo with an update hook of its own stops the run
+by name. Forgejo's rule for main (who may merge, required checks, no pushes) is set in Forgejo, not by this play;
+`protect apply` would replace it with the standard rule, under which nobody merges there.
+
+An entry is a whole map, and `-e` replaces `nova_gate_sync` whole, so a site that keeps its repos' names out of
+`group_vars` gives every machine's entry in a vars file:
+
+```yaml
+nova_gate_sync:
+  git-1:
+    org: example-org
+    domain: forge.example.com
+    pr_main: [example]
+```
+
+A machine that has `pr_main` repos stops a run whose entry does not say `pr_main` (`GATE-SYNC STOP <machine>: main of
+example is changed by pull requests in Forgejo, ...`), before it writes. A repo that leaves the list has Forgejo's main
+copied to the gate once more, and the run stops if that fails, since the sync then force-pushes the gate's main; its
+update hook goes in the reconcile the run ends with. `pr_main: []` takes `forge-main`, its units and the hooks away.
+
 The Forgejo side (the restricted bot user, its team, its one `write:repository` token) is the kit's, made once; a
 machine without `/var/lib/gate-sync/token` stops the run by name. The run clears a failed state left on the units,
 runs one reconcile and one watch, and ends with `GATE-SYNC <machine> start-limit=0/<burst> active=active,active,active
 push=<on|unchanged|removed> GATE-SYNC-WATCH green ...`; a red reconcile or watch fails the run after it.
 
 ```
-nova-fleet gate-sync --check --diff -- -l git-robot
+nova-fleet gate-sync --check --diff -- -l git-robot                         # with pr_main in a vars file: -e @<vars file>
 nova-secrets exec --only NOVA_SECURITY_CHECK_PUSH_KEY -- nova-fleet gate-sync -- -e nova_gate_sync_push_url=http://uptime.tailbd3740.ts.net:8080
 ```
 

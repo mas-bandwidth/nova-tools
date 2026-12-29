@@ -13,6 +13,10 @@
 # touched. A branch still unsynced after the push (in practice: a gate force push refused by Forgejo branch
 # protection) is written to <repo>.rejected for root's 'protect lift' (step 4). LFS objects in the gate repo are offered to Forgejo's LFS batch API after each push.
 #
+# FORGE_MAIN (the site file: repo names) are the repos whose main is changed by pull requests in Forgejo. There
+# Forgejo's main is canonical: this tool never pushes, deletes or records it, and root's forge-main copies it to the
+# gate. Their other refs go the usual way.
+#
 # Runs as the fjsync login (systemd units gate-sync*.service) and reaches Forgejo only on loopback. The token is
 # read by the credential helper from a 0400 file; it is never on a command line or printed.
 #
@@ -65,6 +69,16 @@ def parse_refs(text):
             continue
         refs[ref] = sha
     return refs
+
+
+def without_main(refs, forge_main):
+    """refs or state of a repo; without main where Forgejo owns it, so that no push, delete or record can name it."""
+    return {r: sha for r, sha in refs.items() if r != "refs/heads/main"} if forge_main else refs
+
+
+def forge_main_names(conf):
+    """The site file's FORGE_MAIN ('"a b"') -> the set of repo names; missing -> empty."""
+    return set(conf.get("FORGE_MAIN", "").strip('"').split())
 
 
 def plan(gate, forge, state):
@@ -175,6 +189,7 @@ class Ctx:
         self.domain = conf["DOMAIN"]
         self.port = conf["PORT"]
         self.bot = conf["BOT"]
+        self.forge_main = forge_main_names(conf)
 
     def url(self, name):
         return f"https://{self.domain}:{self.port}/{self.org}/{name}.git"
@@ -282,13 +297,14 @@ def sync_repo(ctx, name):
     if g.returncode != 0:
         print(f"{name}: ERROR reading the gate repo: {g.stderr.strip()[-300:]}")
         return ERROR
-    gate = parse_refs(g.stdout)
+    theirs = name in ctx.forge_main
+    gate = without_main(parse_refs(g.stdout), theirs)
     try:
-        forge = forge_refs(ctx, name)
+        forge = without_main(forge_refs(ctx, name), theirs)
     except RuntimeError as e:
         print(f"{name}: ERROR {e}")
         return ERROR
-    state = load_state(ctx, name)
+    state = without_main(load_state(ctx, name), theirs)
     updates, deletes, kept = plan(gate, forge, state)
     ok, transient = True, False
     base = ctx.git_remote() + ["-C", gitdir, "push", "--porcelain", "--no-verify", ctx.url(name)]
@@ -313,7 +329,7 @@ def sync_repo(ctx, name):
     for ref, why in kept:
         print(f"{name}: kept {ref}: {why}")
     try:
-        after = forge_refs(ctx, name) if (updates or deletes) else forge
+        after = without_main(forge_refs(ctx, name), theirs) if (updates or deletes) else forge
     except RuntimeError as e:
         print(f"{name}: ERROR {e}")
         return ERROR

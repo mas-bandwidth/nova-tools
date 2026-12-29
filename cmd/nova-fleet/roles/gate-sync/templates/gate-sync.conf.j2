@@ -13,3 +13,7 @@ NO_ACTIONS="{{ gate_sync.no_actions | default([]) | join(' ') }}"
 RETRY_DELAYS={{ nova_gate_sync_retry_delays | join(',') }}
 # gate-sync-watch: red when pushes have not reached Forgejo for this many minutes
 WATCH_LAG_MIN={{ nova_gate_sync_watch_lag_min }}
+{% if gate_sync.pr_main | default([]) | length > 0 %}
+# repos whose main is changed by pull requests in Forgejo; forge-main copies it to the gate
+FORGE_MAIN="{{ gate_sync.pr_main | join(' ') }}"
+{% endif %}

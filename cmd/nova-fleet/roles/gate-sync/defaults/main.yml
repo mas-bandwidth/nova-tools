@@ -1,4 +1,5 @@
 # roles/gate-sync (gate-sync.yml says what and why). The machines and their sites are nova_gate_sync in group_vars.
+# An entry's pr_main lists the repos whose main is changed by pull requests in Forgejo (README, "Main by pull request").
 
 # Seconds gate-sync.service waits before a drain, so a burst of pushes is one drain and starts are spaced apart.
 nova_gate_sync_coalesce_sec: 2

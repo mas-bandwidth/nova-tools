@@ -12,7 +12,8 @@
 # minute): red when the last reconcile that synced every repo, a push waiting in the spool or gate-sync.path's
 # inactivity is older than nova_gate_sync_watch_lag_min (15), pushed to the Gatus external endpoint
 # nova_gate_sync_push_endpoint (gate-sync_<machine>) as security-check pushes its own. The Forgejo bot and its token
-# are the 2026-12-12 kit's, made once; a machine without the token stops by name.
+# are the 2026-12-12 kit's, made once; a machine without the token stops by name. An entry's pr_main names the repos
+# whose main is changed by pull requests in Forgejo: forge-main copies that main to the gate, and the gate refuses it.
 #
 #   nova-fleet gate-sync --check --diff -- -l git-robot
 #   nova-secrets exec --only NOVA_SECURITY_CHECK_PUSH_KEY -- nova-fleet gate-sync -- -e nova_gate_sync_push_url=http://uptime.tailbd3740.ts.net:8080

@@ -1,0 +1,8 @@
+#!/bin/sh
+# managed by nova-fleet (gate-sync.yml, roles/gate-sync): the update hook of each gate repo FORGE_MAIN names in
+# /etc/gate-sync.conf (prep links it). A push to main is refused, whoever pushes: main is changed by pull requests in
+# Forgejo, and forge-main copies it here by a fetch, which runs no update hook.
+[ "$1" = refs/heads/main ] || exit 0
+. /etc/gate-sync.conf
+echo "main takes pull requests only: push a branch and open one in Forgejo (https://$DOMAIN)." >&2
+exit 1

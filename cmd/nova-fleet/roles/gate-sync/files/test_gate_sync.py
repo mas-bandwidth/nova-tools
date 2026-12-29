@@ -46,6 +46,27 @@ class Plan(unittest.TestCase):
         self.assertEqual(gs.plan({}, {}, {"refs/tags/v0": B}), ([], {}, []))
 
 
+class ForgeMain(unittest.TestCase):
+    """A repo whose main is changed by pull requests in Forgejo: main is out of every push, delete and record."""
+    MAIN = "refs/heads/main"
+
+    def test_main_is_never_planned_or_recorded(self):
+        gate = gs.without_main({self.MAIN: B, "refs/heads/a": A, "refs/tags/v": T}, True)
+        forge = gs.without_main({self.MAIN: C}, True)
+        state = gs.without_main({self.MAIN: C}, True)
+        self.assertEqual(gs.plan(gate, forge, state), (["refs/heads/a", "refs/tags/v"], {}, []))
+        self.assertNotIn(self.MAIN, gs.next_state(gate, forge, state))
+        self.assertNotIn(self.MAIN, gs.unsynced_heads(gate, forge))
+
+    def test_another_repo_keeps_its_main(self):
+        refs = {self.MAIN: B, "refs/heads/a": A}
+        self.assertEqual(gs.without_main(refs, False), refs)
+
+    def test_names_from_the_site_file(self):
+        self.assertEqual(gs.forge_main_names(gs.parse_conf('FORGE_MAIN="a b.c"\n')), {"a", "b.c"})
+        self.assertEqual(gs.forge_main_names({}), set())
+
+
 class NextState(unittest.TestCase):
     def test_owns_matching_gate_refs_only(self):
         s = gs.next_state({"refs/heads/main": A, "refs/heads/f": B}, {"refs/heads/main": A, "refs/heads/f": C,

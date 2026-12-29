@@ -1,0 +1,54 @@
+#!/bin/bash
+# forge-main (root): managed by nova-fleet (gate-sync.yml, roles/gate-sync). Copies main from Forgejo to the git gate
+# for the repos FORGE_MAIN names in /etc/gate-sync.conf (the machine's pr_main): their main is changed by pull requests
+# in Forgejo and nowhere else. Forward only: when the two mains have parted it changes neither and fails. Runs before
+# each drain and reconcile, and every minute by forge-main.timer. It writes /var/lib/forge-main/status, one line per
+# repo, which gate-sync-watch reads:
+#   <repo> <ok|ahead|parted|error> <when it was last ok or ahead, epoch seconds, 0 never> <gate sha|-> <forgejo sha|->
+# (ahead: the gate has commits Forgejo's main lacks; they wait for a pull request).
+set -uo pipefail
+. /etc/gate-sync.conf
+AS="runuser -u git --"   # the gate's files stay the git login's
+STATUS=/var/lib/forge-main/status
+M=refs/heads/main
+tmp=$(mktemp -d) && chmod 755 "$tmp" || exit 1
+trap 'rm -rf "$tmp"' EXIT
+g() { git -c safe.directory='*' "$@"; }
+
+# sets state, old (the gate's main) and new (Forgejo's)
+copy_main() {
+  local name=$1 gate forge
+  gate=$SRC_ROOT/$ORG/$name.git
+  forge=/srv/forgejo/repos/$(printf %s "$ORG/$name" | tr '[:upper:]' '[:lower:]').git
+  state=error
+  old=$(g -C "$gate" rev-parse -q --verify "$M") || old=-
+  new=$(g -C "$forge" rev-parse -q --verify "$M") || new=-
+  if [ "$old" = - ] || [ "$new" = - ]; then echo "forge-main: $name: ERROR no main (gate $old forgejo $new)"; return; fi
+  if [ "$new" = "$old" ]; then state=ok; return; fi
+  if g -C "$gate" merge-base --is-ancestor "$new" "$old" 2>/dev/null; then
+    state=ahead; echo "forge-main: $name: the gate is ahead, its main waits for a pull request"; return
+  fi
+  if ! g -C "$forge" merge-base --is-ancestor "$old" "$new" 2>/dev/null; then
+    state=parted; echo "forge-main: $name: ERROR the two mains have parted: gate $old forgejo $new"; return
+  fi
+  if g -C "$forge" bundle create -q "$tmp/bundle" "$old..$M" && chmod 644 "$tmp/bundle" \
+    && $AS git -c safe.directory='*' -C "$gate" fetch -q --no-tags "$tmp/bundle" "$M:$M"; then
+    state=ok; echo "forge-main: $name: $old -> $new"
+  else
+    echo "forge-main: $name: ERROR copying $old -> $new"
+  fi
+}
+
+bad=0 now=$(date +%s)
+: > "$tmp/status"
+for name in ${FORGE_MAIN:-}; do
+  copy_main "$name"
+  case $state in
+    ok | ahead) last=$now ;;
+    *) bad=1; last=$(awk -v n="$name" '$1 == n { print $3 }' "$STATUS" 2>/dev/null) ;;
+  esac
+  echo "$name $state ${last:-0} $old $new" >> "$tmp/status"
+done
+new_status=$(mktemp "$STATUS.XXXXXX") && cat "$tmp/status" > "$new_status" && chmod 644 "$new_status" && mv -f "$new_status" "$STATUS" \
+  || { echo "forge-main: ERROR writing $STATUS"; bad=1; }
+exit $bad

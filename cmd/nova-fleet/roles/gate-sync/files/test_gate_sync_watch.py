@@ -64,6 +64,40 @@ class Verdict(unittest.TestCase):
         self.assertFalse(self.v(path=("inactive", None))[0])
 
 
+class Mains(unittest.TestCase):
+    """The repos whose main is changed by pull requests in Forgejo, from forge-main's status file."""
+    A, B = "a" * 40, "b" * 40
+
+    def v(self, text, names='"example"', listed=NOW - 3600):
+        return gw.verdict(NOW, LAG, FRESH, {}, {}, "active", NOW - 3600, gw.parse_mains(names, text, listed))
+
+    def test_copied_or_ahead_is_green(self):
+        for state in ("ok", "ahead"):
+            self.assertTrue(self.v(f"example {state} {NOW - 30} {self.A} {self.B}\n")[0], state)
+
+    def test_parted_is_red_at_once(self):
+        green, text = self.v(f"example parted {NOW - 1} {self.A} {self.B}\n")
+        self.assertFalse(green)
+        self.assertIn("example: the two mains have parted: gate aaaaaaaaaa, Forgejo bbbbbbbbbb", text)
+
+    def test_an_error_is_red_only_past_the_lag(self):
+        self.assertTrue(self.v(f"example error {NOW - 60} {self.A} -\n")[0])
+        green, text = self.v(f"example error {NOW - LAG - 60} {self.A} -\n")
+        self.assertFalse(green)
+        self.assertIn("not been brought to the gate for 16m00s (error)", text)
+
+    def test_forge_main_not_running_is_red_past_the_lag(self):
+        self.assertFalse(self.v(f"example ok {NOW - LAG - 1} {self.A} {self.A}\n")[0])
+
+    def test_a_repo_never_copied_counts_from_the_site_file(self):
+        for text in ("", f"example error 0 {self.A} -\n"):
+            self.assertTrue(self.v(text, listed=NOW - 60)[0], text)
+            self.assertFalse(self.v(text, listed=NOW - LAG - 1)[0], text)
+
+    def test_a_repo_not_named_is_not_looked_at(self):
+        self.assertTrue(self.v(f"example parted {NOW} {self.A} {self.B}\n", names="")[0])
+
+
 class Helpers(unittest.TestCase):
     def test_parse_show(self):
         self.assertEqual(gw.parse_show("ActiveState=failed\nStateChangeTimestamp=@1797710569\n"), ("failed", 1797710569))

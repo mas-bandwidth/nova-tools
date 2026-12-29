@@ -1,0 +1,6 @@
+[Unit]
+Description=forge-main: main of the pull request repos, Forgejo to the git gate
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/gate-sync/forge-main
+PrivateTmp=no

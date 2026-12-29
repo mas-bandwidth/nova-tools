@@ -8,6 +8,10 @@
 #   - a push has waited in the spool over LAG (the push-triggered drain is not running);
 #   - gate-sync.path has not been active for over LAG (pushes no longer start a drain; the reconcile's heal step
 #     restarts it every 5 minutes, so this means the heal failed too).
+#   - forge-main has not brought main of a repo FORGE_MAIN names (main changed by pull requests in Forgejo) to the gate
+#     for over LAG.
+# Red at once when the two mains of such a repo have parted (each has commits the other lacks): only a person or an AI
+# can mend that.
 # Gatus turns the endpoint red as well when no push came for its heartbeat, so a watch that stops is seen.
 #
 #   gate-sync-watch                  check, print one GATE-SYNC-WATCH line, push it (if /etc/gate-sync-watch/push.conf)
@@ -25,6 +29,7 @@ CONF_FILE = "/etc/gate-sync.conf"
 STATUS_DIR = "/var/lib/gate-sync"
 SPOOL_DIR = "/var/spool/gate-sync"
 PUSH_DIR = "/etc/gate-sync-watch"
+FORGE_MAIN_STATUS = "/var/lib/forge-main/status"
 DEFAULT_LAG_MIN = 15
 
 
@@ -49,10 +54,32 @@ def mins(s):
     return f"{int(s // 60)}m{int(s % 60):02d}s"
 
 
-def verdict(now, lag, reconcile, drain, spool, path_state, path_since):
-    """now: epoch seconds; lag: seconds; reconcile, drain: the status-<cmd>.json dicts ({} if none); spool: {name:
-    mtime}; path_state/path_since: gate-sync.path's ActiveState and when it entered it. -> (green, text)."""
+def parse_mains(names, text, listed):
+    """names: the site file's FORGE_MAIN; text: forge-main's status file; listed: when the site file was written, which
+    stands in for a last success a repo does not have yet. -> {name: (state, last ok, gate sha, forgejo sha)}"""
+    seen = {}
+    for line in text.splitlines():
+        f = line.split()
+        if len(f) == 5 and f[2].isdigit():
+            seen[f[0]] = (f[1], int(f[2]) or listed, f[3], f[4])
+    return {n: seen.get(n, ("unknown", listed, "-", "-")) for n in names.strip('"').split()}
+
+
+def mains_red(now, lag, mains):
     red = []
+    for name, (state, last_ok, gate, forge) in sorted(mains.items()):
+        if state == "parted":
+            red.append(f"{name}: the two mains have parted: gate {gate[:10]}, Forgejo {forge[:10]}")
+        elif now - last_ok > lag:
+            red.append(f"{name}: Forgejo's main has not been brought to the gate for {mins(now - last_ok)} ({state})")
+    return red
+
+
+def verdict(now, lag, reconcile, drain, spool, path_state, path_since, mains=None):
+    """now: epoch seconds; lag: seconds; reconcile, drain: the status-<cmd>.json dicts ({} if none); spool: {name:
+    mtime}; path_state/path_since: gate-sync.path's ActiveState and when it entered it; mains: parse_mains'.
+    -> (green, text)."""
+    red = mains_red(now, lag, mains or {})
     last_ok = reconcile.get("last_ok")
     if last_ok is None:
         red.append("no reconcile has synced every repo yet")
@@ -118,9 +145,10 @@ def main(argv):
         else:
             print("usage: gate-sync-watch [--no-push] [--status-dir DIR] [--spool-dir DIR]", file=sys.stderr)
             return 2
-    conf = {}
+    conf, listed = {}, 0
     try:
         with open(CONF_FILE) as f:
+            listed = int(os.fstat(f.fileno()).st_mtime)
             for line in f:
                 line = line.split("#", 1)[0].strip()
                 if "=" in line:
@@ -128,6 +156,11 @@ def main(argv):
                     conf[k.strip()] = v.strip()
     except FileNotFoundError:
         pass
+    try:
+        with open(FORGE_MAIN_STATUS) as f:
+            mains_text = f.read()
+    except FileNotFoundError:
+        mains_text = ""
     now = time.time()
     spool = {}
     for e in os.scandir(spool_dir):
@@ -137,7 +170,8 @@ def main(argv):
                            "--timestamp=unix"], capture_output=True, text=True)
     state, since = parse_show(show.stdout)
     green, text = verdict(now, lag_seconds(conf), read_json(os.path.join(status_dir, "status-reconcile.json")),
-                          read_json(os.path.join(status_dir, "status-drain.json")), spool, state, since)
+                          read_json(os.path.join(status_dir, "status-drain.json")), spool, state, since,
+                          parse_mains(conf.get("FORGE_MAIN", ""), mains_text, listed))
     pushed = "off"
     pc = os.path.join(PUSH_DIR, "push.conf")
     if push and os.path.exists(pc):

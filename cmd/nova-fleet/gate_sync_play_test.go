@@ -116,7 +116,7 @@ func TestGateSyncConfIsShellWords(t *testing.T) {
 	expr := regexp.MustCompile(`\{\{[^}]*\}\}`)
 	assign := regexp.MustCompile(`^[A-Z_][A-Z0-9_]*=`)
 	for _, l := range strings.Split(gateSyncFile(t, "templates/gate-sync.conf.j2"), "\n") {
-		if strings.HasPrefix(l, "#") || strings.TrimSpace(l) == "" {
+		if strings.HasPrefix(l, "#") || strings.HasPrefix(l, "{%") || strings.TrimSpace(l) == "" {
 			continue
 		}
 		require.Regexp(t, assign, l, "only assignments in the site file")
@@ -129,4 +129,38 @@ func TestGateSyncConfIsShellWords(t *testing.T) {
 		}
 		assert.NotRegexp(t, `\s`, expr.ReplaceAllString(v, "X"), "%q: whitespace in an unquoted value", l)
 	}
+}
+
+// A site without pr_main has the site file, units and programs it had without the setting: every task that installs
+// something for it is conditional on the list, and the site file's lines are too.
+func TestGateSyncPullRequestMainIsOnlyForTheReposNamed(t *testing.T) {
+	t.Parallel()
+	conf := gateSyncFile(t, "templates/gate-sync.conf.j2")
+	_, tail, found := strings.Cut(conf, "{% if gate_sync.pr_main | default([]) | length > 0 %}\n")
+	require.True(t, found)
+	assert.Contains(t, tail, `FORGE_MAIN="{{ gate_sync.pr_main | join(' ') }}"`)
+	assert.True(t, strings.HasSuffix(tail, "{% endif %}\n"))
+	assert.Equal(t, 1, strings.Count(conf, "FORGE_MAIN="))
+
+	var tasks []map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(gateSyncFile(t, "tasks/main.yml")), &tasks))
+	index := func(name string) int {
+		for i, task := range tasks {
+			if n, _ := task["name"].(string); strings.HasPrefix(n, name) {
+				return i
+			}
+		}
+		require.Fail(t, "no task", name)
+		return -1
+	}
+	for _, name := range []string{"the pull request repos' copy of main", "where forge-main says", "forge-main's units", "forge-main's timer"} {
+		assert.Equal(t, "gate_sync_pr_main | length > 0", tasks[index(name)]["when"], name)
+	}
+	assert.Equal(t, "gate_sync_pr_main | length == 0", tasks[index("no pull request repo, no forge-main")]["when"])
+
+	siteFile := index("the site file")
+	assert.Less(t, index("a machine with pull request repos needs pr_main said"), siteFile, "a run without the setting stops before it writes")
+	assert.Less(t, index("a repo that leaves pr_main brings its last merges"), siteFile, "the sync force-pushes main once the site file lets it")
+	assert.Contains(t, unitSection(gateSyncFile(t, "templates/forge-main.conf.j2"), "Service"), "ExecStartPre=-+/usr/local/lib/gate-sync/forge-main",
+		"as root, and a failure does not stop the sync of the other repos")
 }

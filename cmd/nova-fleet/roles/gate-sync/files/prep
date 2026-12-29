@@ -1,12 +1,14 @@
 #!/bin/bash
 # gate-sync prep (root; ExecStartPre=+ of gate-sync-reconcile.service):
 #  1. every gate repo of the org gets hooks/post-receive -> /usr/local/lib/gate-sync/post-receive, unless it has its
-#     own post-receive (left intact, logged);
+#     own post-receive (left intact, logged); a repo FORGE_MAIN names gets hooks/update -> update-main-by-pr, and one
+#     it does not name loses that link;
 #  2. a gate repo with no Forgejo copy gets an empty private repo made in the org (a short-lived scoped admin token
 #     from the layer-1 kit's fjlib.sh, revoked at exit), which the sync then fills.
 set -euo pipefail
 . /etc/gate-sync.conf
 HOOK=/usr/local/lib/gate-sync/post-receive
+UPDATE=/usr/local/lib/gate-sync/update-main-by-pr
 missing=()
 for g in "$SRC_ROOT/$ORG"/*.git; do
   [ -L "$g" ] && continue
@@ -15,6 +17,15 @@ for g in "$SRC_ROOT/$ORG"/*.git; do
   elif [ -e "$h" ] || [ -L "$h" ]; then echo "prep: $(basename "$g") has its own post-receive; left intact, not synced on push"
   else ln -s "$HOOK" "$h" && chown -h git:git "$h" && echo "prep: hook installed in $(basename "$g")"; fi
   n=$(basename "$g")
+  u=$g/hooks/update
+  link=$(readlink "$u" || true)
+  case " ${FORGE_MAIN:-} " in
+    *" ${n%.git} "*)
+      if [ "$link" = "$UPDATE" ]; then :
+      elif [ -e "$u" ] || [ -L "$u" ]; then echo "prep: ERROR $n has its own update hook; left intact, so its main still takes pushes"
+      else ln -s "$UPDATE" "$u" && chown -h git:git "$u" && echo "prep: main of $n takes pull requests only"; fi ;;
+    *) if [ "$link" = "$UPDATE" ]; then rm "$u" && echo "prep: main of $n takes pushes"; fi ;;
+  esac
   [ -d "/srv/forgejo/repos/$ORG/$n" ] || missing+=("${n%.git}")
 done
 [ ${#missing[@]} -eq 0 ] && exit 0
