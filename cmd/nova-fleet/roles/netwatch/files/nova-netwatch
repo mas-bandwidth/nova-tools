@@ -21,9 +21,12 @@
 # Then, while the LAN misses: 2 renegotiate (ethtool -r), 3 link bounce, 4 driver reload, then the reboot. A tailnet
 # miss with the LAN working never touches the card: local, it goes from rung 1 to the reboot; remote, it raises the
 # alert and does nothing, so a coordination outage never reboots every machine at once. BACKOFF*r ticks after rung r.
-# Rungs 2 to 4 have no busy guard: they run only while the LAN is down, when a job on the machine has lost its
-# network anyway. The reboot never runs while a protected job runs (any file in $RUN/hold.d, or a process matching a
-# line of $ETC/busy-patterns).
+# While a protected job runs (any file in $RUN/hold.d, or a process matching a line of $ETC/busy-patterns), every
+# rung that drops a live connection is deferred and logged, and not counted as taken: 1 restart tailscaled,
+# 2 renegotiate, 3 link bounce, 4 driver reload, 5 reboot. Observation continues, and the misses stay. The backoff
+# after a rung that already ran still counts down if a job starts during it. Releasing the hold runs the owed rung
+# on the next tick, even if that deferral's wait has not finished. The remote alert and the budget halt are not
+# deferred: they break no connection.
 # The reboot budget: at most MAX_REBOOTS reboots in WINDOW seconds ($LIB/reboots, shared by the interfaces) and at
 # most MAX_REBOOTS in one outage. When the next reboot would pass either, the alert is raised and the watch halts:
 # nothing more until a healthy tick, or until a person removes the alert file, which resumes it.
@@ -200,15 +203,35 @@ busy() {
 }
 
 # ---- Step: a miss ----
+# isbusy is Step's b: a protected job is running this tick, including a tick that only counts a backoff down.
+if busy; then isbusy=1; fi
+# the next connection-breaking action. The remote alert and the budget halt are not: they break nothing.
+will_climb=0
+if [ "$rung" = 0 ] || { [ "$lan" = 0 ] && [ "$rung" -lt 4 ]; }; then will_climb=1; fi
+is_remote=0; [ "$lan" = 1 ] && [ "$tail" = remote ] && is_remote=1
+at_budget=0
+if [ "$reboots" -ge "$MAX_REBOOTS" ] || [ "$outage" -ge "$MAX_REBOOTS" ]; then at_budget=1; fi
+breaking=0
+if [ "$will_climb" = 1 ] || { [ "$is_remote" = 0 ] && [ "$at_budget" = 0 ]; }; then breaking=1; fi
+# defer_rung logs the owed rung and does not take it, so the same rung is still owed when the hold ends.
+defer_rung() {
+  local what=$1
+  busywaits=$((busywaits + 1)); [ "$busywaits" -gt "$BUSY_WAIT_LIMIT" ] && busywaits=$BUSY_WAIT_LIMIT
+  wait=$BUSY_BACKOFF
+  log "DEFER $what for a protected job ($busywaits/$BUSY_WAIT_LIMIT)" warning
+  [ "$busywaits" -ge "$BUSY_WAIT_LIMIT" ] && alert busy "deferred $BUSY_WAIT_LIMIT times for a protected job"
+}
 if [ "$halted" = 1 ]; then
   :
 elif [ "$misses" -lt "$THRESHOLD" ]; then
   misses=$((misses + 1))
   [ "$misses" -eq "$THRESHOLD" ] && log "MISS threshold reached lan=$lan gw=${gw:-none} rx=$rx tailnet=$tail${why:+ ($why)}" warning
-elif [ "$wait" -gt 0 ]; then
+elif [ "$wait" -gt 0 ] && { [ "$isbusy" = 1 ] || [ "$busywaits" = 0 ]; }; then
   wait=$((wait - 1))
-elif [ "$rung" = 0 ] || { [ "$lan" = 0 ] && [ "$rung" -lt 4 ]; }; then
-  rung=$((rung + 1)); wait=$((BACKOFF * rung))
+elif [ "$breaking" = 1 ] && [ "$isbusy" = 1 ]; then
+  if [ "$will_climb" = 1 ]; then defer_rung "rung $((rung + 1))"; else defer_rung reboot; fi
+elif [ "$will_climb" = 1 ]; then
+  rung=$((rung + 1)); wait=$((BACKOFF * rung)); busywaits=0
   drv=$(basename "$(readlink -f "$SYS/$IF/device/driver" 2>/dev/null)")
   case $rung in
     1) if [ "$istailnet" = 0 ]; then log "RUNG 1 restart tailscaled: not the tailnet's interface, nothing to do"
@@ -217,16 +240,11 @@ elif [ "$rung" = 0 ] || { [ "$lan" = 0 ] && [ "$rung" -lt 4 ]; }; then
     3) log "RUNG 3 link bounce" warning; act ip link set "$IF" down; sleep 2; act ip link set "$IF" up ;;
     4) log "RUNG 4 driver reload $drv" warning; [ -n "$drv" ] && { act modprobe -r "$drv"; sleep 2; act modprobe "$drv"; } ;;
   esac
-elif [ "$lan" = 1 ] && [ "$tail" = remote ]; then
+elif [ "$is_remote" = 1 ]; then
   alert remote "the tailnet is down and the fault is not this machine's ($why); nothing to do here"
-elif [ "$reboots" -ge "$MAX_REBOOTS" ] || [ "$outage" -ge "$MAX_REBOOTS" ]; then
+elif [ "$at_budget" = 1 ]; then
   halted=1
   alert halt "reboot budget spent ($reboots in ${WINDOW}s, $outage in this outage, at most $MAX_REBOOTS); halted until the network is back or this file is removed"
-elif busy; then
-  isbusy=1
-  busywaits=$((busywaits + 1)); [ "$busywaits" -gt "$BUSY_WAIT_LIMIT" ] && busywaits=$BUSY_WAIT_LIMIT
-  wait=$BUSY_BACKOFF; log "DEFER reboot for a protected job ($busywaits/$BUSY_WAIT_LIMIT)" warning
-  [ "$busywaits" -ge "$BUSY_WAIT_LIMIT" ] && alert busy "reboot deferred $BUSY_WAIT_LIMIT times for a protected job"
 else
   now >> "$REB"; misses=0; rung=0; wait=0; busywaits=0; outage=$((outage + 1)); reboots=$(reboots_in_window); save
   log "RUNG 5 reboot ($reboots/$MAX_REBOOTS in window, $outage/$MAX_REBOOTS in this outage; lan=$lan tailnet=$tail${why:+ ($why)})" crit

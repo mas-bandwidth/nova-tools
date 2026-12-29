@@ -10,9 +10,13 @@
 (* Threshold consecutive misses, waiting Backoff(r) ticks after rung r:                                       *)
 (*   1 restart tailscaled, for any miss                                                                      *)
 (*   2 renegotiate   3 link bounce   4 driver reload: only while the LAN misses                               *)
-(*   5 reboot, after rung 4 for a LAN miss, or after rung 1 for a local tailnet miss; never while a protected *)
-(*     job runs, never for a remote tailnet miss (that is only the alert: a coordination outage must not      *)
-(*     reboot every machine at once).                                                                         *)
+(*   5 reboot, after rung 4 for a LAN miss, or after rung 1 for a local tailnet miss; never for a remote      *)
+(*     tailnet miss (that is only the alert: a coordination outage must not reboot every machine at once).    *)
+(* While a protected job runs and GuardLinks, none of rungs 1 to 5 is taken: the rung stays where it is (so   *)
+(* the same one is still owed), the deferral is counted, and the alert follows BusyWaitLimit deferrals.      *)
+(* Releasing the job runs that rung on the next tick, even during the deferral's wait. A backoff after a     *)
+(* rung already taken still counts down if a job starts during it. GuardBusy is the older guard, covering    *)
+(* only the reboot, used when GuardLinks is FALSE.                                                            *)
 (* The reboot budget: at most MaxReboots reboots counted in the window (reboots; a reboot leaves the window   *)
 (* after its age, the Age step), and at most MaxReboots in one outage (outage, kept across reboots, reset by  *)
 (* a healthy tick). When the next reboot would pass either, the watch raises the alert and halts: no rung and *)
@@ -36,7 +40,8 @@
 (* each may clear by itself; protected jobs start and stop (when BusyJobs); reboots age out of the window.    *)
 (* None of these is fair. The watch's Tick is weakly fair (a systemd timer).                                  *)
 (*                                                                                                            *)
-(* Reversed witnesses: GuardBusy FALSE, AlertOnBusy FALSE, RestartTailscaled FALSE, TailLikeLan TRUE (the      *)
+(* Reversed witnesses: GuardLinks FALSE (rungs 1 to 4 still run while a protected job does; the reboot stays *)
+(* under GuardBusy), GuardBusy FALSE, AlertOnBusy FALSE, RestartTailscaled FALSE, TailLikeLan TRUE (the       *)
 (* tailnet miss climbs the card's rungs and reboots like a LAN miss), Latch FALSE (the budget counts only the  *)
 (* window and is tried again after it, so a fault that never clears reboots the machine forever), OldClassify  *)
 (* TRUE (silent peers with the own node online taken as local: a relay outage reboots every machine), AnyReply *)
@@ -46,12 +51,12 @@ EXTENDS Naturals
 
 CONSTANTS Threshold, BackoffStep, BusyBackoff, MaxFaults, MaxReboots, BusyWaitLimit,
           Depths, TailDepths, RemoteFaults, BusyJobs,
-          GuardBusy, AlertOnBusy, RestartTailscaled, TailLikeLan, Latch, OldClassify, AnyReply
+          GuardBusy, GuardLinks, AlertOnBusy, RestartTailscaled, TailLikeLan, Latch, OldClassify, AnyReply
 
 ASSUME Threshold \in Nat \ {0} /\ BackoffStep \in Nat \ {0} /\ BusyBackoff \in Nat \ {0}
 ASSUME MaxFaults \in Nat /\ MaxReboots \in Nat /\ BusyWaitLimit \in Nat \ {0}
 ASSUME Depths \subseteq 2..6 /\ TailDepths \subseteq {1, 5, 6}
-ASSUME \A c \in {RemoteFaults, BusyJobs, GuardBusy, AlertOnBusy, RestartTailscaled, TailLikeLan, Latch, OldClassify, AnyReply} : c \in BOOLEAN
+ASSUME \A c \in {RemoteFaults, BusyJobs, GuardBusy, GuardLinks, AlertOnBusy, RestartTailscaled, TailLikeLan, Latch, OldClassify, AnyReply} : c \in BOOLEAN
 
 Rungs == 4               \* the rungs before the reboot
 RebootRung == Rungs + 1
@@ -129,26 +134,37 @@ TypeOK ==
 \* (tail: "ok", "skip" when not read, "local" or "remote") and whether a protected job runs (b). Each IF branch
 \* is one branch of the script.
 Step(s, lan, tail, b) ==
-    IF lan /\ tail \in {"ok", "skip"}
-    THEN [s EXCEPT !.misses = 0, !.rung = 0, !.wait = 0, !.busyWaits = 0, !.outage = 0,
-                   !.alerted = FALSE, !.halted = FALSE]
-    ELSE IF s.halted
-    THEN s
-    ELSE IF s.misses < Threshold
-    THEN [s EXCEPT !.misses = s.misses + 1]
-    ELSE IF s.wait > 0
-    THEN [s EXCEPT !.wait = s.wait - 1]
-    ELSE IF s.rung = 0 \/ ((~lan \/ TailLikeLan) /\ s.rung < Rungs)
-    THEN [s EXCEPT !.rung = s.rung + 1, !.wait = Backoff(s.rung + 1)]
-    ELSE IF lan /\ tail = "remote" /\ ~TailLikeLan
-    THEN [s EXCEPT !.alerted = TRUE]
-    ELSE IF s.reboots >= MaxReboots \/ (Latch /\ s.outage >= MaxReboots)
-    THEN [s EXCEPT !.alerted = TRUE, !.halted = Latch]
-    ELSE IF b /\ GuardBusy
-    THEN [s EXCEPT !.busyWaits = Min(s.busyWaits + 1, BusyWaitLimit), !.wait = BusyBackoff,
-                   !.alerted = s.alerted \/ (AlertOnBusy /\ s.busyWaits + 1 >= BusyWaitLimit)]
-    ELSE [s EXCEPT !.misses = 0, !.rung = 0, !.wait = 0, !.busyWaits = 0,   \* the reboot: volatile state is lost,
-                   !.reboots = s.reboots + 1, !.outage = s.outage + 1]     \* the counts and the alert persist
+    LET climb == s.rung = 0 \/ ((~lan \/ TailLikeLan) /\ s.rung < Rungs)
+        remote == lan /\ tail = "remote" /\ ~TailLikeLan
+        budget == s.reboots >= MaxReboots \/ (Latch /\ s.outage >= MaxReboots)
+        \* a climb or the reboot. The remote alert and the budget halt break no connection.
+        breaking == climb \/ (~remote /\ ~budget)
+        deferred == [s EXCEPT !.busyWaits = Min(s.busyWaits + 1, BusyWaitLimit), !.wait = BusyBackoff,
+                              !.alerted = s.alerted \/ (AlertOnBusy /\ s.busyWaits + 1 >= BusyWaitLimit)]
+    IN IF lan /\ tail \in {"ok", "skip"}
+       THEN [s EXCEPT !.misses = 0, !.rung = 0, !.wait = 0, !.busyWaits = 0, !.outage = 0,
+                      !.alerted = FALSE, !.halted = FALSE]
+       ELSE IF s.halted
+       THEN s
+       ELSE IF s.misses < Threshold
+       THEN [s EXCEPT !.misses = s.misses + 1]
+       \* a backoff after a rung already taken (busyWaits = 0) counts down even if a job has started.
+       \* a deferral's wait does not, once the job is gone: the owed rung runs on this tick.
+       ELSE IF s.wait > 0 /\ (~GuardLinks \/ b \/ s.busyWaits = 0)
+       THEN [s EXCEPT !.wait = s.wait - 1]
+       ELSE IF breaking /\ b /\ GuardLinks
+       THEN deferred
+       ELSE IF climb
+       THEN [s EXCEPT !.rung = s.rung + 1, !.wait = Backoff(s.rung + 1), !.busyWaits = 0]
+       ELSE IF remote
+       THEN [s EXCEPT !.alerted = TRUE]
+       ELSE IF budget
+       THEN [s EXCEPT !.alerted = TRUE, !.halted = Latch]
+       \* GuardLinks FALSE: rungs 1 to 4 already ran above, and only the reboot still consults GuardBusy.
+       ELSE IF b /\ GuardBusy
+       THEN deferred
+       ELSE [s EXCEPT !.misses = 0, !.rung = 0, !.wait = 0, !.busyWaits = 0,   \* the reboot: volatile state is lost,
+                      !.reboots = s.reboots + 1, !.outage = s.outage + 1]     \* the counts and the alert persist
 
 \* What the rung r taken (RebootRung for the reboot) does to each fault.
 LanClears(r) == r >= depth
@@ -220,6 +236,9 @@ RebootsBounded == w.reboots <= MaxReboots
 \* a fault that never clears costs at most MaxReboots reboots: no slow reboot loop as reboots age out
 OutageRebootsBounded == w.outage <= MaxReboots
 
+\* never climbs a rung or reboots while a protected job runs (GuardLinks). Implies NoRebootWhileBusy.
+NoBreakWhileBusy == [][(w'.rung = w.rung + 1 \/ w'.reboots > w.reboots) => ~busy]_vars
+
 \* never reboots while a protected job runs
 NoRebootWhileBusy == [][w'.reboots > w.reboots => ~busy]_vars
 
@@ -235,9 +254,12 @@ NothingWhileHalted == [][w.halted => (w'.reboots <= w.reboots /\ w'.rung \in {0,
 \* the ladder climbs one rung at a time, or starts over (a healthy tick or a reboot)
 LadderInOrder == [][w'.rung \in {0, w.rung, w.rung + 1}]_vars
 
-\* a rung or a reboot only after Threshold misses and the backoff has run out, and never while both signals are up
+\* a rung or a reboot only after Threshold misses, and never while both signals are up. The backoff has run
+\* out, except a busy deferral released early: that owed rung runs even if its deferral wait has not.
 BackoffHonoured ==
-    [][(w'.rung = w.rung + 1 \/ w'.reboots > w.reboots) => (Down /\ w.misses >= Threshold /\ w.wait = 0)]_vars
+    [][(w'.rung = w.rung + 1 \/ w'.reboots > w.reboots) =>
+        /\ Down /\ w.misses >= Threshold
+        /\ (w.wait = 0 \/ (GuardLinks /\ w.busyWaits > 0 /\ ~busy))]_vars
 
 \* ---- liveness ----
 \* every outage, of the LAN or the tailnet, ends in recovery or an alert
