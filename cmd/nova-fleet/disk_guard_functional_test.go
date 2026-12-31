@@ -308,8 +308,14 @@ func TestFunctionalDiskGuardRunnersKeepWhatAUnitNames(t *testing.T) {
 	c := filepath.Join(r.home, ".cache")
 	put(t, filepath.Join(r.units, "github-runner-other.service"), "[Service]\nUser="+r.login+"\nWorkingDirectory="+r.dir+
 		"\nReadWritePaths="+c+"/named "+c+"/parent/moo\nBindPaths="+c+"/bound:/srv/x\nReadOnlyPaths=-"+c+"/optional\n")
+	// a unit may write the home by another way in, or a slash twice: the folder is the same
+	way := filepath.Join(t.TempDir(), "home")
+	require.NoError(t, os.Symlink(r.home, way))
+	put(t, filepath.Join(c, "by-link/x"), "x")
+	put(t, filepath.Join(c, "slashes/x"), "x")
+	put(t, filepath.Join(r.units, "github-runner-third.service"), "[Service]\nReadWritePaths="+way+"/.cache/by-link "+c+"//slashes/\n")
 	out := runGuard(t, r.env(ahead(15*24*time.Hour))...)
-	for _, p := range []string{"named/x", "parent/moo/x", "bound/x", "optional/x"} {
+	for _, p := range []string{"named/x", "parent/moo/x", "bound/x", "optional/x", "by-link/x", "slashes/x"} {
 		assert.True(t, exists(filepath.Join(c, p)), "%s went: %s", p, out)
 	}
 	assert.False(t, exists(filepath.Join(c, "named-not")), "a name that only begins alike is no reason to stay: %s", out)

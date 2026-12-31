@@ -748,7 +748,8 @@
   ansible.builtin.debug:
     msg: >-
       TMP-SWEEP {{ inventory_hostname }} {{ health_tmp_fstype.stdout }}:
-      {{ health_tmp_swept.results | default([]) | map(attribute='stdout') | map('regex_findall', '(?m)^CLEAN-DONE.*$') | map('join', '') | join('; ') }}
+      {{ health_tmp_swept.results | default([]) | selectattr('stdout', 'defined') | map(attribute='stdout') | map('regex_findall', '(?m)^CLEAN-DONE.*$') | map('join', '') | join('; ')
+         if '/tmp' in nova_health_disk_clean_dirs else '/tmp not swept (nova_health_disk_clean_dirs)' }}
       | {{ health_swap.stdout | default('swap not touched') }}
   when: nova_health_disk_clean | bool and health_tmp_fstype.stdout | default('') == 'tmpfs' and not ansible_check_mode
 

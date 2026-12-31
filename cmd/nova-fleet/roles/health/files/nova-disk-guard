@@ -102,10 +102,12 @@ IFS=: read -r -a never_owners <<< "${DISK_GUARD_NEVER_OWNERS:-}"
 never_owner() { [ -n "$1" ] && matches "$1" "${never_owners[@]}"; }
 # unit_names PATH: some unit in DISK_GUARD_UNITS names PATH, or something under it, in a path setting. systemd wants it there
 # when the unit starts: gone, the unit fails at step NAMESPACE (amd-3's nine runners, 2026-12-31), so its age is no reason.
+# Both sides are compared as real paths: a unit may name the home by a link, or write a slash twice.
 unit_paths=
 unit_names() {
   [ -n "$unit_paths" ] || unit_paths=$(sed -n -E 's/^(ReadWritePaths|ReadOnlyPaths|InaccessiblePaths|ExecPaths|NoExecPaths|BindPaths|BindReadOnlyPaths)=//p' \
-    "$UNITS"/*.service "$UNITS"/*.service.d/*.conf 2>/dev/null | tr -d '"' | tr ' ' '\n' | sed -E 's/^[-+]+//; s/:.*//' | sort -u; echo .)
+    "$UNITS"/*.service "$UNITS"/*.service.d/*.conf 2>/dev/null | tr -d '"' | tr ' ' '\n' | sed -E 's/^[-+]+//; s/:.*//' | grep '^/' | sort -u |
+    tr '\n' '\0' | xargs -0 -r realpath -m -- ; echo .)
   E=$1 awk '$0 == ENVIRON["E"] || index($0, ENVIRON["E"] "/") == 1 {found = 1; exit} END {exit !found}' <<< "$unit_paths"
 }
 refused() { # never /, a top-level directory but /tmp, /opt/nova (nova-sshd runs from there) or a system directory
