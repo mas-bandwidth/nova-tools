@@ -394,11 +394,14 @@
     # The same fleet config, as root into the AI's home: User the AI on every machine and ForwardAgent yes to fleet
     # machines only, so the AI's ssh from here to any fleet machine logs in to its own login there with the key its agent
     # carried in, hop after hop; the key itself is on no machine. Its ~/.ssh/config is the play's: one Include line. The
+    # machine's own login is never one of them, member of the group or not (vision's is, for a shared repository): its
+    # config above keeps its other lines, and the one-line config here took them away, the git cache's Include with
+    # them (2026-12-31: vision's benches built from a mirror that stood still for two and a half hours). The
     # post-quantum types are those the ssh first on a login's PATH knows (/usr/local/bin/ssh where openssh.yml linked
     # it): an AI's login runs that ssh, never the distro's /usr/bin/ssh, which refuses a config naming a type it lacks.
     - name: the AIs' logins on this machine
       ansible.builtin.shell: |
-        getent group {{ nova_ai_logins_group | quote }} | cut -d: -f4 | tr ',' '\n' | grep . || true
+        getent group {{ nova_ai_logins_group | quote }} | cut -d: -f4 | tr ',' '\n' | grep . | grep -vx "$(id -un)" || true
         for c in /usr/local/bin/ssh /usr/bin/ssh; do [ -x "$c" ] && { echo "CLIENT $c"; "$c" -Q key | sed 's/^/KEY /'; break; }; done
       register: ssh_names_ai_read
       changed_when: false

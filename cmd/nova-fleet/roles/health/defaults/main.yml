@@ -138,6 +138,8 @@ nova_health_sites_keep_newest: 2
 # container's children are judged one by one and the container stays. The NEVER globs are never touched: toolchains, runners,
 # services and anything named for another person. Empty names turn it off.
 nova_health_disk_clean_work: true
+# held on these: their homes hold work nobody has sorted yet (2026-12-31: 84 clones would have gone in the first hour)
+nova_health_disk_clean_work_hold_hosts: [hetzner-2, hetzner-3]
 nova_health_disk_clean_work_age_min: 360
 nova_health_disk_clean_work_names: ["rowan-*", "bench-rowan*", "bench-*", "w", "w[0-9]*", "w-*", "wr-*", "work*", "fix*", "green-*", "fg*", "c-*", "sch*", "r[0-9]*", "rr", "scratch-*", "dead-bytes-*", "read-*", "rev[0-9]*", "specgap-*", "absent-rows", "silent-scripts-*", "svm*", "f[0-9]*"]
 nova_health_disk_clean_work_containers: [work, w, rowan-card, rowan-jobs, rowan-bench, rowan-work, rowan-scratch, bench, bench-rowan, scratch]
