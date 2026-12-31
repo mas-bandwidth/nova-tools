@@ -24,5 +24,6 @@ func TestHealthRunnerCleansLookupIsRootsAndNeedsNoDirectory(t *testing.T) {
 	task, _, _ = strings.Cut(task, "\n\n")
 	assert.Contains(t, task, "\n  become: true", "a runner's home is closed to the fleet login")
 	assert.Contains(t, task, `echo "$u $h $t"`)
+	assert.Contains(t, task, `[ -n "$h" ] || continue`, "a unit naming a login that is gone would clean /.cache")
 	assert.NotContains(t, task, `[ -d "$t" ]`, "a login is cleaned whether or not its TMPDIR is there: nova-disk-clean skips a missing one")
 }

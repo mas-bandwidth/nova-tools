@@ -429,7 +429,7 @@
       [ -f "$f" ] || continue
       u=$(sed -n 's/^User=//p' "$f"); t=$(sed -n 's/^Environment=TMPDIR=//p' "$f")
       [ -n "$u" ] && [ -n "$t" ] || continue
-      h=$(getent passwd "$u" | cut -d: -f6)
+      h=$(getent passwd "$u" | cut -d: -f6); [ -n "$h" ] || continue   # a login that is gone has no home to clean
       # each runner has its own job temp (<runner dir>/_work/_temp, bound at /srv/runner-tmp), emptied by the runner after each
       # job; the clean refuses any _work dir, so the old login-wide runner-tmp stays named until nothing is left in it
       case $t in */_work/*|/srv/runner-tmp) t=$h/.cache/runner-tmp ;; esac
