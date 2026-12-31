@@ -422,7 +422,7 @@
   when: nova_health_disk_clean | bool
 
 # github-runners.yml writes a runner's login and TMPDIR into its unit; its jobs' leftovers land there, not in /tmp. One
-# line per runner: login, its home, TMPDIR.
+# line per runner: login, its home, TMPDIR, there or not (nova-disk-clean skips a missing one; the login's Go cache still counts).
 - name: the runners' logins and TMPDIRs
   ansible.builtin.shell: |
     for f in /etc/systemd/system/github-runner-*.service; do
@@ -433,9 +433,9 @@
       # each runner has its own job temp (<runner dir>/_work/_temp, bound at /srv/runner-tmp), emptied by the runner after each
       # job; the clean refuses any _work dir, so the old login-wide runner-tmp stays named until nothing is left in it
       case $t in */_work/*|/srv/runner-tmp) t=$h/.cache/runner-tmp ;; esac
-      [ -d "$t" ] || continue
       echo "$u $h $t"
     done | sort -u
+  become: true   # a runner's home is 0750: the fleet login cannot look into it
   register: health_runner_tmp
   changed_when: false
   check_mode: false
