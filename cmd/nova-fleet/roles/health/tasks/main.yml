@@ -463,7 +463,7 @@
 - name: the cleans' units and timers
   vars:
     clean_dirs: "{{ item.0.dirs | unique | join(':') }}"
-    health_clean_work_env: "{{ ('Environment=\"DISK_CLEAN_WORK_HOME=' ~ nova_home ~ '\"\nEnvironment=DISK_CLEAN_WORK_AGE_MIN=' ~ nova_health_disk_clean_work_age_min ~ '\nEnvironment=\"DISK_CLEAN_WORK_NAMES=' ~ (nova_health_disk_clean_work_names | join(':')) ~ '\"\nEnvironment=\"DISK_CLEAN_WORK_CONTAINERS=' ~ (nova_health_disk_clean_work_containers | join(':')) ~ '\"\nEnvironment=\"DISK_CLEAN_WORK_NEVER=' ~ (nova_health_disk_clean_work_never | join(':')) ~ '\"') if (nova_health_disk_clean_work | bool and item.0.unit == 'nova-disk-clean') else '# work clean: not for this login' }}"
+    health_clean_work_env: "{{ ('Environment=\"DISK_CLEAN_WORK_HOME=' ~ nova_home ~ '\"\nEnvironment=DISK_CLEAN_WORK_AGE_MIN=' ~ nova_health_disk_clean_work_age_min ~ '\nEnvironment=\"DISK_CLEAN_WORK_NAMES=' ~ (nova_health_disk_clean_work_names | join(':')) ~ '\"\nEnvironment=\"DISK_CLEAN_WORK_CONTAINERS=' ~ (nova_health_disk_clean_work_containers | join(':')) ~ '\"\nEnvironment=\"DISK_CLEAN_WORK_NEVER=' ~ (nova_health_disk_clean_work_never | join(':')) ~ '\"') if (nova_health_disk_clean_work | bool and inventory_hostname not in nova_health_disk_clean_work_hold_hosts and item.0.unit == 'nova-disk-clean') else '# work clean: not for this login' }}"
     health_clean_service: |
       # managed by Ansible (fleet/health.yml)
       [Unit]
@@ -720,7 +720,7 @@
   loop: "{{ health_cleans | default([]) }}"
   loop_control: { label: "{{ item.user }}" }
   changed_when: "health_tmp_swept.results | default([]) | map(attribute='stdout') | join('\n') is search('(^|\\n)CLEAN /tmp')"
-  when: nova_health_disk_clean | bool and health_tmp_fstype.stdout | default('') == 'tmpfs' and not ansible_check_mode
+  when: nova_health_disk_clean | bool and health_tmp_fstype.stdout | default('') == 'tmpfs' and '/tmp' in nova_health_disk_clean_dirs and not ansible_check_mode
 
 # The swap, recycled (swapoff -a, swapon -a) only when it is over 50% used and the memory available is at least one and a
 # half times what it holds, so taking it back cannot start the OOM killer; otherwise it is left and the line says why. A

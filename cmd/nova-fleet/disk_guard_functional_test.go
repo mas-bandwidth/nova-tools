@@ -296,6 +296,26 @@ func TestFunctionalDiskGuardRunnersAgeAnIdleRunnersTrees(t *testing.T) {
 	assert.True(t, exists(filepath.Join(r.dir, "bin/x")), "the runner itself was touched")
 }
 
+// A cache folder a unit names must be there when the unit starts, or the unit fails at step NAMESPACE (amd-3, 2026-12-31:
+// eight went, and none of its nine runners started again). It stays however old, whole when a folder under it is named.
+func TestFunctionalDiskGuardRunnersKeepWhatAUnitNames(t *testing.T) {
+	t.Parallel()
+	guardLinux(t)
+	r := newRunnerRig(t)
+	for _, p := range []string{".cache/named/x", ".cache/parent/moo/x", ".cache/bound/x", ".cache/optional/x", ".cache/named-not/x"} {
+		put(t, filepath.Join(r.home, p), "x")
+	}
+	c := filepath.Join(r.home, ".cache")
+	put(t, filepath.Join(r.units, "github-runner-other.service"), "[Service]\nUser="+r.login+"\nWorkingDirectory="+r.dir+
+		"\nReadWritePaths="+c+"/named "+c+"/parent/moo\nBindPaths="+c+"/bound:/srv/x\nReadOnlyPaths=-"+c+"/optional\n")
+	out := runGuard(t, r.env(ahead(15*24*time.Hour))...)
+	for _, p := range []string{"named/x", "parent/moo/x", "bound/x", "optional/x"} {
+		assert.True(t, exists(filepath.Join(c, p)), "%s went: %s", p, out)
+	}
+	assert.False(t, exists(filepath.Join(c, "named-not")), "a name that only begins alike is no reason to stay: %s", out)
+	assert.False(t, exists(filepath.Join(c, "vg-android")), out)
+}
+
 // A runner's sandbox binds its own _work/_tmp as /tmp (runner.service.j2): that bind source is held, but it never makes
 // the runner busy, or no runner would ever be judged idle. /proc is a stand-in (DISK_GUARD_PROC) with the runner's
 // namespace and nothing else.

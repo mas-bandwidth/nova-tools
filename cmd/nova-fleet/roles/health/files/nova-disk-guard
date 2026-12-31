@@ -19,7 +19,8 @@
 #            (_work/<name>/<build>/<child>) unchanged DISK_GUARD_BUILD_AGE_MIN; _work/_tool/* and _work/_actions/*
 #            unchanged DISK_GUARD_CACHE_AGE_MIN; a _diag file unchanged DISK_GUARD_DIAG_AGE_MIN. A runner login of its own
 #            (not DISK_GUARD_FLEET_LOGIN), while none of its runners runs a job: <home>/.cache/* and <home>/.rust-homes/*
-#            (but a live runner's own) unchanged DISK_GUARD_CACHE_AGE_MIN. Forgejo runners are not judged here.
+#            (but a live runner's own) unchanged DISK_GUARD_CACHE_AGE_MIN; a .cache entry a unit there names as a path
+#            (ReadWritePaths=, BindPaths= and the like), or that holds one, stays. Forgejo runners are not judged here.
 #   alert    each of DISK_GUARD_MOUNTS (colon-separated; / and /tmp) at or over DISK_GUARD_WARN_PCT used: one DISK-TOP line
 #            (priority warning) naming the DISK_GUARD_TOP largest directories under it and their owners (du -x to depth 3
 #            under /, 1 under any other mount, cut at DISK_GUARD_DU_TIMEOUT seconds), kept in DISK_GUARD_STATE/top for the
@@ -99,6 +100,14 @@ matches() { local n=$1 p; shift; for p in "$@"; do [ -n "$p" ] && [[ $n == $p ]]
 # a login whose files no guard touches (DISK_GUARD_NEVER_OWNERS, colon-separated: the person's own login, glenn)
 IFS=: read -r -a never_owners <<< "${DISK_GUARD_NEVER_OWNERS:-}"
 never_owner() { [ -n "$1" ] && matches "$1" "${never_owners[@]}"; }
+# unit_names PATH: some unit in DISK_GUARD_UNITS names PATH, or something under it, in a path setting. systemd wants it there
+# when the unit starts: gone, the unit fails at step NAMESPACE (amd-3's nine runners, 2026-12-31), so its age is no reason.
+unit_paths=
+unit_names() {
+  [ -n "$unit_paths" ] || unit_paths=$(sed -n -E 's/^(ReadWritePaths|ReadOnlyPaths|InaccessiblePaths|ExecPaths|NoExecPaths|BindPaths|BindReadOnlyPaths)=//p' \
+    "$UNITS"/*.service "$UNITS"/*.service.d/*.conf 2>/dev/null | tr -d '"' | tr ' ' '\n' | sed -E 's/^[-+]+//; s/:.*//' | sort -u; echo .)
+  E=$1 awk '$0 == ENVIRON["E"] || index($0, ENVIRON["E"] "/") == 1 {found = 1; exit} END {exit !found}' <<< "$unit_paths"
+}
 refused() { # never /, a top-level directory but /tmp, /opt/nova (nova-sshd runs from there) or a system directory
   local r
   r=$(realpath -m "$1" 2>/dev/null) || r=$1
@@ -319,6 +328,7 @@ if [[ $DO == *" runners "* ]]; then
     fresh
     if any_busy; then say "KEEP-BUSY $h: a job of $u runs"; continue; fi
     while IFS= read -r -d '' e; do
+      unit_names "$e" && continue
       remove_old "$e" "$ccut" "login cache unchanged ${DISK_GUARD_CACHE_AGE_MIN:-20160}m"
     done < <(find "$h/.cache" -xdev -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
     while IFS= read -r -d '' e; do
