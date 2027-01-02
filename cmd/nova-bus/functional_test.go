@@ -559,3 +559,87 @@ func TestFunctionalPoisonedEntryIsDropped(t *testing.T) {
 	require.NoError(t, err, string(out))
 	assert.Regexp(t, `^DROPPED OK count=2 since=\S+\n\d+-\d+\tbeta\t`+poison+`\tinvalid=re\t[^\t]*\tre is not a message id of at most 64 bytes\trowan\n\d+-\d+\tbeta\t`+latin1+`\tinvalid=subject\t[^\t]*\tthe subject is not UTF-8 text\trowan\n$`, string(out))
 }
+
+// TestFunctionalServiceReadsThePasswordAtStart installs a unit with the real
+// program against a stand-in systemctl that runs the unit's ExecStart as a
+// shell would: the hook logs in with the password --password-from supplies,
+// and the unit file does not hold it.
+func TestFunctionalServiceReadsThePasswordAtStart(t *testing.T) {
+	t.Parallel()
+	addr := startRedis(t, "--user", "bus", "on", ">functional-secret", "~bus:*", "+@stream", "+@string", "+@keyspace", "+@transaction", "+eval", "+evalsha", "+@connection", "-@dangerous", "--user", "default", "off")
+	bin, dir := buildBus(t), t.TempDir()
+	home, tools := filepath.Join(dir, "home"), filepath.Join(dir, "tools")
+	require.NoError(t, os.MkdirAll(home, 0o700))
+	require.NoError(t, os.MkdirAll(tools, 0o700))
+	script := func(name, text string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(tools, name), []byte("#!/bin/sh\n"+text), 0o700))
+	}
+	script("store", `[ "$1" = exec ] && [ "$2" = -- ] || exit 9
+shift 2
+NOVA_BUS_PASSWORD=functional-secret exec "$@"
+`)
+	script("run-unit", `unset NOVA_BUS_PASSWORD
+exec "$@"
+`)
+	s, _ := serviceSys(t, "linux", &mgr{})
+	s.home, s.exe, s.shell = home, bin, realShell
+	u := unitFor(s, "beta")
+	var hook *exec.Cmd
+	s.exec = func(_ context.Context, _ []string, _ string, args ...string) ([]byte, error) {
+		if args[1] != "restart" {
+			return nil, nil
+		}
+		b, err := os.ReadFile(u.path)
+		require.NoError(t, err)
+		var words []string
+		env := []string{"HOME=" + home}
+		for _, l := range strings.Split(string(b), "\n") {
+			if e, ok := strings.CutPrefix(l, "ExecStart="); ok {
+				for _, w := range strings.Split(strings.Trim(e, `"`), `" "`) {
+					words = append(words, strings.NewReplacer(`\"`, `"`, "$$", "$", `\\`, `\`).Replace(w))
+				}
+			} else if e, ok := strings.CutPrefix(l, "Environment="); ok {
+				env = append(env, strings.Trim(e, `"`))
+			}
+		}
+		log, err := os.OpenFile(u.log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		require.NoError(t, err)
+		hook = exec.Command(filepath.Join(tools, "run-unit"), words...)
+		hook.Env, hook.Stdout, hook.Stderr = env, log, log
+		err = hook.Start()
+		_ = log.Close() // the child has its own
+		return nil, err
+	}
+	env := map[string]string{"NOVA_BUS_REDIS": addr, "NOVA_BUS_USER": "bus", "NOVA_BUS_PASSWORD": "functional-secret", "PATH": tools + ":" + os.Getenv("PATH")}
+	var out, errOut strings.Builder
+	code := run(context.Background(), []string{"hook", "--as", "beta", "--exec", "true", "--service", "--password-from", "store exec --"},
+		func(k string) string { return env[k] }, strings.NewReader(""), &out, &errOut, dialRedis, realClock{}, s)
+	require.NotNil(t, hook, errOut.String())
+	t.Cleanup(func() { _ = hook.Process.Kill(); _ = hook.Wait() }) // ignored: the hook is ours and disposable
+	log, _ := os.ReadFile(u.log)                                   // ignored: absent, the code below says so
+	require.Equal(t, 0, code, errOut.String()+string(log))
+	assert.Contains(t, out.String(), "HOOK SERVICE OK name=beta ")
+	b, err := os.ReadFile(u.path)
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), "functional-secret")
+}
+
+// TestFunctionalCompressedRolloutIsUnpacked reads a rollout the real zstd
+// compressed.
+func TestFunctionalCompressedRolloutIsUnpacked(t *testing.T) {
+	t.Parallel()
+	bin, err := exec.LookPath("zstd")
+	if err != nil {
+		t.Skip("zstd not on PATH")
+	}
+	c, _, f, rollout := codexSetup(t, rolloutMeta+rolloutTurn+rolloutComplete, time.Minute)
+	c.s.exec, c.s.look = realExec, exec.LookPath
+	out, err := exec.Command(bin, "-q", "--rm", rollout).CombinedOutput()
+	require.NoError(t, err, string(out))
+	then := f.clock.Add(-time.Minute)
+	require.NoError(t, os.Chtimes(rollout+".zst", then, then))
+	size, why := c.busy()
+	assert.Empty(t, why)
+	assert.Equal(t, int64(len(rolloutMeta+rolloutTurn+rolloutComplete)), size)
+}

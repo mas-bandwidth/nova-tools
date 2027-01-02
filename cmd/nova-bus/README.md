@@ -22,7 +22,7 @@ shows transport delivery using a throwaway Redis.
 
 ```
 nova-bus send --as <me> --to <name>[,<name>] [--re <id>] [--new] <subject> <body | ->
-nova-bus hook --as <name> [--harness claude|grok|antigravity] [its flags] [--exec <command> | --codex-thread <id>] [--service [stop]]
+nova-bus hook --as <name> [--harness claude|grok|antigravity] [its flags] [--exec <command> | --codex-thread <id>] [--service [stop]] [--password-from <command>]
 nova-bus who
 nova-bus show agents | codex-agents
 nova-bus show codex-wake --as <name> --codex-thread <thread>
@@ -104,7 +104,9 @@ one receiver. Child messages can reach an active parent, but do not start a new 
 Do not add `--resume` to the queue command or resume the same chat in a second app-server.
 
 The thread id is the chat's: `CODEX_THREAD_ID` in any command the chat runs, or the uuid ending its rollout file's
-name, `${CODEX_HOME:-~/.codex}/sessions/<y>/<m>/<d>/rollout-<start>-<id>.jsonl`. The service saves each message as
+name, `${CODEX_HOME:-~/.codex}/sessions/<y>/<m>/<d>/rollout-<start>-<id>.jsonl`. The app compresses a quiet chat's
+rollout to `.jsonl.zst`; the hook then reads a copy unpacked with `zstd` (needed on PATH only for that), kept as
+`rollout.jsonl` in the directory below while the compressed file is the one there. The service saves each message as
 `<id>.json` in `~/.local/state/nova-bus/<name>-codex-<thread>/` (mode 0600), also printed as `events=...` in
 `HOOK HARNESS OK`. A message from a stream other than the hook's own `bus:<name>` is saved as `<lane>-<id>.json`,
 where `<lane>` is the first 16 hex digits of the SHA-256 of the stream's name: a stream id is unique only within its
@@ -225,8 +227,8 @@ nova-bus hook --as <name> --harness antigravity --antigravity-dir "$PWD" \
 A hook started inside your session blocks that session; the service runs it beside you. `--service` installs, or
 updates, a per-user unit the system keeps running: `~/Library/LaunchAgents/nova-bus.hook.<name>.plist` on macOS
 (KeepAlive, ThrottleInterval 10), a systemd `--user` unit `nova-bus-hook-<name>.service` elsewhere (Restart=always).
-The unit runs exactly the hook command, with `NOVA_BUS_REDIS`, `NOVA_BUS_USER` and `NOVA_BUS_PASSWORD` in its
-environment and never on its command line, written mode 0600, logging to `~/.local/state/nova-bus/<name>.log`. The
+The unit runs exactly the hook command, with `NOVA_BUS_REDIS` and `NOVA_BUS_USER` in its environment, written mode
+0600, logging to `~/.local/state/nova-bus/<name>.log`. The
 harness is checked in the installing process before any unit is written; then the unit starts, and the command
 waits up to 45 s for its `HOOK OK name=<name>` in the log and prints `HOOK SERVICE OK name=<name> unit=<unit>
 log=<log> changed=true`. Run again with the same flags it changes nothing (`changed=false`), and is OK only while
@@ -239,6 +241,21 @@ kept; or
 `state=absent`). Without `launchctl` or `systemctl` it refuses, exit 2. Not for `claude` without `--exec` or `--codex-thread`: that
 wake is the Monitor of the session itself. The foreground form, the same command without `--service`, is for
 diagnosis.
+
+The unit never holds the Redis password. When `NOVA_BUS_PASSWORD` is set, `--service` wants `--password-from
+<command>` and refuses without it, exit 2, before anything is written: `<command>` is words that run the command
+after them with `NOVA_BUS_PASSWORD` in its environment, and the unit runs the hook under it
+(`/bin/sh -c 'exec <command> "$@"'`), with the installer's `PATH`. With a store of `nova-secrets`:
+
+```
+NOVA_BUS_REDIS=<host:port> NOVA_BUS_USER=<user> nova-secrets exec --only NOVA_BUS_PASSWORD -- \
+  nova-bus hook --as <name> --codex-thread "$CODEX_THREAD_ID" --service \
+  --password-from 'nova-secrets exec --only NOVA_BUS_PASSWORD --'
+```
+
+A changed password is read when the unit next starts: the unit file does not change with it. A unit installed with
+other flags, or one whose file holds a password, is rewritten by the same command. A `<command>` or `--exec` that
+holds the password's value itself is refused, exit 2.
 
 ### The line
 
@@ -337,8 +354,8 @@ the verb does not take (`unknown flag --x`); a flag without a value; a bad
 name in `--to` (`a,,b`); an empty subject; more than a subject and a body; an
 argument to hook, who or pending ("takes no arguments"); a harness
 flag the harness does not take, a missing one, a harness or events directory
-that is not there or not private, a foreground hook under Codex, `--service` without a service manager or with claude and no
-`--exec` or `--codex-thread`, a `show` argument that is not
+that is not there or not private, a foreground hook under Codex, `--service` without a service manager, with claude and no
+`--exec` or `--codex-thread`, or with `NOVA_BUS_PASSWORD` set and no `--password-from`, `--password-from` without `--service`, a `show` argument that is not
 `agents`, `codex-agents`, or `codex-wake`, missing name/thread fields for `show codex-wake`, `HOME` unset for
 `--service`, `--codex-thread` or `show codex-wake` (their files live under it), or a
 `--resolve` value other than `<id>=woken` or `<id>=retry`. An unknown verb gets

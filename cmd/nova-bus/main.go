@@ -36,7 +36,7 @@ var verbUsage = map[string]string{
 `,
 	"hook": `  nova-bus hook --as <name> [--harness <harness> <its flags>] [--exec <command>
                 | --codex-thread <id> [--resolve <msg id>=woken|retry]]
-                [--service [stop]]
+                [--service [stop]] [--password-from <command>]
       Deliver every waiting message for <name>, then each new one as it arrives,
       into the session that runs the hook, waking it when it is idle.
       --exec <command>: run the command (sh -c) for each message, its line on
@@ -98,13 +98,20 @@ var verbUsage = map[string]string{
       present (see who). Runs until killed; exits 0 on SIGINT/SIGTERM.
       --service installs the hook as a per-user unit the system keeps running
       beside your session (launchd on macOS, systemd --user elsewhere), after
-      the same checks, with NOVA_BUS_REDIS, NOVA_BUS_USER and NOVA_BUS_PASSWORD
-      in its environment, logging to ~/.local/state/nova-bus/<name>.log; it
+      the same checks, with NOVA_BUS_REDIS and NOVA_BUS_USER in its
+      environment, logging to ~/.local/state/nova-bus/<name>.log; it
       waits for the unit's HOOK OK and prints HOOK SERVICE OK name=<name>
       unit=<unit> log=<log> changed=<bool>. Run again with the same flags, it
       changes nothing, and is OK only while the unit's hook holds the name
       (else HOOK SERVICE FAILED with the log's last line); with new ones, it
       rewrites and restarts the unit.
+      --password-from <command>: required with --service when
+      NOVA_BUS_PASSWORD is set, which is never written to the unit: the unit
+      runs sh -c 'exec <command> "$@"' with the hook as its arguments, so
+      <command> is words that run the command after them with
+      NOVA_BUS_PASSWORD in its environment, such as
+      'nova-secrets exec --only NOVA_BUS_PASSWORD --', found on your PATH. A
+      changed password is read when the unit next starts.
       --service stop stops and removes the unit. Not for claude without
       --codex-thread: its wake is the Monitor of the session itself.
       One hook per name: a hook that finds the name held by a hook of this
@@ -177,7 +184,7 @@ func usage() string {
 }
 
 // verbs maps each verb to the flags it takes.
-var verbs = map[string][]string{"send": {"as", "nexus-server", "to", "re", "new"}, "hook": append([]string{"as", "nexus-server", "harness", "service", "exec", "codex-thread", "resolve"}, slices.Sorted(maps.Keys(flagWants))...),
+var verbs = map[string][]string{"send": {"as", "nexus-server", "to", "re", "new"}, "hook": append([]string{"as", "nexus-server", "harness", "service", "password-from", "exec", "codex-thread", "resolve"}, slices.Sorted(maps.Keys(flagWants))...),
 	"who": {}, "pending": {"as", "nexus-server", "list"}, "dropped": {"since"}, "show": {"as", "nexus-server", "codex-thread"}}
 
 // Group is the consumer group, and consumer, every hook reads its inbox with.
@@ -308,6 +315,7 @@ func run(ctx context.Context, args []string, env func(string) string, stdin io.R
 	fresh := fs.Bool("new", false, "")
 	harness := fs.String("harness", "claude", "")
 	service := fs.Bool("service", false, "")
+	passwordFrom := fs.String("password-from", "", "")
 	command := fs.String("exec", "", "")
 	codexThread := fs.String("codex-thread", "", "")
 	resolve := fs.String("resolve", "", "")
@@ -414,6 +422,10 @@ func run(ctx context.Context, args []string, env func(string) string, stdin io.R
 		return misuse(stderr, verb, "--service with --harness claude wakes nothing: Claude Code's wake is the session's Monitor; run the hook under the Monitor tool, give --exec a command to run beside the session, or --codex-thread a Codex chat to wake")
 	case verb == "hook" && !*service && *harness == "claude" && *command == "" && *codexThread == "" && stdoutIsNull(s):
 		return misuse(stderr, verb, "stdout is /dev/null, nothing would read the messages")
+	case *passwordFrom != "" && (!*service || stop):
+		return misuse(stderr, verb, "--password-from is for --service: a hook in the foreground reads NOVA_BUS_PASSWORD from its environment")
+	case *service && !stop && env("NOVA_BUS_PASSWORD") != "" && strings.TrimSpace(*passwordFrom) == "":
+		return misuse(stderr, verb, "--service writes no password to disk, so the unit needs --password-from '<command>': words that run the command after them with NOVA_BUS_PASSWORD in its environment (a secret store's exec, say)")
 	case s.home == "" && (codexShowing || verb == "hook" && (*service || *codexThread != "")):
 		return misuse(stderr, verb, "HOME is unset, and the unit, its log and the wake state live under it: set HOME")
 	case s.exe == "" && verb == "hook" && *service && !stop:
@@ -494,7 +506,7 @@ func run(ctx context.Context, args []string, env func(string) string, stdin io.R
 					unitArgs = append(unitArgs, "--"+k, *hflags[k])
 				}
 			}
-			return installService(ctx, s, clk, *as, unitArgs, env, dial, stdout, stderr)
+			return installService(ctx, s, clk, *as, strings.TrimSpace(*passwordFrom), unitArgs, env, dial, stdout, stderr)
 		}
 	}
 	addr := env("NOVA_BUS_REDIS")

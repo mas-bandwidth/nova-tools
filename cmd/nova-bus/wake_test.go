@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -873,7 +874,11 @@ func serviceSys(t *testing.T, goos string, m *mgr) (sys, string) {
 		look: func(string) (string, error) { return "/bin/mgr", nil }}, home
 }
 
-var serviceEnv = map[string]string{"NOVA_BUS_REDIS": testAddr, "NOVA_BUS_USER": "bus", "NOVA_BUS_PASSWORD": "s3cret"}
+// serviceEnv is a Redis with no login; loginEnv is one with.
+var (
+	serviceEnv = map[string]string{"NOVA_BUS_REDIS": testAddr}
+	loginEnv   = map[string]string{"NOVA_BUS_REDIS": testAddr, "NOVA_BUS_USER": "bus", "NOVA_BUS_PASSWORD": "s3cret", "PATH": "/opt/store/bin:/usr/bin"}
+)
 
 func TestServiceInstallsALaunchdAgentAfterThePreflight(t *testing.T) {
 	t.Parallel()
@@ -894,13 +899,12 @@ func TestServiceInstallsALaunchdAgentAfterThePreflight(t *testing.T) {
 	for _, want := range []string{
 		"<key>Label</key><string>nova-bus.hook.beta</string>",
 		"<string>/opt/nova/bin/nova-bus</string>\n\t\t<string>hook</string>\n\t\t<string>--as</string>\n\t\t<string>beta</string>\n\t\t<string>--harness</string>\n\t\t<string>grok</string>\n\t\t<string>--grok-home</string>\n\t\t<string>" + grok + "</string>",
-		"<key>NOVA_BUS_REDIS</key><string>" + testAddr + "</string>", "<key>NOVA_BUS_USER</key><string>bus</string>", "<key>NOVA_BUS_PASSWORD</key><string>s3cret</string>",
+		"<key>NOVA_BUS_REDIS</key><string>" + testAddr + "</string>",
 		"<key>KeepAlive</key><true/>", "<key>ThrottleInterval</key><integer>10</integer>",
 		"<key>StandardOutPath</key><string>" + m.log + "</string>",
 	} {
 		assert.Contains(t, text, want)
 	}
-	assert.NotContains(t, text[:strings.Index(text, "EnvironmentVariables")], "s3cret", "never a secret on the command line")
 	fi, _ := os.Stat(plist)
 	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
 	uid := fmt.Sprint(os.Getuid())
@@ -951,7 +955,7 @@ func TestServiceInstallsASystemdUserUnit(t *testing.T) {
 	for _, want := range []string{
 		"Description=nova-bus hook --as beta --harness claude --exec relay 'it' $X\n",
 		`ExecStart="/opt/nova/bin/nova-bus" "hook" "--as" "beta" "--harness" "claude" "--exec" "relay 'it' $$X"` + "\n",
-		`Environment="NOVA_BUS_REDIS=` + testAddr + `"` + "\n", `Environment="NOVA_BUS_PASSWORD=s3cret"` + "\n",
+		`Environment="NOVA_BUS_REDIS=` + testAddr + `"` + "\n",
 		"Restart=always\nRestartSec=10\n", "StandardOutput=append:" + m.log + "\n", "[Install]\nWantedBy=default.target\n",
 	} {
 		assert.Contains(t, string(b), want)
@@ -965,6 +969,55 @@ func TestServiceInstallsASystemdUserUnit(t *testing.T) {
 	require.Equal(t, 0, code)
 	assert.Equal(t, "HOOK SERVICE OK name=beta unit=nova-bus-hook-beta.service state=stopped\n", out)
 	assert.Equal(t, [][]string{{"systemctl", "--user", "disable", "--now", "nova-bus-hook-beta.service"}, {"systemctl", "--user", "is-active", "--quiet", "nova-bus-hook-beta.service"}, {"systemctl", "--user", "daemon-reload"}}, m.calls)
+}
+
+// With a Redis login the unit runs the hook under --password-from: the
+// password is in no unit file, and a unit that held it is rewritten.
+func TestServiceNeverWritesThePassword(t *testing.T) {
+	t.Parallel()
+	const from = "store exec --only NOVA_BUS_PASSWORD --"
+	for goos, want := range map[string][]string{
+		"darwin": {"<string>/bin/sh</string>\n\t\t<string>-c</string>\n\t\t<string>exec " + from + " &#34;$@&#34;</string>\n\t\t<string>nova-bus</string>\n\t\t<string>/opt/nova/bin/nova-bus</string>\n\t\t<string>hook</string>\n\t\t<string>--as</string>\n\t\t<string>beta</string>",
+			"<key>NOVA_BUS_USER</key><string>bus</string>", "<key>PATH</key><string>/opt/store/bin:/usr/bin</string>"},
+		"linux": {`ExecStart="/bin/sh" "-c" "exec ` + from + ` \"$$@\"" "nova-bus" "/opt/nova/bin/nova-bus" "hook" "--as" "beta" "--harness" "claude" "--exec" "relay"` + "\n",
+			"Description=nova-bus hook --as beta --harness claude --exec relay\n", `Environment="NOVA_BUS_USER=bus"` + "\n", `Environment="PATH=/opt/store/bin:/usr/bin"` + "\n"},
+	} {
+		m := &mgr{}
+		s, home := serviceSys(t, goos, m)
+		s.shell = (&shellFake{}).shell
+		u := unitFor(s, "beta")
+		require.NoError(t, os.MkdirAll(filepath.Dir(u.path), 0o700))
+		require.NoError(t, os.WriteFile(u.path, []byte("a unit holding s3cret"), 0o600))
+		args := []string{"hook", "--as", "beta", "--exec", "relay", "--service"}
+
+		code, out, errOut := callSys(t, s, loginEnv, args...)
+		assert.Equal(t, 2, code, goos)
+		assert.Empty(t, out, goos)
+		assert.Equal(t, "nova-bus hook: --service writes no password to disk, so the unit needs --password-from '<command>': words that run the command after them with NOVA_BUS_PASSWORD in its environment (a secret store's exec, say); run: nova-bus hook -h\n", errOut)
+		code, _, errOut = callSys(t, s, loginEnv, append(args, "--password-from", "env NOVA_BUS_PASSWORD=s3cret")...)
+		assert.Equal(t, 2, code, goos)
+		assert.Equal(t, "nova-bus hook: the unit's command line would hold the value of NOVA_BUS_PASSWORD: take it out of --password-from and --exec; run: nova-bus hook -h\n", errOut)
+		assert.Empty(t, m.calls, "refused before anything is written or started")
+
+		code, _, errOut = callSys(t, s, loginEnv, append(args, "--password-from", from)...)
+		require.Equal(t, 0, code, errOut)
+		b, err := os.ReadFile(u.path)
+		require.NoError(t, err)
+		for _, w := range want {
+			assert.Contains(t, string(b), w, goos)
+		}
+		require.NoError(t, filepath.WalkDir(home, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				b, err := os.ReadFile(p)
+				require.NoError(t, err)
+				assert.NotContains(t, string(b), "s3cret", p)
+			}
+			return err
+		}))
+	}
+	code, _, errOut := callSys(t, sys{}, loginEnv, "hook", "--as", "beta", "--exec", "relay", "--password-from", from)
+	assert.Equal(t, 2, code)
+	assert.Equal(t, "nova-bus hook: --password-from is for --service: a hook in the foreground reads NOVA_BUS_PASSWORD from its environment; run: nova-bus hook -h\n", errOut)
 }
 
 func TestServiceRefusalsAndTimeout(t *testing.T) {

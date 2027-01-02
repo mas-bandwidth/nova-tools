@@ -24,6 +24,7 @@ const (
 	codexSettle = 2 * time.Second
 	codexTail   = 256 << 10
 	codexTries  = 3
+	zst         = ".zst" // what the app adds to the name of a rollout it compressed
 )
 
 // codexWake saves each message to dir/<id>.json, prints its line as the
@@ -263,7 +264,12 @@ func newCodex(thread, name, addr string, env func(string) string, s sys, clk Clo
 	if home == "" {
 		home = filepath.Join(s.home, ".codex")
 	}
-	found, err := filepath.Glob(filepath.Join(home, "sessions", "*", "*", "*", "rollout-*-"+thread+".jsonl"))
+	pattern := filepath.Join(home, "sessions", "*", "*", "*", "rollout-*-"+thread+".jsonl")
+	found, err := filepath.Glob(pattern)
+	packed, _ := filepath.Glob(pattern + zst) // ignored: the pattern is the one above
+	for _, p := range packed {
+		found = append(found, strings.TrimSuffix(p, zst))
+	}
 	if err != nil || len(found) == 0 {
 		return nil, badInput("no rollout for thread %s under %s/sessions: give --codex-thread the id of a Codex chat on this machine", thread, home)
 	}
@@ -274,6 +280,11 @@ func newCodex(thread, name, addr string, env func(string) string, s sys, clk Clo
 		return nil, badInput("codex is not on PATH, so the chat could never be woken: install the Codex CLI, or run the hook where codex is on PATH")
 	}
 	c.bin = p
+	if _, err := os.Stat(c.rollout); err != nil { // only its compressed form is there
+		if _, err := s.look("zstd"); err != nil {
+			return nil, badInput("the chat's rollout is compressed (%s) and zstd is not on PATH: install zstd", c.rollout+zst)
+		}
+	}
 	if err := dirShape("the codex events directory", c.dir); err != nil {
 		return nil, err
 	}
@@ -452,10 +463,13 @@ func asWrite(err error) error {
 func (c *codexWake) poll(ctx context.Context, out, stderr io.Writer) (string, error) {
 	var retry *codexFault
 	faults := readFaults(c.dir)
-	fi, err := os.Stat(c.rollout)
-	grown := err == nil && fi.Size() != c.checked
-	if grown {
-		c.checked = fi.Size()
+	grown := false
+	if slices.ContainsFunc(faults, func(f codexFault) bool { return f.result == "unknown" }) {
+		if p, err := c.readable(); err == nil {
+			if fi, err := os.Stat(p); err == nil && fi.Size() != c.checked {
+				grown, c.checked = true, fi.Size()
+			}
+		}
 	}
 	for _, f := range faults { // an unknown whose text is now in the rollout (read again only once it has grown) was delivered
 		if !grown || f.result != "unknown" || f.start == "" {
@@ -626,9 +640,58 @@ func (c *codexWake) mark(lane string) error {
 // marker is mark for lane, as settle takes it.
 func (c *codexWake) marker(lane string) func() error { return func() error { return c.mark(lane) } }
 
+// readable is the file that holds the rollout as the app wrote it: the
+// rollout itself, or, when only its compressed form is there, a copy of it
+// unpacked under dir, kept while it has the compressed file's mtime (which is
+// the rollout's own, so an unpacked copy is as old as the chat's last record).
+func (c *codexWake) readable() (string, error) {
+	file := filepath.Join(c.dir, "rollout.jsonl")
+	_, err := os.Stat(c.rollout)
+	if err == nil {
+		_ = os.Remove(file) // ignored: absent unless the rollout was compressed before
+		return c.rollout, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	packed, perr := os.Stat(c.rollout + zst)
+	if perr != nil {
+		return "", err
+	}
+	if fi, err := os.Stat(file); err == nil && fi.ModTime().Equal(packed.ModTime()) {
+		return file, nil
+	}
+	bin, err := c.s.look("zstd")
+	if err != nil {
+		return "", fmt.Errorf("%s is compressed and zstd is not on PATH: install zstd", c.rollout+zst)
+	}
+	tmp := file + ".tmp"
+	if out, err := c.s.exec(context.Background(), nil, bin, "-d", "-q", "-f", "-o", tmp, c.rollout+zst); err != nil {
+		_ = os.Remove(tmp) // ignored: a partial copy is never read
+		return "", fmt.Errorf("zstd -d %s: %v: %s", c.rollout+zst, err, strings.TrimSpace(string(out)))
+	}
+	err = os.Chmod(tmp, 0o600)
+	if err == nil {
+		err = os.Chtimes(tmp, packed.ModTime(), packed.ModTime())
+	}
+	if err == nil {
+		err = os.Rename(tmp, file)
+	}
+	return file, err
+}
+
+// openRollout opens the rollout, unpacked if it is compressed.
+func (c *codexWake) openRollout() (*os.File, error) {
+	p, err := c.readable()
+	if err != nil {
+		return nil, err
+	}
+	return os.Open(p)
+}
+
 // rolloutHas says whether text is in the rollout after offset from.
 func (c *codexWake) rolloutHas(from int64, text string) (bool, error) {
-	f, err := os.Open(c.rollout)
+	f, err := c.openRollout()
 	if err != nil {
 		return false, err
 	}
@@ -761,7 +824,7 @@ func (c *codexWake) text(msgs []codexMsg) (text, start string) {
 // text (its turn has started), whose last turn-level record is event_msg
 // task_complete (or only the session_meta of a chat with no turn yet).
 func (c *codexWake) busy() (int64, string) {
-	f, err := os.Open(c.rollout)
+	f, err := c.openRollout()
 	if err != nil {
 		return 0, "rollout " + escaper.Replace(err.Error())
 	}

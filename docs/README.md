@@ -202,6 +202,9 @@ cleaned up. Run this once from the chat:
 NOVA_BUS_REDIS=<host:port> nova-bus hook --as <name> --codex-thread "$CODEX_THREAD_ID" --service
 ```
 
+With a Redis login the command also wants `--password-from <command>`, which
+supplies the password at each start: the service never writes it to disk.
+
 `HOOK SERVICE OK` means the receiver is running beside the chat. It saves
 incoming messages and uses `codex queue` to request a turn when the chat is
 idle. Messages received during work wait for a later turn. Read the saved

@@ -198,7 +198,7 @@ func TestCodexIdleReadsOnlyTurnRecords(t *testing.T) {
 	c, _, _, rollout := codexSetup(t, rolloutMeta, time.Minute)
 	require.NoError(t, os.Remove(rollout))
 	_, why := c.busy()
-	assert.Contains(t, why, "rollout open "+rollout+": no such file or directory")
+	assert.Contains(t, why, "rollout stat "+rollout+": no such file or directory")
 }
 
 func TestCodexDefiniteFailureIsRetriedThreeTimesThenFaulted(t *testing.T) {
@@ -881,6 +881,77 @@ func TestCodexRecoveryWaitsForTheName(t *testing.T) {
 	assert.Equal(t, before, snapshot(t, c.dir), "no state written without the name")
 	assert.False(t, second.recovered)
 	assert.Empty(t, r.calls)
+}
+
+// zstdFake is a fake zstd beside the fake codex: a "compressed" rollout here
+// is its content after a "zst:" mark.
+func zstdFake(r *codexRunner, packs *int) func(context.Context, []string, string, ...string) ([]byte, error) {
+	return func(ctx context.Context, env []string, name string, args ...string) ([]byte, error) {
+		if !strings.HasSuffix(name, "zstd") {
+			return r.exec(ctx, env, name, args...)
+		}
+		*packs++
+		b, err := os.ReadFile(args[len(args)-1])
+		if err != nil {
+			return nil, err
+		}
+		s, ok := strings.CutPrefix(string(b), "zst:")
+		if !ok {
+			return []byte("unsupported format"), errors.New("exit status 1")
+		}
+		return nil, os.WriteFile(args[len(args)-2], []byte(s), 0o644)
+	}
+}
+
+// The app compresses a quiet chat's rollout to .jsonl.zst: a hook starts on
+// it, and one that was running reads on, from a private copy unpacked once;
+// the rollout itself is read again when the app writes it out.
+func TestCodexCompressedRollout(t *testing.T) {
+	t.Parallel()
+	c, r, f, rollout := codexSetup(t, rolloutMeta+rolloutTurn+rolloutComplete, time.Minute)
+	n := 0
+	c.s.exec = zstdFake(r, &n)
+	c.s.look = func(name string) (string, error) { return "/opt/bin/" + name, nil }
+	var out, errOut bytes.Buffer
+	require.NoError(t, deliver(context.Background(), c, msgN("7-0", "hi"), &out, &errOut))
+	require.Len(t, r.calls, 1)
+
+	require.NoError(t, os.Remove(rollout))
+	turn := `{"type":"event_msg","payload":{"type":"user_message","message":"nova-bus 7-0 for beta from alpha"}}` + "\n"
+	writeRollout(t, rollout+".zst", "zst:"+rolloutMeta+rolloutTurn+rolloutComplete+turn+rolloutComplete, f.clock.Add(-time.Minute))
+	again, err := startCodex(testThread, c.s, f, &errOut)
+	require.NoError(t, err, "a start finds the chat by its compressed rollout")
+	for _, w := range []*codexWake{again, c} {
+		size, why := w.busy()
+		assert.Empty(t, why, "the last wake's turn is read from the unpacked copy")
+		assert.Equal(t, int64(len(rolloutMeta+rolloutTurn+rolloutComplete+turn+rolloutComplete)), size, "sizes are the rollout's, never the compressed file's")
+	}
+	assert.Equal(t, 1, n, "unpacked once")
+	fi, err := os.Stat(filepath.Join(c.dir, "rollout.jsonl"))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+	require.NoError(t, deliver(context.Background(), again, msgN("8-0", "more"), &out, &errOut))
+	assert.Len(t, r.calls, 2, "the chat is woken")
+
+	writeRollout(t, rollout, rolloutMeta+rolloutTurn, f.clock.Add(-time.Minute))
+	c.pending = ""
+	_, why := c.busy()
+	assert.Equal(t, "a turn is running", why, "the app's own file is read while it is there")
+	_, err = os.Stat(filepath.Join(c.dir, "rollout.jsonl"))
+	assert.True(t, errors.Is(err, os.ErrNotExist), "and the copy is gone")
+
+	require.NoError(t, os.Remove(rollout))
+	writeRollout(t, rollout+".zst", "damaged", f.clock.Add(-time.Hour))
+	_, why = c.busy()
+	assert.Equal(t, "rollout zstd -d "+rollout+".zst: exit status 1: unsupported format", why)
+	c.s.look = func(name string) (string, error) {
+		if name == "zstd" {
+			return "", errors.New("not found")
+		}
+		return "/opt/bin/" + name, nil
+	}
+	_, err = startCodex(testThread, c.s, f, &errOut)
+	require.EqualError(t, err, "the chat's rollout is compressed ("+rollout+".zst) and zstd is not on PATH: install zstd")
 }
 
 // --service checks the wake, installs the unit, and writes no wake state
